@@ -951,6 +951,7 @@ mod tests {
             app: "pgw_app_login".to_owned(),
             app_group: "pgw_app".to_owned(),
             replication: "gw_replicator".to_owned(),
+            ..PgRoles::default()
         };
         settings.postgres.ram_gb = Some(16);
         settings

@@ -193,7 +193,7 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 
 `ApiConsumerAuth` has ten methods: `NONE`, `API_KEY` (header/query/body), `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE` (HMAC-SHA256/512), `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
 
-The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row with an explicit `$2::text::"GatewayEnvironmentType"` cast. Binding the environment as plain text made every live inquiry fail with `operator does not exist: "GatewayEnvironmentType" = text` (found by the seeded local deployment); the cast is required because PostgreSQL has no implicit text→enum comparison.
+The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row. `gateway_auth.env` is `TEXT`, so it compares as `a.env = $2::text`; `gateway_environments.env` is the `GatewayEnvironmentType` enum, so it must be cast with `e.env = $2::text::"GatewayEnvironmentType"`. Casting the auth side to the enum made every live inquiry fail with `operator does not exist: text = "GatewayEnvironmentType"` (found on the 102.203.203.96 test deployment and fixed 2026-12-03).
 
 `pg-egress` enforces one validated destination per call:
 
@@ -423,4 +423,4 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
-- 2026-12-03: fixed the egress adapter's `GatewayEnvironmentType` cast; a live seeded poll inquiry had failed with `operator does not exist: "GatewayEnvironmentType" = text`.
+- 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.

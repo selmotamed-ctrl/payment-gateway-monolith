@@ -837,6 +837,7 @@ mod tests {
             json: true,
             verbose: false,
             config: None,
+            env: None,
             command: crate::cli::Command::Lab {
                 command: LabCommand::Validate,
             },

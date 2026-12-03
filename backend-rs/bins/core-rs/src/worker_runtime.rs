@@ -1161,12 +1161,14 @@ impl Worker for DeferredMonitorWorker {
 /// Redis reachability probe (`createStandardPlatformChecks` → `redis_unreachable`).
 struct RedisPingProbe {
     url: String,
+    tls: Option<pg_redis::RedisTlsConfig>,
 }
 
 #[async_trait]
 impl ServiceProbe for RedisPingProbe {
     async fn probe(&self) -> Result<bool, String> {
-        let client = redis::Client::open(self.url.as_str()).map_err(|error| error.to_string())?;
+        let client = pg_redis::build_redis_client(&self.url, self.tls.as_ref())
+            .map_err(|e| e.to_string())?;
         let mut connection = client
             .get_multiplexed_async_connection()
             .await
@@ -1352,7 +1354,13 @@ async fn start_inner(
     // database (and therefore the shipper) exists, like `lib/audit/writeAudit.ts`.
     pg_workers::set_system_audit_outbox_enabled(state.pools.audit.is_some());
 
-    let pool = state.pools.main.clone();
+    // Prefer dedicated worker login pool (`pgw_worker_login`) when configured, falling back to main.
+    let pool = state
+        .pools
+        .worker
+        .as_ref()
+        .unwrap_or(&state.pools.main)
+        .clone();
     let plane = state.config.execution_plane.as_str().to_owned();
     // `async_inbound_v2` (`rules_json`, `F2.3`): the partitioned queue is drained only when the flag
     // evaluates on for this plane. The evaluator is the same one the admin flag list uses.
@@ -1635,11 +1643,12 @@ async fn start_inner(
             certificate_files: Vec::new(),
             certificate_warn_within_ms: None,
             certificate_reader: None,
-            redis_probe: state
-                .config
-                .redis_url
-                .clone()
-                .map(|url| Arc::new(RedisPingProbe { url }) as Arc<dyn ServiceProbe>),
+            redis_probe: state.config.redis_url.clone().map(|url| {
+                Arc::new(RedisPingProbe {
+                    url,
+                    tls: state.config.redis_tls.clone(),
+                }) as Arc<dyn ServiceProbe>
+            }),
             redis_timeout_ms: Some(2_000),
             // Money-path checks the TypeScript registers in `extraChecks`.
             unknown_attempt_case_sla_hours: env

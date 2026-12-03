@@ -24,7 +24,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::commands_cutover::CutoverCommand;
 
@@ -47,6 +47,9 @@ pub struct Cli {
     /// Default `pgctl.toml` for commands that accept a config.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
+    /// Source `.env` file compiled in-memory as single source of truth (v3).
+    #[arg(long, global = true, value_name = "PATH", env = "PGCTL_ENV_FILE")]
+    pub env: Option<PathBuf>,
     /// The command.
     #[command(subcommand)]
     pub command: Command,
@@ -57,14 +60,22 @@ pub struct Cli {
 pub enum Command {
     /// Print the version and the supported configuration schema.
     Version,
-    /// Inspect, import and validate `pgctl.toml`.
+    /// Inspect, import and validate `pgctl.toml` or `.env`.
     Config {
         /// `pgctl config <command>`.
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Generate starter `.env` deployment templates (`single-server`, `staging`, `production-ha`).
+    Env {
+        /// `pgctl env <command>`.
+        #[command(subcommand)]
+        command: EnvCommand,
+    },
     /// Print the desired-state plan (no remote changes).
     Plan(PlanArgs),
+    /// Probe hosts (SSH, hardware, disk, ports, secrets) and report preflight readiness.
+    Preflight(PreflightArgs),
     /// Plan (and later apply) the storage provisioners (D5).
     Provision {
         /// `pgctl provision <command>`.
@@ -89,13 +100,23 @@ pub enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
-    /// Record a release locally and print the switch steps (local systemd handoff only with
-    /// `--execute`).
+    /// Build a release (local by default), copy it to the remote host and restart the stack, or
+    /// deploy a pre-built archive with the local systemd handoff.
     Deploy(DeployArgs),
-    /// Switch back to a previous release from the local state.
+    /// Switch back to a previous release (state-only by default, or remote hosts with `--execute`).
     Rollback(RollbackArgs),
-    /// Evaluate the post-deploy watch window and the rollback decision.
+    /// Evaluate the post-deploy watch window (sample file or live `--live` metrics polling).
     Watch(WatchArgs),
+    /// Verify service health, mTLS/TLS endpoints, DB connectivity, and metrics across all hosts.
+    Verify(VerifyArgs),
+    /// One-command end-to-end deployment orchestrator (`.env` -> live fleet).
+    Up(UpArgs),
+    /// Inspect fleet service states, current releases, and reachability across hosts.
+    Status(StatusArgs),
+    /// Fetch systemd journal logs for a planned service over SSH.
+    Logs(LogsArgs),
+    /// Teardown services and managed state in non-production environments.
+    Destroy(DestroyArgs),
     /// Render `route-table.json` from the plan.
     RouteTable(RouteTableArgs),
     /// Render the worker handover document.
@@ -169,10 +190,31 @@ pub enum Command {
     },
 }
 
+/// `pgctl env …`.
+#[derive(Debug, Subcommand)]
+pub enum EnvCommand {
+    /// Write a commented `.env` starter template (`single-server`, `staging`, `production-ha`).
+    Init(EnvInitArgs),
+}
+
+/// `pgctl env init`.
+#[derive(Debug, Args)]
+pub struct EnvInitArgs {
+    /// Preset: single-server, staging, or production-ha.
+    #[arg(long, default_value = "single-server")]
+    pub preset: String,
+    /// Output `.env` path.
+    #[arg(long, value_name = "PATH", default_value = "deploy.env")]
+    pub out: PathBuf,
+    /// Overwrite an existing file.
+    #[arg(long)]
+    pub force: bool,
+}
+
 /// `pgctl config …`.
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Validate a document and print every finding (`check` is an alias).
+    /// Validate a document (`pgctl.toml` or `--env <PATH>`) and print every finding (`check` is an alias).
     #[command(alias = "check")]
     Validate(ValidateArgs),
     /// Convert a legacy `deploy.env` file into `pgctl.toml`.
@@ -184,9 +226,9 @@ pub enum ConfigCommand {
 /// `pgctl config validate`.
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
-    /// Path to `pgctl.toml`.
+    /// Path to `pgctl.toml` (optional when global `--env` or `--config` is passed).
     #[arg(long, value_name = "PATH")]
-    pub file: PathBuf,
+    pub file: Option<PathBuf>,
 }
 
 /// `pgctl config import`.
@@ -212,6 +254,41 @@ pub struct PlanArgs {
     /// Path to `pgctl.toml`; defaults to the global `--config`.
     #[arg(long, value_name = "PATH")]
     pub file: Option<PathBuf>,
+    /// Probe SSH hosts to resolve live `auto` mode and hardware resource budgets.
+    #[arg(long)]
+    pub probe: bool,
+    /// Secrets store (`NAME=value`, mode 0600) used when probing with sudo password.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Known-hosts file used with `--probe`.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Environment variable holding the sudo password used with `--probe`.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
+}
+
+/// `pgctl preflight`.
+#[derive(Debug, Args)]
+pub struct PreflightArgs {
+    /// Configuration (`pgctl.toml` or `.env`); defaults to global `--env`/`--config`.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Skip live SSH host telemetry probing (validate config and secrets offline only).
+    #[arg(long)]
+    pub offline: bool,
+    /// Terminate non-pgctl processes occupying planned ports (refused in production).
+    #[arg(long)]
+    pub stop_unmanaged: bool,
+    /// Secrets store (`NAME=value`, mode 0600) when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
 }
 
 /// `pgctl provision …`.
@@ -495,22 +572,42 @@ pub struct ServiceInstallArgs {
     pub secrets: Option<PathBuf>,
 }
 
+/// Where a release comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DeployStrategy {
+    /// Build on this machine (default), copy the binaries/portals to the remote host, then restart
+    /// the local stack unit. The deployment host does not need a Rust toolchain.
+    #[value(name = "local-build")]
+    LocalBuild,
+    /// Copy the source tree to the remote host and run the release build there. The host needs the
+    /// Rust toolchain (and Bun for `--with-portals`/`--with-uat`).
+    #[value(name = "remote-build")]
+    RemoteBuild,
+    /// Deploy a pre-built release archive with the local systemd handoff (`--archive`).
+    #[value(name = "archive")]
+    Archive,
+}
+
 /// `pgctl deploy`.
 #[derive(Debug, Args)]
 pub struct DeployArgs {
-    /// Release archive.
+    /// Deployment strategy (default `local-build`). Passing `--archive` selects `archive`.
+    #[arg(long, value_enum, default_value = "local-build")]
+    pub strategy: DeployStrategy,
+    /// Release archive (required by `--strategy archive`).
     #[arg(long, value_name = "PATH")]
-    pub archive: PathBuf,
+    pub archive: Option<PathBuf>,
     /// Manifest (default: `manifest.json` next to the archive).
     #[arg(long, value_name = "PATH")]
     pub manifest: Option<PathBuf>,
     /// State file (default: XDG state directory).
     #[arg(long, value_name = "PATH")]
     pub state: Option<PathBuf>,
-    /// Print the steps without recording the release.
+    /// Print the plan without building, uploading, recording or executing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Execute local systemd unit installation/reload on this host (or `PGCTL_DEPLOY_EXECUTE=1`).
+    /// Actually upload/install/restart (or run the local handoff for `archive`). Also enabled by
+    /// `PGCTL_DEPLOY_EXECUTE=1`.
     #[arg(long)]
     pub execute: bool,
     /// `pgctl.toml` describing the desired services when no `deploy-plan.json` sits next to the
@@ -518,23 +615,81 @@ pub struct DeployArgs {
     /// `pgctl deploy --config pgctl.toml --archive ...`) is the fallback.
     #[arg(long, value_name = "PATH")]
     pub file: Option<PathBuf>,
+    /// Repository root used by the `local-build`/`remote-build` strategies (default: the current
+    /// directory, walking up to the directory that holds `backend-rs/`).
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
+    /// Remote application directory holding `backend-rs/target/release`, the portals and UAT.
+    #[arg(long, value_name = "PATH", default_value = "/opt/pg/app")]
+    pub remote_dir: PathBuf,
+    /// systemd unit that supervises the Rust services on the remote host.
+    #[arg(long, default_value = "pg-local-stack")]
+    pub stack_unit: String,
+    /// Skip the local/remote compilation step and use the binaries already in `--bin-dir`.
+    #[arg(long)]
+    pub no_build: bool,
+    /// Directory holding the compiled binaries (default `<repo>/backend-rs/target/release`).
+    #[arg(long, value_name = "PATH")]
+    pub bin_dir: Option<PathBuf>,
+    /// Keep debug symbols in the uploaded binaries (default: strip them).
+    #[arg(long)]
+    pub no_strip: bool,
+    /// Also build and copy the four SPA portals.
+    #[arg(long)]
+    pub with_portals: bool,
+    /// Also build and copy the UAT Studio.
+    #[arg(long)]
+    pub with_uat: bool,
+    /// Keep the staged release archive instead of deleting it.
+    #[arg(long)]
+    pub keep_archive: bool,
+    /// Copy the release without stopping/starting the stack (first-run migrations and seeds).
+    #[arg(long)]
+    pub no_restart: bool,
+    /// Known-hosts file (default XDG data directory).
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Runtime directory for the per-host lock.
+    #[arg(long, value_name = "PATH")]
+    pub state_dir: Option<PathBuf>,
+    /// Environment variable holding the sudo password (never argv).
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
 }
 
 /// `pgctl rollback`.
 #[derive(Debug, Args)]
 pub struct RollbackArgs {
+    /// Configuration (`pgctl.toml` or `.env`); optional for state-only rollback, required with `--execute`.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
     /// Release version or `version-commit` (default: previous release).
     #[arg(long)]
     pub to: Option<String>,
     /// State file.
     #[arg(long, value_name = "PATH")]
     pub state: Option<PathBuf>,
+    /// Execute remote SO_REUSEPORT reverse handoff across hosts.
+    #[arg(long)]
+    pub execute: bool,
     /// Print the steps without changing the state.
     #[arg(long)]
     pub dry_run: bool,
     /// Current database schema version, checked against the target manifest.
     #[arg(long)]
     pub current_schema: Option<u32>,
+    /// Restrict rollback to one host.
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
 }
 
 /// `pgctl watch`.
@@ -545,10 +700,220 @@ pub struct WatchArgs {
     pub file: Option<PathBuf>,
     /// JSON array of samples (`at_unix`, `requests`, `errors`, `p95_ms`, `worker_errors`).
     #[arg(long, value_name = "PATH")]
-    pub samples: PathBuf,
+    pub samples: Option<PathBuf>,
+    /// Poll live host `/metrics` over SSH instead of reading `--samples`.
+    #[arg(long)]
+    pub live: bool,
+    /// Polling interval in seconds for `--live`.
+    #[arg(long, default_value_t = 10)]
+    pub interval_secs: u64,
+    /// State file used when `--live` triggers automatic rollback.
+    #[arg(long, value_name = "PATH")]
+    pub state: Option<PathBuf>,
+    /// Known-hosts file used with `--live`.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
     /// Evaluation instant (Unix seconds); defaults to the newest sample.
     #[arg(long)]
     pub now: Option<u64>,
+}
+
+/// `pgctl verify`.
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// Configuration (`pgctl.toml` or `.env`); defaults to global `--env`/`--config`.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Print planned checks without connecting to hosts.
+    #[arg(long)]
+    pub plan_only: bool,
+    /// Restrict verification to one host.
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Also verify loopback Prometheus `/metrics` endpoints on each host.
+    #[arg(long)]
+    pub probe_metrics: bool,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
+}
+
+/// `pgctl up`.
+#[derive(Debug, Default, Args)]
+pub struct UpArgs {
+    /// Configuration (`pgctl.toml` or `.env`); defaults to global `--env`/`--config`.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Override mode (`auto`, `fresh`, `update`).
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<String>,
+    /// Shorthand for `--mode fresh`.
+    #[arg(long)]
+    pub fresh: bool,
+    /// Shorthand for `--mode update`.
+    #[arg(long)]
+    pub update: bool,
+    /// Skip SSH live probes during preflight (offline config check only).
+    #[arg(long)]
+    pub offline: bool,
+    /// Run stages 1-6 locally without mutating remote hosts.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Run P0-P3 preflight checks and exit (`0` pass, `3` blocked).
+    #[arg(long)]
+    pub preflight_only: bool,
+    /// Skip live SSH preflight probes (never skips schema/config validation).
+    #[arg(long)]
+    pub skip_preflight: bool,
+    /// Terminate non-pgctl processes occupying planned ports (non-production only).
+    #[arg(long)]
+    pub stop_unmanaged: bool,
+    /// Force `fresh` storage provisioning + pre-wipe safety backup (refused in production unless `--i-know-what-i-am-doing`).
+    #[arg(long)]
+    pub force_fresh: bool,
+    /// Explicit safety acknowledgement required for destructive overrides in production.
+    #[arg(long)]
+    pub i_know_what_i_am_doing: bool,
+    /// Restrict rollout to comma-separated tiers/roles (`storage`, `postgres`, `pgbouncer`, `redis`, `audit-log`, `core`, `admin`, `merchant`, `checkout`, `portals`, `nginx`, `firewall`, ...).
+    #[arg(long, value_delimiter = ',', value_name = "ROLES")]
+    pub only: Vec<String>,
+    /// Restrict rollout to comma-separated host IDs.
+    #[arg(long, value_delimiter = ',', value_name = "NODES")]
+    pub nodes: Vec<String>,
+    /// Compute nodes upgraded concurrently per batch during rolling handoffs.
+    #[arg(long)]
+    pub rolling_batch: Option<u16>,
+    /// Resume from saved stage checkpoints under `.pgctl-state/<name>/checkpoints.json`.
+    #[arg(long)]
+    pub resume: bool,
+    /// Ignore saved checkpoints and re-evaluate all stages cleanly.
+    #[arg(long)]
+    pub no_resume: bool,
+    /// Skip building Rust binaries and portals locally; reuse `--bin-dir`.
+    #[arg(long)]
+    pub skip_build: bool,
+    /// Ignore Rust & SPA SHA-256 build caches and force rebuilds.
+    #[arg(long)]
+    pub rebuild: bool,
+    /// Explicit repository root containing `backend-rs/Cargo.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub repo_root: Option<PathBuf>,
+    /// Directory containing compiled release binaries when `--skip-build` is set.
+    #[arg(long, value_name = "PATH")]
+    pub bin_dir: Option<PathBuf>,
+    /// Also build and deploy the four SPA portals + `runtime-config.js`.
+    #[arg(long)]
+    pub with_portals: bool,
+    /// Also build UAT Studio when deploying portals.
+    #[arg(long)]
+    pub with_uat: bool,
+    /// Rotate the intermediate/leaf PKI chain before deploying (refused with `--only`/`--nodes`).
+    #[arg(long)]
+    pub rotate_certs: bool,
+    /// Trust unseen SSH host keys automatically (rejects changed keys).
+    #[arg(long)]
+    pub accept_new_host_keys: bool,
+    /// Skip Stage 15 cross-host verification.
+    #[arg(long)]
+    pub skip_verify: bool,
+    /// Force-enable the post-deploy live `/metrics` watch window.
+    #[arg(long)]
+    pub watch: bool,
+    /// Skip the post-deploy live watch window (`--no-watch` alias).
+    #[arg(long, alias = "no-watch")]
+    pub skip_watch: bool,
+    /// Max concurrent SSH host operations during independent phases.
+    #[arg(long)]
+    pub parallel: Option<u16>,
+    /// Non-interactive mode for CI/automation.
+    #[arg(long)]
+    pub yes: bool,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
+}
+
+/// `pgctl status`.
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Configuration (`pgctl.toml` or `.env`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Filter to one host.
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
+}
+
+/// `pgctl logs`.
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    /// Systemd service unit name (`pg-core-back`, `pg-admin-back`, ...).
+    pub service: String,
+    /// Configuration (`pgctl.toml` or `.env`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Host name (defaults to first host matching topology).
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Number of journal lines to fetch.
+    #[arg(long, default_value_t = 100)]
+    pub lines: u32,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
+}
+
+/// `pgctl destroy`.
+#[derive(Debug, Args)]
+pub struct DestroyArgs {
+    /// Configuration (`pgctl.toml` or `.env`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Must match `[deployment].name` to proceed (always refused in production).
+    #[arg(long)]
+    pub confirm_destroy: Option<String>,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Environment variable holding the sudo password.
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
 }
 
 /// `pgctl route-table`.

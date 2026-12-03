@@ -14,11 +14,14 @@ pub mod local;
 pub mod russh_client;
 pub mod transport;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pg_deploy_config::Host;
+use pg_deploy_config::{Host, KnownHostsPolicy};
+use sha2::{Digest, Sha256};
 
 pub use local::LocalTransport;
 pub use russh_client::RusshTransport;
@@ -26,6 +29,48 @@ pub use transport::{CommandOutput, CommandSpec, HostKey, Transport, TransportErr
 
 use crate::util;
 use transport::shell_quote;
+
+/// True when `address` refers to this control host itself (loopback or a local NIC IP).
+#[must_use]
+pub fn is_local_host(address: &str) -> bool {
+    let trimmed = address.trim();
+    if trimmed.starts_with("local://") {
+        return true;
+    }
+    let trimmed = trimmed.trim_matches(['[', ']']);
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        if ip.is_loopback() {
+            return true;
+        }
+        return local_interface_ips().contains(&ip);
+    }
+    if let Ok(host_str) = std::fs::read_to_string("/etc/hostname") {
+        let host_str = host_str.trim();
+        if !host_str.is_empty() && host_str.eq_ignore_ascii_case(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
+fn local_interface_ips() -> BTreeSet<IpAddr> {
+    let mut set = BTreeSet::new();
+    if let Ok(addrs) = nix::ifaddrs::getifaddrs() {
+        for ifaddr in addrs {
+            if let Some(storage) = ifaddr.address {
+                if let Some(v4) = storage.as_sockaddr_in() {
+                    set.insert(IpAddr::V4(v4.ip()));
+                } else if let Some(v6) = storage.as_sockaddr_in6() {
+                    set.insert(IpAddr::V6(v6.ip()));
+                }
+            }
+        }
+    }
+    set
+}
 
 /// A host `pgctl` can connect to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +275,59 @@ impl RemoteRunner {
         })
     }
 
+    /// Connect using an explicit [`KnownHostsPolicy`] (`strict`, `prompt`, `tofu`).
+    ///
+    /// On `tofu` or accepted `prompt` for an unpinned host, the server fingerprint is written back to
+    /// `known_hosts` with mode 0600. A mismatched fingerprint ALWAYS fails, regardless of policy.
+    pub fn connect_with_policy<F>(
+        target: &SshTarget,
+        known_hosts: &mut KnownHosts,
+        policy: KnownHostsPolicy,
+        sudo_password: Option<String>,
+        prompt_confirm: F,
+    ) -> Result<Self, TransportError>
+    where
+        F: FnOnce(&HostKey, &str) -> bool,
+    {
+        if target.is_local() {
+            return Self::connect(target, known_hosts, sudo_password, false);
+        }
+        let endpoint = target.endpoint();
+        if known_hosts.fingerprint(&endpoint).is_some() || policy == KnownHostsPolicy::Strict {
+            return Self::connect(target, known_hosts, sudo_password, false);
+        }
+        let mut runner = Self::connect(target, known_hosts, sudo_password, true)?;
+        let key = runner.server_key()?;
+        let accept = match policy {
+            KnownHostsPolicy::Tofu => true,
+            KnownHostsPolicy::Prompt => prompt_confirm(&key, &endpoint),
+            KnownHostsPolicy::Strict => false,
+        };
+        if !accept {
+            let _ = runner.close();
+            return Err(TransportError::HostKeyUnknown {
+                fingerprint: key.fingerprint,
+            });
+        }
+        known_hosts.insert(endpoint, key.fingerprint);
+        known_hosts.save()?;
+        Ok(runner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_transport(
+        transport: Box<dyn Transport>,
+        sudo_password: Option<String>,
+    ) -> Self {
+        let redactor = Redactor::new(sudo_password.clone());
+        Self {
+            transport,
+            redactor,
+            sudo_password,
+            default_timeout: Duration::from_secs(60),
+        }
+    }
+
     /// Run a plain (non-sudo) bash script.
     pub fn run_script(
         &mut self,
@@ -341,20 +439,19 @@ impl RemoteRunner {
             .redact(String::from_utf8_lossy(&output.stdout).trim_end()))
     }
 
-    /// Upload bytes to a remote absolute path, then verify the remote SHA-256.
+    /// Upload bytes to a remote absolute path, automatically chunking large payloads (> 8 MiB)
+    /// and verifying the remote SHA-256 digest.
     pub fn upload(&mut self, remote: &str, mode: u32, data: &[u8]) -> Result<(), TransportError> {
-        if data.len() > 64 * 1024 * 1024 {
-            return Err(TransportError::Unsupported(format!(
-                "upload to {remote} is over the 64 MiB cap"
-            )));
+        const SINGLE_SHOT_CAP: usize = 8 * 1024 * 1024;
+        if data.len() > SINGLE_SHOT_CAP {
+            return self.upload_chunked_slice(remote, mode, data, SINGLE_SHOT_CAP);
         }
         let expected = util::sha256_bytes(data);
         let temp = format!("{remote}.pgctl-{}-tmp", std::process::id());
         let script = format!(
-            "umask 077; install -m {mode:04o} /dev/stdin {} && mv {} {}",
-            shell_quote(&temp),
-            shell_quote(&temp),
-            shell_quote(remote)
+            "umask 077; mkdir -p -- \"$(dirname -- {remote_q})\" && install -m {mode:04o} /dev/stdin {temp_q} && mv {temp_q} {remote_q}",
+            temp_q = shell_quote(&temp),
+            remote_q = shell_quote(remote),
         );
         let output = self.run_privileged_with(&script, self.default_timeout, data)?;
         if !output.success() {
@@ -365,6 +462,131 @@ impl RemoteRunner {
                     .redact(String::from_utf8_lossy(&output.stderr).trim_end()),
             });
         }
+        self.verify_remote_sha256(remote, &expected)
+    }
+
+    fn upload_chunked_slice(
+        &mut self,
+        remote: &str,
+        mode: u32,
+        data: &[u8],
+        chunk_bytes: usize,
+    ) -> Result<(), TransportError> {
+        let expected = util::sha256_bytes(data);
+        let temp = format!("{remote}.pgctl-{}-tmp", std::process::id());
+        let init_script = format!(
+            "umask 077; mkdir -p -- \"$(dirname -- {remote_q})\" && install -m {mode:04o} /dev/null {temp_q}",
+            temp_q = shell_quote(&temp),
+            remote_q = shell_quote(remote),
+        );
+        self.run_privileged_checked(&init_script, Duration::from_secs(60))?;
+        let chunk_size = chunk_bytes.max(64 * 1024);
+        for chunk in data.chunks(chunk_size) {
+            let append_script = format!("cat >> {}", shell_quote(&temp));
+            let output = self.run_privileged_with(&append_script, self.default_timeout, chunk)?;
+            if !output.success() {
+                let _ = self.run_privileged(
+                    &format!("rm -f -- {}", shell_quote(&temp)),
+                    Duration::from_secs(30),
+                );
+                return Err(TransportError::Command {
+                    status: output.status,
+                    stderr: self
+                        .redactor
+                        .redact(String::from_utf8_lossy(&output.stderr).trim_end()),
+                });
+            }
+        }
+        let finalize = format!("mv {} {}", shell_quote(&temp), shell_quote(remote));
+        self.run_privileged_checked(&finalize, Duration::from_secs(60))?;
+        self.verify_remote_sha256(remote, &expected)
+    }
+
+    /// Stream a local file in `chunk_bytes` pieces, skipping the transfer completely when the
+    /// remote path already exists with a matching SHA-256 digest.
+    ///
+    /// Returns `Ok(true)` if the file was uploaded, or `Ok(false)` if already present and identical.
+    pub fn upload_file_streamed(
+        &mut self,
+        local_path: &Path,
+        remote: &str,
+        mode: u32,
+        chunk_bytes: usize,
+    ) -> Result<bool, TransportError> {
+        let mut file = std::fs::File::open(local_path)
+            .map_err(|e| TransportError::io(local_path.display(), e))?;
+        let mut hasher = Sha256::new();
+        let mut hash_buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = file
+                .read(&mut hash_buf)
+                .map_err(|e| TransportError::io(local_path.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&hash_buf[..n]);
+        }
+        let expected: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        // Check whether remote already matches expected SHA-256.
+        let check_script = format!(
+            "if [ -f {r} ]; then sha256sum -- {r}; fi",
+            r = shell_quote(remote)
+        );
+        if let Ok(out) = self.run_privileged(&check_script, Duration::from_secs(30)) {
+            if out.success() {
+                let actual = String::from_utf8_lossy(&out.stdout);
+                if actual.split_whitespace().next() == Some(expected.as_str()) {
+                    return Ok(false);
+                }
+            }
+        }
+
+        drop(file);
+        let mut file = std::fs::File::open(local_path)
+            .map_err(|e| TransportError::io(local_path.display(), e))?;
+        let temp = format!("{remote}.pgctl-{}-tmp", std::process::id());
+        let init_script = format!(
+            "umask 077; mkdir -p -- \"$(dirname -- {remote_q})\" && install -m {mode:04o} /dev/null {temp_q}",
+            temp_q = shell_quote(&temp),
+            remote_q = shell_quote(remote),
+        );
+        self.run_privileged_checked(&init_script, Duration::from_secs(60))?;
+        let chunk_size = chunk_bytes.max(64 * 1024);
+        let mut chunk = vec![0u8; chunk_size];
+        loop {
+            let n = read_full_chunk(&mut file, &mut chunk)
+                .map_err(|e| TransportError::io(local_path.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            let append_script = format!("cat >> {}", shell_quote(&temp));
+            let output =
+                self.run_privileged_with(&append_script, self.default_timeout, &chunk[..n])?;
+            if !output.success() {
+                let _ = self.run_privileged(
+                    &format!("rm -f -- {}", shell_quote(&temp)),
+                    Duration::from_secs(30),
+                );
+                return Err(TransportError::Command {
+                    status: output.status,
+                    stderr: self
+                        .redactor
+                        .redact(String::from_utf8_lossy(&output.stderr).trim_end()),
+                });
+            }
+        }
+        let finalize = format!("mv {} {}", shell_quote(&temp), shell_quote(remote));
+        self.run_privileged_checked(&finalize, Duration::from_secs(60))?;
+        self.verify_remote_sha256(remote, &expected)?;
+        Ok(true)
+    }
+
+    fn verify_remote_sha256(&mut self, remote: &str, expected: &str) -> Result<(), TransportError> {
         let remote_hash = self.run_privileged_checked(
             &format!("sha256sum -- {}", shell_quote(remote)),
             Duration::from_secs(120),
@@ -418,6 +640,18 @@ pub fn enrol_with(
     known_hosts.insert(endpoint.to_owned(), key.fingerprint.clone());
     known_hosts.save()?;
     Ok(key)
+}
+
+fn read_full_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> Result<usize, std::io::Error> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
 }
 
 #[cfg(test)]
@@ -771,5 +1005,53 @@ mod tests {
         if let Err(panic) = result {
             std::panic::resume_unwind(panic);
         }
+    }
+
+    #[test]
+    fn is_local_host_detects_loopback_and_rejects_remote() {
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("::1"));
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("local://node-1"));
+        assert!(!is_local_host("203.0.113.250"));
+    }
+
+    #[test]
+    fn upload_file_streamed_skips_matching_hash_and_streams_chunks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("artifact.bin");
+        let payload = vec![b'A'; 150_000];
+        std::fs::write(&path, &payload).expect("write");
+        let digest = util::sha256_bytes(&payload);
+
+        // 1) Matching remote hash -> skip without streaming chunks.
+        let log: CommandLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut transport =
+            ScriptedTransport::with_outputs(Vec::new(), std::sync::Arc::clone(&log));
+        transport.push(0, &format!("{digest}  /opt/pg/artifact.bin\n"));
+        let (mut runner, _) = scripted_runner(transport, None);
+        let uploaded = runner
+            .upload_file_streamed(&path, "/opt/pg/artifact.bin", 0o755, 65_536)
+            .expect("skip check");
+        assert!(!uploaded);
+        assert_eq!(log.lock().expect("log").len(), 1);
+
+        // 2) Missing remote file -> streams 3 chunks (64 KiB + 64 KiB + ~19 KiB) + init + mv + verify.
+        let log: CommandLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut transport =
+            ScriptedTransport::with_outputs(Vec::new(), std::sync::Arc::clone(&log));
+        transport.push(0, ""); // initial sha check returns empty
+        transport.push(0, ""); // init /dev/null
+        transport.push(0, ""); // chunk 1
+        transport.push(0, ""); // chunk 2
+        transport.push(0, ""); // chunk 3
+        transport.push(0, ""); // mv
+        transport.push(0, &format!("{digest}  /opt/pg/artifact.bin\n")); // verify
+        let (mut runner, _) = scripted_runner(transport, None);
+        let uploaded = runner
+            .upload_file_streamed(&path, "/opt/pg/artifact.bin", 0o755, 65_536)
+            .expect("streamed upload");
+        assert!(uploaded);
+        assert_eq!(log.lock().expect("log").len(), 7);
     }
 }

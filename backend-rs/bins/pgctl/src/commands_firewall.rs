@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pg_deploy_config::{load_toml_file, PgctlConfig};
+use pg_deploy_config::PgctlConfig;
 use pg_deploy_plan::firewall::{plan_firewall, FirewallPlan, MANAGED_MARKER};
 use pg_deploy_plan::storage::render::shell_quote;
 
@@ -21,7 +21,6 @@ use crate::cli::{
 };
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK};
 use crate::provision_exec::{Actuator, RemoteActuator};
-use crate::redact;
 use crate::ssh::{HostLock, KnownHosts, RemoteRunner, SshTarget};
 use crate::util;
 
@@ -43,14 +42,9 @@ pub fn run(cli: &Cli, command: &FirewallCommand) -> Report {
 }
 
 fn load(cli: &Cli, file: &Option<PathBuf>) -> Result<(PathBuf, PgctlConfig), Report> {
-    let Some(path) = file.clone().or_else(|| cli.config.clone()) else {
-        return Err(Report::usage(
-            "firewall requires --file <pgctl.toml> (or the global --config)",
-        ));
-    };
-    let config = load_toml_file(&path)
-        .map_err(|error| Report::failure(redact::redact_line(&error.to_string())))?;
-    Ok((path, config))
+    crate::config_load::load_deployment_source(cli, file.as_deref(), None)
+        .map(|loaded| (loaded.source_path, loaded.config))
+        .map_err(|error| error.into_report())
 }
 
 fn run_plan(cli: &Cli, args: &FirewallPlanArgs) -> Report {

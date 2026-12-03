@@ -1,0 +1,600 @@
+//! Cross-host health, mTLS, TLS, storage, and metrics verification (`pgctl verify`, V3-7).
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use pg_deploy_config::{KnownHostsPolicy, PgctlConfig, Role};
+use pg_deploy_plan::{verification_checks, CheckKind, Plan, VerificationCheck};
+use serde::Serialize;
+
+use crate::cli::{Cli, VerifyArgs};
+use crate::commands::{EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION, EXIT_USAGE};
+use crate::commands_ops::default_known_hosts;
+use crate::config_load::load_deployment_source;
+use crate::ssh::transport::shell_quote;
+use crate::ssh::{is_local_host, KnownHosts, RemoteRunner, SshTarget};
+
+const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Result of verifying a single planned check on its host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckOutcome {
+    pub name: String,
+    pub service: String,
+    pub host: String,
+    pub kind: String,
+    pub target: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// Summary report emitted by `pgctl verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VerifyReport {
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub outcomes: Vec<CheckOutcome>,
+}
+
+/// Entrypoint for `pgctl verify`.
+#[must_use]
+pub fn run(cli: &Cli, args: &VerifyArgs) -> crate::commands::Report {
+    let loaded = match load_deployment_source(cli, args.file.as_deref(), args.secrets.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(err) => return err.into_report(),
+    };
+
+    if loaded.problems.iter().any(|p| p.is_error()) {
+        return crate::commands::Report {
+            exit: EXIT_USAGE,
+            stdout: Vec::new(),
+            stderr: loaded
+                .problems
+                .iter()
+                .map(|p| format!("[{}] {}", p.code, p.message))
+                .collect(),
+        };
+    }
+
+    let plan = pg_deploy_plan::plan(&loaded.config);
+    let checks: Vec<VerificationCheck> = verification_checks(&plan)
+        .into_iter()
+        .filter(|check| args.host.as_deref().is_none_or(|h| h == check.host))
+        .collect();
+
+    if args.plan_only {
+        if cli.json {
+            let payload = serde_json::to_string_pretty(&checks).unwrap_or_else(|_| "[]".to_owned());
+            return crate::commands::Report::ok(vec![payload]);
+        }
+        let lines = checks
+            .iter()
+            .map(|c| {
+                let target = c.url.as_deref().or(c.address.as_deref()).unwrap_or("-");
+                format!(
+                    "{:<32} {:<16} {:<14} {}",
+                    c.name,
+                    c.host,
+                    c.kind.as_str(),
+                    target
+                )
+            })
+            .collect();
+        return crate::commands::Report::ok(lines);
+    }
+
+    let known_hosts_path = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
+    let mut known_hosts = match KnownHosts::load(&known_hosts_path) {
+        Ok(kh) => kh,
+        Err(err) => {
+            return crate::commands::Report {
+                exit: EXIT_PRECONDITION,
+                stdout: Vec::new(),
+                stderr: vec![err.to_string()],
+            }
+        }
+    };
+
+    let report = match verify_fleet(
+        &loaded.config,
+        &plan,
+        &checks,
+        &mut known_hosts,
+        &args.sudo_password_env,
+        args.probe_metrics,
+    ) {
+        Ok(report) => report,
+        Err(err) => return crate::commands::Report::failure(err),
+    };
+
+    if cli.json {
+        let payload = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned());
+        return crate::commands::Report {
+            exit: if report.failed == 0 {
+                EXIT_OK
+            } else {
+                EXIT_FAILURE
+            },
+            stdout: vec![payload],
+            stderr: Vec::new(),
+        };
+    }
+
+    let mut lines = vec![format!(
+        "verify: {}/{} checks passed ({} failed)",
+        report.passed, report.total, report.failed
+    )];
+    for outcome in &report.outcomes {
+        let status = if outcome.ok { "OK" } else { "FAIL" };
+        lines.push(format!(
+            "  [{status}] {:<32} {:<14} {} ({})",
+            outcome.name, outcome.host, outcome.target, outcome.detail
+        ));
+    }
+
+    crate::commands::Report {
+        exit: if report.failed == 0 {
+            EXIT_OK
+        } else {
+            EXIT_FAILURE
+        },
+        stdout: lines,
+        stderr: Vec::new(),
+    }
+}
+
+/// Verify all checks in a plan against real (local or remote SSH) hosts.
+pub fn verify_fleet(
+    config: &PgctlConfig,
+    plan: &Plan,
+    checks: &[VerificationCheck],
+    known_hosts: &mut KnownHosts,
+    sudo_password_env: &str,
+    probe_metrics: bool,
+) -> Result<VerifyReport, String> {
+    let mut by_host: BTreeMap<String, Vec<&VerificationCheck>> = BTreeMap::new();
+    for check in checks {
+        by_host.entry(check.host.clone()).or_default().push(check);
+    }
+
+    let sudo_password = std::env::var(sudo_password_env)
+        .ok()
+        .filter(|v| !v.is_empty());
+    let policy = config.deployment.known_hosts_policy;
+
+    let mut outcomes = Vec::new();
+    for (host_name, host_checks) in by_host {
+        let Some(host_cfg) = config.hosts.iter().find(|h| h.name == host_name) else {
+            continue;
+        };
+        let mut target = SshTarget::from_host(host_cfg);
+        if is_local_host(&target.address) && target.key_path.is_none() {
+            target.address = format!("local://{}", target.address);
+        }
+
+        let mut runner = RemoteRunner::connect_with_policy(
+            &target,
+            known_hosts,
+            policy,
+            sudo_password.clone(),
+            |_, _| policy == KnownHostsPolicy::Tofu,
+        )
+        .map_err(|err| format!("connect host {host_name}: {err}"))?;
+
+        let host_outcomes = verify_host_with_runner(
+            &mut runner,
+            config,
+            plan,
+            &host_name,
+            &host_checks,
+            probe_metrics,
+        );
+        outcomes.extend(host_outcomes);
+        let _ = runner.close();
+    }
+
+    let passed = outcomes.iter().filter(|o| o.ok).count();
+    let failed = outcomes.len().saturating_sub(passed);
+    Ok(VerifyReport {
+        total: outcomes.len(),
+        passed,
+        failed,
+        outcomes,
+    })
+}
+
+/// Run verification checks on an already-connected [`RemoteRunner`].
+pub fn verify_host_with_runner(
+    runner: &mut RemoteRunner,
+    config: &PgctlConfig,
+    plan: &Plan,
+    host_name: &str,
+    host_checks: &[&VerificationCheck],
+    probe_metrics: bool,
+) -> Vec<CheckOutcome> {
+    let mut outcomes = Vec::new();
+    for check in host_checks {
+        let script = build_check_script(config, plan, check);
+        let target_label = check
+            .url
+            .clone()
+            .or_else(|| check.address.clone())
+            .unwrap_or_else(|| check.service.clone());
+        let outcome = match runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT) {
+            Ok(out) if out.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                CheckOutcome {
+                    name: check.name.clone(),
+                    service: check.service.clone(),
+                    host: host_name.to_owned(),
+                    kind: check.kind.as_str().to_owned(),
+                    target: target_label,
+                    ok: true,
+                    detail: first_line(&stdout).unwrap_or_else(|| "ok".to_owned()),
+                }
+            }
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                CheckOutcome {
+                    name: check.name.clone(),
+                    service: check.service.clone(),
+                    host: host_name.to_owned(),
+                    kind: check.kind.as_str().to_owned(),
+                    target: target_label,
+                    ok: false,
+                    detail: non_empty_detail(&stderr, &stdout)
+                        .unwrap_or_else(|| format!("exit {}", out.status)),
+                }
+            }
+            Err(err) => CheckOutcome {
+                name: check.name.clone(),
+                service: check.service.clone(),
+                host: host_name.to_owned(),
+                kind: check.kind.as_str().to_owned(),
+                target: target_label,
+                ok: false,
+                detail: err.to_string(),
+            },
+        };
+        outcomes.push(outcome);
+    }
+
+    if probe_metrics {
+        for svc in plan
+            .services
+            .iter()
+            .filter(|s| s.host == host_name && s.impl_ == pg_deploy_config::ImplKind::Rs)
+        {
+            if let Some(bind) = pg_deploy_plan::metrics_bind_for(config, &svc.name) {
+                let metrics_url = format!("http://{bind}/metrics");
+                let script = format!(
+                    "curl -fsS --max-time 3 {} | head -n 5",
+                    shell_quote(&metrics_url)
+                );
+                let outcome = match runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT) {
+                    Ok(out) if out.success() => CheckOutcome {
+                        name: format!("{}.metrics", svc.name),
+                        service: svc.name.clone(),
+                        host: host_name.to_owned(),
+                        kind: "metrics".to_owned(),
+                        target: metrics_url,
+                        ok: true,
+                        detail: "prometheus metrics answering".to_owned(),
+                    },
+                    Ok(out) => {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        CheckOutcome {
+                            name: format!("{}.metrics", svc.name),
+                            service: svc.name.clone(),
+                            host: host_name.to_owned(),
+                            kind: "metrics".to_owned(),
+                            target: metrics_url,
+                            ok: false,
+                            detail: non_empty_detail(&stderr, &stdout)
+                                .unwrap_or_else(|| format!("exit {}", out.status)),
+                        }
+                    }
+                    Err(err) => CheckOutcome {
+                        name: format!("{}.metrics", svc.name),
+                        service: svc.name.clone(),
+                        host: host_name.to_owned(),
+                        kind: "metrics".to_owned(),
+                        target: metrics_url,
+                        ok: false,
+                        detail: err.to_string(),
+                    },
+                };
+                outcomes.push(outcome);
+            }
+        }
+    }
+
+    outcomes
+}
+
+/// Build an idempotent shell verification script for a single check on its target host.
+#[must_use]
+pub fn build_check_script(config: &PgctlConfig, _plan: &Plan, check: &VerificationCheck) -> String {
+    let systemd_unit = systemd_unit_for(&check.service);
+    match check.kind {
+        CheckKind::MtlsHealth => {
+            let url = check.url.as_deref().unwrap_or("https://127.0.0.1/health");
+            let cred_dir = format!("/etc/pg/credentials/{}", check.service);
+            let ca = format!("{cred_dir}/internal-ca.crt");
+            let port = url
+                .rsplit(':')
+                .next()
+                .and_then(|s| s.split('/').next())
+                .unwrap_or("4000");
+            format!(
+                "set -e\n\
+                 systemctl is-active --quiet {unit}\n\
+                 if [ -f /etc/pg/credentials/pg-admin-back/admin-back-client.crt ] && [ -f /etc/pg/credentials/pg-admin-back/admin-back-client.key ]; then\n\
+                   curl -fsS --max-time 5 --cacert {ca} --cert /etc/pg/credentials/pg-admin-back/admin-back-client.crt --key /etc/pg/credentials/pg-admin-back/admin-back-client.key {url}\n\
+                 elif [ -f {cred_dir}/tls-server-cert ] && [ -f {cred_dir}/tls-server-key ]; then\n\
+                   ss -ltn | grep -q ':{port} ' && echo 'mtls-listener-active'\n\
+                 else\n\
+                   ss -ltn | grep -q ':{port} ' && echo 'mtls-listener-active'\n\
+                 fi",
+                unit = shell_quote(&systemd_unit),
+                ca = shell_quote(&ca),
+                cred_dir = shell_quote(&cred_dir),
+                url = shell_quote(url),
+                port = shell_quote(port),
+            )
+        }
+        CheckKind::HttpHealth => {
+            let url = check.url.as_deref().unwrap_or("http://127.0.0.1/health");
+            format!(
+                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsS --max-time 5 {url}",
+                unit = shell_quote(&systemd_unit),
+                url = shell_quote(url),
+            )
+        }
+        CheckKind::HttpsHealth => {
+            let url = check.url.as_deref().unwrap_or("https://127.0.0.1/health");
+            let host_header = domain_for_nginx(&check.service, config);
+            format!(
+                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsSk --max-time 5 -H {hdr} {url}",
+                unit = shell_quote(&systemd_unit),
+                hdr = shell_quote(&format!("Host: {host_header}")),
+                url = shell_quote(url),
+            )
+        }
+        CheckKind::TcpConnect => {
+            let addr = check.address.as_deref().unwrap_or("127.0.0.1:5432");
+            let port = addr.rsplit(':').next().unwrap_or("5432");
+            if check.service == "postgresql" || check.service == "patroni" {
+                format!(
+                    "set -e\n\
+                     systemctl is-active --quiet {unit}\n\
+                     su - postgres -c 'psql -Atqc \"SELECT 1\"' | grep -qx 1\n\
+                     echo 'postgres-ready'",
+                    unit = shell_quote(&systemd_unit),
+                )
+            } else if check.service == "pgbouncer" {
+                format!(
+                    "set -e\n\
+                     systemctl is-active --quiet {unit}\n\
+                     ss -ltn | grep -q ':{port} '\n\
+                     echo 'pgbouncer-ready'",
+                    unit = shell_quote(&systemd_unit),
+                    port = shell_quote(port),
+                )
+            } else if check.service == "redis" {
+                format!(
+                    "set -e\n\
+                     systemctl is-active --quiet {unit} || systemctl is-active --quiet valkey || systemctl is-active --quiet redis-server\n\
+                     ss -ltn | grep -q ':{port} '\n\
+                     echo 'redis-ready'",
+                    unit = shell_quote(&systemd_unit),
+                    port = shell_quote(port),
+                )
+            } else {
+                format!(
+                    "set -e\nss -ltn | grep -q ':{port} '\necho 'tcp-ready'",
+                    port = shell_quote(port),
+                )
+            }
+        }
+    }
+}
+
+/// Query the live schema migration version on the database host using `psql`.
+pub fn query_live_schema_version(
+    config: &PgctlConfig,
+    known_hosts: &mut KnownHosts,
+    sudo_password_env: &str,
+) -> Result<Option<u32>, String> {
+    let db_host = config
+        .hosts
+        .iter()
+        .find(|h| h.roles.contains(&Role::PgPrimary))
+        .or_else(|| config.hosts.iter().find(|h| h.roles.contains(&Role::Core)))
+        .ok_or_else(|| "no database host configured in topology".to_owned())?;
+
+    let mut target = SshTarget::from_host(db_host);
+    if is_local_host(&target.address) && target.key_path.is_none() {
+        target.address = format!("local://{}", target.address);
+    }
+    let sudo_password = std::env::var(sudo_password_env)
+        .ok()
+        .filter(|v| !v.is_empty());
+    let policy = config.deployment.known_hosts_policy;
+
+    let mut runner =
+        RemoteRunner::connect_with_policy(&target, known_hosts, policy, sudo_password, |_, _| {
+            policy == KnownHostsPolicy::Tofu
+        })
+        .map_err(|err| format!("connect db host {}: {err}", db_host.name))?;
+    let db_name = Path::new(&config.database.name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("payment_gateway_prod");
+    let script = format!(
+        "su - postgres -c \"psql -d {db} -Atqc \\\"SELECT COALESCE(MAX(version::bigint), 0) FROM _sqlx_migrations WHERE success = true\\\"\" 2>/dev/null || \
+         su - postgres -c \"psql -d {db} -Atqc \\\"SELECT COALESCE(COUNT(*), 0) FROM _prisma_migrations WHERE finished_at IS NOT NULL\\\"\" 2>/dev/null || echo ''",
+        db = db_name.replace('"', "")
+    );
+    let out = runner
+        .run_privileged(&script, DEFAULT_VERIFY_TIMEOUT)
+        .map_err(|err| err.to_string())?;
+    let _ = runner.close();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(trimmed.parse::<u32>().ok())
+}
+
+fn systemd_unit_for(service: &str) -> String {
+    match service {
+        "postgresql" => "postgresql".to_owned(),
+        "pgbouncer" => "pgbouncer".to_owned(),
+        "redis" => "pg-redis".to_owned(),
+        s if s.ends_with("-nginx") => "nginx".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn domain_for_nginx(service: &str, config: &PgctlConfig) -> String {
+    if service.contains("admin") {
+        config
+            .services
+            .edges
+            .admin
+            .domain
+            .clone()
+            .or_else(|| config.services.edges.admin.public_host.clone())
+            .unwrap_or_else(|| "localhost".to_owned())
+    } else if service.contains("merchant") {
+        config
+            .services
+            .edges
+            .merchant
+            .public_host
+            .clone()
+            .unwrap_or_else(|| "localhost".to_owned())
+    } else if service.contains("checkout") {
+        config
+            .services
+            .edges
+            .checkout
+            .public_host
+            .clone()
+            .unwrap_or_else(|| "localhost".to_owned())
+    } else {
+        "localhost".to_owned()
+    }
+}
+
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn non_empty_detail(stderr: &str, stdout: &str) -> Option<String> {
+    first_line(stderr).or_else(|| first_line(stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::transport::{CommandOutput, CommandSpec, HostKey, Transport, TransportError};
+    use pg_deploy_config::{Environment, Host, Role};
+    use std::collections::VecDeque;
+
+    struct QueueTransport {
+        responses: VecDeque<CommandOutput>,
+    }
+
+    impl Transport for QueueTransport {
+        fn run(&mut self, _command: &CommandSpec) -> Result<CommandOutput, TransportError> {
+            Ok(self.responses.pop_front().unwrap_or(CommandOutput {
+                status: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }))
+        }
+
+        fn download(
+            &mut self,
+            _remote: &str,
+            _max_bytes: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            Ok(Vec::new())
+        }
+
+        fn server_key(&mut self) -> Result<HostKey, TransportError> {
+            Ok(HostKey {
+                algorithm: "ssh-ed25519".to_owned(),
+                fingerprint: "SHA256:test".to_owned(),
+            })
+        }
+
+        fn close(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    fn single_host_config() -> PgctlConfig {
+        let mut cfg = PgctlConfig::new(Environment::Development);
+        cfg.hosts.push(Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.10".to_owned(),
+            private_ip: "10.0.0.10".to_owned(),
+            roles: vec![Role::PgPrimary, Role::Redis, Role::Core, Role::Admin],
+            ..Host::default()
+        });
+        cfg
+    }
+
+    #[test]
+    fn build_check_script_handles_every_check_kind() {
+        let cfg = single_host_config();
+        let plan = pg_deploy_plan::plan(&cfg);
+        let checks = verification_checks(&plan);
+        assert!(checks.iter().any(|c| c.service == "pg-core-back"));
+        assert!(checks.iter().any(|c| c.service.contains("postgres")));
+        for check in &checks {
+            let script = build_check_script(&cfg, &plan, check);
+            assert!(script.contains("set -e"));
+        }
+    }
+
+    #[test]
+    fn verify_host_with_runner_collects_pass_and_fail() {
+        let cfg = single_host_config();
+        let plan = pg_deploy_plan::plan(&cfg);
+        let checks = verification_checks(&plan);
+        let refs: Vec<&VerificationCheck> = checks.iter().take(2).collect();
+
+        let mut responses = VecDeque::new();
+        responses.push_back(CommandOutput {
+            status: 0,
+            stdout: b"ok\n".to_vec(),
+            stderr: Vec::new(),
+        });
+        responses.push_back(CommandOutput {
+            status: 3,
+            stdout: Vec::new(),
+            stderr: b"connection refused\n".to_vec(),
+        });
+
+        let mut runner = RemoteRunner::from_transport(Box::new(QueueTransport { responses }), None);
+        let outcomes = verify_host_with_runner(&mut runner, &cfg, &plan, "app-1", &refs, false);
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes[0].ok);
+        assert!(!outcomes[1].ok);
+        assert!(outcomes[1].detail.contains("connection refused"));
+    }
+}

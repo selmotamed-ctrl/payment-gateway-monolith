@@ -1,0 +1,491 @@
+//! Pure non-secret `/etc/pg/<service>/config.env` renderer (Phase V3-3).
+//!
+//! Renders the non-secret runtime environment for every Rust service in [`Plan`].
+//! Secret values NEVER enter `config.env`; instead, systemd `LoadCredential=` delivers secrets to
+//! `$CREDENTIALS_DIRECTORY/<NAME>`, and `MTLS_*_PATH` variables point into `%d/` (`LoadCredential`).
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+use pg_deploy_config::{ImplKind, KybScannerMode, PgctlConfig, Role};
+
+use crate::plan::{Plan, PlannedService};
+use crate::resources::ResourcePlan;
+
+/// Whether `config.env` is rendered for remote hardened systemd (`%d/` credentials) or local stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvTargetMode {
+    RemoteSystemd,
+    LocalStack,
+}
+
+/// Render sorted `KEY=VALUE` lines for `/etc/pg/<service>/config.env`.
+///
+/// Guarantees zero plaintext secrets appear in the output: database/redis URLs rendered here are
+/// credential-free (`LoadCredential` supplies `DATABASE_URL`/`REDIS_URL`/`KMS_MASTER_KEY`/... via
+/// `$CREDENTIALS_DIRECTORY`).
+#[must_use]
+pub fn render_service_env_map(
+    config: &PgctlConfig,
+    plan: &Plan,
+    service: &PlannedService,
+    resources: &ResourcePlan,
+    mode: EnvTargetMode,
+    release: &str,
+    commit: &str,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+
+    for (k, v) in &config.extra {
+        let valid = !k.is_empty()
+            && !v.contains('\0')
+            && !v.contains('\n')
+            && !k.ends_with("_PASSWORD")
+            && !k.ends_with("_SECRET")
+            && !k.ends_with("_KEY")
+            && !k.ends_with("_TOKEN")
+            && !k.contains("://")
+            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+
+    let host_addr = plan
+        .host(&service.host)
+        .map(|h| {
+            let p = h.private_ip.trim();
+            if p.is_empty() {
+                h.address.as_str()
+            } else {
+                p
+            }
+        })
+        .unwrap_or("127.0.0.1");
+
+    let node_env = match config.deployment.environment {
+        pg_deploy_config::Environment::Development | pg_deploy_config::Environment::Test => {
+            if config.is_production() {
+                "production"
+            } else {
+                config.deployment.environment.as_str()
+            }
+        }
+        _ => "production",
+    };
+
+    env.insert("NODE_ENV".to_owned(), node_env.to_owned());
+    env.insert("HOST".to_owned(), host_addr.to_owned());
+    env.insert("PORT".to_owned(), service.port.to_string());
+    env.insert("LOG_LEVEL".to_owned(), "info".to_owned());
+    env.insert("APP_RELEASE".to_owned(), release.to_owned());
+    env.insert("APP_COMMIT".to_owned(), commit.to_owned());
+
+    if service.impl_ == ImplKind::Rs {
+        if let Some(bind) = crate::metrics::metrics_bind_for(config, &service.name) {
+            env.insert("METRICS_BIND".to_owned(), bind);
+        }
+    }
+
+    let name = service.name.as_str();
+    let sandbox = name.starts_with("pg-core-sandbox");
+
+    if name.starts_with("pg-core") {
+        let core = &config.services.core;
+        env.insert(
+            "EXECUTION_PLANE".to_owned(),
+            if sandbox { "SANDBOX" } else { "LIVE" }.to_owned(),
+        );
+        env.insert(
+            "NODE_ID".to_owned(),
+            if sandbox {
+                "sandbox-1".to_owned()
+            } else {
+                service.host.clone()
+            },
+        );
+        env.insert(
+            "CORE_WORKERS".to_owned(),
+            resources.pool_and_workers.core_workers.to_string(),
+        );
+        env.insert(
+            "SQLX_MAX_CONNECTIONS".to_owned(),
+            resources.pool_and_workers.core_db_pool_max.to_string(),
+        );
+        env.insert(
+            "WORKER_SQLX_MAX_CONNECTIONS".to_owned(),
+            resources.pool_and_workers.worker_db_pool_max.to_string(),
+        );
+        env.insert(
+            "PGBOUNCER_ENABLED".to_owned(),
+            bool_str(config.database.pgbouncer).to_owned(),
+        );
+        if config.database.tls {
+            env.insert("DATABASE_SSLMODE".to_owned(), "verify-full".to_owned());
+        }
+        if config.redis.tls {
+            env.insert(
+                "REDIS_CA_CERT_PATH".to_owned(),
+                format!("/etc/pg/credentials/{name}/internal-ca.crt"),
+            );
+        }
+        if !sandbox {
+            if let Some(replicas) = replica_endpoints(config) {
+                env.insert("DATABASE_REPLICA_HOSTS".to_owned(), replicas);
+            }
+        }
+        env.insert(
+            "SESSION_SIGNING_V2_ENABLED".to_owned(),
+            bool_str(core.session_signing_v2_enabled).to_owned(),
+        );
+        if let Some(id) = &core.session_signing_key_id {
+            env.insert("SESSION_SIGNING_KEY_ID".to_owned(), id.clone());
+        }
+        if let Some(rt) = core.session_refresh_tokens_enabled {
+            env.insert(
+                "SESSION_REFRESH_TOKENS_ENABLED".to_owned(),
+                bool_str(rt).to_owned(),
+            );
+        }
+        env.insert(
+            "SESSION_REFRESH_TTL_SECONDS".to_owned(),
+            core.session_refresh_ttl_seconds.to_string(),
+        );
+        env.insert(
+            "VAULT_V2_WRITE_ENABLED".to_owned(),
+            bool_str(core.vault_v2_write_enabled).to_owned(),
+        );
+        if !core.vault_v2_active_versions.is_empty() {
+            if let Ok(json) = serde_json::to_string(&core.vault_v2_active_versions) {
+                env.insert("VAULT_V2_ACTIVE_VERSIONS".to_owned(), json);
+            }
+        }
+        env.insert(
+            "VAULT_V2_BOUND_AAD_ENABLED".to_owned(),
+            bool_str(core.vault_v2_bound_aad_enabled).to_owned(),
+        );
+        env.insert(
+            "STORAGE_SHARD_COUNT".to_owned(),
+            core.storage_shard_count.to_string(),
+        );
+        env.insert(
+            "READ_REPLICA_MAX_LAG_MS".to_owned(),
+            core.read_replica_max_lag_ms.to_string(),
+        );
+        env.insert(
+            "KYB_SCANNER_MODE".to_owned(),
+            core.kyb_scanner_mode.as_str().to_owned(),
+        );
+        if core.kyb_scanner_mode == KybScannerMode::Clamd {
+            let addr = if core.kyb_clamd_address.trim().is_empty() {
+                "127.0.0.1:3310"
+            } else {
+                core.kyb_clamd_address.trim()
+            };
+            env.insert("KYB_CLAMD_ADDRESS".to_owned(), addr.to_owned());
+        }
+        env.insert(
+            "KYB_RESCAN_DAYS".to_owned(),
+            core.kyb_rescan_days.to_string(),
+        );
+        env.insert("BASE_CURRENCY".to_owned(), core.base_currency.clone());
+        env.insert("GATEWAY_TIMEZONE".to_owned(), core.gateway_timezone.clone());
+        env.insert(
+            "IS_TEST_SERVER".to_owned(),
+            bool_str(core.is_test_server).to_owned(),
+        );
+        env.insert("WORKER_ENABLED".to_owned(), "true".to_owned());
+        env.insert("LEDGER_STRICT_CONTEXT".to_owned(), "true".to_owned());
+        if sandbox {
+            env.insert("SANDBOX_DB_NAME".to_owned(), config.sandbox.db_name.clone());
+        }
+        if config.services.fake_rails.enabled && !sandbox {
+            env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
+            if let Some(fr) = plan
+                .services
+                .iter()
+                .find(|s| s.name == "pg-fake-rails-back")
+                .and_then(|s| {
+                    plan.host(&s.host)
+                        .map(|h| format!("http://{}:{}", peer_ip(h), s.port))
+                })
+            {
+                env.insert("FAKE_RAILS_CONTROL_URL".to_owned(), fr);
+            }
+        }
+        if config.services.object_storage.enabled {
+            if let Some(obj) = plan
+                .services
+                .iter()
+                .find(|s| s.name == "pg-object-storage-daemon")
+                .and_then(|s| {
+                    plan.host(&s.host).map(|h| {
+                        let scheme = if config.object_storage.allow_insecure_http {
+                            "http"
+                        } else {
+                            "https"
+                        };
+                        format!("{scheme}://{}:{}", peer_ip(h), s.port)
+                    })
+                })
+            {
+                env.insert("OBJECT_STORAGE_DAEMON_URL".to_owned(), obj);
+            }
+            if mode == EnvTargetMode::RemoteSystemd {
+                env.insert(
+                    "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
+                    "%d/tls-ca".to_owned(),
+                );
+                env.insert(
+                    "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
+                    "%d/tls-client-cert".to_owned(),
+                );
+                env.insert(
+                    "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
+                    "%d/tls-client-key".to_owned(),
+                );
+            }
+        }
+        if !config.communication.email_enabled
+            && config.mail_sink.enabled
+            && !config.is_production()
+        {
+            env.insert("SMTP_HOST".to_owned(), "127.0.0.1".to_owned());
+            env.insert(
+                "SMTP_PORT".to_owned(),
+                config.mail_sink.smtp_port.to_string(),
+            );
+            env.insert("SMTP_SECURITY".to_owned(), "NONE".to_owned());
+            env.insert("SMTP_ALLOW_INSECURE".to_owned(), "true".to_owned());
+        } else if config.communication.email_enabled {
+            if let Some(h) = &config.communication.smtp.host {
+                env.insert("SMTP_HOST".to_owned(), h.clone());
+            }
+            env.insert(
+                "SMTP_PORT".to_owned(),
+                config.communication.smtp.port.to_string(),
+            );
+        }
+    } else if name.starts_with("pg-admin-back")
+        || name.starts_with("pg-merchant-back")
+        || name.starts_with("pg-checkout-back")
+    {
+        env.insert(
+            "EDGE_WORKERS".to_owned(),
+            resources.pool_and_workers.edge_workers.to_string(),
+        );
+        let upstream_urls = core_upstream_urls(config, plan, false);
+        if !upstream_urls.is_empty() {
+            env.insert("CORE_BACK_URLS".to_owned(), upstream_urls);
+        }
+        if name.starts_with("pg-merchant-back") || name.starts_with("pg-checkout-back") {
+            let sandbox_urls = core_upstream_urls(config, plan, true);
+            if !sandbox_urls.is_empty() {
+                env.insert("SANDBOX_CORE_BACK_URLS".to_owned(), sandbox_urls);
+            }
+        }
+        if !config.network.trusted_proxies.is_empty() {
+            env.insert(
+                "TRUSTED_PROXY_CIDRS".to_owned(),
+                config.network.trusted_proxies.join(","),
+            );
+        }
+        if !config.network.cors_origins.is_empty() {
+            env.insert(
+                "CORS_ORIGINS".to_owned(),
+                config.network.cors_origins.join(","),
+            );
+        }
+        if name.starts_with("pg-checkout-back") {
+            env.insert(
+                "PAY_RATE_LIMIT_MAX".to_owned(),
+                config
+                    .services
+                    .edges
+                    .checkout
+                    .pay_rate_limit_max
+                    .to_string(),
+            );
+        }
+    } else if name.starts_with("pg-fake-rails-back") {
+        env.insert(
+            "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
+            config.services.fake_rails.public_base_url.clone(),
+        );
+        env.insert(
+            "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
+            bool_str(config.services.fake_rails.allow_in_production).to_owned(),
+        );
+    } else if name.starts_with("pg-object-storage-daemon") {
+        env.insert(
+            "OBJECT_STORAGE_ROOT_DIR".to_owned(),
+            config.object_storage.root.clone(),
+        );
+        env.insert(
+            "OBJECT_STORAGE_DAEMON_BIND_HOST".to_owned(),
+            host_addr.to_owned(),
+        );
+        env.insert(
+            "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
+            config.object_storage.active_kek_version.to_string(),
+        );
+        env.insert(
+            "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
+            bool_str(config.object_storage.allow_insecure_http).to_owned(),
+        );
+        if mode == EnvTargetMode::RemoteSystemd {
+            env.insert("MTLS_CA_CERT_PATH".to_owned(), "%d/tls-ca".to_owned());
+            env.insert(
+                "MTLS_SERVER_CERT_PATH".to_owned(),
+                "%d/tls-server-cert".to_owned(),
+            );
+            env.insert(
+                "MTLS_SERVER_KEY_PATH".to_owned(),
+                "%d/tls-server-key".to_owned(),
+            );
+        }
+    } else if name.starts_with("pg-backup-daemon") {
+        env.insert(
+            "BACKUP_ENGINE_MODE".to_owned(),
+            config.backup.engine.as_str().to_owned(),
+        );
+        env.insert(
+            "BACKUP_LOCAL_REPO_DIR".to_owned(),
+            config.backup.local_repo.clone(),
+        );
+        env.insert(
+            "BACKUP_CATALOG_PATH".to_owned(),
+            config.backup.catalog_path.clone(),
+        );
+        env.insert("BACKUP_DAEMON_BIND_HOST".to_owned(), host_addr.to_owned());
+        if mode == EnvTargetMode::RemoteSystemd {
+            env.insert("MTLS_CA_CERT_PATH".to_owned(), "%d/tls-ca".to_owned());
+            env.insert(
+                "MTLS_SERVER_CERT_PATH".to_owned(),
+                "%d/tls-server-cert".to_owned(),
+            );
+            env.insert(
+                "MTLS_SERVER_KEY_PATH".to_owned(),
+                "%d/tls-server-key".to_owned(),
+            );
+        }
+    }
+
+    env
+}
+
+/// Format an environment map deterministically as `config.env` (`KEY=VALUE\n`).
+#[must_use]
+pub fn render_config_env_text(env: &BTreeMap<String, String>) -> String {
+    let mut out = String::from("# managed by pgctl; secrets live in systemd LoadCredential only\n");
+    for (k, v) in env {
+        out.push_str(k);
+        out.push('=');
+        if v.contains([' ', '#', '"', '\'']) {
+            out.push('"');
+            out.push_str(&v.replace('"', "\\\""));
+            out.push('"');
+        } else {
+            out.push_str(v);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn peer_ip(h: &crate::plan::PlannedHost) -> &str {
+    if h.private_ip.trim().is_empty() {
+        h.address.as_str()
+    } else {
+        h.private_ip.as_str()
+    }
+}
+
+fn replica_endpoints(config: &PgctlConfig) -> Option<String> {
+    let port = if config.database.pgbouncer {
+        config.database.pgbouncer_port
+    } else {
+        config.database.port
+    };
+    let list: Vec<String> = config
+        .hosts_with_role(Role::PgReplica)
+        .iter()
+        .map(|h| format!("{}:{port}", h.peer_address()))
+        .collect();
+    if list.is_empty() {
+        None
+    } else {
+        Some(list.join(","))
+    }
+}
+
+fn core_upstream_urls(config: &PgctlConfig, plan: &Plan, sandbox: bool) -> String {
+    let explicit = if sandbox {
+        &config.network.sandbox_core_back_urls
+    } else {
+        &config.network.core_back_urls
+    };
+    if !explicit.is_empty() {
+        return explicit.join(",");
+    }
+    let prefix = if sandbox {
+        "pg-core-sandbox"
+    } else {
+        "pg-core-back"
+    };
+    plan.services
+        .iter()
+        .filter(|s| s.name.starts_with(prefix))
+        .filter_map(|s| {
+            plan.host(&s.host)
+                .map(|h| format!("https://{}:{}", peer_ip(h), s.port))
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn bool_str(b: bool) -> &'static str {
+    if b {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::plan;
+
+    #[test]
+    fn remote_config_env_never_emits_secrets_and_sets_worker_pools() {
+        let mut cfg = PgctlConfig::default();
+        cfg.services.core.kms_master_key = Some("secret:kms_master_key".to_owned());
+        cfg.database.owner_password = Some("secret:pg_db_password".to_owned());
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary],
+            ..pg_deploy_config::Host::default()
+        }];
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-core-back").expect("core");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        let text = render_config_env_text(&env);
+        assert!(text.contains("CORE_WORKERS="));
+        assert!(text.contains("SQLX_MAX_CONNECTIONS="));
+        assert!(!text.contains("KMS_MASTER_KEY="));
+        assert!(!text.contains("secret:"));
+    }
+}

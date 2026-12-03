@@ -303,6 +303,9 @@
 | `backend-rs/bins/core-rs/src/config.rs` | `PG_POOL_CONNECT_TIMEOUT_MS` |
 | `backend-rs/bins/core-rs/src/config.rs` | `PG_STATEMENT_CACHE` |
 | `backend-rs/bins/core-rs/src/config.rs` | `PORT` |
+| `backend-rs/bins/core-rs/src/config.rs` | `REDIS_CA_CERT_PATH` |
+| `backend-rs/bins/core-rs/src/config.rs` | `REDIS_CLIENT_CERT_PATH` |
+| `backend-rs/bins/core-rs/src/config.rs` | `REDIS_CLIENT_KEY_PATH` |
 | `backend-rs/bins/core-rs/src/config.rs` | `REDIS_NODES` |
 | `backend-rs/bins/core-rs/src/config.rs` | `REDIS_URL` |
 | `backend-rs/bins/core-rs/src/config.rs` | `REPORT_READONLY_DATABASE_URL` |
@@ -316,7 +319,9 @@
 | `backend-rs/bins/core-rs/src/config.rs` | `WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY` |
 | `backend-rs/bins/core-rs/src/config.rs` | `WORKER_BACKGROUND_JOBS_ENABLED` |
 | `backend-rs/bins/core-rs/src/config.rs` | `WORKER_BACKGROUND_JOBS_MAX_QUEUE_AGE_MS` |
+| `backend-rs/bins/core-rs/src/config.rs` | `WORKER_DATABASE_URL` |
 | `backend-rs/bins/core-rs/src/config.rs` | `WORKER_ENABLED` |
+| `backend-rs/bins/core-rs/src/config.rs` | `WORKER_SQLX_MAX_CONNECTIONS` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_ALERT_LAG_SECONDS` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_ALLOWED_CLIENT_CNS` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_ALLOW_INSECURE_HTTP` |

@@ -452,6 +452,7 @@ pub fn plan_backup_daemon(config: &PgctlConfig, mode: ProvisionMode) -> BackupDa
             group: Some(group),
             credentials: Some(credentials.as_slice()),
             metrics_bind: metrics_bind.as_deref(),
+            ..UnitOptions::default()
         },
     );
     let launcher = render_launcher_script_for(config);

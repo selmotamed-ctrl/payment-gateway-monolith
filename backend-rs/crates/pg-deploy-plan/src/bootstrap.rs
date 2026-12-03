@@ -1,0 +1,418 @@
+//! Pure host OS bootstrap, sysctl tuning, remote state ledger (`/var/lib/pgctl/deploy-state.json`),
+//! fresh-storage emptiness probe, `--force-fresh` pre-wipe safety backup, and optional
+//! dev/staging UAT Studio + Mail Sink planners (v3).
+
+#![forbid(unsafe_code)]
+
+use pg_deploy_config::{Host, PgctlConfig, Role};
+use serde::{Deserialize, Serialize};
+
+use crate::storage::render::shell_quote;
+
+/// Canonical path to the remote per-host deployment ledger (mode `0600`, root-owned).
+pub const REMOTE_STATE_PATH: &str = "/var/lib/pgctl/deploy-state.json";
+/// Pre-wipe backup directory used by `--force-fresh` (never deleted automatically).
+pub const PRE_WIPE_BACKUP_DIR: &str = "/var/lib/pgctl/pre-wipe-backups";
+
+/// Per-host persistent deployment ledger stored at [`REMOTE_STATE_PATH`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDeployState {
+    pub schema: u32,
+    pub deploy_name: String,
+    pub last_plan_fingerprint: String,
+    pub current_release: Option<String>,
+    pub previous_release: Option<String>,
+    pub bootstrapped_at_unix: u64,
+    pub completed_stages: Vec<String>,
+    pub in_progress_run_id: Option<String>,
+}
+
+/// Counts of non-empty data discovered on a host before a `--fresh` / `--force-fresh` run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreshEmptinessReport {
+    pub host: String,
+    pub pg_databases: Vec<String>,
+    pub pg_row_estimate: u64,
+    pub redis_keys: u64,
+    pub vault_files: u64,
+}
+
+impl FreshEmptinessReport {
+    #[must_use]
+    pub fn has_existing_data(&self) -> bool {
+        !self.pg_databases.is_empty() || self.redis_keys > 0 || self.vault_files > 0
+    }
+
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "{}: pg_dbs=[{}] (~{} rows), redis_keys={}, vault_files={}",
+            self.host,
+            self.pg_databases.join(","),
+            self.pg_row_estimate,
+            self.redis_keys,
+            self.vault_files
+        )
+    }
+}
+
+/// Render `/etc/sysctl.d/90-pgctl.conf` tuned for network throughput and DB/cache stability.
+#[must_use]
+pub fn sysctl_conf(has_db_role: bool) -> String {
+    let swappiness = if has_db_role { 1 } else { 10 };
+    let mut text = format!(
+        "# managed by pgctl, do not edit\n\
+         net.core.somaxconn = 8192\n\
+         net.ipv4.tcp_max_syn_backlog = 8192\n\
+         net.ipv4.tcp_tw_reuse = 1\n\
+         net.ipv4.tcp_keepalive_time = 60\n\
+         net.ipv4.tcp_keepalive_intvl = 10\n\
+         net.ipv4.tcp_keepalive_probes = 6\n\
+         fs.file-max = 2097152\n\
+         vm.swappiness = {swappiness}\n"
+    );
+    if has_db_role {
+        text.push_str("vm.dirty_background_ratio = 5\nvm.dirty_ratio = 15\n");
+    }
+    text
+}
+
+/// Render idempotent shell snippet to install base OS packages for `host` according to `distro`.
+#[must_use]
+pub fn package_install_script(
+    distro: &str,
+    host: &Host,
+    has_certbot: bool,
+    has_uat: bool,
+) -> String {
+    let is_arch = matches!(
+        distro.to_ascii_lowercase().as_str(),
+        "arch" | "garuda" | "manjaro" | "endeavouros"
+    );
+    let has_edge = host
+        .roles
+        .iter()
+        .any(|r| matches!(r, Role::Admin | Role::Merchant | Role::Checkout));
+
+    let mut pkgs = vec![
+        "curl".to_owned(),
+        "tar".to_owned(),
+        "zstd".to_owned(),
+        "nftables".to_owned(),
+        "ca-certificates".to_owned(),
+    ];
+    if has_edge {
+        pkgs.push("nginx".to_owned());
+        if has_certbot {
+            pkgs.push("certbot".to_owned());
+        }
+    }
+    if is_arch {
+        pkgs.push("chrony".to_owned());
+        let joined = pkgs.join(" ");
+        format!(
+            "set -e\n\
+             if command -v pacman >/dev/null 2>&1; then\n\
+               missing=\"\"\n\
+               for p in {joined}; do pacman -Qi \"$p\" >/dev/null 2>&1 || missing=\"$missing $p\"; done\n\
+               if [ -n \"$missing\" ]; then pacman -Sy --noconfirm --needed $missing; fi\n\
+             fi\n"
+        )
+    } else {
+        pkgs.push("chrony".to_owned());
+        if has_uat {
+            pkgs.push("unzip".to_owned());
+        }
+        let joined = pkgs.join(" ");
+        format!(
+            "set -e\n\
+             if command -v apt-get >/dev/null 2>&1; then\n\
+               missing=\"\"\n\
+               for p in {joined}; do dpkg -s \"$p\" >/dev/null 2>&1 || missing=\"$missing $p\"; done\n\
+               if [ -n \"$missing\" ]; then DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing; fi\n\
+             fi\n"
+        )
+    }
+}
+
+/// Ensure base `/opt/pg`, `/etc/pg`, and `/var/lib/pgctl` directories exist cleanly.
+#[must_use]
+pub fn ensure_host_directories_script(apply_sysctl: bool, sysctl_body: &str) -> String {
+    let mut lines = vec![
+        "set -e".to_owned(),
+        format!(
+            "install -d -m 0755 /opt/pg /opt/pg/releases /opt/pg/services /etc/pg /var/lib/pgctl {}",
+            shell_quote(PRE_WIPE_BACKUP_DIR)
+        ),
+        "install -d -m 0710 /etc/pg/credentials".to_owned(),
+    ];
+    if apply_sysctl {
+        lines.push(format!(
+            "if [ -w /proc/sys/net/core/somaxconn ]; then\n\
+             cat <<'PGCTL_SYSCTL' > /etc/sysctl.d/90-pgctl.conf\n{sysctl_body}PGCTL_SYSCTL\n\
+             chmod 0644 /etc/sysctl.d/90-pgctl.conf\n\
+             sysctl -p /etc/sysctl.d/90-pgctl.conf >/dev/null 2>&1 || true\n\
+             fi"
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Shell command to read `/var/lib/pgctl/deploy-state.json` if it exists.
+#[must_use]
+pub fn read_remote_state_script() -> String {
+    format!(
+        "if [ -f {} ]; then cat {}; fi",
+        shell_quote(REMOTE_STATE_PATH),
+        shell_quote(REMOTE_STATE_PATH)
+    )
+}
+
+/// Shell script to atomically write [`REMOTE_STATE_PATH`] with mode `0600`.
+pub fn write_remote_state_script(state: &RemoteDeployState) -> Result<String, String> {
+    let json = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("serialize remote deploy state: {e}"))?;
+    let path_q = shell_quote(REMOTE_STATE_PATH);
+    let tmp_q = shell_quote(&format!("{REMOTE_STATE_PATH}.tmp"));
+    Ok(format!(
+        "set -e\n\
+         install -d -m 0700 /var/lib/pgctl\n\
+         cat <<'PGCTL_STATE' > {tmp_q}\n{json}\nPGCTL_STATE\n\
+         chmod 0600 {tmp_q}\n\
+         mv {tmp_q} {path_q}\n"
+    ))
+}
+
+/// Probe existing PG databases/rows, Redis keys, and Object Storage files without mutating anything.
+#[must_use]
+pub fn fresh_emptiness_probe_script(config: &PgctlConfig) -> String {
+    let mut db_names = vec![config.database.name.clone()];
+    if config.sandbox.enabled {
+        db_names.push(config.sandbox.db_name.clone());
+    }
+    if !config.audit_database.name.trim().is_empty() {
+        db_names.push(config.audit_database.name.clone());
+    }
+    if !config.log_database.name.trim().is_empty() {
+        db_names.push(config.log_database.name.clone());
+    }
+    let sql_list = db_names
+        .iter()
+        .map(|d| format!("'{}'", d.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let redis_port = config.redis.port;
+    let vault_dir = if config.object_storage.root.trim().is_empty() {
+        "/var/lib/pg-object-storage"
+    } else {
+        config.object_storage.root.as_str()
+    };
+
+    format!(
+        "set +e\n\
+         if command -v psql >/dev/null 2>&1 && systemctl is-active --quiet postgresql 2>/dev/null; then\n\
+           DBS=$(su - postgres -c \"psql -Atqc \\\"SELECT string_agg(datname, ',') FROM pg_database WHERE datname IN ({sql_list})\\\"\" 2>/dev/null || true)\n\
+           ROWS=$(su - postgres -c \"psql -d {} -Atqc \\\"SELECT COALESCE(SUM(n_live_tup),0) FROM pg_stat_user_tables\\\"\" 2>/dev/null || echo 0)\n\
+           printf 'PG_DBS=%s\\nPG_ROWS=%s\\n' \"$DBS\" \"$ROWS\"\n\
+         else\n\
+           printf 'PG_DBS=\\nPG_ROWS=0\\n'\n\
+         fi\n\
+         CLI=$(command -v redis-cli || command -v valkey-cli || true)\n\
+         if [ -n \"$CLI\" ]; then\n\
+           RKEYS=$($CLI --tls --cacert /etc/pg-redis/tls/ca-chain.crt -p {redis_port} DBSIZE 2>/dev/null | grep -oE '[0-9]+' || $CLI -p {redis_port} DBSIZE 2>/dev/null | grep -oE '[0-9]+' || echo 0)\n\
+           printf 'REDIS_KEYS=%s\\n' \"$RKEYS\"\n\
+         else\n\
+           printf 'REDIS_KEYS=0\\n'\n\
+         fi\n\
+         if [ -d {} ]; then\n\
+           VCOUNT=$(find {} -type f 2>/dev/null | wc -l | tr -d ' ')\n\
+           printf 'VAULT_FILES=%s\\n' \"${{VCOUNT:-0}}\"\n\
+         else\n\
+           printf 'VAULT_FILES=0\\n'\n\
+         fi\n",
+        shell_quote(&config.database.name),
+        shell_quote(vault_dir),
+        shell_quote(vault_dir),
+    )
+}
+
+/// Parse output produced by [`fresh_emptiness_probe_script`].
+#[must_use]
+pub fn parse_fresh_emptiness_probe(host: &str, stdout: &str) -> FreshEmptinessReport {
+    let mut report = FreshEmptinessReport {
+        host: host.to_owned(),
+        ..FreshEmptinessReport::default()
+    };
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(dbs) = trimmed.strip_prefix("PG_DBS=") {
+            report.pg_databases = dbs
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+        } else if let Some(rows) = trimmed.strip_prefix("PG_ROWS=") {
+            report.pg_row_estimate = rows.trim().parse().unwrap_or(0);
+        } else if let Some(keys) = trimmed.strip_prefix("REDIS_KEYS=") {
+            report.redis_keys = keys.trim().parse().unwrap_or(0);
+        } else if let Some(v) = trimmed.strip_prefix("VAULT_FILES=") {
+            report.vault_files = v.trim().parse().unwrap_or(0);
+        }
+    }
+    report
+}
+
+/// Safety pre-wipe backup + clean reset script for `--force-fresh` (never touches backup repos).
+#[must_use]
+pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch: u64) -> String {
+    let mut dbs = vec![config.database.name.clone()];
+    if config.sandbox.enabled {
+        dbs.push(config.sandbox.db_name.clone());
+    }
+    if !config.audit_database.name.trim().is_empty() {
+        dbs.push(config.audit_database.name.clone());
+    }
+    if !config.log_database.name.trim().is_empty() {
+        dbs.push(config.log_database.name.clone());
+    }
+
+    let mut script = format!(
+        "set -e\ninstall -d -m 0700 {}\n",
+        shell_quote(PRE_WIPE_BACKUP_DIR)
+    );
+    if host.has_role(Role::PgPrimary) || host.has_role(Role::AuditDb) || host.has_role(Role::LogDb)
+    {
+        let main_db = shell_quote(&config.database.name);
+        let dump_file = format!(
+            "{PRE_WIPE_BACKUP_DIR}/pre-wipe-{}-{epoch}.dump",
+            config.database.name
+        );
+        script.push_str(&format!(
+            "if command -v pg_dump >/dev/null 2>&1 && systemctl is-active --quiet postgresql 2>/dev/null; then\n\
+               su - postgres -c \"pg_dump -Fc -d {main_db} -f {}\" 2>/dev/null || true\n\
+             fi\n",
+            shell_quote(&dump_file)
+        ));
+        for db in &dbs {
+            let ident = db.replace('"', "\"\"");
+            let lit = db.replace('\'', "''");
+            script.push_str(&format!(
+                "if systemctl is-active --quiet postgresql 2>/dev/null; then\n\
+                   su - postgres -c \"psql -v ON_ERROR_STOP=1 -c \\\"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{lit}' AND pid <> pg_backend_pid();\\\"\" >/dev/null 2>&1 || true\n\
+                   su - postgres -c \"psql -c \\\"DROP DATABASE IF EXISTS \\\\\\\"{ident}\\\\\\\";\\\"\" >/dev/null 2>&1 || true\n\
+                 fi\n"
+            ));
+        }
+    }
+    if host.has_role(Role::Redis) {
+        let port = config.redis.port;
+        script.push_str(&format!(
+            "CLI=$(command -v redis-cli || command -v valkey-cli || true)\n\
+             if [ -n \"$CLI\" ]; then\n\
+               $CLI --tls --cacert /etc/pg-redis/tls/ca-chain.crt -p {port} FLUSHALL >/dev/null 2>&1 || $CLI -p {port} FLUSHALL >/dev/null 2>&1 || true\n\
+             fi\n"
+        ));
+    }
+    if host.has_role(Role::ObjectStorage) {
+        let vault_dir = if config.object_storage.root.trim().is_empty() {
+            "/var/lib/pg-object-storage"
+        } else {
+            config.object_storage.root.as_str()
+        };
+        script.push_str(&format!(
+            "rm -rf {}/* 2>/dev/null || true\n",
+            shell_quote(vault_dir)
+        ));
+    }
+    script
+}
+
+/// Optional systemd unit for non-production UAT Studio (`[uat_studio]`).
+#[must_use]
+pub fn uat_studio_unit(config: &PgctlConfig) -> Option<String> {
+    if !config.uat_studio.enabled
+        || config.deployment.environment == pg_deploy_config::Environment::Production
+    {
+        return None;
+    }
+    Some(format!(
+        "# managed by pgctl\n\
+         [Unit]\n\
+         Description=Payment Gateway UAT Studio (non-production)\n\
+         After=network-online.target\n\
+         Wants=network-online.target\n\n\
+         [Service]\n\
+         Type=simple\n\
+         User=pguat\n\
+         Group=pguat\n\
+         WorkingDirectory=/opt/pg/current/uat-studio\n\
+         Environment=PORT={}\n\
+         Environment=NODE_ENV={}\n\
+         ExecStart=/usr/bin/env bun run server/index.ts\n\
+         Restart=on-failure\n\
+         RestartSec=3\n\
+         NoNewPrivileges=true\n\
+         PrivateTmp=true\n\
+         ProtectSystem=strict\n\
+         ProtectHome=true\n\n\
+         [Install]\n\
+         WantedBy=multi-user.target\n",
+        config.uat_studio.port,
+        config.deployment.environment.as_str(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pg_deploy_config::{Environment, Host, Role};
+
+    #[test]
+    fn sysctl_conf_differentiates_db_and_app_hosts() {
+        let db = sysctl_conf(true);
+        assert!(db.contains("vm.swappiness = 1"));
+        assert!(db.contains("vm.dirty_ratio = 15"));
+        assert!(db.contains("net.core.somaxconn = 8192"));
+
+        let app = sysctl_conf(false);
+        assert!(app.contains("vm.swappiness = 10"));
+        assert!(!app.contains("vm.dirty_ratio"));
+    }
+
+    #[test]
+    fn fresh_emptiness_probe_parses_and_never_deletes_backup_repo() {
+        let mut cfg = PgctlConfig::new(Environment::Staging);
+        cfg.hosts.push(Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.10".to_owned(),
+            private_ip: "10.0.0.10".to_owned(),
+            roles: vec![Role::PgPrimary, Role::Redis, Role::ObjectStorage],
+            ..Host::default()
+        });
+        let report = parse_fresh_emptiness_probe(
+            "app-1",
+            "PG_DBS=payment_gateway_prod,pg_audit_db\nPG_ROWS=420\nREDIS_KEYS=19\nVAULT_FILES=4\n",
+        );
+        assert!(report.has_existing_data());
+        assert_eq!(report.pg_databases.len(), 2);
+        assert_eq!(report.pg_row_estimate, 420);
+        assert_eq!(report.redis_keys, 19);
+        assert_eq!(report.vault_files, 4);
+
+        let reset = pre_wipe_backup_and_reset_script(&cfg, &cfg.hosts[0], 1700000000);
+        assert!(reset.contains("pg_dump -Fc"));
+        assert!(!reset.contains("/var/lib/pg-backup"));
+    }
+
+    #[test]
+    fn uat_studio_unit_refused_in_production() {
+        let mut cfg = PgctlConfig::new(Environment::Production);
+        cfg.uat_studio.enabled = true;
+        assert!(uat_studio_unit(&cfg).is_none());
+
+        cfg.deployment.environment = Environment::Staging;
+        let unit = uat_studio_unit(&cfg).expect("unit");
+        assert!(unit.contains("User=pguat"));
+    }
+}

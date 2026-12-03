@@ -3,10 +3,12 @@ id: deploy.topology
 title: Deploy Topology and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-03
+verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
   - backend-rs/crates/pg-deploy-config/src/model.rs
+  - backend-rs/crates/pg-deploy-config/src/storage_model.rs
+  - backend-rs/crates/pg-deploy-config/src/secrets_registry.rs
   - backend-rs/crates/pg-deploy-config/src/validate.rs
   - backend-rs/crates/pg-deploy-config/src/problem.rs
   - backend-rs/crates/pg-deploy-config/src/import_env.rs
@@ -14,12 +16,15 @@ code:
   - backend-rs/crates/pg-deploy-config/src/ports.rs
   - backend-rs/bins/pgctl/src/cli.rs
   - backend-rs/bins/pgctl/src/commands.rs
+  - backend-rs/bins/pgctl/src/config_load.rs
   - backend-rs/bins/pgctl/src/commands_provision.rs
   - backend-rs/bins/pgctl/src/provision_exec.rs
   - backend-rs/bins/pgctl/src/credential_upload.rs
   - backend-rs/bins/pgctl/src/sandbox_sync.rs
   - backend-rs/pgctl.dev.toml.example
+  - deploy/deploy.env.example
 design_sources:
+  - design/03-deployment/smart_env_driven_deployment_engine_v3_plan.md
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#3-multi-host-configuration-architecture-deployenv--zod-4-validator
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#6-segment-5--horizontal-node-scaling--multi-host-storage-orchestration-in-deploydeployenv--deploydeployts
@@ -31,9 +36,7 @@ tests:
   - backend-rs/bins/pgctl/src/**
 gaps:
   - "`pgctl config import` keeps legacy `deploy.env` keys without a TOML field under `[extra]`; they round-trip but do not drive a plan until mapped."
-  - "A remote service configuration renderer (`/etc/pg/<service>/config.env`) is not part of this build: `pgctl local up` renders it for local runs and the handoff writes only `current.env`."
-  - "`[storage.*]` overrides are understood only by `pgctl provision`: `pgctl config validate` and `pgctl plan` reject the document as an unknown root key, so a storage-override document is validated with `pgctl provision plan`."
-  - "Multi-host provisioning is covered by unit and plan tests; the lab harness (`pgctl lab`) is manual and no CI machine pair runs it."
+  - "Multi-host provisioning is covered by unit and plan tests; live multi-host SSH execution is exercised outside CI when target nodes are available."
   - "SSH credentials are per host, not per role: one `[[hosts]]` entry cannot carry two keys or two sudo passwords."
   - "`remote_dir` fields are validated and imported but the Rust release layout is fixed under `/opt/pg` (see `deploy.pipeline`)."
 ---
@@ -267,13 +270,11 @@ Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --exe
 
 ### Missing / deferred
 
-- A per-service `config.env` renderer for remote hosts (local runs render it; the handoff only writes `current.env`).
 - A managed Redis provider and a managed S3 provider beyond MinIO.
 - Per-role SSH keys on one host.
 
 ### Known risks
 
-- A document with `[storage.*]` overrides cannot be loaded by `pgctl plan` or `pgctl config validate` (the root table is unknown to `PgctlConfig`); use `pgctl provision plan` for that file, or keep the overrides in a separate document.
 - `[extra]` values are untyped; a typo there never reaches a plan.
 - `remote_dir` is validated but unused by the release layout, which is fixed under `/opt/pg`.
 
@@ -315,3 +316,4 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
 - 2026-12-03: importer plans `impl = "rs"` and keeps the first Redis node endpoint without overriding `REDIS_URL`; `port_for` ignores `hosts[].service_port` on multi-role hosts (excluding the accessory `pgbouncer` role). Verified by the one-host local test deployment (`deploy/deploy.env.local-test`).
+- 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).

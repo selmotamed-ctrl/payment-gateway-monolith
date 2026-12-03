@@ -159,6 +159,112 @@ pub fn evaluate(policy: &WatchPolicy, now_unix: u64, samples: &[WatchSample]) ->
     }
 }
 
+/// Cumulative counters extracted from a Prometheus `/metrics` scrape.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricsCounterSnapshot {
+    pub requests: u64,
+    pub errors: u64,
+    pub p95_ms: u64,
+    pub worker_errors: u64,
+}
+
+/// Parse cumulative request, 5xx, histogram p95 latency, and worker error counters from
+/// Prometheus text exposition output.
+#[must_use]
+pub fn parse_prometheus_metrics(text: &str) -> MetricsCounterSnapshot {
+    let mut snap = MetricsCounterSnapshot::default();
+    let mut bucket_counts: Vec<(u64, u64)> = Vec::new();
+    let mut total_count = 0u64;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((metric_and_labels, value_str)) = line.rsplit_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(value_f) = value_str.trim().parse::<f64>() else {
+            continue;
+        };
+        let value = if value_f.is_sign_negative() {
+            0
+        } else {
+            value_f as u64
+        };
+        let metric_name = metric_and_labels
+            .split('{')
+            .next()
+            .unwrap_or(metric_and_labels)
+            .trim();
+
+        if metric_name == "http_requests_total" || metric_name == "pg_http_requests_total" {
+            snap.requests = snap.requests.saturating_add(value);
+            if metric_and_labels.contains("status=\"5") || metric_and_labels.contains("code=\"5") {
+                snap.errors = snap.errors.saturating_add(value);
+            }
+        } else if metric_name == "worker_errors_total" || metric_name == "pg_worker_errors_total" {
+            snap.worker_errors = snap.worker_errors.saturating_add(value);
+        } else if metric_name == "http_request_duration_seconds_bucket"
+            || metric_name == "pg_http_request_duration_seconds_bucket"
+        {
+            if let Some(le_pos) = metric_and_labels.find("le=\"") {
+                let rest = &metric_and_labels[le_pos + 4..];
+                if let Some(end) = rest.find('"') {
+                    let le = &rest[..end];
+                    if le == "+Inf" {
+                        total_count = total_count.max(value);
+                    } else if let Ok(sec) = le.parse::<f64>() {
+                        let ms = (sec * 1000.0).round() as u64;
+                        bucket_counts.push((ms, value));
+                    }
+                }
+            }
+        }
+    }
+
+    if total_count > 0 && !bucket_counts.is_empty() {
+        bucket_counts.sort_by_key(|(ms, _)| *ms);
+        let target = total_count.saturating_mul(95).div_ceil(100);
+        for (ms, cum) in &bucket_counts {
+            if *cum >= target {
+                snap.p95_ms = *ms;
+                break;
+            }
+        }
+        if snap.p95_ms == 0 {
+            snap.p95_ms = bucket_counts.last().map_or(0, |(ms, _)| *ms);
+        }
+    }
+
+    snap
+}
+
+/// Convert two consecutive [`MetricsCounterSnapshot`] scrapes into a delta [`WatchSample`].
+#[must_use]
+pub fn sample_from_snapshots(
+    at_unix: u64,
+    prev: Option<&MetricsCounterSnapshot>,
+    curr: &MetricsCounterSnapshot,
+) -> WatchSample {
+    match prev {
+        Some(p) => WatchSample {
+            at_unix,
+            requests: curr.requests.saturating_sub(p.requests),
+            errors: curr.errors.saturating_sub(p.errors),
+            p95_ms: curr.p95_ms,
+            worker_errors: curr.worker_errors.saturating_sub(p.worker_errors),
+        },
+        None => WatchSample {
+            at_unix,
+            requests: 0,
+            errors: 0,
+            p95_ms: curr.p95_ms,
+            worker_errors: 0,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +367,38 @@ mod tests {
         assert_eq!(policy.window_seconds, 600);
         assert_eq!(policy.max_error_bps, 500);
         assert!(policy.auto_rollback);
+    }
+
+    #[test]
+    fn parses_prometheus_counters_and_computes_delta_samples() {
+        let sample1 = "\
+# HELP http_requests_total Requests
+http_requests_total{status=\"200\"} 100
+http_requests_total{status=\"500\"} 2
+worker_errors_total{worker=\"outbox\"} 1
+http_request_duration_seconds_bucket{le=\"0.05\"} 80
+http_request_duration_seconds_bucket{le=\"0.2\"} 98
+http_request_duration_seconds_bucket{le=\"+Inf\"} 102
+";
+        let sample2 = "\
+http_requests_total{status=\"200\"} 200
+http_requests_total{status=\"500\"} 5
+worker_errors_total{worker=\"outbox\"} 3
+http_request_duration_seconds_bucket{le=\"0.05\"} 150
+http_request_duration_seconds_bucket{le=\"0.2\"} 196
+http_request_duration_seconds_bucket{le=\"+Inf\"} 205
+";
+        let s1 = parse_prometheus_metrics(sample1);
+        let s2 = parse_prometheus_metrics(sample2);
+        assert_eq!(s1.requests, 102);
+        assert_eq!(s1.errors, 2);
+        assert_eq!(s1.worker_errors, 1);
+        assert_eq!(s1.p95_ms, 200);
+
+        let delta = sample_from_snapshots(1_010, Some(&s1), &s2);
+        assert_eq!(delta.requests, 103);
+        assert_eq!(delta.errors, 3);
+        assert_eq!(delta.worker_errors, 2);
+        assert_eq!(delta.p95_ms, 200);
     }
 }

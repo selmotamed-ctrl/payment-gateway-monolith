@@ -11,6 +11,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod build;
 mod cli;
 mod commands;
 mod commands_cutover;
@@ -22,10 +23,15 @@ mod commands_provision;
 mod commands_release;
 mod commands_secrets;
 mod commands_stress;
+mod commands_verify;
+mod config_load;
 mod credential_upload;
 mod cutover;
+mod deploy_remote;
 mod lab;
+mod orchestrate;
 mod pki;
+mod preflight;
 mod provision_exec;
 mod redact;
 mod release;

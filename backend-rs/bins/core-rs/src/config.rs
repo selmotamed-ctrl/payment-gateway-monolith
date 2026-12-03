@@ -54,6 +54,7 @@ pub struct CoreConfig {
     pub master_key: Option<String>,
     pub execution_plane: ExecutionPlane,
     pub redis_url: Option<String>,
+    pub redis_tls: Option<pg_redis::RedisTlsConfig>,
     pub release: Option<String>,
     pub commit: Option<String>,
     pub node_id: Option<String>,
@@ -169,6 +170,14 @@ impl CoreConfig {
             };
 
         let redis_url = resolve_redis_url(env);
+        let redis_ca = env
+            .get_non_empty("REDIS_CA_CERT_PATH")
+            .or_else(|| mtls.as_ref().map(|m| m.ca_cert.display().to_string()));
+        let redis_tls = pg_redis::RedisTlsConfig::from_env_paths(
+            redis_ca.as_deref(),
+            env.get_non_empty("REDIS_CLIENT_CERT_PATH").as_deref(),
+            env.get_non_empty("REDIS_CLIENT_KEY_PATH").as_deref(),
+        );
 
         let pgbouncer = env.bool("PGBOUNCER_ENABLED", false)?;
         let database_url = env.require("DATABASE_URL")?;
@@ -194,6 +203,9 @@ impl CoreConfig {
                 .try_into()
                 .unwrap_or(pg_db::DEFAULT_STATEMENT_CACHE),
         };
+        let worker_max = env
+            .get_non_empty("WORKER_SQLX_MAX_CONNECTIONS")
+            .and_then(|v| v.parse::<u32>().ok());
         let database = DatabaseConfig::from_values(
             &database_url,
             env.get_non_empty("DATABASE_REPLICA_URLS")
@@ -205,6 +217,12 @@ impl CoreConfig {
             env.get_non_empty("REPORT_READONLY_DATABASE_URL").as_deref(),
             tuning,
         )
+        .and_then(|cfg| {
+            cfg.with_worker(
+                env.get_non_empty("WORKER_DATABASE_URL").as_deref(),
+                worker_max,
+            )
+        })
         .map_err(|error| ConfigError::new("DATABASE_URL", error.to_string()))?;
 
         let vault_v2 = pg_crypto::VaultV2Settings::from_map(&configuration_map(
@@ -249,6 +267,7 @@ impl CoreConfig {
             master_key,
             execution_plane,
             redis_url,
+            redis_tls,
             release: env.get_non_empty("APP_RELEASE"),
             commit: env
                 .get_non_empty("APP_COMMIT")
@@ -323,6 +342,7 @@ impl CoreConfig {
             master_key: Some(master_key.to_owned()),
             execution_plane: ExecutionPlane::Live,
             redis_url: None,
+            redis_tls: None,
             release: None,
             commit: None,
             node_id: None,

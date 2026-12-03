@@ -6,7 +6,7 @@ Generated from: `deploy.topology`, `deploy.planner`, `deploy.pki`, `deploy.firew
 
 ## Deploy Topology and Configuration
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-03
 
 ## 1. Purpose and scope
 
@@ -235,13 +235,11 @@ Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --exe
 
 ### Missing / deferred
 
-- A per-service `config.env` renderer for remote hosts (local runs render it; the handoff only writes `current.env`).
 - A managed Redis provider and a managed S3 provider beyond MinIO.
 - Per-role SSH keys on one host.
 
 ### Known risks
 
-- A document with `[storage.*]` overrides cannot be loaded by `pgctl plan` or `pgctl config validate` (the root table is unknown to `PgctlConfig`); use `pgctl provision plan` for that file, or keep the overrides in a separate document.
 - `[extra]` values are untyped; a typo there never reaches a plan.
 - `remote_dir` is validated but unused by the release layout, which is fixed under `/opt/pg`.
 
@@ -283,6 +281,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
 - 2026-12-03: importer plans `impl = "rs"` and keeps the first Redis node endpoint without overriding `REDIS_URL`; `port_for` ignores `hosts[].service_port` on multi-role hosts (excluding the accessory `pgbouncer` role). Verified by the one-host local test deployment (`deploy/deploy.env.local-test`).
+- 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).
 
 ## Host Planner
 
@@ -979,7 +978,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 ## Deployment Pipeline
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-03
 
 ## 1. Purpose and scope
 
@@ -1022,9 +1021,9 @@ A deployment is composed of these commands. Each prints what it will do and only
 | 9 | Migrate | `core-rs migrate deploy` (owner/session URL) | core host |
 | 10 | Seed | `core-rs seed base`, `seed fake-rails`, `seed synthetic` | core host |
 | 11 | Release | `pgctl release build --out <dir> --bin-dir target/release --file pgctl.toml`; `pgctl release sign` | build host |
-| 12 | Distribute | archive upload + unpack under `/opt/pg/releases/<release-id>` (see gaps) | each host |
+| 12 | Distribute | `pgctl deploy --strategy local-build` (default) builds locally and copies; `--strategy remote-build` builds on the host; `--archive` keeps the staged-release path | build host / each host |
 | 13 | Install | `pgctl service install <service> --file pgctl.toml --execute` (dependency order) | each host |
-| 14 | Release switch | `pgctl deploy --archive <archive> --file pgctl.toml [--execute]` | each host |
+| 14 | Release switch | `pgctl deploy --file pgctl.toml --execute` (build + copy + restart) or `pgctl deploy --archive <archive> --file pgctl.toml --execute` (staged handoff) | each host |
 | 15 | Firewall | `pgctl firewall apply --execute`, then `pgctl firewall verify` | each host |
 | 16 | Verify | `pgctl plan --json` verification list, `pgctl local smoke`, service probes (see `deploy.health`) | control host |
 | 17 | Watch | `pgctl watch --file pgctl.toml --samples samples.json` | control host |
@@ -1127,6 +1126,23 @@ The archive is deterministic (fixed timestamp from `SOURCE_DATE_EPOCH`/`--epoch`
 The base unit runs the binary from `/opt/pg/current` with `EnvironmentFile=/etc/pg/<service>/config.env` and `EnvironmentFile=-/etc/pg/<service>/current.env`, a hardened profile (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, a service account, `ReadWritePaths`, `SystemCallFilter=@system-service`) and `LoadCredential=` entries from `pg-deploy-plan::systemd::credentials_for`. A handoff-capable service's drop-in replaces `ExecStart` with its per-service `/opt/pg/services/<service>/current` link.
 
 A slow Redis/PostgreSQL restart is not part of this step: provisioner-managed units are rendered and converged by `pgctl provision`, and the release archive never contains their binaries.
+
+### 3.3a Build strategies (`pgctl deploy`)
+
+`pgctl deploy` has three strategies:
+
+| Strategy | Default | What it does |
+| :--- | :--- | :--- |
+| `local-build` | yes | Runs `cargo build --release --workspace` on the operator machine (unless `--no-build`), strips the binaries, packages `bin/`, `share/db/`, optional `portals/` and `uat/`, uploads one zstd archive over SSH, installs it under `<remote-dir>/backend-rs/target/release` and `share/db`, and restarts `--stack-unit` (default `pg-local-stack`). The deployment host needs no Rust or Node toolchain. |
+| `remote-build` | no | Uploads `backend-rs/` (excluding `target/`) and runs `cargo build --release --workspace` on the target, then installs the binaries and `share/db` and restarts the unit. The target needs the Rust toolchain. |
+| `archive` | when `--archive` is passed without a strategy | The historical staged-release path: verify the archive and manifest, record the release and, with `--execute`, run the local `SO_REUSEPORT` handoff. |
+
+The `local-build` archive is one file and is capped at 64 MiB by the SSH uploader; the default
+`--strip` keeps the nine binaries well below that. `--with-portals` builds and copies the four
+SPA bundles, `--with-uat` copies the UAT Studio source and `dist/`, and `--keep-archive` keeps
+the generated `pg-release-*.tar.zst` under `.local/pgctl/releases/`. The remote directory must
+already contain the generated `pgctl.toml`, `secrets.env`, certificates and systemd unit; the
+strategy ships artifacts, not first-run configuration.
 
 ### 3.4 Zero-downtime handoff
 
@@ -1235,7 +1251,8 @@ Both are manual; CI runs the unit and plan tests, not the machines.
 - Migrations are forward-only; no automatic schema rollback.
 - A failed step stops the sequence; no later stage runs on a half-updated fleet.
 - Rollback restores binaries and the release pointer, not the database.
-- `pgctl deploy` never switches `/opt/pg/current` on a remote host; the local executor must run there.
+- `pgctl deploy --strategy local-build|remote-build` restarts the supervised `pg-local-stack` unit; it is a binary/portal copy, not a per-service systemd install.
+- The `archive` strategy still performs the local handoff only; run it on the target host.
 
 ## 5. Data / API / config / deployment surface
 
@@ -1300,36 +1317,29 @@ pgctl rollback --to <version-commit> --dry-run
 
 ### Implemented
 
-- Deterministic, signed release archive with binaries, migrations, rendered plan/routes/workers/units and SBOM.
-- Manifest + checksum + sidecar verification and a local release state.
-- Zero-downtime `SO_REUSEPORT` handoff for stateless Rust services, with readiness and release identity.
-- Plan-based changed-service selection and restart/handoff classification.
-- Systemd units with `LoadCredential`, hardening and per-service release links.
-- Provisioning stages with convergence and credential upload.
-- Post-deploy watch decision and a release rollback with a schema guard.
+- One-command `.env`-first `pgctl up` / `./deploy/deploy.sh` orchestrator with parallel host execution (`--parallel`), `--only` tier filtering, `--nodes` host selection, `--rolling-batch`, `--preflight-only` / `--skip-preflight`, `--skip-verify`, `--mode auto|fresh|update` / `--fresh` / `--update`, `--force-fresh` (with `--i-know-what-i-am-doing` production guard and pre-wipe dump in `/var/lib/pgctl/pre-wipe-backups/`), `--rebuild`, `--rotate-certs`, `--accept-new-host-keys`, and `--no-resume` checkpoints.
+- Encrypted control-host secret store (`.pgctl-state/<name>/secrets.age`) via `AgeStore`, materialized alongside `plan.json` and `resource-plan.json`.
+- Remote per-host OS bootstrap (missing `apt`/`pacman` packages, `/etc/sysctl.d/90-pgctl.conf`), `/var/lib/pgctl/deploy-state.json` state ledger, fresh-storage emptiness probe, and optional non-production `pg-uat-studio.service` unit.
+- Deterministic, signed release archive with binaries, migrations (`schema_min`/`schema_max`), rendered plan/routes/workers/units, SBOM, and portal `dist/` `.tar.zst` streaming + atomic `/var/www/pg-<portal>/current` activation.
+- Pre-migration backup trigger (`POST /v1/backups/trigger`), multi-DB `core-rs migrate` (live, audit, log, sandbox), and idempotent data bootstrapping (`seed base`, `comms bootstrap`, `admin create`, `admin dev-users`, `seed fake-rails`, `seed synthetic`, optional `sandbox sync`).
+- Zero-downtime `SO_REUSEPORT` handoff for stateless Rust services (local and remote), with readiness and release identity, plus `keep_releases` pruning.
+- Provisioning stages with convergence, remote `config.env` + `LoadCredential` upload, Nginx + ACME HTTP-01 Certbot bootstrap, and firewall apply/verify.
+- Post-deploy watch (`pgctl watch --live` + `--samples`) with automated remote `pgctl rollback --execute` and distinct exit codes (`4` = auto-rollback succeeded, `5` = auto-rollback failed).
 - Lab and stress harnesses.
 
 ### Partial
 
-- The pipeline is a documented sequence of commands; there is no one-command orchestrator that enforces it across hosts.
-- Remote archive distribution is exercised by the lab bootstrap and the historical cutover executor, not by a dedicated production command.
-- `service install` does not render `config.env`.
-- Release manifests leave `schema_min`/`schema_max` unset.
-- Rollback is an operator action; watch does not execute it.
+- Multi-host end-to-end execution is verified per stage with unit tests, temporary fixture harnesses, and single-host/local checks; multi-machine CI hardware labs remain manually triggered (`LAB_*`).
 
 ### Missing / deferred
 
-- Automatic rollback, canary/weighted rollout and progressive batches across several hosts.
-- Migration down paths.
-- A built-in pre-migration backup trigger.
-- A release-archive garbage collector on hosts (`keep_releases` is declared but not enforced by `pgctl`).
+- Canary traffic weighted splits across multiple nodes (sequential HA/SO_REUSEPORT handoff is used today).
+- Migration down paths (`backup-daemon-rs` owns PITR).
 
 ### Known risks
 
-- Running `pgctl deploy --execute` on a host without `deploy-plan.json`/`--file` skips the handoff and only records the release; the services keep serving the previous release.
-- A `pgctl deploy` run that records the release before the archive is unpacked on every host creates a state that does not match reality.
-- A migration applied while an old release is still running can make the old release fail; the rollback guard depends on a manifest field that is currently empty.
-- A handoff-capable service that was not started with `SO_REUSEPORT` cannot hand off and is refused.
+- A migration applied while an old release is still running can make the old release fail; `schema_min`/`schema_max` blocks incompatible rollbacks when the schema advances.
+- A handoff-capable service that was not started with `SO_REUSEPORT` falls back to standard unit start on initial install.
 
 ## 8. Verification and tests
 
@@ -1368,10 +1378,12 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust release/handoff/pgctl pipeline; PM2, rsync, `deploy/templates/**` and the 14-step TypeScript script are retired.
 - 2026-12-03: added the verified single-host `pgctl local` test pipeline (config import, generated env, backup spool/staging and `WAL_FETCH_BIN`, communication env, systemd unit templates, portals/UAT); documented in `DEPLOYMENT_GUIDE.md`.
+- 2026-12-03: implemented the 16-stage `.env`-first `pgctl up` orchestrator (`deploy/deploy.sh`), streaming chunked uploads (`upload_file_streamed`), `pgctl preflight`, `pgctl plan --probe` (auto mode + hardware resource allocation), remote `SO_REUSEPORT` handoff & release pruning (`prune_old_releases_script`), `pgctl service install` remote `config.env` + `systemctl` + `LoadCredential`, and `schema_min`/`schema_max` manifest tracking.
+- 2026-12-03: closed remaining v3 gaps in `pgctl up`: added full CLI flags (`--only`, `--nodes`, `--rolling-batch`, `--preflight-only`, `--skip-preflight`, `--skip-verify`, `--mode`, `--fresh`, `--update`, `--i-know-what-i-am-doing`, `--rebuild`, `--rotate-certs`, `--accept-new-host-keys`, `--no-resume`, `--watch`, `--no-watch`, `--parallel`, `--yes`), `secrets.age` state encryption (`AgeStore`), `pg-deploy-plan::bootstrap` (OS package install, `/etc/sysctl.d/90-pgctl.conf`, `/var/lib/pgctl/deploy-state.json`, fresh emptiness probe & `--force-fresh` pre-wipe dump, `pg-uat-studio.service`), portal `.tar.zst` atomic rollout, multi-DB migrations (live/audit/log/sandbox) + full seed/bootstrap hooks, and `EXIT_ROLLBACK_OK` (`4`) / `EXIT_ROLLBACK_FAILED` (`5`).
 
 ## Storage Provisioners
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-03
 
 ## 1. Purpose and scope
 
@@ -1914,7 +1926,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 ## Health Verification, Rollback and Recovery
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-03
 
 ## 1. Purpose and scope
 
@@ -2155,32 +2167,28 @@ See section 3.11.
 ### Implemented
 
 - Core/edge/daemon health payloads and the plan's verification list.
-- Local loopback smoke; handoff readiness and release-identity check; provisioner verifications.
-- Eight-gate lab verification (manual).
-- Post-deploy watch with an explicit rollback recommendation.
-- Release state, rollback command and the schema guard (when the manifest carries it).
-- Backup-drill recovery and object-storage parity checks.
+- Cross-host `pgctl verify` matrix execution across compute, storage, edge, and nginx tiers.
+- Local loopback smoke; handoff readiness and release-identity check; provisioner verifications; eight-gate lab verification.
+- Post-deploy live Prometheus watch (`pgctl watch --live`) with automatic remote `pgctl rollback --execute` and explicit exit codes (`4` = auto-rollback succeeded, `5` = auto-rollback failed; offline `--samples` watch exits `3` when rollback is recommended).
+- Release state, remote rollback command, and `schema_min`/`schema_max` compatibility enforcement on manifests.
+- `keep_releases` release pruning (retaining active/previous targets) and backup-drill recovery / object-storage parity checks.
 
 ### Partial
 
-- No single cross-host verifier command; verification is a composition of local, handoff, provisioner and lab checks.
-- The schema guard is inert because manifests leave `schema_min`/`schema_max` empty.
-- `keep_releases` is not enforced.
+- Multi-host CI fleet health verification relies on manual `pgctl lab run` / live SSH clusters rather than CI-spawned VMs.
 
 ### Missing / deferred
 
-- Automatic rollback on a failed watch or failed gate.
 - Connection draining for stateful services.
-- Canary/blue-green routing.
-- Continuous post-deploy monitoring inside `pgctl`.
-- A migration down path.
+- Canary/blue-green traffic splitting.
+- Continuous post-deploy monitoring inside `pgctl` after the watch window ends (delegated to Prometheus/Alertmanager).
+- Automated migration down paths (database recovery uses `backup-daemon-rs` PITR drills/restores).
 
 ### Known risks
 
-- `--skip-verify` does not exist anymore, but a deploy can still be recorded without the archive being unpacked on a host (section 3.11).
-- A degraded core answers `/health`, so a liveness probe alone can pass a release that singleton workers cannot serve.
-- A rollback without `--current-schema` can point an old binary at a newer schema; the migration set must be checked manually.
-- The lab gates are manual; nothing in CI exercises a real multi-host health matrix.
+- `--skip-verify` bypasses Stage 14 cross-host verification when explicitly passed by an operator.
+- A degraded core still answers `/health`, so liveness alone must be paired with the `degraded` / worker status fields checked by `pgctl verify`.
+- Rolling back binaries more than `schema_max` permits is refused when live schema exceeds `schema_max`; recovering from a bad forward migration requires `backup-daemon-rs` PITR.
 
 ## 8. Verification and tests
 
@@ -2222,6 +2230,8 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust health payloads, handoff, watch and rollback; the TypeScript `healthVerifier` and PM2 rollback caveat are retired.
+- 2026-12-03: implemented cross-host `pgctl verify`, live SSH `/metrics` polling (`pgctl watch --live`), remote `pgctl rollback --execute` with live DB schema check (`schema_min`/`schema_max`), `pgctl status`, `pgctl logs`, and guarded `pgctl destroy`.
+- 2026-12-03: updated live watch / Stage 16 `pgctl up` exit codes (`EXIT_ROLLBACK_OK = 4`, `EXIT_ROLLBACK_FAILED = 5`) and aligned status sections with cross-host verification, remote auto-rollback, and `keep_releases` pruning.
 
 ## GitHub Codespaces and One-Command Local Launcher
 

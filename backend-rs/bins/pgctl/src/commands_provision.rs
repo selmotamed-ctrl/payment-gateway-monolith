@@ -22,12 +22,14 @@ use pg_deploy_plan::storage::{
 
 use crate::cli::{Cli, ProvisionApplyArgs, ProvisionCommand, ProvisionExecArgs, ProvisionPlanArgs};
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
-use crate::credential_upload::{apply_host_with_credentials, CredentialBinding};
+use crate::credential_upload::{
+    apply_host_with_credentials, CredentialBinding, ResolvedCredential,
+};
 use crate::provision_exec::{
     apply_host, ensure_secrets, plan_secret_refs, ApplyOptions, HostReport, RemoteActuator, Secrets,
 };
 use crate::redact;
-use crate::ssh::{HostLock, KnownHosts, RemoteRunner, SshTarget};
+use crate::ssh::{is_local_host, HostLock, KnownHosts, RemoteRunner, SshTarget};
 use crate::util;
 
 /// Schema of the combined document printed by `--target all`.
@@ -49,6 +51,7 @@ fn run_plan(cli: &Cli, args: &ProvisionPlanArgs, apply: bool) -> Report {
         &args.target,
         &args.mode,
         args.execute || apply,
+        false,
         args.out.as_deref(),
         &args.exec,
     )
@@ -61,50 +64,99 @@ fn run_apply(cli: &Cli, args: &ProvisionApplyArgs) -> Report {
         &args.target,
         &args.mode,
         true,
+        true,
         args.out.as_deref(),
         &args.exec,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute(
     cli: &Cli,
     file: Option<PathBuf>,
     target: &str,
     mode: &str,
     execute: bool,
+    allow_all_execute: bool,
     out: Option<&Path>,
     exec: &ProvisionExecArgs,
 ) -> Report {
-    let Some(path) = file.clone().or_else(|| cli.config.clone()) else {
-        return Report::usage(
-            "provision plan requires --file <pgctl.toml> (or the global --config)",
-        );
+    let loaded = match crate::config_load::load_deployment_source(cli, file.as_deref(), None) {
+        Ok(loaded) => loaded,
+        Err(error) => return error.into_report(),
     };
+    let effective_path = if loaded.is_env_source {
+        if let Err(err) = loaded.persist_generated_secrets() {
+            return Report::failure(redact::redact_line(&err));
+        }
+        if let Err(err) = loaded.materialize_state() {
+            return Report::failure(redact::redact_line(&err));
+        }
+        loaded.state_root.join("compiled.pgctl.toml")
+    } else {
+        loaded.source_path.clone()
+    };
+    let mut effective_exec = exec.clone();
+    if loaded.is_env_source && effective_exec.secrets.is_none() && !loaded.secrets.is_empty() {
+        effective_exec.secrets = Some(loaded.state_root.join("secrets.env"));
+    }
+
     if target.eq_ignore_ascii_case("all") {
-        return execute_all(cli, &path, mode, execute, out);
+        if allow_all_execute && execute {
+            return apply_all(cli, &loaded.config, &effective_path, mode, &effective_exec);
+        }
+        return execute_all(cli, &effective_path, mode, execute, out);
     }
     if let Some(target) = ProvisionTarget::parse(target) {
         match target {
             ProvisionTarget::Minio => {
-                return crate::service_minio::run(cli, Some(path), mode, execute, out, exec)
+                return crate::service_minio::run(
+                    cli,
+                    Some(effective_path),
+                    mode,
+                    execute,
+                    out,
+                    &effective_exec,
+                )
             }
             ProvisionTarget::BackupDaemon => {
-                return crate::service_backup_daemon::run(cli, Some(path), mode, execute, out, exec)
+                return crate::service_backup_daemon::run(
+                    cli,
+                    Some(effective_path),
+                    mode,
+                    execute,
+                    out,
+                    &effective_exec,
+                )
             }
             ProvisionTarget::Nginx => {
-                return crate::service_nginx::run(cli, Some(path), mode, execute, out, exec)
+                return crate::service_nginx::run(
+                    cli,
+                    Some(effective_path),
+                    mode,
+                    execute,
+                    out,
+                    &effective_exec,
+                )
             }
             ProvisionTarget::Observability => {
-                return crate::service_observability::run(cli, Some(path), mode, execute, out, exec)
+                return crate::service_observability::run(
+                    cli,
+                    Some(effective_path),
+                    mode,
+                    execute,
+                    out,
+                    &effective_exec,
+                )
             }
             ProvisionTarget::ObjectStorage => {
                 return crate::service_object_storage::run(
                     cli,
-                    Some(path),
+                    Some(effective_path),
                     mode,
                     execute,
                     out,
-                    exec,
+                    &effective_exec,
                 )
             }
             _ => {}
@@ -123,10 +175,6 @@ fn execute(
     let Some(mode) = ProvisionMode::parse(mode) else {
         return Report::usage("--mode must be fresh or update");
     };
-    let loaded = match load_storage_file(&path) {
-        Ok(loaded) => loaded,
-        Err(error) => return Report::failure(redact::redact_line(&error.to_string())),
-    };
     let plan = plan_storage(&loaded.config, &loaded.overrides, target, mode);
     let json = plan.to_json_pretty();
     let mut stderr: Vec<String> = plan
@@ -143,14 +191,16 @@ fn execute(
         stderr.push(format!("wrote {}", out.display()));
     }
     if execute {
-        return execute_plan(
+        let bindings = build_storage_tls_bindings(&loaded.config, target);
+        return execute_plan_with_bindings(
             &plan,
             &loaded.config,
-            exec,
+            &effective_exec,
             cli,
             json,
             stderr,
             target.as_str(),
+            &bindings,
         );
     }
     Report {
@@ -237,7 +287,7 @@ pub(crate) fn execute_plan_with_bindings(
     }
 
     let known_path = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
-    let known = match KnownHosts::load(&known_path) {
+    let mut known = match KnownHosts::load(&known_path) {
         Ok(known) => known,
         Err(error) => {
             return Report::failure(format!("{}: {error}", known_path.display()));
@@ -286,18 +336,25 @@ pub(crate) fn execute_plan_with_bindings(
                 };
             }
         };
-        let ssh = SshTarget::from_host(host);
-        let mut runner = match RemoteRunner::connect(&ssh, &known, sudo, false) {
-            Ok(runner) => runner,
-            Err(error) => {
-                stderr.push(format!("{}: {error}", host_plan.id));
-                return Report {
-                    exit: EXIT_FAILURE,
-                    stdout: vec![plan_json],
-                    stderr,
-                };
-            }
-        };
+        let mut ssh = SshTarget::from_host(host);
+        if is_local_host(&host.address) && ssh.key_path.is_none() {
+            ssh.address = format!("local://{}", host.address);
+        }
+        let policy = config.deployment.known_hosts_policy;
+        let mut runner =
+            match RemoteRunner::connect_with_policy(&ssh, &mut known, policy, sudo, |_, _| {
+                policy == pg_deploy_config::KnownHostsPolicy::Tofu
+            }) {
+                Ok(runner) => runner,
+                Err(error) => {
+                    stderr.push(format!("{}: {error}", host_plan.id));
+                    return Report {
+                        exit: EXIT_FAILURE,
+                        stdout: vec![plan_json],
+                        stderr,
+                    };
+                }
+            };
         let outcome = {
             let mut actuator = RemoteActuator::new(&mut runner);
             match bindings.get(&host_plan.id) {
@@ -631,6 +688,129 @@ fn execute_all(cli: &Cli, path: &Path, mode: &str, execute: bool, out: Option<&P
         stdout,
         stderr,
     }
+}
+
+/// Apply all enabled targets sequentially in dependency order (`pgctl provision apply --target all`).
+pub(crate) fn apply_all(
+    cli: &Cli,
+    config: &PgctlConfig,
+    compiled_toml: &Path,
+    mode: &str,
+    exec: &ProvisionExecArgs,
+) -> Report {
+    let mut order = Vec::new();
+    if config.database.is_managed() {
+        order.push("postgres");
+        if config.database.pgbouncer {
+            order.push("pgbouncer");
+        }
+        order.push("audit-log");
+    }
+    if config.redis.enabled {
+        order.push("redis");
+    }
+    if matches!(
+        config.storage.clamav.mode,
+        Some(pg_deploy_config::ClamavMode::Managed)
+    ) || config.services.core.kyb_scanner_mode == pg_deploy_config::KybScannerMode::Clamd
+    {
+        order.push("clamav");
+    }
+    if config.backup_active() && config.backup.s3_mode == pg_deploy_config::S3Mode::ManagedMinio {
+        order.push("minio");
+    }
+    if config.services.object_storage.enabled {
+        order.push("object-storage");
+    }
+    if config.backup_active() {
+        order.push("backup-daemon");
+    }
+    if config.services.edges.enabled {
+        order.push("nginx");
+    }
+    if config.observability.enabled {
+        order.push("observability");
+    }
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for t in order {
+        let rep = execute(
+            cli,
+            Some(compiled_toml.to_path_buf()),
+            t,
+            mode,
+            true,
+            false,
+            None,
+            exec,
+        );
+        stderr.extend(rep.stderr);
+        if rep.exit != EXIT_OK {
+            return Report {
+                exit: rep.exit,
+                stdout,
+                stderr,
+            };
+        }
+        stdout.push(format!("provision {t}: ok"));
+    }
+    Report {
+        exit: EXIT_OK,
+        stdout,
+        stderr,
+    }
+}
+
+/// Bind PKI certificates (`ca.crt`, `server.crt`, `server.key`, `crl.pem`) from the control host's
+/// local PKI directory into `Postgres`, `Pgbouncer`, `Redis`, `AuditLog` apply runs so target
+/// `verify-tls-material` succeeds on fresh machines without shipping CA private keys.
+pub(crate) fn build_storage_tls_bindings(
+    config: &PgctlConfig,
+    target: ProvisionTarget,
+) -> BTreeMap<String, Vec<CredentialBinding>> {
+    let mut out: BTreeMap<String, Vec<CredentialBinding>> = BTreeMap::new();
+    let tls_plan = crate::pki::storage::plan_for_config(config, None);
+    let endpoints: &[crate::pki::storage::StorageEndpoint] = match target {
+        ProvisionTarget::Postgres | ProvisionTarget::AuditLog => &tls_plan.postgres,
+        ProvisionTarget::Pgbouncer => &tls_plan.pgbouncer,
+        ProvisionTarget::Redis => &tls_plan.redis,
+        ProvisionTarget::Clamav
+        | ProvisionTarget::ObjectStorage
+        | ProvisionTarget::Minio
+        | ProvisionTarget::BackupDaemon
+        | ProvisionTarget::Nginx
+        | ProvisionTarget::Observability => return out,
+    };
+
+    for ep in endpoints.iter().filter(|e| e.managed) {
+        let mut creds = Vec::new();
+        let pairs = [
+            ("tls-ca", &ep.ca_file, "ca_file", 0o644u32),
+            ("tls-server-cert", &ep.server_cert, "server_cert", 0o644u32),
+            ("tls-server-key", &ep.server_key, "server_key", 0o600u32),
+            ("tls-crl", &ep.crl_file, "crl_file", 0o644u32),
+        ];
+        for (id, local_path, install_key, mode) in pairs {
+            let Some(remote_path) = ep.install.get(install_key) else {
+                continue;
+            };
+            if let Ok(bytes) = std::fs::read(crate::util::expand_tilde(Path::new(local_path))) {
+                creds.push(ResolvedCredential {
+                    id: id.to_owned(),
+                    path: remote_path.clone(),
+                    mode,
+                    data: bytes,
+                });
+            }
+        }
+        if !creds.is_empty() {
+            out.entry(ep.host.clone())
+                .or_default()
+                .push(CredentialBinding::new(&["verify-tls-material"], creds));
+        }
+    }
+    out
 }
 
 fn reports_json(reports: &[HostReport]) -> String {

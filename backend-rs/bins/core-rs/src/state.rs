@@ -122,6 +122,7 @@ pub struct LeaderProbe {
 /// Every pool of the process.
 pub struct Pools {
     pub main: PgPool,
+    pub worker: Option<PgPool>,
     pub audit: Option<PgPool>,
     pub log: Option<PgPool>,
     pub leader: Option<PgPool>,
@@ -131,6 +132,7 @@ impl std::fmt::Debug for Pools {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pools")
             .field("main", &"<pool>")
+            .field("worker", &self.worker.is_some())
             .field("audit", &self.audit.is_some())
             .field("log", &self.log.is_some())
             .field("leader", &self.leader.is_some())
@@ -206,6 +208,10 @@ impl AppState {
                 );
             }
         }
+        let worker = match &config.database.worker {
+            Some(spec) => Some(connect_pool(spec).await?),
+            None => None,
+        };
         let audit = match &config.database.audit {
             Some(spec) => Some(connect_pool(spec).await?),
             None => None,
@@ -317,7 +323,7 @@ impl AppState {
 
         let redis_configured = config.redis_url.is_some();
         let redis = match &config.redis_url {
-            Some(url) => match connect_redis(url).await {
+            Some(url) => match connect_redis(url, config.redis_tls.as_ref()).await {
                 Ok(manager) => Some(manager),
                 Err(error) => {
                     warn!(error = %error, "Redis unavailable; session revocation uses the table only");
@@ -330,9 +336,10 @@ impl AppState {
         // The realtime bus reuses the revocation connection for `PUBLISH` and opens its own RESP3
         // connection for the subscription. A Redis failure only disables the fast path; the SSE
         // handlers keep their database-poll fallback.
-        let candidate = Arc::new(RealtimeBus::with_publisher(
+        let candidate = Arc::new(RealtimeBus::with_publisher_and_tls(
             config.redis_url.as_deref(),
             redis.clone(),
+            config.redis_tls.clone(),
         ));
         let realtime = REALTIME_BUS.get_or_init(|| candidate.clone()).clone();
 
@@ -357,6 +364,7 @@ impl AppState {
             config: Arc::new(config),
             pools: Pools {
                 main,
+                worker,
                 audit,
                 log,
                 leader: Some(leader_pool),
@@ -394,6 +402,9 @@ impl AppState {
             }
         }
         if let Some(pool) = &self.pools.leader {
+            pool.close().await;
+        }
+        if let Some(pool) = &self.pools.worker {
             pool.close().await;
         }
         if let Some(pool) = &self.pools.audit {
@@ -456,8 +467,11 @@ pub fn dedicated_leader_spec(spec: &PoolSpec) -> PoolSpec {
     leader
 }
 
-async fn connect_redis(url: &str) -> Result<ConnectionManager, String> {
-    let client = redis::Client::open(url).map_err(|error| error.to_string())?;
+async fn connect_redis(
+    url: &str,
+    tls: Option<&pg_redis::RedisTlsConfig>,
+) -> Result<ConnectionManager, String> {
+    let client = pg_redis::build_redis_client(url, tls).map_err(|error| error.to_string())?;
     match tokio::time::timeout(REDIS_CONNECT_TIMEOUT, client.get_connection_manager()).await {
         Ok(Ok(manager)) => Ok(manager),
         Ok(Err(error)) => Err(error.to_string()),

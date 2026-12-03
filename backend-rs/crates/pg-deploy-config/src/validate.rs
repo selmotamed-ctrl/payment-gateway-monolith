@@ -40,6 +40,7 @@ const PLACEHOLDER_MARKERS: &[&str] = &[
 pub const SECRET_FIELDS: &[&str] = &[
     "database.owner_password",
     "database.app_password",
+    "database.worker_password",
     "database.replication_password",
     "database.url",
     "audit_database.password",
@@ -60,6 +61,18 @@ pub const SECRET_FIELDS: &[&str] = &[
     "services.fake_rails.jwt_secret",
     "services.fake_rails.seeder_token",
     "services.fake_rails.control_token",
+    "observability.grafana.admin_password",
+    "observability.postgres_exporter.data_source",
+    "admin_bootstrap.password",
+    "storage.patroni.superuser_password",
+    "storage.patroni.restapi_password",
+    "storage.redis.core_password",
+    "storage.redis.worker_password",
+    "storage.redis.backup_password",
+    "storage.audit.owner_password",
+    "storage.audit.writer_password",
+    "storage.log.owner_password",
+    "storage.log.writer_password",
 ];
 
 /// True when a value is a reference into the encrypted store (`secret:<name>`).
@@ -574,8 +587,10 @@ pub fn validate(config: &PgctlConfig) -> Vec<ConfigProblem> {
     check_sandbox_and_seed(config, &mut problems);
     check_services(config, &mut problems);
     check_observability(config, &mut problems);
+    check_auxiliary_tiers(config, &mut problems);
     check_secret_references(config, &mut problems);
     check_watch_and_ssh(config, &mut problems);
+    problems.extend(audit_topology(config));
     problems.extend(pan_rail_guard(&config.extra));
     problems.sort_by(|left, right| {
         (left.code, &left.path, &left.message).cmp(&(right.code, &right.path, &right.message))
@@ -2613,6 +2628,10 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             config.database.app_password.as_ref(),
         ),
         (
+            "database.worker_password",
+            config.database.worker_password.as_ref(),
+        ),
+        (
             "database.replication_password",
             config.database.replication_password.as_ref(),
         ),
@@ -2677,6 +2696,46 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             "services.fake_rails.control_token",
             config.services.fake_rails.control_token.as_ref(),
         ),
+        (
+            "admin_bootstrap.password",
+            config.admin_bootstrap.password.as_ref(),
+        ),
+        (
+            "storage.patroni.superuser_password",
+            config.storage.patroni.superuser_password.as_ref(),
+        ),
+        (
+            "storage.patroni.restapi_password",
+            config.storage.patroni.restapi_password.as_ref(),
+        ),
+        (
+            "storage.redis.core_password",
+            config.storage.redis.core_password.as_ref(),
+        ),
+        (
+            "storage.redis.worker_password",
+            config.storage.redis.worker_password.as_ref(),
+        ),
+        (
+            "storage.redis.backup_password",
+            config.storage.redis.backup_password.as_ref(),
+        ),
+        (
+            "storage.audit.owner_password",
+            config.storage.audit.owner_password.as_ref(),
+        ),
+        (
+            "storage.audit.writer_password",
+            config.storage.audit.writer_password.as_ref(),
+        ),
+        (
+            "storage.log.owner_password",
+            config.storage.log.owner_password.as_ref(),
+        ),
+        (
+            "storage.log.writer_password",
+            config.storage.log.writer_password.as_ref(),
+        ),
     ];
     values.retain(|(_, value)| value.is_some());
     for (path, value) in values {
@@ -2690,6 +2749,238 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             }
         }
     }
+}
+
+fn check_auxiliary_tiers(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    if config.deployment.parallel == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_ENV_VALUE,
+            "deployment.parallel",
+            "must be at least 1",
+        ));
+    }
+    if config.is_production() && config.mail_sink.enabled {
+        problems.push(ConfigProblem::error(
+            codes::MAIL_SINK_IN_PRODUCTION,
+            "mail_sink.enabled",
+            "local mail sink cannot run in a production deployment",
+        ));
+    }
+    if config.is_production() && config.uat_studio.enabled {
+        problems.push(ConfigProblem::error(
+            codes::UAT_STUDIO_IN_PRODUCTION,
+            "uat_studio.enabled",
+            "UAT Studio cannot run in a production deployment",
+        ));
+    }
+    if config.uat_studio.enabled && config.uat_studio.nginx_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "uat_studio.nginx_port",
+            "port must be 1..65535",
+        ));
+    }
+    if let Some(domain) = &config.uat_studio.domain {
+        if !domain.eq_ignore_ascii_case("localhost") && !is_fqdn(domain) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_DOMAIN,
+                "uat_studio.domain",
+                format!("'{domain}' must be localhost or a fully qualified domain name"),
+            ));
+        }
+    }
+    if let Some(email) = &config.certbot.email {
+        if !is_email_address(email) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_EMAIL,
+                "certbot.email",
+                "must be an e-mail address",
+            ));
+        }
+    }
+    let boot = &config.admin_bootstrap;
+    if let Some(email) = &boot.email {
+        if !is_email_address(email) {
+            problems.push(ConfigProblem::error(
+                codes::ADMIN_BOOTSTRAP_INVALID,
+                "admin_bootstrap.email",
+                "must be an e-mail address",
+            ));
+        }
+    } else if boot.password.is_some() {
+        problems.push(ConfigProblem::error(
+            codes::ADMIN_BOOTSTRAP_INVALID,
+            "admin_bootstrap.email",
+            "is required when admin_bootstrap.password is set",
+        ));
+    }
+    if config.is_production() && boot.create_dev_users {
+        problems.push(ConfigProblem::error(
+            codes::ADMIN_BOOTSTRAP_INVALID,
+            "admin_bootstrap.create_dev_users",
+            "development user bootstrap is refused in a production deployment",
+        ));
+    }
+    if let Some(worker) = Some(config.database.worker_role.as_str()).filter(|r| !r.is_empty()) {
+        if !is_identifier(worker) || worker.to_ascii_lowercase().starts_with("pg_") {
+            problems.push(ConfigProblem::error(
+                codes::RESERVED_ROLE_NAME,
+                "database.worker_role",
+                "must be a PostgreSQL identifier that does not start with pg_",
+            ));
+        }
+    }
+}
+
+/// Topology safety and optimization audit for multi-host & production readiness.
+#[must_use]
+pub fn audit_topology(config: &PgctlConfig) -> Vec<ConfigProblem> {
+    let mut problems = Vec::new();
+    if config.is_production() {
+        for (index, host) in config.hosts.iter().enumerate() {
+            let has_db = host.has_role(Role::Db)
+                || host.has_role(Role::PgPrimary)
+                || host.has_role(Role::PgReplica);
+            let has_public_edge = host.has_role(Role::Merchant) || host.has_role(Role::Checkout);
+            if has_db && has_public_edge {
+                problems.push(ConfigProblem::warning(
+                    codes::PROD_DB_ON_PUBLIC_EDGE,
+                    format!("hosts[{index}]"),
+                    format!(
+                        "host '{}' runs PostgreSQL alongside a public internet edge in production; split data and public DMZ tiers onto separate machines",
+                        host.name
+                    ),
+                ));
+            }
+            if host.has_role(Role::Backup) && host.has_role(Role::PgPrimary) {
+                problems.push(ConfigProblem::warning(
+                    codes::PROD_BACKUP_ON_PRIMARY_HOST,
+                    format!("hosts[{index}]"),
+                    format!(
+                        "host '{}' runs backup storage alongside the PostgreSQL primary in production; place backups on a dedicated host for failure isolation",
+                        host.name
+                    ),
+                ));
+            }
+        }
+    }
+    if config.hosts_with_role(Role::Core).len() >= 2 && !config.database.pgbouncer {
+        problems.push(ConfigProblem::warning(
+            codes::MULTI_CORE_PGBOUNCER_RECOMMENDED,
+            "database.pgbouncer",
+            "multiple core hosts are configured without PgBouncer transaction pooling",
+        ));
+    }
+    problems
+}
+
+/// Validate resolved plain-text secrets (checking weakness without exposing values).
+#[must_use]
+pub fn validate_secrets(
+    config: &PgctlConfig,
+    secrets: &BTreeMap<String, String>,
+) -> Vec<ConfigProblem> {
+    let mut problems = Vec::new();
+    let refs: [(&str, Option<&String>); 24] = [
+        (
+            "database.owner_password",
+            config.database.owner_password.as_ref(),
+        ),
+        (
+            "database.app_password",
+            config.database.app_password.as_ref(),
+        ),
+        (
+            "database.worker_password",
+            config.database.worker_password.as_ref(),
+        ),
+        (
+            "database.replication_password",
+            config.database.replication_password.as_ref(),
+        ),
+        (
+            "audit_database.password",
+            config.audit_database.password.as_ref(),
+        ),
+        (
+            "log_database.password",
+            config.log_database.password.as_ref(),
+        ),
+        ("redis.password", config.redis.password.as_ref()),
+        (
+            "communication.smtp.password",
+            config.communication.smtp.password.as_ref(),
+        ),
+        (
+            "communication.sms.webhook_secret",
+            config.communication.sms.webhook_secret.as_ref(),
+        ),
+        (
+            "communication.google.client_secret",
+            config.communication.google.client_secret.as_ref(),
+        ),
+        (
+            "services.core.kms_master_key",
+            config.services.core.kms_master_key.as_ref(),
+        ),
+        (
+            "services.core.kms_master_key_hex",
+            config.services.core.kms_master_key_hex.as_ref(),
+        ),
+        (
+            "services.core.session_signing_ed25519_seed",
+            config.services.core.session_signing_ed25519_seed.as_ref(),
+        ),
+        ("object_storage.kek", config.object_storage.kek.as_ref()),
+        ("backup.access_key", config.backup.access_key.as_ref()),
+        ("backup.secret_key", config.backup.secret_key.as_ref()),
+        (
+            "backup.encryption_key",
+            config.backup.encryption_key.as_ref(),
+        ),
+        (
+            "services.fake_rails.admin_password",
+            config.services.fake_rails.admin_password.as_ref(),
+        ),
+        (
+            "services.fake_rails.jwt_secret",
+            config.services.fake_rails.jwt_secret.as_ref(),
+        ),
+        (
+            "services.fake_rails.seeder_token",
+            config.services.fake_rails.seeder_token.as_ref(),
+        ),
+        (
+            "services.fake_rails.control_token",
+            config.services.fake_rails.control_token.as_ref(),
+        ),
+        (
+            "observability.grafana.admin_password",
+            config.observability.grafana.admin_password.as_ref(),
+        ),
+        (
+            "admin_bootstrap.password",
+            config.admin_bootstrap.password.as_ref(),
+        ),
+        (
+            "storage.patroni.restapi_password",
+            config.storage.patroni.restapi_password.as_ref(),
+        ),
+    ];
+    for (path, reference) in refs {
+        let Some(ref_str) = reference else { continue };
+        let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
+        if let Some(val) = crate::secrets_registry::lookup_secret(secrets, key) {
+            if let Some(reason) = weak_secret_reason(val) {
+                problems.push(ConfigProblem::warning(
+                    codes::WEAK_SECRET,
+                    format!("secrets.{path}"),
+                    format!("secret for {path} {reason}"),
+                ));
+            }
+        }
+    }
+    problems
 }
 
 #[cfg(test)]

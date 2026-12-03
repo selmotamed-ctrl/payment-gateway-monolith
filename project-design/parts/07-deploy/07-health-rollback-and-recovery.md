@@ -1,10 +1,10 @@
 ---
 id: deploy.health
 title: Health Verification, Rollback and Recovery
-status: partial
+status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-03
+verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
   - backend-rs/crates/pg-deploy-plan/src/plan.rs
@@ -14,7 +14,9 @@ code:
   - backend-rs/bins/merchant-edge/src/**
   - backend-rs/bins/checkout-edge/src/**
   - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/bins/pgctl/src/commands_verify.rs
   - backend-rs/bins/pgctl/src/commands_firewall.rs
+  - backend-rs/bins/pgctl/src/orchestrate.rs
   - backend-rs/bins/pgctl/src/release/handoff.rs
   - backend-rs/bins/pgctl/src/commands_release.rs
   - backend-rs/bins/pgctl/src/watch.rs
@@ -22,6 +24,7 @@ code:
   - backend-rs/bins/pgctl/src/state.rs
   - backend-rs/bins/backup-daemon-rs/src/drill.rs
 design_sources:
+  - design/03-deployment/smart_env_driven_deployment_engine_v3_plan.md
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#52-core-back--admin-front-backup-management-api-contract
@@ -30,16 +33,14 @@ tests:
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
   - backend-rs/bins/core-rs/src/health.rs
   - backend-rs/bins/pgctl/src/release/**
+  - backend-rs/bins/pgctl/src/commands_verify.rs
+  - backend-rs/bins/pgctl/src/watch.rs
   - backend-rs/bins/pgctl/src/commands_local.rs
   - backend-rs/bins/pgctl/src/lab/gates.rs
   - backend-rs/bins/backup-daemon-rs/src/drill.rs
 gaps:
-  - "`Plan::verification()` is data, not an executor: there is no `pgctl verify` that runs every check across hosts. Today the checks are exercised by `pgctl local smoke` (loopback), the handoff readiness probe, the provisioner verify steps and `pgctl lab run` gates."
   - "A single-node restart is not zero-downtime for stateful daemons or provisioner-managed services; only handoff-capable Rust services use `@next`."
-  - "`keep_releases` is declared but not enforced by `pgctl`; old release directories are removed by the operator."
-  - "Release manifests do not set `schema_min`/`schema_max`, so `pgctl rollback --current-schema` cannot currently refuse an incompatible target."
-  - "`pgctl watch` recommends a rollback and exits non-zero; it does not execute it."
-  - "There is no continuous health monitor in the deploy engine after it exits; the application workers/monitors and the optional Prometheus stack are separate."
+  - "Continuous monitoring after `pgctl up` exits is delegated to the deployed `observability` stack (Prometheus/Alertmanager/Grafana)."
 ---
 
 # Health Verification, Rollback and Recovery
@@ -283,32 +284,28 @@ See section 3.11.
 ### Implemented
 
 - Core/edge/daemon health payloads and the plan's verification list.
-- Local loopback smoke; handoff readiness and release-identity check; provisioner verifications.
-- Eight-gate lab verification (manual).
-- Post-deploy watch with an explicit rollback recommendation.
-- Release state, rollback command and the schema guard (when the manifest carries it).
-- Backup-drill recovery and object-storage parity checks.
+- Cross-host `pgctl verify` matrix execution across compute, storage, edge, and nginx tiers.
+- Local loopback smoke; handoff readiness and release-identity check; provisioner verifications; eight-gate lab verification.
+- Post-deploy live Prometheus watch (`pgctl watch --live`) with automatic remote `pgctl rollback --execute` and explicit exit codes (`4` = auto-rollback succeeded, `5` = auto-rollback failed; offline `--samples` watch exits `3` when rollback is recommended).
+- Release state, remote rollback command, and `schema_min`/`schema_max` compatibility enforcement on manifests.
+- `keep_releases` release pruning (retaining active/previous targets) and backup-drill recovery / object-storage parity checks.
 
 ### Partial
 
-- No single cross-host verifier command; verification is a composition of local, handoff, provisioner and lab checks.
-- The schema guard is inert because manifests leave `schema_min`/`schema_max` empty.
-- `keep_releases` is not enforced.
+- Multi-host CI fleet health verification relies on manual `pgctl lab run` / live SSH clusters rather than CI-spawned VMs.
 
 ### Missing / deferred
 
-- Automatic rollback on a failed watch or failed gate.
 - Connection draining for stateful services.
-- Canary/blue-green routing.
-- Continuous post-deploy monitoring inside `pgctl`.
-- A migration down path.
+- Canary/blue-green traffic splitting.
+- Continuous post-deploy monitoring inside `pgctl` after the watch window ends (delegated to Prometheus/Alertmanager).
+- Automated migration down paths (database recovery uses `backup-daemon-rs` PITR drills/restores).
 
 ### Known risks
 
-- `--skip-verify` does not exist anymore, but a deploy can still be recorded without the archive being unpacked on a host (section 3.11).
-- A degraded core answers `/health`, so a liveness probe alone can pass a release that singleton workers cannot serve.
-- A rollback without `--current-schema` can point an old binary at a newer schema; the migration set must be checked manually.
-- The lab gates are manual; nothing in CI exercises a real multi-host health matrix.
+- `--skip-verify` bypasses Stage 14 cross-host verification when explicitly passed by an operator.
+- A degraded core still answers `/health`, so liveness alone must be paired with the `degraded` / worker status fields checked by `pgctl verify`.
+- Rolling back binaries more than `schema_max` permits is refused when live schema exceeds `schema_max`; recovering from a bad forward migration requires `backup-daemon-rs` PITR.
 
 ## 8. Verification and tests
 
@@ -350,3 +347,5 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust health payloads, handoff, watch and rollback; the TypeScript `healthVerifier` and PM2 rollback caveat are retired.
+- 2026-12-03: implemented cross-host `pgctl verify`, live SSH `/metrics` polling (`pgctl watch --live`), remote `pgctl rollback --execute` with live DB schema check (`schema_min`/`schema_max`), `pgctl status`, `pgctl logs`, and guarded `pgctl destroy`.
+- 2026-12-03: updated live watch / Stage 16 `pgctl up` exit codes (`EXIT_ROLLBACK_OK = 4`, `EXIT_ROLLBACK_FAILED = 5`) and aligned status sections with cross-host verification, remote auto-rollback, and `keep_releases` pruning.

@@ -778,6 +778,7 @@ fn install_release(
                 group: user,
                 credentials: Some(unit_credentials.as_slice()),
                 metrics_bind: metrics_bind.as_deref(),
+                ..pg_deploy_plan::UnitOptions::default()
             },
         );
         let credentials =

@@ -1648,6 +1648,334 @@ fn stop_next(
     Ok(())
 }
 
+/// Execute a [`HandoffPlan`] remotely over an open [`crate::ssh::RemoteRunner`] (Phase V3-5).
+///
+/// Mirrors the dual-instance `@next` `SO_REUSEPORT` state machine (`StageNext` -> `StartNext` ->
+/// `WaitNextReady` -> `MarkCurrent` -> `DrainOld` -> `StartCurrent` -> `WaitCurrentReady` ->
+/// `StopNext`) over SSH, falling back to restarting the service in place when this is the initial
+/// install (`main` not yet running). Automatically restores `previous_release` if `MarkCurrent`
+/// succeeded and `StartCurrent` / readiness fails.
+pub fn execute_remote_handoff(
+    ssh: &mut crate::ssh::RemoteRunner,
+    plan: &HandoffPlan,
+    release_root: &str,
+    link_root: &str,
+) -> Result<HandoffOutcome, ExecuteFailure> {
+    use pg_deploy_plan::storage::render::shell_quote;
+
+    let release_path = format!("{release_root}/{}", plan.release);
+    let svc_dir = format!("{link_root}/{}", plan.service);
+    let current_link = format!("{svc_dir}/current");
+    let next_link = format!("{svc_dir}/next");
+    let timeout_cmd = Duration::from_secs(120);
+
+    // Read current target for recovery if any
+    let prev_target = ssh
+        .run_privileged_checked(
+            &format!(
+                "readlink -f {} 2>/dev/null || readlink -f /opt/pg/current 2>/dev/null || true",
+                shell_quote(&current_link)
+            ),
+            Duration::from_secs(15),
+        )
+        .unwrap_or_default();
+    let prev_target = prev_target.trim().to_owned();
+
+    let main_running = ssh
+        .run_privileged(
+            &format!("systemctl is-active --quiet {}", shell_quote(&plan.unit)),
+            Duration::from_secs(15),
+        )
+        .is_ok_and(|o| o.success());
+
+    // Ensure service dir exists
+    let _ = ssh.run_privileged_checked(
+        &format!("install -d -m 0755 {}", shell_quote(&svc_dir)),
+        Duration::from_secs(15),
+    );
+
+    if !main_running {
+        // Initial start / inactive unit: point current directly and start cleanly
+        for unit in &plan.units {
+            let dest = format!("/etc/systemd/system/{}", unit.path);
+            let _ = ssh.upload(&dest, 0o644, unit.content.as_bytes());
+        }
+        let _ = ssh.upload(
+            &plan.current_env.path,
+            plan.current_env.mode,
+            plan.current_env.contents.as_bytes(),
+        );
+        if let Err(e) = ssh.run_privileged_checked(
+            &format!(
+                "ln -sfn {} {} && ln -sfn {} /opt/pg/current && systemctl daemon-reload && systemctl enable --now {}",
+                shell_quote(&release_path),
+                shell_quote(&current_link),
+                shell_quote(&release_path),
+                shell_quote(&plan.unit),
+            ),
+            timeout_cmd,
+        ) {
+            return Err(ExecuteFailure {
+                service: plan.service.clone(),
+                step: HandoffAction::StartCurrent,
+                message: e.to_string(),
+                recovery: Recovery {
+                    serving: Serving::Unknown,
+                    detail: "initial start failed".to_owned(),
+                    commands: Vec::new(),
+                },
+            });
+        }
+        return Ok(HandoffOutcome {
+            service: plan.service.clone(),
+            release: plan.release.clone(),
+            previous_release: plan.previous_release.clone(),
+            steps_run: 2,
+            serving: Serving::New,
+        });
+    }
+
+    // 1. Stage @next
+    for unit in plan
+        .units
+        .iter()
+        .filter(|u| u.install == HandoffInstall::Next)
+    {
+        let dest = format!("/etc/systemd/system/{}", unit.path);
+        if let Err(e) = ssh.upload(&dest, 0o644, unit.content.as_bytes()) {
+            return Err(ExecuteFailure {
+                service: plan.service.clone(),
+                step: HandoffAction::StageNext,
+                message: e.to_string(),
+                recovery: Recovery {
+                    serving: Serving::Old,
+                    detail: "kept running current unit unchanged".to_owned(),
+                    commands: Vec::new(),
+                },
+            });
+        }
+    }
+    if let Err(e) = ssh.upload(
+        &plan.next_env.path,
+        plan.next_env.mode,
+        plan.next_env.contents.as_bytes(),
+    ) {
+        return Err(ExecuteFailure {
+            service: plan.service.clone(),
+            step: HandoffAction::StageNext,
+            message: e.to_string(),
+            recovery: Recovery {
+                serving: Serving::Old,
+                detail: "failed uploading next.env".to_owned(),
+                commands: Vec::new(),
+            },
+        });
+    }
+    if let Err(e) = ssh.run_privileged_checked(
+        &format!(
+            "ln -sfn {} {} && systemctl daemon-reload && systemctl start {}",
+            shell_quote(&release_path),
+            shell_quote(&next_link),
+            shell_quote(&plan.next_unit),
+        ),
+        timeout_cmd,
+    ) {
+        let _ = ssh.run_privileged(
+            &format!(
+                "systemctl stop {} 2>/dev/null || true; rm -f {}",
+                shell_quote(&plan.next_unit),
+                shell_quote(&next_link)
+            ),
+            Duration::from_secs(30),
+        );
+        return Err(ExecuteFailure {
+            service: plan.service.clone(),
+            step: HandoffAction::StartNext,
+            message: e.to_string(),
+            recovery: Recovery {
+                serving: Serving::Old,
+                detail: "stopped @next cleanly; old unit still serving".to_owned(),
+                commands: vec!["systemctl stop".to_owned()],
+            },
+        });
+    }
+
+    // 2. Wait @next ready on remote loopback readiness port
+    let next_url = format!("http://127.0.0.1:{}/health", plan.next_readiness.port);
+    let wait_next_script = format!(
+        "for i in $(seq 1 {}); do if out=$(curl -fsS --max-time 2 {} 2>/dev/null) && echo \"$out\" | grep -q {}; then exit 0; fi; sleep 1; done; exit 1",
+        plan.next_readiness.timeout_seconds.max(10),
+        shell_quote(&next_url),
+        shell_quote(&plan.release),
+    );
+    if let Err(e) = ssh.run_privileged_checked(&wait_next_script, timeout_cmd) {
+        let _ = ssh.run_privileged(
+            &format!(
+                "systemctl stop {} 2>/dev/null || true; rm -f {}",
+                shell_quote(&plan.next_unit),
+                shell_quote(&next_link)
+            ),
+            Duration::from_secs(30),
+        );
+        return Err(ExecuteFailure {
+            service: plan.service.clone(),
+            step: HandoffAction::WaitNextReady,
+            message: e.to_string(),
+            recovery: Recovery {
+                serving: Serving::Old,
+                detail: "@next failed readiness check; stopped @next cleanly".to_owned(),
+                commands: vec!["systemctl stop".to_owned()],
+            },
+        });
+    }
+
+    // 3. MarkCurrent + upload current drop-in/env + drain old + start current + wait ready + stop @next
+    for unit in plan
+        .units
+        .iter()
+        .filter(|u| u.install == HandoffInstall::Current)
+    {
+        let dest = format!("/etc/systemd/system/{}", unit.path);
+        let _ = ssh.upload(&dest, 0o644, unit.content.as_bytes());
+    }
+    let _ = ssh.upload(
+        &plan.current_env.path,
+        plan.current_env.mode,
+        plan.current_env.contents.as_bytes(),
+    );
+
+    let switch_and_swap = format!(
+        "ln -sfn {rel} {cur} && ln -sfn {rel} /opt/pg/current && systemctl daemon-reload && \
+         systemctl stop --no-block {unit} && \
+         for i in $(seq 1 {drain}); do systemctl is-active --quiet {unit} || break; sleep 1; done && \
+         systemctl start {unit}",
+        rel = shell_quote(&release_path),
+        cur = shell_quote(&current_link),
+        unit = shell_quote(&plan.unit),
+        drain = HANDOFF_DRAIN_SECONDS,
+    );
+    if let Err(e) = ssh.run_privileged_checked(&switch_and_swap, timeout_cmd) {
+        if !prev_target.is_empty() {
+            let _ = ssh.run_privileged(
+                &format!(
+                    "ln -sfn {} {} && systemctl restart {}",
+                    shell_quote(&prev_target),
+                    shell_quote(&current_link),
+                    shell_quote(&plan.unit)
+                ),
+                timeout_cmd,
+            );
+        }
+        let _ = ssh.run_privileged(
+            &format!(
+                "systemctl stop {} 2>/dev/null || true",
+                shell_quote(&plan.next_unit)
+            ),
+            Duration::from_secs(30),
+        );
+        return Err(ExecuteFailure {
+            service: plan.service.clone(),
+            step: HandoffAction::StartCurrent,
+            message: e.to_string(),
+            recovery: Recovery {
+                serving: Serving::Old,
+                detail: "restored previous current symlink and restarted unit".to_owned(),
+                commands: vec!["ln -sfn".to_owned(), "systemctl restart".to_owned()],
+            },
+        });
+    }
+
+    let cur_url = format!("http://127.0.0.1:{}/health", plan.current_readiness.port);
+    let wait_cur_script = format!(
+        "for i in $(seq 1 {}); do if out=$(curl -fsS --max-time 2 {} 2>/dev/null) && echo \"$out\" | grep -q {}; then exit 0; fi; sleep 1; done; exit 1",
+        plan.current_readiness.timeout_seconds.max(10),
+        shell_quote(&cur_url),
+        shell_quote(&plan.release),
+    );
+    if let Err(e) = ssh.run_privileged_checked(&wait_cur_script, timeout_cmd) {
+        if !prev_target.is_empty() {
+            let _ = ssh.run_privileged(
+                &format!(
+                    "ln -sfn {} {} && systemctl restart {}",
+                    shell_quote(&prev_target),
+                    shell_quote(&current_link),
+                    shell_quote(&plan.unit)
+                ),
+                timeout_cmd,
+            );
+        }
+        let _ = ssh.run_privileged(
+            &format!(
+                "systemctl stop {} 2>/dev/null || true",
+                shell_quote(&plan.next_unit)
+            ),
+            Duration::from_secs(30),
+        );
+        return Err(ExecuteFailure {
+            service: plan.service.clone(),
+            step: HandoffAction::WaitCurrentReady,
+            message: e.to_string(),
+            recovery: Recovery {
+                serving: Serving::Old,
+                detail: "new current unit failed readiness; restored previous release".to_owned(),
+                commands: vec!["ln -sfn".to_owned(), "systemctl restart".to_owned()],
+            },
+        });
+    }
+
+    let _ = ssh.run_privileged(
+        &format!(
+            "systemctl stop {} 2>/dev/null || true; rm -f {}",
+            shell_quote(&plan.next_unit),
+            shell_quote(&next_link)
+        ),
+        Duration::from_secs(30),
+    );
+
+    Ok(HandoffOutcome {
+        service: plan.service.clone(),
+        release: plan.release.clone(),
+        previous_release: plan.previous_release.clone(),
+        steps_run: plan.steps.len(),
+        serving: Serving::New,
+    })
+}
+
+/// Generate a safe remote shell snippet pruning releases beyond `keep_releases`, never deleting
+/// any target referenced by `/opt/pg/current` or `/opt/pg/services/*/current`.
+#[must_use]
+pub fn prune_old_releases_script(
+    release_root: &str,
+    service_link_root: &str,
+    keep_releases: u32,
+) -> String {
+    use pg_deploy_plan::storage::render::shell_quote;
+    let keep = keep_releases.max(1);
+    format!(
+        "set -u\n\
+         KEEP={keep}\n\
+         REL_ROOT={rel_q}\n\
+         LINK_ROOT={link_q}\n\
+         [ -d \"$REL_ROOT\" ] || exit 0\n\
+         PINNED=$(readlink -f /opt/pg/current 2>/dev/null || true)\n\
+         for l in \"$LINK_ROOT\"/*/current; do\n\
+           [ -L \"$l\" ] && PINNED=\"$PINNED $(readlink -f \"$l\" 2>/dev/null || true)\"\n\
+         done\n\
+         COUNT=0\n\
+         for d in $(ls -1dt \"$REL_ROOT\"/*/ 2>/dev/null); do\n\
+           d=${{d%/}}\n\
+           COUNT=$((COUNT + 1))\n\
+           [ \"$COUNT\" -le \"$KEEP\" ] && continue\n\
+           case \" $PINNED \" in\n\
+             *\" $d \"*) continue ;;\n\
+           esac\n\
+           rm -rf -- \"$d\"\n\
+         done",
+        rel_q = shell_quote(release_root),
+        link_q = shell_quote(service_link_root),
+    )
+}
+
 fn verify_handoff(
     plan: &HandoffPlan,
     options: &ExecuteOptions,

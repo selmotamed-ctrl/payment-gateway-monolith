@@ -114,7 +114,9 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
     util::write_atomic(&sbom_path, sbom_text.as_bytes(), 0o644)
         .map_err(|error| ReleaseError::io(sbom_path.display(), error))?;
 
-    // 4. Manifest.
+    // 4. Manifest (with schema_min/schema_max derived from shipped migrations).
+    let (schema_min, schema_max) =
+        derive_schema_bounds(&staging.path().join("share/db/migrations"));
     let files = collect_entries(staging.path(), "")?;
     let manifest = Manifest {
         schema: MANIFEST_SCHEMA,
@@ -126,8 +128,8 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
         binaries,
         files,
         sbom: "sbom.json".to_owned(),
-        schema_min: None,
-        schema_max: None,
+        schema_min,
+        schema_max,
     };
     validate_manifest(&manifest).map_err(ReleaseError::Manifest)?;
     let manifest_text = util::json_pretty(&manifest)?;
@@ -203,6 +205,34 @@ fn render_configuration(
     util::write_atomic(&rendered.join("workers.json"), workers.as_bytes(), 0o644)
         .map_err(|error| ReleaseError::io("rendered/workers.json", error))?;
 
+    let resource_plan = pg_deploy_plan::resources::ResourcePlan::compute(
+        config,
+        &std::collections::BTreeMap::new(),
+    );
+    let resource_text = util::json_pretty(&resource_plan)?;
+    util::write_atomic(
+        &rendered.join("resource-plan.json"),
+        resource_text.as_bytes(),
+        0o644,
+    )
+    .map_err(|error| ReleaseError::io("rendered/resource-plan.json", error))?;
+
+    let portals_dir = rendered.join("portals");
+    std::fs::create_dir_all(&portals_dir)
+        .map_err(|error| ReleaseError::io(portals_dir.display(), error))?;
+    for portal in [
+        pg_deploy_plan::portal::PortalKind::Admin,
+        pg_deploy_plan::portal::PortalKind::Merchant,
+        pg_deploy_plan::portal::PortalKind::Checkout,
+        pg_deploy_plan::portal::PortalKind::FakeRails,
+    ] {
+        let sub = portals_dir.join(portal.as_str());
+        std::fs::create_dir_all(&sub).map_err(|error| ReleaseError::io(sub.display(), error))?;
+        let js = pg_deploy_plan::portal::render_runtime_config_js(config, portal);
+        util::write_atomic(&sub.join("runtime-config.js"), js.as_bytes(), 0o644)
+            .map_err(|error| ReleaseError::io("runtime-config.js", error))?;
+    }
+
     let units = rendered.join("units");
     std::fs::create_dir_all(&units).map_err(|error| ReleaseError::io(units.display(), error))?;
     for service in desired
@@ -220,6 +250,7 @@ fn render_configuration(
                 group: user,
                 credentials: Some(credentials.as_slice()),
                 metrics_bind: metrics_bind.as_deref(),
+                ..UnitOptions::default()
             },
         );
         let path = units.join(format!("{}.service", service.systemd_unit));
@@ -232,6 +263,31 @@ fn render_configuration(
         }
     }
     Ok(())
+}
+
+fn derive_schema_bounds(migrations_dir: &Path) -> (Option<u32>, Option<u32>) {
+    if !migrations_dir.is_dir() {
+        return (None, None);
+    }
+    let mut versions = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(migrations_dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if !s.ends_with(".sql") {
+                continue;
+            }
+            let prefix: String = s.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(ver) = prefix.parse::<u32>() {
+                versions.push(ver);
+            }
+        }
+    }
+    versions.sort_unstable();
+    match (versions.first().copied(), versions.last().copied()) {
+        (Some(min), Some(max)) => (Some(min), Some(max)),
+        _ => (None, None),
+    }
 }
 
 fn find_db_source_dir(bin_dir: &Path) -> Option<PathBuf> {

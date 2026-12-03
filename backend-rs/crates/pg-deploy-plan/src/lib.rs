@@ -23,17 +23,23 @@
 #![forbid(unsafe_code)]
 
 pub mod backup_daemon;
+pub mod bootstrap;
 pub mod diff;
 pub mod firewall;
 pub mod metrics;
 pub mod minio;
+pub mod mode;
 pub mod nginx;
 pub mod object_storage;
 pub mod observability;
 pub mod plan;
+pub mod portal;
+pub mod resources;
 pub mod route;
+pub mod service_env;
 pub mod storage;
 pub mod systemd;
+pub mod telemetry;
 pub mod verify;
 
 pub use backup_daemon::{plan_backup_daemon, BackupDaemonPlan};

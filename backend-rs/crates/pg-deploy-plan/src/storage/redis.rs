@@ -583,8 +583,8 @@ mod tests {
         assert!(text.contains("volatile-ttl"));
         assert!(text.contains("users.acl"));
         assert!(text.contains("verify-tls-only"));
-        assert!(text.contains("ufw allow from 10.0.0.11"));
-        assert!(!text.contains("10.0.0.40 to any port"));
+        assert!(!text.contains("ufw allow"));
+        assert!(text.contains("pgctl firewall"));
         assert!(!text.contains("[ true = 1 ]"));
         assert!(!text.contains("[ false = 1 ]"));
     }

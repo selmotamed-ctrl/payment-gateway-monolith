@@ -149,12 +149,30 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                         .unwrap_or(config.services.edges.merchant.port);
                     push(port, local.clone(), "merchant-back from local nginx");
                     public_ports(&mut push, config, Role::Merchant, &mut warnings, &host.name);
+                    if let Some(lan_port) = config.services.edges.merchant.lan_port {
+                        if lan_port > 0 {
+                            push(
+                                lan_port,
+                                management.clone(),
+                                "merchant LAN portal from LAN allowlist",
+                            );
+                        }
+                    }
                 }
                 Role::Checkout => {
                     let port = planned_port(&desired, &host.name, "pg-checkout-back")
                         .unwrap_or(config.services.edges.checkout.port);
                     push(port, local.clone(), "checkout-back from local nginx");
                     public_ports(&mut push, config, Role::Checkout, &mut warnings, &host.name);
+                    if let Some(lan_port) = config.services.edges.checkout.lan_port {
+                        if lan_port > 0 {
+                            push(
+                                lan_port,
+                                management.clone(),
+                                "checkout LAN portal from LAN allowlist",
+                            );
+                        }
+                    }
                 }
                 Role::FakeRails => {
                     let port = planned_port(&desired, &host.name, "pg-fake-rails-back")
@@ -219,6 +237,83 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
             }
         }
 
+        if config.observability.enabled {
+            let obs = &config.observability;
+            let is_monitor = obs
+                .host
+                .as_deref()
+                .is_some_and(|h| h == host.name || h == host.address || h == host.private_ip);
+            if is_monitor {
+                push(
+                    obs.prometheus.port,
+                    management.clone(),
+                    "Prometheus UI from LAN allowlist",
+                );
+                push(
+                    obs.alertmanager.port,
+                    management.clone(),
+                    "Alertmanager UI from LAN allowlist",
+                );
+                push(
+                    obs.grafana.port,
+                    management.clone(),
+                    "Grafana dashboard from LAN allowlist",
+                );
+            }
+            if let Some(mon_host) = obs.host.as_deref().and_then(|mh| {
+                desired
+                    .hosts
+                    .iter()
+                    .find(|h| h.name == mh || h.address == mh || h.private_ip == mh)
+            }) {
+                let mut mon_sources = local.clone();
+                if let Some(cidr) = host_cidr(if mon_host.private_ip.is_empty() {
+                    &mon_host.address
+                } else {
+                    &mon_host.private_ip
+                }) {
+                    mon_sources.push(cidr);
+                }
+                if obs.node_exporter.enabled {
+                    push(
+                        obs.node_exporter.port,
+                        mon_sources.clone(),
+                        "node_exporter from Prometheus",
+                    );
+                }
+                if obs.postgres_exporter.enabled
+                    && (host.roles.contains(&Role::PgPrimary) || host.roles.contains(&Role::Db))
+                {
+                    push(
+                        obs.postgres_exporter.port,
+                        mon_sources,
+                        "postgres_exporter from Prometheus",
+                    );
+                }
+            }
+        }
+
+        if !config.is_production() && config.uat_studio.enabled {
+            let on_host = config.uat_studio.host.as_deref().map_or(
+                host.roles.contains(&Role::Admin) || host.roles.contains(&Role::Core),
+                |uh| uh == host.name || uh == host.address || uh == host.private_ip,
+            );
+            if on_host {
+                push(
+                    config.uat_studio.nginx_port,
+                    management.clone(),
+                    "UAT Studio from LAN allowlist",
+                );
+            }
+        }
+        if !config.is_production() && config.mail_sink.enabled && host.roles.contains(&Role::Core) {
+            push(
+                config.mail_sink.http_port,
+                management.clone(),
+                "local mail sink web inbox from LAN allowlist",
+            );
+        }
+
         drop(push);
         let rules = normalize(rules);
         let ruleset = render_ruleset(&rules);
@@ -248,10 +343,14 @@ fn public_ports(
     };
     if edge.public_host.is_some() {
         push(edge.nginx_port, Vec::new(), "public HTTPS vhost");
-        push(80, Vec::new(), "public HTTP (redirect to HTTPS)");
+        push(
+            edge.http_port,
+            Vec::new(),
+            "public HTTP (redirect to HTTPS / ACME HTTP-01)",
+        );
         warnings.push(format!(
-            "{host}: port 80/{} are open to any source (public vhost)",
-            edge.nginx_port
+            "{host}: port {}/{} are open to any source (public vhost)",
+            edge.http_port, edge.nginx_port
         ));
     }
 }

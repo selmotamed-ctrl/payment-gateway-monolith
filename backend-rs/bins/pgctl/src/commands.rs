@@ -9,12 +9,15 @@
 use std::path::Path;
 
 use pg_deploy_config::{
-    import_env_detailed, json_schema_pretty, load_toml_file, parse_env_file, save_toml_file,
-    validate, ConfigProblem, PgctlConfig, Severity,
+    import_env_detailed, json_schema_pretty, parse_env_file, save_toml_file, ConfigProblem,
+    PgctlConfig, Severity,
 };
 use pg_deploy_plan::plan;
 
-use crate::cli::{Cli, Command, ConfigCommand, OpsCommand, ReleaseCommand, SandboxCommand};
+use crate::cli::{
+    Cli, Command, ConfigCommand, EnvCommand, OpsCommand, ReleaseCommand, SandboxCommand,
+};
+use crate::config_load;
 use crate::redact;
 
 /// Success.
@@ -26,6 +29,10 @@ pub const EXIT_USAGE: u8 = 2;
 /// A precondition is missing: the environment cannot satisfy the command (missing document,
 /// credentials, database URL, privileges, ...).
 pub const EXIT_PRECONDITION: u8 = 3;
+/// Post-deploy watch window breached SLO thresholds and automatic rollback succeeded.
+pub const EXIT_ROLLBACK_OK: u8 = 4;
+/// Post-deploy watch window breached SLO thresholds and automatic rollback failed.
+pub const EXIT_ROLLBACK_FAILED: u8 = 5;
 
 /// What a command produced.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -94,7 +101,7 @@ pub fn execute(cli: &Cli) -> Report {
             }
         }
         Command::Config { command } => match command {
-            ConfigCommand::Validate(args) => run_validate(cli, &args.file),
+            ConfigCommand::Validate(args) => run_validate(cli, args.file.as_deref()),
             ConfigCommand::Import(args) => {
                 run_import(cli, &args.env_file, &args.out, args.secrets_out.as_deref())
             }
@@ -102,14 +109,13 @@ pub fn execute(cli: &Cli) -> Report {
                 Report::ok(json_schema_pretty().lines().map(str::to_owned).collect())
             }
         },
-        Command::Plan(args) => {
-            let Some(path) = args.file.clone().or_else(|| cli.config.clone()) else {
-                return Report::usage(
-                    "plan requires --file <PATH> (or the global --config <PATH>)",
-                );
-            };
-            run_plan(cli, &path)
-        }
+        Command::Env { command } => match command {
+            EnvCommand::Init(args) => {
+                config_load::run_env_init(cli, &args.preset, &args.out, args.force)
+            }
+        },
+        Command::Plan(args) => run_plan(cli, args),
+        Command::Preflight(args) => crate::preflight::run(cli, args),
         Command::Provision { command } => crate::commands_provision::run(cli, command),
         Command::Db { command } => crate::commands_ops::run_db(cli, command),
         Command::Hosts { command } => crate::commands_ops::run_hosts(cli, command),
@@ -117,6 +123,11 @@ pub fn execute(cli: &Cli) -> Report {
         Command::Deploy(args) => crate::commands_release::run_deploy(cli, args),
         Command::Rollback(args) => crate::commands_release::run_rollback(cli, args),
         Command::Watch(args) => crate::commands_release::run_watch(cli, args),
+        Command::Verify(args) => crate::commands_verify::run(cli, args),
+        Command::Up(args) => crate::orchestrate::run_up(cli, args),
+        Command::Status(args) => crate::orchestrate::run_status(cli, args),
+        Command::Logs(args) => crate::orchestrate::run_logs(cli, args),
+        Command::Destroy(args) => crate::orchestrate::run_destroy(cli, args),
         Command::RouteTable(args) => crate::commands_ops::run_route_table(cli, args),
         Command::Workers { command } => crate::commands_ops::run_workers(cli, command),
         Command::Push(args) => crate::commands_ops::run_push(cli, args),
@@ -283,12 +294,12 @@ fn run_sandbox(cli: &Cli, command: &SandboxCommand) -> Report {
     }
 }
 
-fn run_validate(cli: &Cli, path: &Path) -> Report {
-    let config = match load_toml_file(path) {
-        Ok(config) => config,
-        Err(error) => return Report::failure(redact::redact_line(&error.to_string())),
+fn run_validate(cli: &Cli, file: Option<&Path>) -> Report {
+    let loaded = match config_load::load_deployment_source(cli, file, None) {
+        Ok(loaded) => loaded,
+        Err(error) => return error.into_report(),
     };
-    let problems = validate(&config);
+    let problems = &loaded.problems;
     let errors = problems.iter().filter(|problem| problem.is_error()).count();
     let warnings = problems.len() - errors;
     let mut report = Report {
@@ -298,17 +309,19 @@ fn run_validate(cli: &Cli, path: &Path) -> Report {
     };
     if cli.json {
         let payload = serde_json::json!({
-            "file": path.display().to_string(),
+            "file": loaded.source_path.display().to_string(),
+            "source_type": if loaded.is_env_source { "env" } else { "toml" },
             "ok": errors == 0,
             "errors": errors,
             "warnings": warnings,
+            "generated_secrets": loaded.generated_secrets,
             "problems": problems,
         });
         report
             .stdout
             .push(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned()));
     } else {
-        for problem in &problems {
+        for problem in problems {
             let line = redact::redact_line(&problem.to_string());
             if problem.is_error() {
                 report.stderr.push(line);
@@ -319,12 +332,12 @@ fn run_validate(cli: &Cli, path: &Path) -> Report {
         report.stdout.push(if errors == 0 {
             format!(
                 "{}: ok ({errors} error(s), {warnings} warning(s))",
-                path.display()
+                loaded.source_path.display()
             )
         } else {
             format!(
                 "{}: failed ({errors} error(s), {warnings} warning(s))",
-                path.display()
+                loaded.source_path.display()
             )
         });
     }
@@ -473,12 +486,31 @@ fn run_import(cli: &Cli, env_file: &Path, out: &Path, secrets_out: Option<&Path>
     report
 }
 
-fn run_plan(cli: &Cli, path: &Path) -> Report {
-    let config: PgctlConfig = match load_toml_file(path) {
-        Ok(config) => config,
-        Err(error) => return Report::failure(redact::redact_line(&error.to_string())),
+fn run_plan(cli: &Cli, args: &crate::cli::PlanArgs) -> Report {
+    let loaded = match config_load::load_deployment_source(
+        cli,
+        args.file.as_deref(),
+        args.secrets.as_deref(),
+    ) {
+        Ok(loaded) => loaded,
+        Err(error) => return error.into_report(),
     };
+    let config: PgctlConfig = loaded.config.clone();
     let desired = plan(&config);
+    let telemetry = if args.probe {
+        crate::preflight::evaluate_preflight(
+            &loaded,
+            true,
+            false,
+            args.known_hosts.as_deref(),
+            &args.sudo_password_env,
+        )
+        .telemetry
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let mode_plan = pg_deploy_plan::mode::resolve_modes(&config, &telemetry);
+    let resource_plan = pg_deploy_plan::resources::ResourcePlan::compute(&config, &telemetry);
     // D4-T02: the storage TLS section is part of the deploy plan. Paths and SANs come from the
     // certificate catalogue, so the storage provisioners consume one source of truth.
     let storage_tls = crate::pki::storage::plan_for_config(&config, None);
@@ -497,6 +529,12 @@ fn run_plan(cli: &Cli, path: &Path) -> Report {
                 if let Ok(section) = serde_json::to_value(&storage_tls) {
                     value["pki"] = section;
                 }
+                if let Ok(m) = serde_json::to_value(&mode_plan) {
+                    value["mode_plan"] = m;
+                }
+                if let Ok(r) = serde_json::to_value(&resource_plan) {
+                    value["resource_plan"] = r;
+                }
                 report
                     .stdout
                     .push(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned()));
@@ -507,13 +545,30 @@ fn run_plan(cli: &Cli, path: &Path) -> Report {
         }
     } else {
         report.stdout.push(format!(
-            "Topology: {} host(s), {} service(s)",
+            "Topology: {} host(s), {} service(s), deploy mode: {} ({})",
             desired.hosts.len(),
-            desired.services.len()
+            desired.services.len(),
+            mode_plan.fleet_mode.as_str(),
+            if args.probe { "probed" } else { "offline" }
         ));
         for host in &desired.hosts {
+            let mode_note = mode_plan
+                .hosts
+                .get(&host.name)
+                .map(|m| m.mode.as_str())
+                .unwrap_or("auto");
+            let res_note = resource_plan
+                .hosts
+                .get(&host.name)
+                .map(|r| {
+                    format!(
+                        "{} MiB RAM, {} CPU, profile={:?}",
+                        r.total_ram_mb, r.cpu_cores, r.profile
+                    )
+                })
+                .unwrap_or_default();
             report.stdout.push(format!(
-                "  {}  {}:{}  [{}]",
+                "  {}  {}:{}  [{}]  mode={mode_note}  ({res_note})",
                 host.name,
                 host.address,
                 host.ssh_port,
@@ -521,7 +576,7 @@ fn run_plan(cli: &Cli, path: &Path) -> Report {
                     .iter()
                     .map(|role| role.as_str())
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
             ));
             for service in &host.services {
                 if let Some(planned) = desired.service(service) {
@@ -535,6 +590,15 @@ fn run_plan(cli: &Cli, path: &Path) -> Report {
                 }
             }
         }
+        report.stdout.push(format!(
+            "Resources: core_workers={}, edge_workers={}, core_db_pool_max={}, worker_db_pool_max={}, pgbouncer_pool={}/{}",
+            resource_plan.pool_and_workers.core_workers,
+            resource_plan.pool_and_workers.edge_workers,
+            resource_plan.pool_and_workers.core_db_pool_max,
+            resource_plan.pool_and_workers.worker_db_pool_max,
+            resource_plan.pool_and_workers.pgbouncer_default_pool_size,
+            resource_plan.pool_and_workers.pgbouncer_max_client_conn
+        ));
         report.stdout.push(format!(
             "PKI: {} (root + intermediate CA, {} storage client certificate(s)); storage TLS: {} PostgreSQL, {} PgBouncer, {} Redis endpoint(s) — see 'pgctl pki storage'",
             storage_tls.dir,

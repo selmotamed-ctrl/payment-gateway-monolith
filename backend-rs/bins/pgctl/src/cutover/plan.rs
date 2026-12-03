@@ -742,6 +742,7 @@ fn staged_service(config: &PgctlConfig, service: &PlannedService) -> CutoverServ
                 group: user,
                 credentials: Some(credentials.as_slice()),
                 metrics_bind: metrics_bind.as_deref(),
+                ..UnitOptions::default()
             },
         ),
     }

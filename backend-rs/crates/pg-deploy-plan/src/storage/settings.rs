@@ -12,267 +12,24 @@
 use std::net::IpAddr;
 
 use pg_deploy_config::{is_identifier, validate, DatabaseMode, Environment, PgctlConfig, Role};
+pub use pg_deploy_config::{
+    ClamavMode, ClamavOverrides, ClientCertMode, HaMode, IoMethod, PatroniOverrides, PgRoles,
+    PgSource, PgbouncerOverrides, PostgresOverrides, RedisEngine, RedisOverrides, SentinelMode,
+    StorageOverrides, SyncCommit, TierOverrides, TlsVerify, CLAMD_PORT, ETCD_CLIENT_PORT,
+    ETCD_PEER_PORT, PATRONI_RESTAPI_PORT, POSTGRES_MAJOR, SENTINEL_PORT,
+};
 use serde::{Deserialize, Serialize};
 
 use super::model::{codes, ProvisionFinding};
 
-/// PostgreSQL major this engine provisions (chapter 4 §3).
-pub const POSTGRES_MAJOR: u8 = 18;
 /// PGDG signing key (the repository the design pins when the distro has no `postgresql-18`).
 pub const PGDG_KEY_URL: &str = "https://www.postgresql.org/media/keys/ACCC4CF8.asc";
 /// PGDG apt root.
 pub const PGDG_APT_URL: &str = "https://apt.postgresql.org/pub/repos/apt";
 /// Default maintenance database.
 pub const MAINTENANCE_DATABASE: &str = "postgres";
-/// ClamAV loopback port (AUTO-06).
-pub const CLAMD_PORT: u16 = 3310;
-/// Default Sentinel listener.
-pub const SENTINEL_PORT: u16 = 26379;
-/// Default Patroni REST API listener (D5-T06).
-pub const PATRONI_RESTAPI_PORT: u16 = 8008;
-/// Default etcd client listener.
-pub const ETCD_CLIENT_PORT: u16 = 2379;
-/// Default etcd peer listener.
-pub const ETCD_PEER_PORT: u16 = 2380;
 /// The KYB upload limit clamd must accept.
 pub const KYB_UPLOAD_LIMIT_MB: u32 = 25;
-
-/// Where the PostgreSQL packages come from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PgSource {
-    /// Add the PGDG repository and install `postgresql-18` from it (chapter 7 §9).
-    #[default]
-    Pgdg,
-    /// Trust the distribution package to be PostgreSQL 18.
-    Distro,
-}
-
-/// PostgreSQL 18 asynchronous I/O method.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum IoMethod {
-    /// `io_uring` when the kernel supports it and liburing is installed, else `worker`.
-    #[default]
-    Auto,
-    /// Worker threads.
-    Worker,
-    /// `io_uring` (requires kernel ≥ 5.6 and liburing).
-    #[serde(rename = "io_uring", alias = "io-uring")]
-    IoUring,
-    /// Synchronous I/O.
-    Sync,
-}
-
-impl IoMethod {
-    /// The value written to `postgresql.conf` for a plan (auto resolves to `worker`; the apply
-    /// phase re-renders from the `io-uring` probe before writing the file).
-    #[must_use]
-    pub fn rendered(self) -> &'static str {
-        match self {
-            Self::Auto | Self::Worker => "worker",
-            Self::IoUring => "io_uring",
-            Self::Sync => "sync",
-        }
-    }
-
-    /// The CLI/TOML spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Worker => "worker",
-            Self::IoUring => "io_uring",
-            Self::Sync => "sync",
-        }
-    }
-}
-
-/// `synchronous_commit` for the ledger cluster.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SyncCommit {
-    /// Durable at commit (ledger default, S-DB-12).
-    #[default]
-    On,
-    /// Faster, loses the last commits on a crash (never for production money).
-    Off,
-    /// Local flush, wait for remote apply.
-    RemoteApply,
-    /// Local flush, wait for remote flush.
-    RemoteWrite,
-}
-
-impl SyncCommit {
-    /// The GUC value.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::On => "on",
-            Self::Off => "off",
-            Self::RemoteApply => "remote_apply",
-            Self::RemoteWrite => "remote_write",
-        }
-    }
-}
-
-/// High-availability mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HaMode {
-    /// One primary plus optional streaming replicas (this plan).
-    #[default]
-    None,
-    /// Operator-driven standby promotion (`manual-standby`).
-    ManualStandby,
-    /// Patroni + etcd (D5-T06).
-    Patroni,
-}
-
-impl HaMode {
-    /// The CLI/TOML spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::ManualStandby => "manual-standby",
-            Self::Patroni => "patroni",
-        }
-    }
-}
-
-/// TLS verification mode for a client link (`sslmode` spelling).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TlsVerify {
-    /// Encrypt, do not verify the peer (coexistence with TS self-signed certs).
-    Require,
-    /// Verify the chain against the internal CA.
-    VerifyCa,
-    /// Verify chain and hostname (D4-T02 target).
-    #[default]
-    VerifyFull,
-}
-
-impl TlsVerify {
-    /// The libpq/PgBouncer spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Require => "require",
-            Self::VerifyCa => "verify-ca",
-            Self::VerifyFull => "verify-full",
-        }
-    }
-
-    /// True when the peer certificate chain is verified.
-    #[must_use]
-    pub fn verifies(self) -> bool {
-        !matches!(self, Self::Require)
-    }
-}
-
-/// Client-certificate policy of a `hostssl` rule.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClientCertMode {
-    /// No client certificate (TS coexistence).
-    Off,
-    /// Certificate signed by the internal CA, hostname not checked.
-    VerifyCa,
-    /// Certificate signed by the internal CA, CN must match the database user.
-    #[default]
-    VerifyFull,
-}
-
-impl ClientCertMode {
-    /// The `pg_hba.conf` suffix (empty when off).
-    #[must_use]
-    pub fn hba_suffix(self) -> &'static str {
-        match self {
-            Self::Off => "",
-            Self::VerifyCa => " clientcert=verify-ca",
-            Self::VerifyFull => " clientcert=verify-full",
-        }
-    }
-}
-
-/// Redis-compatible engine.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RedisEngine {
-    /// `redis-server`.
-    #[default]
-    Redis,
-    /// `valkey` (the Arch replacement of redis).
-    Valkey,
-}
-
-impl RedisEngine {
-    /// The TOML spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Redis => "redis",
-            Self::Valkey => "valkey",
-        }
-    }
-
-    /// The systemd unit candidates, in detection order (port of `redisUnitDetectScript`).
-    #[must_use]
-    pub fn unit_candidates(self) -> &'static [&'static str] {
-        match self {
-            Self::Redis => &["redis-server", "redis", "valkey"],
-            Self::Valkey => &["valkey", "redis-server", "redis"],
-        }
-    }
-
-    /// Debian and Arch package names (the TS engine installs `redis-server` on Debian and
-    /// `valkey` on Arch, because Arch retired the redis package).
-    #[must_use]
-    pub fn packages(self) -> (&'static [&'static str], &'static [&'static str]) {
-        match self {
-            Self::Redis => (&["redis-server"], &["valkey"]),
-            Self::Valkey => (&["valkey"], &["valkey"]),
-        }
-    }
-}
-
-/// Sentinel (Redis HA) mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SentinelMode {
-    /// One Redis/Valkey node, no Sentinel.
-    #[default]
-    None,
-    /// Three Sentinel instances monitoring the primary.
-    Sentinel,
-}
-
-/// ClamAV management mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClamavMode {
-    /// pgctl installs and converges `clamd` on every core host.
-    Managed,
-    /// An operator runs `clamd` elsewhere (`KYB_CLAMD_ADDRESS` is set).
-    External,
-    /// No scanner (the TS `eicar` gate or no scanner; documents stay PENDING).
-    #[default]
-    Disabled,
-}
-
-impl ClamavMode {
-    /// The TOML spelling.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Managed => "managed",
-            Self::External => "external",
-            Self::Disabled => "disabled",
-        }
-    }
-}
 
 /// PostgreSQL settings of the plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -327,6 +84,8 @@ pub struct PostgresSettings {
     pub owner_password: Option<String>,
     /// Reference to the application password.
     pub app_password: Option<String>,
+    /// Reference to the dedicated background worker password.
+    pub worker_password: Option<String>,
     /// Reference to the replication password.
     pub replication_password: Option<String>,
 }
@@ -363,6 +122,7 @@ impl Default for PostgresSettings {
             sandbox_database: None,
             owner_password: None,
             app_password: None,
+            worker_password: None,
             replication_password: None,
         }
     }
@@ -409,31 +169,6 @@ pub struct MemorySizing {
     pub effective_cache_size: String,
     /// `maintenance_work_mem`.
     pub maintenance_work_mem: String,
-}
-
-/// PostgreSQL role names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct PgRoles {
-    /// Database owner; runs migrations and seeds only.
-    pub owner: String,
-    /// Runtime login; a member of [`Self::app_group`].
-    pub app: String,
-    /// Runtime group with DML-only grants.
-    pub app_group: String,
-    /// Streaming replication role.
-    pub replication: String,
-}
-
-impl Default for PgRoles {
-    fn default() -> Self {
-        Self {
-            owner: "gw_core_user".to_owned(),
-            app: "pgw_app_login".to_owned(),
-            app_group: "pgw_app".to_owned(),
-            replication: "gw_replicator".to_owned(),
-        }
-    }
 }
 
 /// PgBouncer settings.
@@ -635,50 +370,6 @@ impl PatroniSettings {
     pub fn etcd_tls_dir(&self) -> String {
         format!("{}/tls", self.etcd_config_dir)
     }
-}
-
-/// `[storage.patroni]` overlay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct PatroniOverrides {
-    /// DCS scope.
-    pub scope: Option<String>,
-    /// DCS namespace.
-    pub namespace: Option<String>,
-    /// REST API port.
-    pub restapi_port: Option<u16>,
-    /// etcd client port.
-    pub etcd_client_port: Option<u16>,
-    /// etcd peer port.
-    pub etcd_peer_port: Option<u16>,
-    /// etcd state directory.
-    pub etcd_data_dir: Option<String>,
-    /// etcd configuration directory.
-    pub etcd_config_dir: Option<String>,
-    /// Patroni configuration directory.
-    pub patroni_config_dir: Option<String>,
-    /// PostgreSQL data directory.
-    pub data_dir: Option<String>,
-    /// PostgreSQL `bin_dir` (empty means `PATH`).
-    pub bin_dir: Option<String>,
-    /// Superuser name.
-    pub superuser: Option<String>,
-    /// Reference to the superuser password.
-    pub superuser_password: Option<String>,
-    /// Reference to the REST API password.
-    pub restapi_password: Option<String>,
-    /// DCS `ttl`.
-    pub ttl: Option<u32>,
-    /// DCS `loop_wait`.
-    pub loop_wait: Option<u32>,
-    /// DCS `retry_timeout`.
-    pub retry_timeout: Option<u32>,
-    /// DCS `maximum_lag_on_failover`.
-    pub maximum_lag_on_failover: Option<u64>,
-    /// `synchronous_mode` (opt-in; `None` follows `sync_standbys`).
-    pub synchronous_mode: Option<bool>,
-    /// `use_pg_rewind`.
-    pub use_pg_rewind: Option<bool>,
 }
 
 /// Redis/Valkey settings.
@@ -981,11 +672,13 @@ impl StorageSettings {
                 roles: PgRoles {
                     owner: config.database.owner_role.clone(),
                     app: config.database.app_role.clone(),
+                    worker: config.database.worker_role.clone(),
                     replication: config.database.replication_role.clone(),
                     ..PgRoles::default()
                 },
                 owner_password: config.database.owner_password.clone(),
                 app_password: config.database.app_password.clone(),
+                worker_password: config.database.worker_password.clone(),
                 replication_password: config.database.replication_password.clone(),
                 ..PostgresSettings::default()
             },
@@ -1027,10 +720,11 @@ impl StorageSettings {
             // External databases are never provisioned, but the plan still reports the fact.
             settings.postgres.source = PgSource::Distro;
         }
+        config.storage.apply(&mut settings);
         settings
     }
 
-    /// Defaults, `pgctl.toml` and the `[storage]` overlay.
+    /// Defaults, `pgctl.toml` and any explicit `[storage]` overlay.
     #[must_use]
     pub fn resolve(config: &PgctlConfig, overrides: &StorageOverrides) -> Self {
         let mut settings = Self::from_config(config);
@@ -1039,190 +733,11 @@ impl StorageSettings {
     }
 }
 
-/// `[storage.postgres]` overlay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct PostgresOverrides {
-    /// PostgreSQL major (must stay 18).
-    pub version: Option<u8>,
-    /// Package source.
-    pub source: Option<PgSource>,
-    /// Host RAM in GB.
-    pub ram_gb: Option<u32>,
-    /// I/O method.
-    pub io_method: Option<IoMethod>,
-    /// `max_connections`.
-    pub max_connections: Option<u16>,
-    /// `work_mem` in MB.
-    pub work_mem_mb: Option<u32>,
-    /// `synchronous_commit`.
-    pub synchronous_commit: Option<SyncCommit>,
-    /// Synchronous standbys on the primary.
-    pub sync_standbys: Option<bool>,
-    /// `max_slot_wal_keep_size`.
-    pub max_slot_wal_keep_size: Option<String>,
-    /// `wal_compression`.
-    pub wal_compression: Option<bool>,
-    /// `log_min_duration_statement`.
-    pub log_min_duration_ms: Option<u32>,
-    /// `hot_standby_feedback` on replicas.
-    pub hot_standby_feedback: Option<bool>,
-    /// Require `initdb --data-checksums`.
-    pub data_checksums: Option<bool>,
-    /// Replication slots.
-    pub max_replication_slots: Option<u16>,
-    /// WAL senders.
-    pub max_wal_senders: Option<u16>,
-    /// `pg_stat_statements`.
-    pub pg_stat_statements: Option<bool>,
-    /// HA mode.
-    pub ha: Option<HaMode>,
-    /// TLS expectation.
-    pub tls: Option<TlsVerify>,
-    /// Client-certificate policy.
-    pub client_cert: Option<ClientCertMode>,
-    /// Re-clone replicas.
-    pub replica_rebuild: Option<bool>,
-    /// Role names.
-    pub roles: Option<PgRoles>,
+trait StorageOverridesExt {
+    fn apply(&self, settings: &mut StorageSettings);
 }
 
-/// `[storage.pgbouncer]` overlay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct PgbouncerOverrides {
-    /// Enable the pooler.
-    pub enabled: Option<bool>,
-    /// Listener.
-    pub port: Option<u16>,
-    /// `max_client_conn`.
-    pub max_client_conn: Option<u32>,
-    /// `default_pool_size`.
-    pub default_pool_size: Option<u32>,
-    /// `reserve_pool_size`.
-    pub reserve_pool_size: Option<u32>,
-    /// `max_prepared_statements`.
-    pub max_prepared_statements: Option<u32>,
-    /// Session alias.
-    pub session_alias: Option<String>,
-    /// TLS to PostgreSQL.
-    pub server_tls: Option<TlsVerify>,
-    /// Client TLS.
-    pub client_tls: Option<TlsVerify>,
-    /// Explicit listener.
-    pub listen_addr: Option<String>,
-    /// `server_lifetime`.
-    pub server_lifetime: Option<u32>,
-    /// `server_idle_timeout`.
-    pub server_idle_timeout: Option<u32>,
-}
-
-/// `[storage.redis]` overlay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct RedisOverrides {
-    /// Engine.
-    pub engine: Option<RedisEngine>,
-    /// Enable the tier.
-    pub enabled: Option<bool>,
-    /// Listener.
-    pub port: Option<u16>,
-    /// TLS-only listener.
-    pub tls: Option<bool>,
-    /// ACL users.
-    pub acl: Option<bool>,
-    /// Reference to the `core` password.
-    pub core_password: Option<String>,
-    /// Reference to the `worker` password.
-    pub worker_password: Option<String>,
-    /// Reference to the `backup` password.
-    pub backup_password: Option<String>,
-    /// `maxmemory`.
-    pub maxmemory: Option<String>,
-    /// `maxmemory-policy`.
-    pub maxmemory_policy: Option<String>,
-    /// `appendonly`.
-    pub appendonly: Option<bool>,
-    /// `appendfsync`.
-    pub appendfsync: Option<String>,
-    /// Sentinel mode.
-    pub ha: Option<SentinelMode>,
-    /// Sentinel port.
-    pub sentinel_port: Option<u16>,
-    /// Sentinel quorum.
-    pub sentinel_quorum: Option<u8>,
-    /// Sentinel hosts.
-    pub sentinel_hosts: Option<Vec<String>>,
-    /// State directory.
-    pub data_dir: Option<String>,
-}
-
-/// `[storage.audit]` / `[storage.log]` overlay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct TierOverrides {
-    /// Database name.
-    pub database: Option<String>,
-    /// Owner role.
-    pub owner_role: Option<String>,
-    /// Writer role.
-    pub writer_role: Option<String>,
-    /// Reference to the writer password.
-    pub writer_password: Option<String>,
-    /// Reference to the owner password.
-    pub owner_password: Option<String>,
-    /// Retention months.
-    pub retention_months: Option<u32>,
-    /// Partitions ahead.
-    pub partitions_ahead: Option<u32>,
-}
-
-/// `[storage.clamav]` overlay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ClamavOverrides {
-    /// Mode.
-    pub mode: Option<ClamavMode>,
-    /// External daemon address.
-    pub address: Option<String>,
-    /// Loopback TCP port.
-    pub tcp_port: Option<u16>,
-    /// `StreamMaxLength`/`MaxFileSize` in MB.
-    pub stream_max_mb: Option<u32>,
-    /// Memory warning floor.
-    pub min_memory_mb: Option<u32>,
-    /// `MaxThreads`.
-    pub max_threads: Option<u32>,
-}
-
-/// The `[storage]` overlay of a `pgctl.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct StorageOverrides {
-    /// PostgreSQL.
-    #[serde(default)]
-    pub postgres: PostgresOverrides,
-    /// PgBouncer.
-    #[serde(default)]
-    pub pgbouncer: PgbouncerOverrides,
-    /// Patroni + etcd.
-    #[serde(default)]
-    pub patroni: PatroniOverrides,
-    /// Redis.
-    #[serde(default)]
-    pub redis: RedisOverrides,
-    /// Audit database.
-    #[serde(default)]
-    pub audit: TierOverrides,
-    /// Log database.
-    #[serde(default)]
-    pub log: TierOverrides,
-    /// ClamAV.
-    #[serde(default)]
-    pub clamav: ClamavOverrides,
-}
-
-impl StorageOverrides {
+impl StorageOverridesExt for StorageOverrides {
     fn apply(&self, settings: &mut StorageSettings) {
         let postgres = &mut settings.postgres;
         assign(&mut postgres.version, &self.postgres.version);

@@ -80,6 +80,12 @@ pub const BACKUP_SCRATCH_PORT: u16 = 55432;
 pub const BACKUP_SCRATCH_AUDIT_PORT: u16 = 55433;
 /// Managed MinIO console (the S3 API keeps the endpoint port).
 pub const MINIO_CONSOLE_PORT: u16 = 9001;
+/// UAT Studio backend/SPA listener (non-production only).
+pub const UAT_STUDIO_PORT: u16 = 5299;
+/// Local Mail Sink SMTP listener (non-production only).
+pub const MAIL_SINK_SMTP_PORT: u16 = 1025;
+/// Local Mail Sink web inbox listener (non-production only).
+pub const MAIL_SINK_HTTP_PORT: u16 = 1080;
 
 /// The complete port table, for documentation, tests and `pgctl plan --json` consumers.
 pub const VERIFIED_PORTS: &[(&str, u16)] = &[
@@ -107,6 +113,9 @@ pub const VERIFIED_PORTS: &[(&str, u16)] = &[
     ("backup-scratch", BACKUP_SCRATCH_PORT),
     ("backup-scratch-audit", BACKUP_SCRATCH_AUDIT_PORT),
     ("minio-console", MINIO_CONSOLE_PORT),
+    ("uat-studio", UAT_STUDIO_PORT),
+    ("mail-sink-smtp", MAIL_SINK_SMTP_PORT),
+    ("mail-sink-http", MAIL_SINK_HTTP_PORT),
 ];
 
 #[cfg(test)]
@@ -165,6 +174,6 @@ mod tests {
             assert_ne!(*port, 0);
         }
         // 80 and 443 are legitimately shared by the two public vhosts (server_name routing).
-        assert_eq!(VERIFIED_PORTS.len(), 24);
+        assert_eq!(VERIFIED_PORTS.len(), 27);
     }
 }

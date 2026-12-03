@@ -3,8 +3,8 @@ id: deploy.storage
 title: Storage Provisioners
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-03
+verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
   - backend-rs/crates/pg-deploy-plan/src/storage/mod.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/settings.rs

@@ -39,6 +39,7 @@ pub const DEFAULT_STATEMENT_CACHE: u32 = 256;
 pub enum PoolKind {
     Main,
     Replica,
+    Worker,
     Audit,
     Log,
     Leader,
@@ -50,7 +51,9 @@ impl PoolKind {
     #[must_use]
     pub fn application_name(self) -> ApplicationName {
         match self {
-            Self::Main | Self::Replica | Self::Audit | Self::Log => ApplicationName::Core,
+            Self::Main | Self::Replica | Self::Worker | Self::Audit | Self::Log => {
+                ApplicationName::Core
+            }
             Self::Leader => ApplicationName::Leader,
             Self::ReportReadonly => ApplicationName::ReportReadonly,
         }
@@ -62,6 +65,7 @@ impl PoolKind {
         match self {
             Self::Main => "DATABASE_URL",
             Self::Replica => "DATABASE_REPLICA_URLS",
+            Self::Worker => "WORKER_DATABASE_URL",
             Self::Audit => "AUDIT_DATABASE_URL",
             Self::Log => "LOG_DATABASE_URL",
             Self::Leader => "LEADER_ELECTION_DATABASE_URL",
@@ -83,6 +87,7 @@ impl PoolKind {
         match self {
             Self::Main => "main",
             Self::Replica => "replica",
+            Self::Worker => "worker",
             Self::Audit => "audit",
             Self::Log => "log",
             Self::Leader => "leader",
@@ -184,6 +189,7 @@ impl PoolSpec {
 pub struct DatabaseConfig {
     pub primary: PoolSpec,
     pub replicas: Vec<PoolSpec>,
+    pub worker: Option<PoolSpec>,
     pub audit: Option<PoolSpec>,
     pub log: Option<PoolSpec>,
     pub leader: Option<PoolSpec>,
@@ -231,11 +237,41 @@ impl DatabaseConfig {
         Ok(Self {
             primary,
             replicas,
+            worker: None,
             audit: optional(PoolKind::Audit, audit_url),
             log: optional(PoolKind::Log, log_url),
             leader: optional(PoolKind::Leader, leader_url),
             report_readonly: optional(PoolKind::ReportReadonly, report_url),
         })
+    }
+
+    /// Attach a dedicated background worker role pool (`WORKER_DATABASE_URL`).
+    pub fn with_worker(
+        mut self,
+        worker_url: Option<&str>,
+        max_connections: Option<u32>,
+    ) -> Result<Self, DbError> {
+        let Some(url) = worker_url.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(self);
+        };
+        let mut tuning = self.primary.tuning;
+        if let Some(max) = max_connections.filter(|max| *max > 0) {
+            tuning.max_connections = max;
+        }
+        let spec = PoolSpec {
+            kind: PoolKind::Worker,
+            url: url.to_owned(),
+            tuning,
+        };
+        spec.database_url()?;
+        self.worker = Some(spec);
+        Ok(self)
+    }
+
+    /// Dedicated worker pool, else primary.
+    #[must_use]
+    pub fn worker_or_primary(&self) -> &PoolSpec {
+        self.worker.as_ref().unwrap_or(&self.primary)
     }
 
     /// `LEADER_ELECTION_DATABASE_URL`, else the primary (TS `storageEngine/index.ts`).

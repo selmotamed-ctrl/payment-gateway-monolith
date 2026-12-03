@@ -215,12 +215,19 @@ pub mod codes {
     pub const WEAK_SECRET: &str = "WEAK_SECRET";
     pub const SECRET_EXTRACTED: &str = "SECRET_EXTRACTED";
 
-    // Importer.
+    // Importer & topology audit.
     pub const INVALID_NODE_LIST: &str = "INVALID_NODE_LIST";
     pub const UNMAPPED: &str = "UNMAPPED";
     pub const INVALID_ENV_VALUE: &str = "INVALID_ENV_VALUE";
     pub const IGNORED_ENV_KEY: &str = "IGNORED_ENV_KEY";
     pub const WATCH_INVALID: &str = "WATCH_INVALID";
+    pub const SSH_HOST_CREDENTIAL_CONFLICT: &str = "SSH_HOST_CREDENTIAL_CONFLICT";
+    pub const PROD_DB_ON_PUBLIC_EDGE: &str = "PROD_DB_ON_PUBLIC_EDGE";
+    pub const PROD_BACKUP_ON_PRIMARY_HOST: &str = "PROD_BACKUP_ON_PRIMARY_HOST";
+    pub const MULTI_CORE_PGBOUNCER_RECOMMENDED: &str = "MULTI_CORE_PGBOUNCER_RECOMMENDED";
+    pub const MAIL_SINK_IN_PRODUCTION: &str = "MAIL_SINK_IN_PRODUCTION";
+    pub const UAT_STUDIO_IN_PRODUCTION: &str = "UAT_STUDIO_IN_PRODUCTION";
+    pub const ADMIN_BOOTSTRAP_INVALID: &str = "ADMIN_BOOTSTRAP_INVALID";
 }
 
 #[cfg(test)]

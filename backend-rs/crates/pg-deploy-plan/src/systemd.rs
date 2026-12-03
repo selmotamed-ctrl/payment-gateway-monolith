@@ -461,6 +461,33 @@ pub struct UnitOptions<'a> {
     pub credentials: Option<&'a [Credential]>,
     /// `METRICS_BIND` value (`127.0.0.1:9600`); `None` adds no listener.
     pub metrics_bind: Option<&'a str>,
+    /// Optional systemd cgroup v2 `MemoryHigh=` in MiB.
+    pub memory_high_mb: Option<u64>,
+    /// Optional systemd cgroup v2 `MemoryMax=` in MiB.
+    pub memory_max_mb: Option<u64>,
+    /// Optional systemd `CPUWeight=` (`1..=10000`).
+    pub cpu_weight: Option<u16>,
+}
+
+/// Render idempotent POSIX shell snippet creating the least-privilege service account.
+#[must_use]
+pub fn ensure_service_user_script(
+    service_name: &str,
+    user_override: Option<&str>,
+) -> Option<String> {
+    let runtime = runtime_for(service_name)?;
+    let user = user_override.unwrap_or(runtime.user);
+    if !user
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(format!(
+        "if ! getent group {u} >/dev/null 2>&1; then groupadd --system {u}; fi; \
+         if ! id -u {u} >/dev/null 2>&1; then useradd --system --gid {u} --home-dir /nonexistent --shell /usr/sbin/nologin {u}; fi",
+        u = user
+    ))
 }
 
 /// Service account of a Rust service (`pgcore`, `pgbackup`, ...), when it has one.
@@ -599,6 +626,16 @@ fn render_rust_unit(
             environment_lines.push_str(&format!("Environment=PGCTL_READINESS_PORT={port}\n"));
         }
     }
+    let mut cgroup_lines = String::new();
+    if let Some(high) = options.memory_high_mb {
+        cgroup_lines.push_str(&format!("MemoryHigh={high}M\n"));
+    }
+    if let Some(max) = options.memory_max_mb {
+        cgroup_lines.push_str(&format!("MemoryMax={max}M\n"));
+    }
+    if let Some(weight) = options.cpu_weight {
+        cgroup_lines.push_str(&format!("CPUWeight={weight}\n"));
+    }
     let listener_comment = if runtime.handoff {
         "# listener: the service listener must set SO_REUSEPORT (chapter 7 §10); pgctl performs the\n\
 # @next handoff: start pg-<name>@next, verify the release, switch the per-service current link,\n\
@@ -636,7 +673,7 @@ ReadWritePaths={writable}
 CapabilityBoundingSet=
 SystemCallFilter=@system-service
 MemoryDenyWriteExecute={mdwe}
-# credentials: /etc/pg/credentials/{name}/ is delivered through LoadCredential by pgctl
+{cgroup_lines}# credentials: /etc/pg/credentials/{name}/ is delivered through LoadCredential by pgctl
 
 [Install]
 WantedBy=multi-user.target

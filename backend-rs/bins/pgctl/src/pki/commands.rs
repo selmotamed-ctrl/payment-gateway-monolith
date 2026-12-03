@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use pg_deploy_config::{load_toml_file, validate, PgctlConfig, Severity};
+use pg_deploy_config::{validate, PgctlConfig, Severity};
 use serde_json::{json, Value};
 
 use crate::cli::{
@@ -76,10 +76,10 @@ fn resolve_dir_with(
     if let Some(config) = config {
         return Ok(util::expand_tilde(Path::new(&config.tls.pki_dir)));
     }
-    if let Some(path) = cli.config.as_deref() {
-        let loaded = load_toml_file(path)
-            .with_context(|| format!("cannot read the global --config {}", path.display()))?;
-        return Ok(util::expand_tilde(Path::new(&loaded.tls.pki_dir)));
+    if cli.env.is_some() || cli.config.is_some() {
+        let loaded = crate::config_load::load_deployment_source(cli, None, None)
+            .map_err(anyhow::Error::msg)?;
+        return Ok(util::expand_tilde(Path::new(&loaded.config.tls.pki_dir)));
     }
     Ok(PathBuf::from(DEFAULT_PKI_DIR))
 }
@@ -89,12 +89,12 @@ fn resolve_dir(cli: &Cli, explicit: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn optional_config(cli: &Cli, file: Option<&Path>) -> Result<Option<PgctlConfig>> {
-    match file.or(cli.config.as_deref()) {
-        Some(path) => Ok(Some(load_toml_file(path).with_context(|| {
-            format!("cannot read the configuration {}", path.display())
-        })?)),
-        None => Ok(None),
+    if cli.env.is_none() && file.is_none() && cli.config.is_none() {
+        return Ok(None);
     }
+    let loaded =
+        crate::config_load::load_deployment_source(cli, file, None).map_err(anyhow::Error::msg)?;
+    Ok(Some(loaded.config))
 }
 
 fn required_config(cli: &Cli, file: Option<&Path>) -> Result<PgctlConfig> {

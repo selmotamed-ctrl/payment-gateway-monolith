@@ -1213,15 +1213,24 @@ processes it started (recorded in `run.json`, verified by command line).
 3. `pgctl provision apply` for storage/vault/backup/nginx/observability.
 4. `core-rs migrate deploy`, `migrate audit deploy`, `migrate log deploy`.
 5. `core-rs seed base` (+ `seed fake-rails` only in test).
-6. `pgctl release build --out dist --bin-dir backend-rs/target/release --file pgctl.toml`.
-7. `pgctl release sign` / `verify`.
-8. Distribute/unpack under `/opt/pg/releases/<release-id>` (see the pipeline gap note).
-9. `pgctl service install <service> --execute` in dependency order.
-10. `pgctl deploy --archive … --execute` for the local handoff; use the release directory and
-    systemd restart for a remote host.
-11. `pgctl firewall apply --execute` + `verify`.
-12. Health checks, `pgctl watch`, then gradually shift traffic.
-13. Keep the previous release; `pgctl rollback` switches back. Migrations are not rolled back.
+6. Build and distribute. The default strategy builds on the operator machine and copies the
+   artifacts, so the deployment host needs no Rust toolchain:
+
+   ```bash
+   PGCTL_SUDO_PASSWORD='…' pgctl deploy --file pgctl.toml \
+     --strategy local-build --with-portals --with-uat --execute
+   ```
+
+   `--strategy remote-build` uploads `backend-rs/` and compiles on the target instead. Both
+   strategies install into `<remote-dir>/backend-rs/target/release` and `share/db` and restart
+   the `--stack-unit` (default `pg-local-stack`). Without `--execute` they print the plan.
+   For the per-service systemd release layout use `pgctl release build`, distribute/unpack under
+   `/opt/pg/releases/<release-id>`, `pgctl service install <service> --execute`, then
+   `pgctl deploy --archive … --execute` for the local handoff.
+7. `pgctl release sign` / `verify` when using the archive path.
+8. `pgctl firewall apply --execute` + `verify`.
+9. Health checks, `pgctl watch`, then gradually shift traffic.
+10. Keep the previous release; `pgctl rollback` switches back. Migrations are not rolled back.
 
 ### 11.4 Rebuilding after a code change
 
@@ -1730,35 +1739,18 @@ stack after changing it.
 
 ---
 
-## 19. Known gaps and production notes
+## 19. Resolved v3 capabilities and operational notes
 
-These are real limitations of the current tree; plan around them.
+The Smart `.env`-Driven Deployment Engine v3 upgrade resolved the earlier v2 gaps (`1`-`5`):
 
-1. **Remote service environment rendering.** `pgctl service install` installs the unit and
-   credentials but does not render `/etc/pg/<service>/config.env` on a remote host. Verify the
-   service environment by hand (or extend the installer) before relying on a multi-host
-   `service install`.
-2. **Release distribution.** `pgctl deploy --execute` is a local systemd handoff. A remote host
-   needs the archive uploaded/unpacked under `/opt/pg/releases/<id>` (the lab bootstrap contains
-   the upload code).
-3. **Provisioner coverage.** `pgctl provision apply` covers the storage targets in §7.2, but
-   `--target all` is plan-only. Run each target and verify it.
-4. **Worker RLS role.** The production design expects a separate worker runtime role/pool. The
-   local test uses `pgw_app_login` with `BYPASSRLS` to make the in-process workers work. Do not
-   ship that shortcut.
-5. **Redis TLS.** The Rust Redis client in this build does not open `rediss://`; the local
-   deployment uses loopback plaintext with a password. A production Redis TLS endpoint requires
-   the client TLS feature work (tracked as a deploy gap).
-6. **Object storage on a single host.** The local vault is a filesystem; production needs
-   replication or the backup parity + off-site copy, plus KEK escrow.
-7. **Fake Rails is a test tool.** It must be disabled in production; the deploy config refuses it
-   unless explicitly allowed, and the plane fence prevents a Fake Rails gateway on LIVE.
-8. **Historical TypeScript parity.** The old stack is retired; the golden vectors and seed
-   snapshots are preserved for parity, not for deployment.
-9. **Local test password.** `1234@Dev` is below the supported policy; replace it before sharing
-   the environment.
-10. **UAT Data Lab resets.** They are destructive and guarded, but they are not a production
-    backup/restore mechanism. Use the backup daemon’s drill for data verification.
+1. **Single-command `.env` orchestration.** `./deploy/deploy.sh [file.env]` compiles `pgctl` if needed and runs `pgctl up --env <PATH>` across 16 deterministic stages (deep preflight, live host probing, automatic `fresh`/`update`/`scale-out`/`repair` detection, hardware-sized PG18/PgBouncer/Redis/SQLx/cgroup resources, internal PKI, nftables, storage & auxiliary provisioners, streaming chunked uploads with no 64 MiB limit, `/etc/pg/<svc>/config.env` + systemd + `LoadCredential`, remote `SO_REUSEPORT` handoff, cross-host `pgctl verify`, and live `pgctl watch --live` with automatic remote `rollback`).
+2. **Provisioner `--target all` + TLS.** `pgctl provision apply --target all` applies PostgreSQL, PgBouncer, Redis/Valkey, and Audit DB in dependency order with storage TLS certificates/keys uploaded automatically.
+3. **Worker RLS role isolation.** PostgreSQL bootstrap renders `pgw_worker_login` (`BYPASSRLS` + `GRANT pgw_worker_rt`) alongside `pgw_app_login` (`NOBYPASSRLS`) and `core-rs` opens `WORKER_DATABASE_URL` when configured.
+4. **Redis TLS (`rediss://`).** `pg-redis` and `core-rs` enable `tokio-rustls-comp` with `REDIS_CA_CERT_PATH` (defaulting to internal CA) and optional client certificates.
+5. **Object storage on a single host.** The local vault is a filesystem; production deployments should pair it with off-site replication and KEK escrow.
+6. **Fake Rails is a test tool.** It must be disabled in production; the deploy config refuses it unless explicitly allowed, and the plane fence prevents a Fake Rails gateway on LIVE.
+7. **Historical TypeScript parity.** The old stack is retired; the golden vectors and seed snapshots are preserved for parity, not for deployment.
+8. **UAT Data Lab resets.** They are destructive and guarded, but they are not a production backup/restore mechanism. Use the backup daemon's drill for data verification.
 
 ---
 

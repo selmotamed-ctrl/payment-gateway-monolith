@@ -24,6 +24,7 @@ Every file here is mapped in [`../project-design/appendices/design-source-map.md
 | | `backup_engine_reliability_architecture_and_test_plan.md`: backup engine reliability and test plan (implemented 2026-11-06) | ACTIVE | `parts/07-deploy/06-backup-daemon.md`, `parts/01-core-back/09-backup-control.md` |
 | | `deep_search_plugin_architecture_plan.md`: global deep search and plugin registry | ACTIVE | `parts/01-core-back/08-search.md` |
 | `03-deployment/` | `payment_gateway_deployment_and_guides_architecture.md`: multi-host deploy engine (+ guides §9–11, partly superseded by `07-guides-and-academy/`) | ACTIVE (deploy) / REFERENCE (guides) | `parts/07-deploy/**` |
+| | `smart_env_driven_deployment_engine_v3_plan.md`: unified `.env`-first smart deployment engine v3 redesign & implementation blueprint (`pgctl up`, 4-stage preflight, per-host auto-mode, hardware-aware resource allocator, remote `SO_REUSEPORT` handoff, cross-host verify, live watch + auto-rollback) | FUTURE (approved redesign) | `parts/07-deploy/**` |
 | `04-fake-rails-and-seeder/` | `fake_payment_rails_service_architecture.md`: Fake Payment Rails emulator and chaos portal | ACTIVE | `parts/06-fake-rails/**` |
 | | `synthetic_operational_data_seeder_architecture.md`: multi-year synthetic data seeder | ACTIVE | `parts/01-core-back/10-synthetic-seeder.md` |
 | `05-testing/` | `master_exhaustive_test_plan_for_opencode.md`: exhaustive test plan (assertion counts aspirational) | REFERENCE | `parts/08-testing/00..03` |

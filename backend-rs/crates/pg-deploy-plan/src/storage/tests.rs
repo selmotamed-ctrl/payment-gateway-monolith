@@ -206,6 +206,7 @@ fn invalid_ram_roles_ports_and_memory_block_the_plan() {
         app: "postgres".to_owned(),
         app_group: "pgw_app".to_owned(),
         replication: "gw_replicator".to_owned(),
+        ..PgRoles::default()
     });
     invalid.pgbouncer.port = Some(5432);
     invalid.redis.port = Some(5432);

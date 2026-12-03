@@ -1044,6 +1044,7 @@ mod scope_tests {
             config: Arc::new(CoreConfig::for_tests(DATABASE_URL, MASTER_KEY)),
             pools: Pools {
                 main: pool.clone(),
+                worker: None,
                 audit: None,
                 log: None,
                 leader: None,

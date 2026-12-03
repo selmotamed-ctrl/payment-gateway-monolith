@@ -5,42 +5,40 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use pg_deploy_config::{load_toml_file, PgctlConfig};
-use pg_deploy_plan::diff::plan_diff_with_artifacts;
+use pg_deploy_config::{KnownHostsPolicy, PgctlConfig};
+use pg_deploy_plan::diff::{plan_diff_with_artifacts, ServiceView};
 use pg_deploy_plan::systemd::supports_handoff;
 use pg_deploy_plan::{plan, WorkerTarget};
 
 use crate::cli::{
-    Cli, DeployArgs, ReleaseBuildArgs, ReleaseSignArgs, ReleaseVerifyArgs, RollbackArgs, WatchArgs,
+    Cli, DeployArgs, DeployStrategy, ReleaseBuildArgs, ReleaseSignArgs, ReleaseVerifyArgs,
+    RollbackArgs, WatchArgs,
 };
-use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
+use crate::commands::{
+    Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION, EXIT_ROLLBACK_FAILED, EXIT_ROLLBACK_OK,
+};
+use crate::commands_ops::default_known_hosts;
 use crate::release::handoff::{
-    changed_services, DeployPlan, ExecuteBatchOutcome, ExecuteOptions, ExecuteRefusal, HandoffPlan,
-    HttpProber, SystemRunner,
+    changed_services, execute_remote_handoff, DeployPlan, ExecuteBatchOutcome, ExecuteOptions,
+    ExecuteRefusal, HandoffPlan, HttpProber, SystemRunner,
 };
 use crate::release::{build, load_manifest, sign_file, verify_file, BuildOptions};
+use crate::ssh::transport::shell_quote;
+use crate::ssh::{is_local_host, KnownHosts, RemoteRunner, SshTarget};
 use crate::state::{ReleaseRecord, ReleaseState};
 use crate::util;
-use crate::watch::{evaluate, WatchDecision, WatchPolicy, WatchSample};
-
-/// Global `--config` fallback.
-fn config_path(cli: &Cli, file: &Option<PathBuf>) -> Result<Option<PathBuf>, Report> {
-    let path = file.clone().or_else(|| cli.config.clone());
-    if let Some(path) = &path {
-        if !path.is_file() {
-            return Err(Report::failure(format!("{}: no such file", path.display())));
-        }
-    }
-    Ok(path)
-}
+use crate::watch::{
+    evaluate, parse_prometheus_metrics, sample_from_snapshots, MetricsCounterSnapshot,
+    WatchDecision, WatchPolicy, WatchSample,
+};
 
 fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<Option<PgctlConfig>, Report> {
-    let Some(path) = config_path(cli, file)? else {
+    if cli.env.is_none() && file.is_none() && cli.config.is_none() {
         return Ok(None);
-    };
-    load_toml_file(&path)
-        .map(Some)
-        .map_err(|error| Report::failure(error.to_string()))
+    }
+    crate::config_load::load_deployment_source(cli, file.as_deref(), None)
+        .map(|loaded| Some(loaded.config))
+        .map_err(|error| error.into_report())
 }
 
 /// `$HOME`
@@ -265,27 +263,38 @@ fn desired_deploy_plan(
     if let Some(plan) = DeployPlan::load_next_to_manifest(manifest_path)? {
         return Ok(Some(plan));
     }
-    let Some(path) = args.file.as_ref().or(cli.config.as_ref()) else {
+    if cli.env.is_none() && args.file.is_none() && cli.config.is_none() {
         return Ok(None);
-    };
-    let config = load_toml_file(path).map_err(|error| error.to_string())?;
-    let desired = plan(&config);
+    }
+    let loaded = crate::config_load::load_deployment_source(cli, args.file.as_deref(), None)
+        .map_err(|e| e.to_string())?;
+    let desired = plan(&loaded.config);
     Ok(Some(DeployPlan::from_plan(&desired, None)))
 }
 
-/// `pgctl deploy` (state recording; the local systemd handoff only with `--execute`).
+/// `pgctl deploy`.
+///
+/// `--archive` keeps the historical staged-release handoff. Without it, the default
+/// `local-build` strategy builds on this machine and copies the result to the remote host; pass
+/// `--strategy remote-build` to compile on the deployment host instead.
 #[must_use]
 pub fn run_deploy(cli: &Cli, args: &DeployArgs) -> Report {
     let execute = execute_requested(
         args.execute,
         std::env::var("PGCTL_DEPLOY_EXECUTE").ok().as_deref(),
     );
-    run_deploy_with(cli, args, execute)
+    if args.strategy == DeployStrategy::Archive || args.archive.is_some() {
+        let Some(archive) = args.archive.clone() else {
+            return Report::usage("--strategy archive requires --archive <PATH>");
+        };
+        return run_deploy_with(cli, args, archive, execute);
+    }
+    crate::deploy_remote::run(cli, args, execute)
 }
 
-fn run_deploy_with(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
+fn run_deploy_with(cli: &Cli, args: &DeployArgs, archive: PathBuf, execute: bool) -> Report {
     let manifest_path = args.manifest.clone().unwrap_or_else(|| {
-        args.archive
+        archive
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("manifest.json")
@@ -294,21 +303,21 @@ fn run_deploy_with(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
         Ok(manifest) => manifest,
         Err(error) => return Report::failure(error),
     };
-    if !args.archive.is_file() {
-        return Report::failure(format!("{}: no such archive", args.archive.display()));
+    if !archive.is_file() {
+        return Report::failure(format!("{}: no such archive", archive.display()));
     }
     // The checksum sidecar, when present, must match the archive.
-    let checksum_path = PathBuf::from(format!("{}.sha256", args.archive.display()));
+    let checksum_path = PathBuf::from(format!("{}.sha256", archive.display()));
     if checksum_path.is_file() {
         let expected = std::fs::read_to_string(&checksum_path)
             .ok()
             .and_then(|text| text.split_whitespace().next().map(str::to_owned));
-        let actual = util::sha256_file(&args.archive).ok();
+        let actual = util::sha256_file(&archive).ok();
         if let (Some(expected), Some(actual)) = (expected, actual) {
             if expected != actual {
                 return Report::failure(format!(
                     "{}: archive sha256 does not match {}",
-                    args.archive.display(),
+                    archive.display(),
                     checksum_path.display()
                 ));
             }
@@ -317,7 +326,7 @@ fn run_deploy_with(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
     let record = ReleaseRecord {
         version: manifest.version.clone(),
         commit: manifest.commit.clone(),
-        archive: args.archive.display().to_string(),
+        archive: archive.display().to_string(),
         manifest: manifest_path.display().to_string(),
         installed_at_unix: util::now_unix(),
         schema_min: manifest.schema_min,
@@ -556,7 +565,48 @@ pub fn run_rollback(cli: &Cli, args: &RollbackArgs) -> Report {
             None => return Report::failure("there is no previous release to roll back to"),
         },
     };
-    if let Some(current_schema) = args.current_schema {
+
+    let config_opt = if args.execute {
+        match load_config(cli, &args.file) {
+            Ok(Some(cfg)) => Some(cfg),
+            Ok(None) => {
+                return Report::usage(
+                    "rollback --execute requires --env <PATH> or --file <pgctl.toml> (or global --env/--config)",
+                )
+            }
+            Err(report) => return report,
+        }
+    } else {
+        match load_config(cli, &args.file) {
+            Ok(cfg) => cfg,
+            Err(report) => return report,
+        }
+    };
+
+    let known_hosts_path = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
+    let mut known_hosts = match KnownHosts::load(&known_hosts_path) {
+        Ok(kh) => kh,
+        Err(err) => return Report::failure(err.to_string()),
+    };
+
+    let current_schema = if let Some(explicit) = args.current_schema {
+        Some(explicit)
+    } else if args.execute {
+        if let Some(cfg) = config_opt.as_ref() {
+            crate::commands_verify::query_live_schema_version(
+                cfg,
+                &mut known_hosts,
+                &args.sudo_password_env,
+            )
+            .unwrap_or_default()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(current_schema) = current_schema {
         if let Some(schema_max) = target.schema_max {
             if schema_max < current_schema {
                 return Report::failure(format!(
@@ -565,7 +615,33 @@ pub fn run_rollback(cli: &Cli, args: &RollbackArgs) -> Report {
                 ));
             }
         }
+        if let Some(schema_min) = target.schema_min {
+            if current_schema < schema_min {
+                return Report::failure(format!(
+                    "release {} requires schema >= {schema_min} but the database is at {current_schema}",
+                    target.release_id()
+                ));
+            }
+        }
     }
+
+    let mut remote_lines = Vec::new();
+    if args.execute && !args.dry_run {
+        let Some(cfg) = config_opt.as_ref() else {
+            return Report::failure("missing configuration for remote rollback");
+        };
+        match execute_remote_rollback(
+            cfg,
+            &target,
+            args.host.as_deref(),
+            &mut known_hosts,
+            &args.sudo_password_env,
+        ) {
+            Ok(lines) => remote_lines = lines,
+            Err(err) => return Report::failure(err),
+        }
+    }
+
     if !args.dry_run {
         if let Err(error) = state.rollback_to(args.to.as_deref()) {
             return Report::failure(error);
@@ -578,6 +654,8 @@ pub fn run_rollback(cli: &Cli, args: &RollbackArgs) -> Report {
         let payload = serde_json::json!({
             "target": target,
             "dry_run": args.dry_run,
+            "executed": args.execute && !args.dry_run,
+            "remote_lines": remote_lines,
             "state": path.display().to_string(),
         });
         return Report::ok(vec![
@@ -589,12 +667,110 @@ pub fn run_rollback(cli: &Cli, args: &RollbackArgs) -> Report {
         target.release_id(),
         if args.dry_run {
             "dry run"
+        } else if args.execute {
+            "remote handoff + state updated"
         } else {
             "state updated"
         }
     )];
+    lines.extend(remote_lines);
     lines.extend(switch_steps(&target));
     Report::ok(lines)
+}
+
+/// Execute a remote `SO_REUSEPORT` reverse handoff across hosts to restore `target` release and
+/// run post-rollback verification.
+pub fn execute_remote_rollback(
+    config: &PgctlConfig,
+    target: &ReleaseRecord,
+    host_filter: Option<&str>,
+    known_hosts: &mut KnownHosts,
+    sudo_password_env: &str,
+) -> Result<Vec<String>, String> {
+    let plan_data = plan(config);
+    let release_id = target.release_id();
+    let sudo_password = std::env::var(sudo_password_env)
+        .ok()
+        .filter(|v| !v.is_empty());
+    let policy = config.deployment.known_hosts_policy;
+
+    let mut summary = Vec::new();
+    for host in &config.hosts {
+        if host_filter.is_some_and(|h| h != host.name) {
+            continue;
+        }
+        let host_handoff_services: Vec<_> = plan_data
+            .services
+            .iter()
+            .filter(|s| {
+                s.host == host.name
+                    && s.impl_ == pg_deploy_config::ImplKind::Rs
+                    && supports_handoff(&s.name)
+            })
+            .collect();
+        if host_handoff_services.is_empty() {
+            continue;
+        }
+
+        let mut target_host = SshTarget::from_host(host);
+        if is_local_host(&target_host.address) && target_host.key_path.is_none() {
+            target_host.address = format!("local://{}", target_host.address);
+        }
+        let mut runner = RemoteRunner::connect_with_policy(
+            &target_host,
+            known_hosts,
+            policy,
+            sudo_password.clone(),
+            |_, _| policy == KnownHostsPolicy::Tofu,
+        )
+        .map_err(|err| format!("connect host {}: {err}", host.name))?;
+
+        let mut count = 0usize;
+        for svc in host_handoff_services {
+            let view = ServiceView {
+                name: svc.name.clone(),
+                host: svc.host.clone(),
+                port: svc.port,
+                implementation: svc.impl_,
+                replicas: svc.replicas,
+                systemd_unit: svc.systemd_unit.clone(),
+            };
+            let hp = HandoffPlan::new(&view, &release_id, None, "rollback")
+                .map_err(|err| format!("handoff plan for {}: {err}", svc.name))?;
+            execute_remote_handoff(&mut runner, &hp, "/opt/pg/releases", "/opt/pg/services")
+                .map_err(|err| format!("host {} reverse handoff {}: {err}", host.name, svc.name))?;
+            count += 1;
+        }
+        let _ = runner.close();
+        summary.push(format!(
+            "host {}: rolled back {} service(s) to {}",
+            host.name, count, release_id
+        ));
+    }
+
+    let checks: Vec<_> = pg_deploy_plan::verification_checks(&plan_data)
+        .into_iter()
+        .filter(|c| host_filter.is_none_or(|h| h == c.host))
+        .collect();
+    let verify_report = crate::commands_verify::verify_fleet(
+        config,
+        &plan_data,
+        &checks,
+        known_hosts,
+        sudo_password_env,
+        false,
+    )?;
+    summary.push(format!(
+        "post-rollback verify: {}/{} checks passed",
+        verify_report.passed, verify_report.total
+    ));
+    if verify_report.failed > 0 {
+        return Err(format!(
+            "post-rollback verification had {} failure(s)",
+            verify_report.failed
+        ));
+    }
+    Ok(summary)
 }
 
 /// `pgctl watch`.
@@ -604,21 +780,27 @@ pub fn run_watch(cli: &Cli, args: &WatchArgs) -> Report {
         Ok(config) => config,
         Err(report) => return report,
     }) else {
-        return Report::usage("watch requires --file <pgctl.toml> (or the global --config)");
+        return Report::usage("watch requires --file <pgctl.toml> (or global --env/--config)");
     };
-    let text = match std::fs::read_to_string(&args.samples) {
+    let policy = WatchPolicy::from_settings(&config.deployment.watch);
+
+    if args.live || args.samples.is_none() {
+        return run_live_watch(cli, args, &config, &policy);
+    }
+
+    let samples_path = args.samples.as_ref().expect("checked is_some");
+    let text = match std::fs::read_to_string(samples_path) {
         Ok(text) => text,
-        Err(error) => return Report::failure(format!("{}: {error}", args.samples.display())),
+        Err(error) => return Report::failure(format!("{}: {error}", samples_path.display())),
     };
     let samples: Vec<WatchSample> = match serde_json::from_str(&text) {
         Ok(samples) => samples,
-        Err(error) => return Report::failure(format!("{}: {error}", args.samples.display())),
+        Err(error) => return Report::failure(format!("{}: {error}", samples_path.display())),
     };
     let now = args
         .now
         .or_else(|| samples.iter().map(|sample| sample.at_unix).max())
         .unwrap_or_else(util::now_unix);
-    let policy = WatchPolicy::from_settings(&config.deployment.watch);
     let report = evaluate(&policy, now, &samples);
     if cli.json {
         return Report::ok(vec![
@@ -663,6 +845,190 @@ pub fn run_watch(cli: &Cli, args: &WatchArgs) -> Report {
         ));
     }
     result
+}
+
+/// Live post-deploy metrics watcher over SSH (`pgctl watch --live` and final `pgctl up` gate).
+pub fn run_live_watch(
+    cli: &Cli,
+    args: &WatchArgs,
+    config: &PgctlConfig,
+    policy: &WatchPolicy,
+) -> Report {
+    let plan_data = plan(config);
+    let known_hosts_path = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
+    let mut known_hosts = match KnownHosts::load(&known_hosts_path) {
+        Ok(kh) => kh,
+        Err(err) => return Report::failure(err.to_string()),
+    };
+
+    if policy.window_seconds == 0 {
+        return Report::ok(vec!["watch skipped (window_minutes = 0)".to_owned()]);
+    }
+
+    let interval = args.interval_secs.max(1);
+    let max_iterations = policy.window_seconds.div_ceil(interval).max(2);
+    let mut samples = Vec::new();
+    let mut prev_snap: Option<MetricsCounterSnapshot> = None;
+
+    for tick in 0..max_iterations {
+        let now = util::now_unix();
+        match collect_fleet_metrics_snapshot(
+            config,
+            &plan_data,
+            &mut known_hosts,
+            &args.sudo_password_env,
+        ) {
+            Ok(curr) => {
+                let sample = sample_from_snapshots(now, prev_snap.as_ref(), &curr);
+                prev_snap = Some(curr);
+                if tick > 0 {
+                    samples.push(sample);
+                    let eval = evaluate(policy, now, &samples);
+                    if eval.decision == WatchDecision::Rollback {
+                        let mut lines = vec![
+                            format!("watch BREACH: {}", eval.reasons.join("; ")),
+                            "triggering automatic rollback...".to_owned(),
+                        ];
+                        let state_file = state_path(&args.state);
+                        let mut rollback_exit = EXIT_PRECONDITION;
+                        if let Ok(mut state) = ReleaseState::load(&state_file) {
+                            if let Some(prev) = state.previous().cloned() {
+                                match execute_remote_rollback(
+                                    config,
+                                    &prev,
+                                    None,
+                                    &mut known_hosts,
+                                    &args.sudo_password_env,
+                                ) {
+                                    Ok(rb_lines) => {
+                                        let _ = state.rollback_to(None);
+                                        let _ = state.save(&state_file);
+                                        lines.extend(rb_lines);
+                                        rollback_exit = EXIT_ROLLBACK_OK;
+                                    }
+                                    Err(err) => {
+                                        return Report {
+                                            exit: EXIT_ROLLBACK_FAILED,
+                                            stdout: lines,
+                                            stderr: vec![format!(
+                                                "watch breached ({}) and auto-rollback failed: {err}",
+                                                eval.reasons.join("; ")
+                                            )],
+                                        };
+                                    }
+                                }
+                            } else {
+                                lines.push(
+                                    "no previous release in state to roll back to".to_owned(),
+                                );
+                                rollback_exit = EXIT_ROLLBACK_OK;
+                            }
+                        }
+                        return Report {
+                            exit: rollback_exit,
+                            stdout: lines,
+                            stderr: vec![format!(
+                                "auto-rollback triggered: {}",
+                                eval.reasons.join("; ")
+                            )],
+                        };
+                    } else if eval.decision == WatchDecision::Healthy {
+                        if cli.json {
+                            let payload = serde_json::to_string_pretty(&eval)
+                                .unwrap_or_else(|_| "{}".to_owned());
+                            return Report::ok(vec![payload]);
+                        }
+                        return Report::ok(vec![format!(
+                            "watch healthy across {} samples ({} requests, {} errors, max p95 {} ms)",
+                            eval.samples, eval.requests, eval.errors, eval.max_p95_ms
+                        )]);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "live watch metrics scrape failed");
+            }
+        }
+        if tick + 1 < max_iterations {
+            std::thread::sleep(std::time::Duration::from_secs(interval));
+        }
+    }
+
+    let now = util::now_unix();
+    let eval = evaluate(policy, now, &samples);
+    if cli.json {
+        let payload = serde_json::to_string_pretty(&eval).unwrap_or_else(|_| "{}".to_owned());
+        return Report::ok(vec![payload]);
+    }
+    Report {
+        exit: if eval.breached { EXIT_FAILURE } else { EXIT_OK },
+        stdout: vec![format!(
+            "watch complete: {} ({} samples, {} requests, {} errors, max p95 {} ms)",
+            decision_label(eval.decision),
+            eval.samples,
+            eval.requests,
+            eval.errors,
+            eval.max_p95_ms
+        )],
+        stderr: if eval.breached {
+            eval.reasons.clone()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn collect_fleet_metrics_snapshot(
+    config: &PgctlConfig,
+    plan_data: &pg_deploy_plan::Plan,
+    known_hosts: &mut KnownHosts,
+    sudo_password_env: &str,
+) -> Result<MetricsCounterSnapshot, String> {
+    let sudo_password = std::env::var(sudo_password_env)
+        .ok()
+        .filter(|v| !v.is_empty());
+    let policy = config.deployment.known_hosts_policy;
+
+    let mut total = MetricsCounterSnapshot::default();
+    for host in &config.hosts {
+        let binds: Vec<String> = plan_data
+            .services
+            .iter()
+            .filter(|s| s.host == host.name && s.impl_ == pg_deploy_config::ImplKind::Rs)
+            .filter_map(|s| pg_deploy_plan::metrics_bind_for(config, &s.name))
+            .collect();
+        if binds.is_empty() {
+            continue;
+        }
+        let mut target = SshTarget::from_host(host);
+        if is_local_host(&target.address) && target.key_path.is_none() {
+            target.address = format!("local://{}", target.address);
+        }
+        let mut runner = RemoteRunner::connect_with_policy(
+            &target,
+            known_hosts,
+            policy,
+            sudo_password.clone(),
+            |_, _| policy == KnownHostsPolicy::Tofu,
+        )
+        .map_err(|err| format!("connect {}: {err}", host.name))?;
+        for bind in binds {
+            let cmd_str = format!(
+                "curl -fsS --max-time 3 {} || true",
+                shell_quote(&format!("http://{bind}/metrics"))
+            );
+            if let Ok(out) = runner.run_script(&cmd_str, std::time::Duration::from_secs(5)) {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let snap = parse_prometheus_metrics(&stdout);
+                total.requests = total.requests.saturating_add(snap.requests);
+                total.errors = total.errors.saturating_add(snap.errors);
+                total.worker_errors = total.worker_errors.saturating_add(snap.worker_errors);
+                total.p95_ms = total.p95_ms.max(snap.p95_ms);
+            }
+        }
+        let _ = runner.close();
+    }
+    Ok(total)
 }
 
 fn decision_label(decision: WatchDecision) -> &'static str {
@@ -908,6 +1274,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn deploy_defaults_to_local_build_and_accepts_remote_build() {
+        let parsed = cli(&["pgctl", "deploy", "--file", "/etc/pgctl/pgctl.toml"]);
+        let crate::cli::Command::Deploy(args) = &parsed.command else {
+            panic!("deploy command");
+        };
+        assert_eq!(args.strategy, crate::cli::DeployStrategy::LocalBuild);
+        assert!(args.archive.is_none());
+        assert!(!args.no_strip);
+
+        let parsed = cli(&[
+            "pgctl",
+            "deploy",
+            "--strategy",
+            "remote-build",
+            "--file",
+            "/etc/pgctl/pgctl.toml",
+        ]);
+        let crate::cli::Command::Deploy(args) = &parsed.command else {
+            panic!("deploy command");
+        };
+        assert_eq!(args.strategy, crate::cli::DeployStrategy::RemoteBuild);
+    }
+
     const HANDOFF_CONFIG: &str = r#"
 version = 1
 [deployment]
@@ -1023,7 +1413,7 @@ impl = "rs"
         let crate::cli::Command::Deploy(args) = &cli.command else {
             panic!("deploy command");
         };
-        let report = run_deploy_with(&cli, args, true);
+        let report = run_deploy_with(&cli, args, archive.clone(), true);
         assert_eq!(report.exit, EXIT_PRECONDITION, "{report:?}");
         assert!(report.stderr[0].contains("no handoff-eligible service changed"));
         assert!(

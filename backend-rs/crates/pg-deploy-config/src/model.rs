@@ -479,6 +479,14 @@ pub struct Deployment {
     pub bun_sha256: Option<String>,
     /// Post-deploy watch window.
     pub watch: Watch,
+    /// Build strategy (`auto` | `local` | `remote` | `skip`).
+    pub build_strategy: crate::storage_model::BuildStrategyMode,
+    /// SSH host-key pinning policy (`strict` | `prompt` | `tofu`).
+    pub known_hosts_policy: crate::storage_model::KnownHostsPolicy,
+    /// Max concurrent SSH host operations during independent stages.
+    pub parallel: u16,
+    /// Auto-generate missing internal secrets when compiling a `.env` input.
+    pub auto_generate_missing_secrets: bool,
 }
 
 impl Default for Deployment {
@@ -493,6 +501,10 @@ impl Default for Deployment {
             bun_version: "1.4.4".to_owned(),
             bun_sha256: None,
             watch: Watch::default(),
+            build_strategy: crate::storage_model::BuildStrategyMode::Auto,
+            known_hosts_policy: crate::storage_model::KnownHostsPolicy::Strict,
+            parallel: 8,
+            auto_generate_missing_secrets: false,
         }
     }
 }
@@ -987,12 +999,16 @@ pub struct Database {
     pub owner_role: String,
     /// Application role; a plain LOGIN member of `pgw_app` (TS `PG_APP_USER`).
     pub app_role: String,
+    /// Dedicated background worker role (scoped `BYPASSRLS`, `PG_WORKER_USER`).
+    pub worker_role: String,
     /// Streaming replication role (TS `PG_REPLICATION_USER`).
     pub replication_role: String,
     /// Reference to the owner password (`secret:<name>`), never the value.
     pub owner_password: Option<String>,
     /// Reference to the application password.
     pub app_password: Option<String>,
+    /// Reference to the worker password (`PG_WORKER_PASSWORD`).
+    pub worker_password: Option<String>,
     /// Reference to the replication password.
     pub replication_password: Option<String>,
     /// Reference to an externally managed `DATABASE_URL` (it carries a password).
@@ -1041,9 +1057,11 @@ impl Default for Database {
             name: "payment_gateway_prod".to_owned(),
             owner_role: "gw_core_user".to_owned(),
             app_role: "pgw_app_login".to_owned(),
+            worker_role: "pgw_worker_login".to_owned(),
             replication_role: "gw_replicator".to_owned(),
             owner_password: None,
             app_password: None,
+            worker_password: None,
             replication_password: None,
             url: None,
             pgbouncer: false,
@@ -1686,6 +1704,8 @@ pub struct Sandbox {
     /// Sandbox core release tree; must differ from `services.core.remote_dir`
     /// (TS `SANDBOX_REMOTE_DIR`).
     pub remote_dir: String,
+    /// Automatically run `pgctl sandbox sync` during `pgctl up` when sandbox is enabled.
+    pub auto_sync_on_deploy: bool,
 }
 
 impl Default for Sandbox {
@@ -1695,6 +1715,7 @@ impl Default for Sandbox {
             db_name: "payment_gateway_sandbox".to_owned(),
             host: None,
             remote_dir: "/var/www/pg-core-sandbox".to_owned(),
+            auto_sync_on_deploy: false,
         }
     }
 }
@@ -2020,6 +2041,27 @@ pub struct PgctlConfig {
     pub observability: Observability,
     /// Seeding.
     pub seed: Seed,
+    /// Unified storage provisioner configuration (`[storage.*]`).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::storage_model::StorageOverrides::is_empty"
+    )]
+    pub storage: crate::storage_model::StorageOverrides,
+    /// Hardware-aware resource allocation & worker tuning (`[resources]`).
+    #[serde(default)]
+    pub resources: crate::storage_model::ResourcePolicyConfig,
+    /// Idempotent initial administrator creation (`[admin_bootstrap]`).
+    #[serde(default)]
+    pub admin_bootstrap: crate::storage_model::AdminBootstrapConfig,
+    /// Optional UAT Studio deployment (`[uat_studio]`, non-production only).
+    #[serde(default)]
+    pub uat_studio: crate::storage_model::UatStudioConfig,
+    /// Optional local SMTP + web mail sink (`[mail_sink]`, non-production only).
+    #[serde(default)]
+    pub mail_sink: crate::storage_model::MailSinkConfig,
+    /// Automated Certbot issuance settings (`[certbot]`).
+    #[serde(default)]
+    pub certbot: crate::storage_model::CertbotConfig,
     /// Imported `deploy.env` keys that have no TOML home, persisted verbatim under `[extra]` so
     /// an import loses nothing. Never carries a secret value (the importer reports those names
     /// separately, and `pgctl config import --secrets-out` writes their values to a 0600 file).
@@ -2048,6 +2090,12 @@ impl Default for PgctlConfig {
             sandbox: Sandbox::default(),
             observability: Observability::default(),
             seed: Seed::default(),
+            storage: crate::storage_model::StorageOverrides::default(),
+            resources: crate::storage_model::ResourcePolicyConfig::default(),
+            admin_bootstrap: crate::storage_model::AdminBootstrapConfig::default(),
+            uat_studio: crate::storage_model::UatStudioConfig::default(),
+            mail_sink: crate::storage_model::MailSinkConfig::default(),
+            certbot: crate::storage_model::CertbotConfig::default(),
             extra: BTreeMap::new(),
         }
     }
@@ -2176,6 +2224,13 @@ impl PgctlConfig {
         }
         if self.redis.enabled {
             listeners.push((self.redis.port, "redis.port".to_owned()));
+        }
+        if self.uat_studio.enabled {
+            listeners.push((self.uat_studio.port, "uat_studio.port".to_owned()));
+        }
+        if self.mail_sink.enabled {
+            listeners.push((self.mail_sink.smtp_port, "mail_sink.smtp_port".to_owned()));
+            listeners.push((self.mail_sink.http_port, "mail_sink.http_port".to_owned()));
         }
         let observability = &self.observability;
         if observability.enabled {

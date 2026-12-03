@@ -33,11 +33,14 @@ pub mod model;
 pub mod ports;
 pub mod problem;
 pub mod schema;
+pub mod secrets_registry;
+pub mod storage_model;
 pub mod validate;
 
 pub use import_env::{
-    import_env, import_env_detailed, parse_env_file, parse_env_source, parse_node_list,
-    ImportOutcome, ParsedNode, ENV_KEY_MAP,
+    compile_env, generate_env_template, import_env, import_env_detailed, parse_env_file,
+    parse_env_source, parse_node_list, CompiledEnv, EnvPreset, ImportOutcome, ParsedNode,
+    ENV_KEY_MAP,
 };
 pub use model::{
     AdminEdge, AlertRuleConfig, AlertSeverity, Alertmanager, AuditDatabase, Backup,
@@ -53,10 +56,19 @@ pub use model::{
 pub use ports::*;
 pub use problem::{codes, has_errors, ConfigProblem, Severity};
 pub use schema::{json_schema, json_schema_pretty};
+pub use storage_model::{
+    AdminBootstrapConfig, BuildStrategyMode, CertbotConfig, ClamavMode, ClamavOverrides,
+    ClientCertMode, HaMode, IoMethod, KnownHostsPolicy, MailSinkConfig, PatroniOverrides, PgRoles,
+    PgSource, PgbouncerOverrides, PostgresOverrides, RedisEngine, RedisOverrides,
+    ResourcePolicyConfig, ResourceProfile, SentinelMode, StorageOverrides, SyncCommit,
+    TierOverrides, TlsVerify, UatStudioConfig, CLAMD_PORT, ETCD_CLIENT_PORT, ETCD_PEER_PORT,
+    PATRONI_RESTAPI_PORT, POSTGRES_MAJOR, SENTINEL_PORT,
+};
 pub use validate::{
-    is_cidr, is_cron_like, is_fqdn, is_http_origin, is_http_url, is_https_url, is_identifier,
-    is_pan_key, is_safe_abs_path, is_secret_reference, is_unix_user, looks_like_card_pan,
-    luhn_valid, pan_rail_guard, validate, weak_secret_reason, SECRET_FIELDS,
+    audit_topology, is_cidr, is_cron_like, is_fqdn, is_http_origin, is_http_url, is_https_url,
+    is_identifier, is_pan_key, is_safe_abs_path, is_secret_reference, is_unix_user,
+    looks_like_card_pan, luhn_valid, pan_rail_guard, validate, validate_secrets,
+    weak_secret_reason, SECRET_FIELDS,
 };
 
 use std::path::Path;

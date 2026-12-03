@@ -539,7 +539,14 @@ pub fn plan_nginx(config: &PgctlConfig, mode: ProvisionMode) -> NginxPlan {
             .find(|site| site.site.is_public())
             .or_else(|| host_sites.first())
             .map_or(443, |site| site.listen_port);
-        let steps = build_host_steps(planned_host, &host_sites, host_uses_certbot, mode);
+        let steps = build_host_steps(
+            planned_host,
+            &host_sites,
+            host_uses_certbot,
+            mode,
+            &config.certbot,
+            config.is_production(),
+        );
         nginx_plan.sites.extend(host_sites);
         nginx_plan.hosts.push(ProvisionHost {
             id: planned_host.name.clone(),
@@ -1947,6 +1954,8 @@ fn build_host_steps(
     sites: &[NginxSite],
     uses_certbot: bool,
     mode: ProvisionMode,
+    certbot: &pg_deploy_config::CertbotConfig,
+    is_production: bool,
 ) -> Vec<ProvisionStep> {
     let mut steps = Vec::new();
 
@@ -2061,8 +2070,40 @@ fn build_host_steps(
         checked_certbot.push(cert_path.to_owned());
         let cert_q = shell_quote(cert_path);
         let key_q = shell_quote(key_path);
+        let webroot_q = shell_quote(&certbot.webroot_dir);
+        let domain_q = shell_quote(&site.server_name);
+        let email_flag = match certbot.email.as_deref() {
+            Some(email) if !email.trim().is_empty() => format!("--email {}", shell_quote(email)),
+            _ if !is_production => "--register-unsafely-without-email".to_owned(),
+            _ => String::new(),
+        };
+        let staging_flag = if certbot.staging { "--staging" } else { "" };
+        let auto_issue_block = if certbot.auto_issue && !email_flag.is_empty() {
+            format!(
+                "if [ ! -s {cert_q} ] || [ ! -s {key_q} ]; then\n\
+                   install -d -m 0755 {webroot_q}\n\
+                   cat > /etc/nginx/sites-enabled/00-pg-acme-bootstrap.conf <<'PGACME'\n\
+server {{\n\
+    listen {http_port};\n\
+    listen [::]:{http_port};\n\
+    server_name {server_name};\n\
+    location /.well-known/acme-challenge/ {{ root {webroot}; }}\n\
+}}\n\
+PGACME\n\
+                   nginx -t && (systemctl is-active --quiet nginx && systemctl reload nginx || systemctl start nginx)\n\
+                   certbot certonly --webroot -w {webroot_q} -d {domain_q} --non-interactive --agree-tos {email_flag} {staging_flag} || true\n\
+                   rm -f /etc/nginx/sites-enabled/00-pg-acme-bootstrap.conf\n\
+                 fi\n",
+                http_port = site.http_port,
+                server_name = site.server_name,
+                webroot = certbot.webroot_dir,
+            )
+        } else {
+            String::new()
+        };
         let script = format!(
             "set -eu\n\
+             {auto_issue_block}\
              if [ ! -s {cert_q} ] || [ ! -s {key_q} ]; then\n\
                echo 'missing certbot certificate {cert_path}; run: certbot certonly --webroot -w {ACME_WEBROOT_DIR} -d {server_name}' >&2\n\
                exit 3\n\

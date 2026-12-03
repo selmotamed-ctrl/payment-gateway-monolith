@@ -230,6 +230,15 @@ pub fn load_storage_file(path: &Path) -> Result<StorageConfigFile, StorageConfig
     parse_storage_document(&text)
 }
 
+impl StorageConfigFile {
+    /// Build directly from an in-memory `PgctlConfig` (e.g. compiled from `.env`).
+    #[must_use]
+    pub fn from_config(config: PgctlConfig) -> Self {
+        let overrides = config.storage.clone();
+        Self { config, overrides }
+    }
+}
+
 /// Parse a `[storage]` document from a string (the file loader and tests share this).
 pub fn parse_storage_document(text: &str) -> Result<StorageConfigFile, StorageConfigError> {
     let mut value: toml::Value =
@@ -241,40 +250,34 @@ pub fn parse_storage_document(text: &str) -> Result<StorageConfigFile, StorageCo
             message: "the document root must be a table".to_owned(),
         });
     };
-    let storage_table = match root.remove("storage") {
-        Some(toml::Value::Table(table)) => table,
-        Some(_) => {
+    let mut aliases = Vec::new();
+    for section in STORAGE_SECTIONS {
+        if let Some(alias) = root.remove(section) {
+            aliases.push((section, alias));
+        }
+    }
+    if !aliases.is_empty() {
+        let storage_entry = root
+            .entry("storage")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let Some(storage_table) = storage_entry.as_table_mut() else {
             return Err(StorageConfigError::Toml {
                 message: "[storage] must be a table".to_owned(),
             });
-        }
-        None => toml::Table::new(),
-    };
-    for section in STORAGE_SECTIONS {
-        if storage_table.contains_key(section) && root.contains_key(section) {
-            return Err(StorageConfigError::DuplicateSection {
-                section: section.to_owned(),
-            });
-        }
-    }
-    let mut merged = storage_table;
-    for section in STORAGE_SECTIONS {
-        if let Some(alias) = root.remove(section) {
-            merged.insert(section.to_owned(), alias);
-        }
-    }
-    let overrides: StorageOverrides = if merged.is_empty() {
-        StorageOverrides::default()
-    } else {
-        StorageOverrides::deserialize(toml::Value::Table(merged)).map_err(|error| {
-            StorageConfigError::Toml {
-                message: error.to_string(),
+        };
+        for (section, alias) in aliases {
+            if storage_table.contains_key(section) {
+                return Err(StorageConfigError::DuplicateSection {
+                    section: section.to_owned(),
+                });
             }
-        })?
-    };
+            storage_table.insert(section.to_owned(), alias);
+        }
+    }
     let config = PgctlConfig::deserialize(value).map_err(|error| StorageConfigError::Toml {
         message: error.to_string(),
     })?;
+    let overrides = config.storage.clone();
     Ok(StorageConfigFile { config, overrides })
 }
 

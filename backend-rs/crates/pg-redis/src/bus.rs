@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
-use redis::{Client, PushInfo, PushKind};
+use redis::{PushInfo, PushKind};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
@@ -165,12 +165,17 @@ impl RealtimeBus {
     /// A connection failure is not an error: the bus stays usable (local-only) and the supervisor
     /// keeps retrying with capped backoff.
     pub async fn connect(url: Option<&str>) -> Self {
+        Self::connect_with_tls(url, None).await
+    }
+
+    /// Connect a publisher and start the subscription supervisor with optional TLS material.
+    pub async fn connect_with_tls(url: Option<&str>, tls: Option<&crate::RedisTlsConfig>) -> Self {
         let url = url.map(str::trim).filter(|value| !value.is_empty());
         let publisher = match url {
-            Some(url) => connect_publisher(url).await,
+            Some(url) => connect_publisher(url, tls).await,
             None => None,
         };
-        Self::with_publisher(url, publisher)
+        Self::with_publisher_and_tls(url, publisher, tls.cloned())
     }
 
     /// Build the bus from an already-connected publisher (the core reuses its revocation manager)
@@ -180,6 +185,16 @@ impl RealtimeBus {
     /// local-only and the reason is logged at debug level.
     #[must_use]
     pub fn with_publisher(url: Option<&str>, publisher: Option<ConnectionManager>) -> Self {
+        Self::with_publisher_and_tls(url, publisher, None)
+    }
+
+    /// Build the bus from an already-connected publisher and optional TLS configuration.
+    #[must_use]
+    pub fn with_publisher_and_tls(
+        url: Option<&str>,
+        publisher: Option<ConnectionManager>,
+        tls: Option<crate::RedisTlsConfig>,
+    ) -> Self {
         let url = url.map(str::trim).filter(|value| !value.is_empty());
         let (shutdown, _receiver) = watch::channel(false);
         let inner = Arc::new(Inner {
@@ -206,7 +221,7 @@ impl RealtimeBus {
                 Ok(handle) => {
                     let weak = Arc::downgrade(&inner);
                     let url = url.to_owned();
-                    let task = handle.spawn(async move { supervisor(weak, url).await });
+                    let task = handle.spawn(async move { supervisor(weak, url, tls).await });
                     *lock(&inner.task) = Some(task);
                 }
                 Err(_) => {
@@ -640,11 +655,14 @@ fn fan_out_pos(inner: &Inner, event: RealtimePosEvent) {
     inner.dropped.fetch_add(dropped, Ordering::Relaxed);
 }
 
-async fn connect_publisher(url: &str) -> Option<ConnectionManager> {
-    let client = match Client::open(url) {
+async fn connect_publisher(
+    url: &str,
+    tls: Option<&crate::RedisTlsConfig>,
+) -> Option<ConnectionManager> {
+    let client = match crate::build_redis_client(url, tls) {
         Ok(client) => client,
         Err(error) => {
-            warn!(error = %error, endpoint = %redacted_endpoint(url), "realtime publisher URL is invalid; local-only");
+            warn!(error = %error, endpoint = %redacted_endpoint(url), "realtime publisher URL/TLS is invalid; local-only");
             return None;
         }
     };
@@ -661,7 +679,7 @@ async fn connect_publisher(url: &str) -> Option<ConnectionManager> {
     }
 }
 
-async fn supervisor(inner: Weak<Inner>, url: String) {
+async fn supervisor(inner: Weak<Inner>, url: String, tls: Option<crate::RedisTlsConfig>) {
     let mut backoff = RECONNECT_BASE;
     loop {
         let Some(bus) = inner.upgrade() else {
@@ -671,7 +689,7 @@ async fn supervisor(inner: Weak<Inner>, url: String) {
             return;
         }
         let mut shutdown = bus.shutdown.subscribe();
-        let outcome = run_subscriber(&bus, &url, &mut shutdown).await;
+        let outcome = run_subscriber(&bus, &url, tls.as_ref(), &mut shutdown).await;
         match outcome {
             SubscriberOutcome::Shutdown => return,
             SubscriberOutcome::Disconnected { was_connected } => {
@@ -726,12 +744,13 @@ enum SubscriberOutcome {
 async fn run_subscriber(
     bus: &Inner,
     url: &str,
+    tls: Option<&crate::RedisTlsConfig>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> SubscriberOutcome {
-    let client = match Client::open(resp3_url(url)) {
+    let client = match crate::build_redis_client(&resp3_url(url), tls) {
         Ok(client) => client,
         Err(error) => {
-            warn!(error = %error, endpoint = %redacted_endpoint(url), "realtime subscriber URL is invalid");
+            warn!(error = %error, endpoint = %redacted_endpoint(url), "realtime subscriber URL/TLS is invalid");
             return SubscriberOutcome::Disconnected {
                 was_connected: false,
             };
@@ -779,7 +798,7 @@ async fn run_subscriber(
     // A failed connect at boot left the bus local-only for publishing. The subscription is the
     // only thing that retries, so install the `PUBLISH` connection here: after a transient
     // outage the node can emit realtime events again instead of staying silent for its lifetime.
-    install_publisher_if_missing(bus, url).await;
+    install_publisher_if_missing(bus, url, tls).await;
     bus.status.store(STATUS_CONNECTED, Ordering::Relaxed);
     info!(
         endpoint = %redacted_endpoint(url),
@@ -813,12 +832,12 @@ async fn run_subscriber(
 ///
 /// The supervisor is the only component that retries, so it also repairs the publisher. The lock
 /// is released before awaiting the connect (the future must stay `Send`).
-async fn install_publisher_if_missing(bus: &Inner, url: &str) {
+async fn install_publisher_if_missing(bus: &Inner, url: &str, tls: Option<&crate::RedisTlsConfig>) {
     let missing = lock(&bus.publisher).is_none();
     if !missing {
         return;
     }
-    if let Some(manager) = connect_publisher(url).await {
+    if let Some(manager) = connect_publisher(url, tls).await {
         let mut slot = lock(&bus.publisher);
         if slot.is_none() {
             *slot = Some(manager);
@@ -1243,7 +1262,7 @@ mod tests {
         // The supervisor retries the publisher; a still-unreachable endpoint must leave the slot
         // empty instead of storing a broken connection.
         let bus = RealtimeBus::with_publisher(Some("redis://127.0.0.1:1"), None);
-        install_publisher_if_missing(&bus.inner, "redis://127.0.0.1:1").await;
+        install_publisher_if_missing(&bus.inner, "redis://127.0.0.1:1", None).await;
         assert!(lock(&bus.inner.publisher).is_none());
         // Publishing still fans out locally, and the missing connection is not counted as a
         // failure (there is nothing to fail).

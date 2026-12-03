@@ -269,7 +269,7 @@ SELECT gv.gateway_id::text                       AS gateway_id,
   FROM gateway_versions gv
   LEFT JOIN LATERAL (
        SELECT * FROM gateway_auth a
-        WHERE a.gateway_version_id = gv.id AND a.env = $2::text::"GatewayEnvironmentType"
+        WHERE a.gateway_version_id = gv.id AND a.env = $2
         ORDER BY a.created_at ASC LIMIT 1
   ) ga ON true
   LEFT JOIN LATERAL (
@@ -351,7 +351,7 @@ SELECT gv.gateway_id::text                       AS gateway_id,
     ) -> Result<Option<String>, EngineError> {
         let method: Option<String> = sqlx::query_scalar(
             "SELECT method::text FROM gateway_auth WHERE gateway_version_id = $1::uuid \
-             AND env = $2::text::\"GatewayEnvironmentType\" ORDER BY created_at ASC LIMIT 1",
+             AND env = $2 ORDER BY created_at ASC LIMIT 1",
         )
         .bind(uuid(gateway_version_id)?)
         .bind(env)

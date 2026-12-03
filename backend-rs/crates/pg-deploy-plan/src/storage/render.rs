@@ -158,6 +158,7 @@ pub fn pg_hba(
     };
     let owner = &settings.roles.owner;
     let app = &settings.roles.app;
+    let worker = &settings.roles.worker;
     let mut lines = vec![
         "# managed by pgctl, do not edit".to_owned(),
         "# hostssl only: plaintext TCP is never allowed (S-SEC-06)".to_owned(),
@@ -177,6 +178,11 @@ pub fn pg_hba(
         lines.push(format!(
             "hostssl all             {app:<15} {source}/{mask}            scram-sha-256{app_cert}"
         ));
+        if settings.worker_password.is_some() {
+            lines.push(format!(
+                "hostssl all             {worker:<15} {source}/{mask}            scram-sha-256{app_cert}"
+            ));
+        }
     }
     let replication_role = &settings.roles.replication;
     for source in replication_sources {
@@ -245,6 +251,23 @@ pub fn postgres_bootstrap_sql(
             sql_ident(&roles.app),
             sql_ident(&roles.app),
             sql_ident(&roles.app)
+        ));
+        secrets.push(name);
+    }
+    if let Some(name) = secret_name(&settings.worker_password) {
+        sql.push_str(&create_login_role_sql(&roles.worker, &name));
+        sql.push_str(&format!(
+            "ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;\n\
+             GRANT {} TO {};\n\
+             GRANT pgw_worker_rt TO {};\n\
+             ALTER ROLE {} SET statement_timeout = '120s';\n\
+             ALTER ROLE {} SET idle_in_transaction_session_timeout = '60s';\n",
+            sql_ident(&roles.worker),
+            sql_ident(&roles.app_group),
+            sql_ident(&roles.worker),
+            sql_ident(&roles.worker),
+            sql_ident(&roles.worker),
+            sql_ident(&roles.worker)
         ));
         secrets.push(name);
     }
@@ -468,6 +491,13 @@ pub fn pgbouncer_userlist(settings: &PostgresSettings) -> (String, Vec<String>) 
         ));
         secrets.push(name);
     }
+    if let Some(name) = secret_name(&settings.worker_password) {
+        lines.push(format!(
+            "\"{}\" \"{{{{scram:{name}}}}}\"",
+            settings.roles.worker
+        ));
+        secrets.push(name);
+    }
     (lines.join("\n") + "\n", secrets)
 }
 
@@ -475,7 +505,7 @@ pub fn pgbouncer_userlist(settings: &PostgresSettings) -> (String, Vec<String>) 
 #[must_use]
 pub fn pgbouncer_unit() -> String {
     format!(
-        "{}[Unit]\nDescription=PgBouncer connection pooler (pgctl-managed)\nDocumentation=man:pgbouncer(1)\nAfter=network-online.target postgresql.service\nWants=network-online.target\n\n[Service]\nType=notify\nUser=postgres\nGroup=postgres\nExecStart=/usr/bin/env pgbouncer /etc/pgbouncer/pgbouncer.ini\nExecReload=/bin/kill -HUP $MAINPID\nKillSignal=SIGINT\nTimeoutStopSec=15s\nRestart=on-failure\nRestartSec=2\nLimitNOFILE=65536\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=/var/log/pgbouncer /var/run/postgresql\n\n[Install]\nWantedBy=multi-user.target\n",
+        "{}[Unit]\nDescription=PgBouncer connection pooler (pgctl-managed)\nDocumentation=man:pgbouncer(1)\nAfter=network-online.target postgresql.service\nWants=network-online.target\n\n[Service]\nType=notify\nUser=postgres\nGroup=postgres\nExecStart=/usr/bin/env pgbouncer /etc/pgbouncer/pgbouncer.ini\nExecReload=/bin/kill -HUP $MAINPID\nKillSignal=SIGINT\nTimeoutStopSec=45s\nRestart=on-failure\nRestartSec=2\nLimitNOFILE=65536\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=/var/log/pgbouncer /var/run/postgresql\n\n[Install]\nWantedBy=multi-user.target\n",
         managed_header("pgbouncer")
     )
 }
@@ -688,26 +718,31 @@ if ! systemctl is-active --quiet \"$unit\"; then
   systemctl start \"$unit\"
   echo __PG_APPLY__=started
 elif [ {force} = 1 ] || [ {changed} = 1 ]; then
-  REDISCLI_AUTH={auth} redis-cli {tls_args} {user_args} -p {port} CONFIG SET save \"\" >/dev/null 2>&1 || true
+  CLI=$(command -v redis-cli || command -v valkey-cli || true)
+  if [ -z \"$CLI\" ] && [ -x /usr/bin/valkey-cli ]; then CLI=/usr/bin/valkey-cli; fi
+  if [ -n \"$CLI\" ] && ! command -v redis-cli >/dev/null 2>&1; then ln -sf \"$CLI\" /usr/local/bin/redis-cli || true; fi
+  if [ -n \"$CLI\" ]; then REDISCLI_AUTH={auth} \"$CLI\" {tls_args} {user_args} -p {port} CONFIG SET save \"\" >/dev/null 2>&1 || true; fi
   systemctl restart \"$unit\"
   echo __PG_APPLY__=restarted
 else
   echo __PG_APPLY__=unchanged
 fi
-for i in $(seq 1 30); do REDISCLI_AUTH={auth} redis-cli {tls_args} {user_args} -p {port} PING 2>/dev/null | grep -qx PONG && exit 0; sleep 1; done
+CLI=$(command -v redis-cli || command -v valkey-cli || echo redis-cli)
+for i in $(seq 1 30); do REDISCLI_AUTH={auth} \"$CLI\" {tls_args} {user_args} -p {port} PING 2>/dev/null | grep -qx PONG && exit 0; sleep 1; done
 echo 'Redis did not answer PING within 30s' >&2; exit 1"
     )
 }
 
-/// `redis-cli` allowlist for the Redis listener (port of `redisFirewallCommands`).
+/// Firewall note for Redis listener (`pgctl firewall` owns nftables rules cleanly).
 #[must_use]
 pub fn redis_firewall_script(sources: &[String], port: u16) -> String {
-    let mut lines = vec!["set -u".to_owned()];
-    for source in sources {
-        lines.push(format!(
-            "command -v ufw >/dev/null 2>&1 && ufw allow from {source} to any port {port} proto tcp comment 'redis from core/backup' || true"
-        ));
-    }
+    let lines = [
+        "set -u".to_owned(),
+        format!(
+            "# nftables port {port} from {} is enforced by `pgctl firewall`",
+            sources.join(",")
+        ),
+    ];
     lines.join("\n")
 }
 
@@ -1154,6 +1189,7 @@ mod tests {
                 app: "pgw_app_login".to_owned(),
                 app_group: "pgw_app".to_owned(),
                 replication: "gw_replicator".to_owned(),
+                ..PgRoles::default()
             },
             owner_password: Some("secret:pg_db_password".to_owned()),
             app_password: Some("secret:pg_app_password".to_owned()),
@@ -1307,7 +1343,7 @@ mod tests {
     fn pgbouncer_unit_is_hardened_and_fast_to_stop() {
         let unit = pgbouncer_unit();
         assert!(unit.contains("KillSignal=SIGINT"));
-        assert!(unit.contains("TimeoutStopSec=15s"));
+        assert!(unit.contains("TimeoutStopSec=45s"));
         assert!(!unit.contains("LoadCredential"));
         assert!(unit.contains("ProtectSystem=strict"));
     }
@@ -1348,5 +1384,45 @@ mod tests {
             ClientCertMode::VerifyFull.hba_suffix(),
             " clientcert=verify-full"
         );
+    }
+
+    #[test]
+    fn worker_login_role_renders_with_bypassrls_and_userlist() {
+        let settings = PostgresSettings {
+            owner_password: Some("secret:pg_owner_password".to_owned()),
+            app_password: Some("secret:pg_app_password".to_owned()),
+            worker_password: Some("secret:pg_worker_password".to_owned()),
+            ..PostgresSettings::default()
+        };
+
+        let (sql, secrets) = postgres_bootstrap_sql(
+            &settings,
+            &[("replica_1".to_owned(), "pg_rep_secret".to_owned())],
+        );
+        assert!(
+            sql.contains("SELECT format('CREATE ROLE %I LOGIN', 'pgw_worker_login')"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "ALTER ROLE \"pgw_worker_login\" NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("GRANT pgw_worker_rt TO \"pgw_worker_login\""),
+            "{sql}"
+        );
+        assert!(secrets.iter().any(|s| s == "pg_worker_password"));
+
+        let hba = pg_hba(&settings, &["10.0.0.10".to_owned()], &[], true);
+        assert!(hba.contains("pgw_worker_login"), "{hba}");
+
+        let (userlist, u_secrets) = pgbouncer_userlist(&settings);
+        assert!(
+            userlist.contains("\"pgw_worker_login\" \"{{scram:pg_worker_password}}\""),
+            "{userlist}"
+        );
+        assert!(u_secrets.iter().any(|s| s == "pg_worker_password"));
     }
 }

@@ -1551,9 +1551,16 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
                 .unwrap_or_else(|| ctx.config.services.fake_rails.public_base_url.clone()),
         );
         env.insert("ALLOW_FAKE_RAILS_HOSTS".to_owned(), "true".to_owned());
+        // The browser-facing host list is operator configuration: a public test deployment
+        // reaches the tester portal through nginx, not on loopback.
+        let allowed_hosts = if ctx.config.services.fake_rails.allowed_hosts.is_empty() {
+            vec!["127.0.0.1".to_owned(), "localhost".to_owned()]
+        } else {
+            ctx.config.services.fake_rails.allowed_hosts.clone()
+        };
         env.insert(
             "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
-            "127.0.0.1,localhost".to_owned(),
+            allowed_hosts.join(","),
         );
         if let Some((host, port)) = fake_rails_endpoint(ctx) {
             env.insert(
@@ -1950,10 +1957,14 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
         "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
         bool_text(fake.allow_in_production).to_owned(),
     );
-    env.insert(
-        "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
-        format!("http://{host}:{}", service.port),
-    );
+    // The seeded SDK scripts and hosted links are opened by a browser, so the daemon's public
+    // base URL must be the externally reachable one, not the loopback listener it binds to.
+    let public_base_url = if fake.public_base_url.trim().is_empty() {
+        format!("http://{host}:{}", service.port)
+    } else {
+        fake.public_base_url.trim().trim_end_matches('/').to_owned()
+    };
+    env.insert("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), public_base_url);
     env.insert(
         "FAKE_RAILS_DATA_DIR".to_owned(),
         data_dir.display().to_string(),
@@ -1998,13 +2009,20 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
     )? {
         env.insert("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token);
     }
-    env.insert(
-        "FAKE_RAILS_ALLOWED_CIDRS".to_owned(),
-        "127.0.0.1/32,::1/128".to_owned(),
-    );
+    let allowed_cidrs = if fake.allowed_cidrs.is_empty() {
+        "127.0.0.1/32,::1/128".to_owned()
+    } else {
+        fake.allowed_cidrs.join(",")
+    };
+    env.insert("FAKE_RAILS_ALLOWED_CIDRS".to_owned(), allowed_cidrs);
+    let allowed_hosts = if fake.allowed_hosts.is_empty() {
+        vec!["127.0.0.1".to_owned(), "localhost".to_owned()]
+    } else {
+        fake.allowed_hosts.clone()
+    };
     env.insert(
         "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
-        "127.0.0.1,localhost".to_owned(),
+        allowed_hosts.join(","),
     );
     env.insert(
         "FAKE_RAILS_TIMEZONE".to_owned(),

@@ -60,6 +60,7 @@ fn state_for(pool: &PgPool) -> AppState {
         config: Arc::new(CoreConfig::for_tests(&test_url(), TEST_MASTER_KEY)),
         pools: Pools {
             main: pool.clone(),
+            worker: None,
             audit: None,
             log: None,
             leader: None,

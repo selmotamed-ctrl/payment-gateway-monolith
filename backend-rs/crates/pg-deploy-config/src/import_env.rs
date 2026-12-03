@@ -50,13 +50,23 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
+use rand::RngCore;
+use sha2::{Digest, Sha256};
 
 use crate::model::{
     BackupCompression, BackupEngine, DatabaseMode, Environment, Host, ImplKind, KybScannerMode,
     PgIoMethod, PgctlConfig, Role, S3Mode, SeedProfile, SmtpSecurity, TlsMode,
 };
 use crate::problem::{codes, ConfigProblem};
-use crate::validate::{is_fqdn, is_pan_key, looks_like_card_pan, weak_secret_reason};
+use crate::storage_model::{
+    BuildStrategyMode, ClamavMode, ClientCertMode, HaMode, IoMethod, KnownHostsPolicy, RedisEngine,
+    ResourceProfile, SentinelMode, SyncCommit, TlsVerify,
+};
+use crate::validate::{
+    is_fqdn, is_pan_key, looks_like_card_pan, validate, validate_secrets, weak_secret_reason,
+};
 
 /// Environment keys the importer understands and where each one lands.
 ///
@@ -478,8 +488,111 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
         "secret:fake_rails_control_token",
     ),
     ("SMTP_PASSWORD", "secret:smtp_password"),
+    ("SMS_PASSWORD", "secret:sms_webhook_secret"),
     ("SMS_WEBHOOK_SECRET", "secret:sms_webhook_secret"),
     ("GOOGLE_CLIENT_SECRET", "secret:google_client_secret"),
+    // V3 unified deployment, storage, resource policy, observability, bootstrap & auxiliary tiers.
+    ("DEPLOY_TARGET_HOST", "hosts[].address"),
+    ("DEPLOY_TARGET_IP", "hosts[].address"),
+    ("DEPLOY_PRIVATE_IP", "hosts[].private_ip"),
+    ("DEPLOY_PUBLIC_IP", "hosts[].public_ip"),
+    ("DEPLOY_SSH_USER", "hosts[].ssh_user"),
+    ("DEPLOY_SSH_PORT", "hosts[].ssh_port"),
+    ("DEPLOY_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("DEPLOY_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("BUILD_STRATEGY", "deployment.build_strategy"),
+    ("SSH_KNOWN_HOSTS_POLICY", "deployment.known_hosts_policy"),
+    ("DEPLOY_PARALLEL", "deployment.parallel"),
+    (
+        "AUTO_GENERATE_MISSING_SECRETS",
+        "deployment.auto_generate_missing_secrets",
+    ),
+    ("RESOURCE_PROFILE", "resources.profile"),
+    ("CORE_WORKERS", "resources.core_workers"),
+    ("EDGE_WORKERS", "resources.edge_workers"),
+    ("CORE_DB_POOL_MAX", "resources.core_db_pool_max"),
+    ("WORKER_DB_POOL_MAX", "resources.worker_db_pool_max"),
+    ("CGROUP_LIMITS", "resources.cgroup_limits"),
+    ("SYSCTL_TUNING", "resources.sysctl_tuning"),
+    ("PG_WORKER_USER", "database.worker_role"),
+    ("PG_WORKER_PASSWORD", "database.worker_password"),
+    ("PG_SOURCE", "storage.postgres.source"),
+    ("PG_MAX_CONNECTIONS", "storage.postgres.max_connections"),
+    ("PG_WORK_MEM_MB", "storage.postgres.work_mem_mb"),
+    (
+        "PG_SYNCHRONOUS_COMMIT",
+        "storage.postgres.synchronous_commit",
+    ),
+    ("PG_SYNC_STANDBYS", "storage.postgres.sync_standbys"),
+    ("PG_HA_MODE", "storage.postgres.ha"),
+    ("PG_TLS_MODE", "storage.postgres.tls"),
+    ("PG_CLIENT_CERT", "storage.postgres.client_cert"),
+    ("PATRONI_SCOPE", "storage.patroni.scope"),
+    ("PATRONI_NAMESPACE", "storage.patroni.namespace"),
+    ("PATRONI_RESTAPI_PORT", "storage.patroni.restapi_port"),
+    ("PATRONI_SUPERUSER", "storage.patroni.superuser"),
+    (
+        "PATRONI_SUPERUSER_PASSWORD",
+        "storage.patroni.superuser_password",
+    ),
+    (
+        "PATRONI_RESTAPI_PASSWORD",
+        "storage.patroni.restapi_password",
+    ),
+    ("REDIS_ENABLED", "redis.enabled"),
+    ("REDIS_PORT", "redis.port"),
+    ("REDIS_TLS", "redis.tls"),
+    ("REDIS_ENGINE", "storage.redis.engine"),
+    ("REDIS_ACL", "storage.redis.acl"),
+    ("REDIS_HA_MODE", "storage.redis.ha"),
+    ("REDIS_SENTINEL_PORT", "storage.redis.sentinel_port"),
+    ("REDIS_SENTINEL_QUORUM", "storage.redis.sentinel_quorum"),
+    ("REDIS_SENTINEL_HOSTS", "storage.redis.sentinel_hosts"),
+    ("REDIS_APPENDONLY", "storage.redis.appendonly"),
+    ("CLAMAV_MODE", "storage.clamav.mode"),
+    ("CLAMAV_MAX_THREADS", "storage.clamav.max_threads"),
+    ("CLAMAV_MIN_MEMORY_MB", "storage.clamav.min_memory_mb"),
+    ("CERTBOT_EMAIL", "certbot.email"),
+    ("CERTBOT_STAGING", "certbot.staging"),
+    ("CERTBOT_AUTO_ISSUE", "certbot.auto_issue"),
+    ("CERTBOT_WEBROOT", "certbot.webroot_dir"),
+    ("TLS_PKI_DIR", "tls.pki_dir"),
+    ("SANDBOX_AUTO_SYNC_ON_DEPLOY", "sandbox.auto_sync_on_deploy"),
+    ("OBSERVABILITY_ENABLED", "observability.enabled"),
+    ("OBSERVABILITY_HOST", "observability.host"),
+    ("GRAFANA_ADMIN_USER", "observability.grafana.admin_user"),
+    (
+        "GRAFANA_ADMIN_PASSWORD",
+        "observability.grafana.admin_password",
+    ),
+    ("PROMETHEUS_PORT", "observability.prometheus.port"),
+    ("ALERTMANAGER_PORT", "observability.alertmanager.port"),
+    ("GRAFANA_PORT", "observability.grafana.port"),
+    (
+        "POSTGRES_EXPORTER_DATA_SOURCE",
+        "observability.postgres_exporter.data_source",
+    ),
+    ("WATCH_ENABLED", "deployment.watch.enabled"),
+    ("WATCH_WINDOW_MINUTES", "deployment.watch.window_minutes"),
+    ("WATCH_MAX_ERROR_BPS", "deployment.watch.max_error_bps"),
+    ("WATCH_MAX_P95_MS", "deployment.watch.max_p95_ms"),
+    (
+        "WATCH_MAX_WORKER_ERRORS",
+        "deployment.watch.max_worker_errors",
+    ),
+    ("WATCH_AUTO_ROLLBACK", "deployment.watch.auto_rollback"),
+    ("ADMIN_BOOTSTRAP_EMAIL", "admin_bootstrap.email"),
+    ("ADMIN_BOOTSTRAP_PASSWORD", "admin_bootstrap.password"),
+    ("ADMIN_BOOTSTRAP_FULL_NAME", "admin_bootstrap.full_name"),
+    ("ADMIN_CREATE_DEV_USERS", "admin_bootstrap.create_dev_users"),
+    ("UAT_STUDIO_ENABLED", "uat_studio.enabled"),
+    ("UAT_STUDIO_PORT", "uat_studio.port"),
+    ("UAT_STUDIO_NGINX_PORT", "uat_studio.nginx_port"),
+    ("UAT_STUDIO_DOMAIN", "uat_studio.domain"),
+    ("UAT_STUDIO_SSL", "uat_studio.ssl"),
+    ("LOCAL_MAIL_SINK_ENABLED", "mail_sink.enabled"),
+    ("LOCAL_MAIL_SINK_SMTP_PORT", "mail_sink.smtp_port"),
+    ("LOCAL_MAIL_SINK_HTTP_PORT", "mail_sink.http_port"),
 ];
 
 /// One entry of `nodeId@sshHost:sshPort:privateIp:servicePort` (port of [`NodeSpec`]).
@@ -530,6 +643,7 @@ pub fn import_env_detailed(env: &BTreeMap<String, String>) -> ImportOutcome {
     let mut extracted = Vec::new();
 
     import_deployment(&mut reader, &mut config, &mut problems);
+    import_resources(&mut reader, &mut config, &mut problems);
     import_core_runtime(&mut reader, &mut config, &mut problems, &mut extracted);
     import_communication(&mut reader, &mut config, &mut problems, &mut extracted);
     import_tls(&mut reader, &mut config, &mut problems);
@@ -541,6 +655,8 @@ pub fn import_env_detailed(env: &BTreeMap<String, String>) -> ImportOutcome {
     import_backup(&mut reader, &mut config, &mut problems, &mut extracted);
     import_object_storage(&mut reader, &mut config, &mut problems, &mut extracted);
     import_services(&mut reader, &mut config, &mut problems, &mut extracted);
+    import_observability(&mut reader, &mut config, &mut problems, &mut extracted);
+    import_auxiliary(&mut reader, &mut config, &mut problems, &mut extracted);
     import_hosts(&mut reader, &mut config, &mut problems, &mut extracted);
     import_sandbox_and_seed(&mut reader, &mut config, &mut problems);
 
@@ -679,21 +795,19 @@ pub fn parse_node_list(value: &str) -> Result<Vec<ParsedNode>, String> {
                 "node '{entry}' must use nodeId@sshHost:sshPort:privateIp:servicePort"
             ));
         }
-        let parts: Vec<&str> = rest.split(':').collect();
-        if parts.len() != 4 {
-            return Err(format!(
-                "node '{entry}' must have exactly sshHost:sshPort:privateIp:servicePort after '@'"
-            ));
-        }
-        let ssh_host = parts[0].trim();
-        let private_ip = parts[2].trim();
+        let (ssh_host, ssh_port_raw, private_ip, service_port_raw) = split_node_fields(rest)
+            .ok_or_else(|| {
+                format!(
+                    "node '{entry}' must have exactly sshHost:sshPort:privateIp:servicePort after '@'"
+                )
+            })?;
         if !is_valid_node_id(node_id) {
             return Err(format!("node id '{node_id}' is invalid"));
         }
-        check_ipv4(ssh_host, &format!("node '{node_id}' sshHost"))?;
-        check_ipv4(private_ip, &format!("node '{node_id}' privateIp"))?;
-        let ssh_port = parse_port(parts[1].trim(), &format!("node '{node_id}' sshPort"))?;
-        let service_port = parse_port(parts[3].trim(), &format!("node '{node_id}' servicePort"))?;
+        check_host_or_ip(ssh_host, &format!("node '{node_id}' sshHost"))?;
+        check_host_or_ip(private_ip, &format!("node '{node_id}' privateIp"))?;
+        let ssh_port = parse_port(ssh_port_raw, &format!("node '{node_id}' sshPort"))?;
+        let service_port = parse_port(service_port_raw, &format!("node '{node_id}' servicePort"))?;
         if !ids.insert(node_id.to_owned()) {
             return Err(format!("duplicate node id '{node_id}'"));
         }
@@ -721,15 +835,54 @@ fn is_valid_node_id(value: &str) -> bool {
     chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
 }
 
-fn check_ipv4(value: &str, label: &str) -> Result<(), String> {
-    let ok = value.split('.').count() == 4
-        && value
-            .split('.')
-            .all(|octet| !octet.is_empty() && octet.len() <= 3 && octet.parse::<u8>().is_ok());
-    if ok {
+fn split_node_fields(rest: &str) -> Option<(&str, &str, &str, &str)> {
+    fn take_host_and_colon(input: &str) -> Option<(&str, &str)> {
+        let trimmed = input.trim_start();
+        if let Some(after_open) = trimmed.strip_prefix('[') {
+            let close = after_open.find(']')?;
+            let host = &after_open[..close];
+            let rem = after_open[close + 1..].trim_start().strip_prefix(':')?;
+            Some((host.trim(), rem))
+        } else {
+            let (host, rem) = trimmed.split_once(':')?;
+            Some((host.trim(), rem))
+        }
+    }
+    let (ssh_host, rem1) = take_host_and_colon(rest)?;
+    let (ssh_port, rem2) = rem1.split_once(':')?;
+    let (private_ip, service_port) = take_host_and_colon(rem2)?;
+    if service_port.contains(':') {
+        return None;
+    }
+    Some((ssh_host, ssh_port.trim(), private_ip, service_port.trim()))
+}
+
+fn check_host_or_ip(value: &str, label: &str) -> Result<(), String> {
+    if value.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    // Purely numeric dotted notation (e.g. `10.0.0.999`) must fail as bad IPv4, not pass as DNS.
+    let digits_or_dots = !value.is_empty() && value.chars().all(|c| c.is_ascii_digit() || c == '.');
+    if digits_or_dots {
+        return Err(format!(
+            "{label}: '{value}' must be an IPv4/IPv6 address or hostname"
+        ));
+    }
+    let valid_dns = !value.is_empty()
+        && value.len() <= 253
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+        && value.split('.').all(|seg| {
+            !seg.is_empty()
+                && seg.len() <= 63
+                && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    if valid_dns {
         Ok(())
     } else {
-        Err(format!("{label}: '{value}' must be an IPv4 address"))
+        Err(format!(
+            "{label}: '{value}' must be an IPv4/IPv6 address or hostname"
+        ))
     }
 }
 
@@ -1005,6 +1158,102 @@ fn import_deployment(
     if let Some(value) = reader.raw("DEPLOY_NAME") {
         config.deployment.name = value;
     }
+    if let Some(value) = reader.raw("BUILD_STRATEGY") {
+        config.deployment.build_strategy = match value.to_ascii_lowercase().as_str() {
+            "auto" => BuildStrategyMode::Auto,
+            "local" => BuildStrategyMode::Local,
+            "remote" => BuildStrategyMode::Remote,
+            "skip" => BuildStrategyMode::Skip,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "BUILD_STRATEGY",
+                    format!("'{other}' must be auto, local, remote or skip"),
+                ));
+                config.deployment.build_strategy
+            }
+        };
+    }
+    if let Some(value) = reader.raw("SSH_KNOWN_HOSTS_POLICY") {
+        config.deployment.known_hosts_policy = match value.to_ascii_lowercase().as_str() {
+            "strict" => KnownHostsPolicy::Strict,
+            "prompt" => KnownHostsPolicy::Prompt,
+            "tofu" => KnownHostsPolicy::Tofu,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "SSH_KNOWN_HOSTS_POLICY",
+                    format!("'{other}' must be strict, prompt or tofu"),
+                ));
+                config.deployment.known_hosts_policy
+            }
+        };
+    }
+    if let Some(value) = take_u16(reader, "DEPLOY_PARALLEL", problems) {
+        config.deployment.parallel = value;
+    }
+    if let Some(value) = take_bool(reader, "AUTO_GENERATE_MISSING_SECRETS", problems) {
+        config.deployment.auto_generate_missing_secrets = value;
+    }
+    if let Some(value) = take_bool(reader, "WATCH_ENABLED", problems) {
+        config.deployment.watch.enabled = value;
+    }
+    if let Some(value) = take_u16(reader, "WATCH_WINDOW_MINUTES", problems) {
+        config.deployment.watch.window_minutes = value;
+    }
+    if let Some(value) = take_u32(reader, "WATCH_MAX_ERROR_BPS", problems) {
+        config.deployment.watch.max_error_bps = value;
+    }
+    if let Some(value) = take_u32(reader, "WATCH_MAX_P95_MS", problems) {
+        config.deployment.watch.max_p95_ms = value;
+    }
+    if let Some(value) = take_u32(reader, "WATCH_MAX_WORKER_ERRORS", problems) {
+        config.deployment.watch.max_worker_errors = value;
+    }
+    if let Some(value) = take_bool(reader, "WATCH_AUTO_ROLLBACK", problems) {
+        config.deployment.watch.auto_rollback = value;
+    }
+}
+
+fn import_resources(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+) {
+    if let Some(value) = reader.raw("RESOURCE_PROFILE") {
+        config.resources.profile = match value.to_ascii_lowercase().as_str() {
+            "auto" => ResourceProfile::Auto,
+            "compact" => ResourceProfile::Compact,
+            "balanced" => ResourceProfile::Balanced,
+            "performance" => ResourceProfile::Performance,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "RESOURCE_PROFILE",
+                    format!("'{other}' must be auto, compact, balanced or performance"),
+                ));
+                config.resources.profile
+            }
+        };
+    }
+    if let Some(value) = take_u16(reader, "CORE_WORKERS", problems) {
+        config.resources.core_workers = Some(value);
+    }
+    if let Some(value) = take_u16(reader, "EDGE_WORKERS", problems) {
+        config.resources.edge_workers = Some(value);
+    }
+    if let Some(value) = take_u16(reader, "CORE_DB_POOL_MAX", problems) {
+        config.resources.core_db_pool_max = Some(value);
+    }
+    if let Some(value) = take_u16(reader, "WORKER_DB_POOL_MAX", problems) {
+        config.resources.worker_db_pool_max = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "CGROUP_LIMITS", problems) {
+        config.resources.cgroup_limits = value;
+    }
+    if let Some(value) = take_bool(reader, "SYSCTL_TUNING", problems) {
+        config.resources.sysctl_tuning = value;
+    }
 }
 
 fn import_core_runtime(
@@ -1276,6 +1525,21 @@ fn import_tls(
         // added to `tls.certbot_domains` (that mapping produced CERT_SAN_MISMATCH).
         config.services.edges.admin.domain = Some(value);
     }
+    if let Some(value) = reader.raw("CERTBOT_EMAIL") {
+        config.certbot.email = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "CERTBOT_STAGING", problems) {
+        config.certbot.staging = value;
+    }
+    if let Some(value) = take_bool(reader, "CERTBOT_AUTO_ISSUE", problems) {
+        config.certbot.auto_issue = value;
+    }
+    if let Some(value) = reader.raw("CERTBOT_WEBROOT") {
+        config.certbot.webroot_dir = value;
+    }
+    if let Some(value) = reader.raw("TLS_PKI_DIR") {
+        config.tls.pki_dir = value;
+    }
     for host in [
         config.services.edges.merchant.public_host.clone(),
         config.services.edges.checkout.public_host.clone(),
@@ -1432,6 +1696,20 @@ fn import_database(
     if let Some(value) = take_secret(reader, "PG_APP_PASSWORD", extracted) {
         config.database.app_password = Some(value);
     }
+    if let Some(value) = reader.raw("PG_WORKER_USER") {
+        if pg_configured {
+            config.database.worker_role = value;
+        } else {
+            problems.push(ConfigProblem::warning(
+                codes::IGNORED_ENV_KEY,
+                "PG_WORKER_USER",
+                "has no effect until the PostgreSQL 18 storage tier is configured",
+            ));
+        }
+    }
+    if let Some(value) = take_secret(reader, "PG_WORKER_PASSWORD", extracted) {
+        config.database.worker_password = Some(value);
+    }
     if let Some(value) = reader.raw("PG_REPLICATION_USER") {
         if pg_configured {
             config.database.replication_role = value;
@@ -1496,6 +1774,115 @@ fn import_database(
     }
     if let Some(value) = take_u16(reader, "PGBOUNCER_MAX_PREPARED_STATEMENTS", problems) {
         config.database.pgbouncer_max_prepared_statements = value;
+    }
+    if let Some(value) = reader.raw("PG_SOURCE") {
+        config.storage.postgres.source = match value.to_ascii_lowercase().as_str() {
+            "pgdg" => Some(crate::storage_model::PgSource::Pgdg),
+            "distro" => Some(crate::storage_model::PgSource::Distro),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "PG_SOURCE",
+                    format!("'{other}' must be pgdg or distro"),
+                ));
+                config.storage.postgres.source
+            }
+        };
+    }
+    if let Some(value) = take_u16(reader, "PG_MAX_CONNECTIONS", problems) {
+        config.storage.postgres.max_connections = Some(value);
+    }
+    if let Some(value) = take_u32(reader, "PG_WORK_MEM_MB", problems) {
+        config.storage.postgres.work_mem_mb = Some(value);
+    }
+    if let Some(value) = reader.raw("PG_SYNCHRONOUS_COMMIT") {
+        config.storage.postgres.synchronous_commit = match value.to_ascii_lowercase().as_str() {
+            "on" => Some(SyncCommit::On),
+            "off" => Some(SyncCommit::Off),
+            "remote_apply" | "remote-apply" => Some(SyncCommit::RemoteApply),
+            "remote_write" | "remote-write" => Some(SyncCommit::RemoteWrite),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "PG_SYNCHRONOUS_COMMIT",
+                    format!("'{other}' must be on, off, remote_apply or remote_write"),
+                ));
+                config.storage.postgres.synchronous_commit
+            }
+        };
+    }
+    if let Some(value) = take_bool(reader, "PG_SYNC_STANDBYS", problems) {
+        config.storage.postgres.sync_standbys = Some(value);
+    }
+    if let Some(value) = reader.raw("PG_HA_MODE") {
+        config.storage.postgres.ha = match value.to_ascii_lowercase().as_str() {
+            "none" => Some(HaMode::None),
+            "manual_standby" | "manual-standby" => Some(HaMode::ManualStandby),
+            "patroni" => Some(HaMode::Patroni),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "PG_HA_MODE",
+                    format!("'{other}' must be none, manual_standby or patroni"),
+                ));
+                config.storage.postgres.ha
+            }
+        };
+    }
+    if let Some(value) = reader.raw("PG_TLS_MODE") {
+        config.storage.postgres.tls = match value.to_ascii_lowercase().as_str() {
+            "require" => Some(TlsVerify::Require),
+            "verify_ca" | "verify-ca" => Some(TlsVerify::VerifyCa),
+            "verify_full" | "verify-full" => Some(TlsVerify::VerifyFull),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "PG_TLS_MODE",
+                    format!("'{other}' must be require, verify-ca or verify-full"),
+                ));
+                config.storage.postgres.tls
+            }
+        };
+    }
+    if let Some(value) = reader.raw("PG_CLIENT_CERT") {
+        config.storage.postgres.client_cert = match value.to_ascii_lowercase().as_str() {
+            "off" => Some(ClientCertMode::Off),
+            "verify_ca" | "verify-ca" => Some(ClientCertMode::VerifyCa),
+            "verify_full" | "verify-full" => Some(ClientCertMode::VerifyFull),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "PG_CLIENT_CERT",
+                    format!("'{other}' must be off, verify-ca or verify-full"),
+                ));
+                config.storage.postgres.client_cert
+            }
+        };
+    }
+    if let Some(value) = reader.raw("PATRONI_SCOPE") {
+        config.storage.patroni.scope = Some(value);
+    }
+    if let Some(value) = reader.raw("PATRONI_NAMESPACE") {
+        config.storage.patroni.namespace = Some(value);
+    }
+    if let Some(value) = take_port(reader, "PATRONI_RESTAPI_PORT", problems) {
+        config.storage.patroni.restapi_port = Some(value);
+    }
+    if let Some(value) = reader.raw("PATRONI_SUPERUSER") {
+        config.storage.patroni.superuser = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "PATRONI_SUPERUSER_PASSWORD", extracted) {
+        config.storage.patroni.superuser_password = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "PATRONI_RESTAPI_PASSWORD", extracted) {
+        config.storage.patroni.restapi_password = Some(value);
+    }
+    if config.database.pg_io_method != PgIoMethod::Worker {
+        config.storage.postgres.io_method = Some(match config.database.pg_io_method {
+            PgIoMethod::Worker => IoMethod::Worker,
+            PgIoMethod::IoUring => IoMethod::IoUring,
+            PgIoMethod::Sync => IoMethod::Sync,
+        });
     }
     if let Some(value) = reader.raw("LEADER_ELECTION_DATABASE_URL") {
         // It may carry a password; never copy it. A credential-free URL is kept literally.
@@ -1615,6 +2002,60 @@ fn import_redis(
     }
     if let Some(value) = reader.raw("REDIS_MAXMEMORY") {
         config.redis.maxmemory = value;
+    }
+    if let Some(value) = take_bool(reader, "REDIS_ENABLED", problems) {
+        config.redis.enabled = value;
+    }
+    if let Some(value) = take_port(reader, "REDIS_PORT", problems) {
+        config.redis.port = value;
+    }
+    if let Some(value) = take_bool(reader, "REDIS_TLS", problems) {
+        config.redis.tls = value;
+    }
+    if let Some(value) = reader.raw("REDIS_ENGINE") {
+        config.storage.redis.engine = match value.to_ascii_lowercase().as_str() {
+            "redis" => Some(RedisEngine::Redis),
+            "valkey" => Some(RedisEngine::Valkey),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "REDIS_ENGINE",
+                    format!("'{other}' must be redis or valkey"),
+                ));
+                config.storage.redis.engine
+            }
+        };
+    }
+    if let Some(value) = take_bool(reader, "REDIS_ACL", problems) {
+        config.storage.redis.acl = Some(value);
+    }
+    if let Some(value) = reader.raw("REDIS_HA_MODE") {
+        config.storage.redis.ha = match value.to_ascii_lowercase().as_str() {
+            "none" => Some(SentinelMode::None),
+            "sentinel" => Some(SentinelMode::Sentinel),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "REDIS_HA_MODE",
+                    format!("'{other}' must be none or sentinel"),
+                ));
+                config.storage.redis.ha
+            }
+        };
+    }
+    if let Some(value) = take_port(reader, "REDIS_SENTINEL_PORT", problems) {
+        config.storage.redis.sentinel_port = Some(value);
+    }
+    if let Some(value) = take_u16(reader, "REDIS_SENTINEL_QUORUM", problems) {
+        if let Ok(q) = u8::try_from(value) {
+            config.storage.redis.sentinel_quorum = Some(q);
+        }
+    }
+    if let Some(value) = reader.raw("REDIS_SENTINEL_HOSTS") {
+        config.storage.redis.sentinel_hosts = Some(split_list(&value));
+    }
+    if let Some(value) = take_bool(reader, "REDIS_APPENDONLY", problems) {
+        config.storage.redis.appendonly = Some(value);
     }
     if let Some(value) = take_secret(reader, "REDIS_PASSWORD", extracted) {
         config.redis.password = Some(value);
@@ -2076,6 +2517,103 @@ fn import_services(
     config.services.fake_rails.implementation = ImplKind::Rs;
     config.services.backup.implementation = ImplKind::Rs;
     config.services.object_storage.implementation = ImplKind::Rs;
+    if let Some(value) = reader.raw("CLAMAV_MODE") {
+        config.storage.clamav.mode = match value.to_ascii_lowercase().as_str() {
+            "managed" => Some(ClamavMode::Managed),
+            "external" => Some(ClamavMode::External),
+            "disabled" => Some(ClamavMode::Disabled),
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "CLAMAV_MODE",
+                    format!("'{other}' must be managed, external or disabled"),
+                ));
+                config.storage.clamav.mode
+            }
+        };
+    }
+    if let Some(value) = take_u32(reader, "CLAMAV_MAX_THREADS", problems) {
+        config.storage.clamav.max_threads = Some(value);
+    }
+    if let Some(value) = take_u32(reader, "CLAMAV_MIN_MEMORY_MB", problems) {
+        config.storage.clamav.min_memory_mb = Some(value);
+    }
+}
+
+fn import_observability(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
+) {
+    if let Some(value) = take_bool(reader, "OBSERVABILITY_ENABLED", problems) {
+        config.observability.enabled = value;
+    }
+    if let Some(value) = reader.raw("OBSERVABILITY_HOST") {
+        config.observability.host = Some(value);
+    }
+    if let Some(value) = reader.raw("GRAFANA_ADMIN_USER") {
+        config.observability.grafana.admin_user = value;
+    }
+    if let Some(value) = take_secret(reader, "GRAFANA_ADMIN_PASSWORD", extracted) {
+        config.observability.grafana.admin_password = Some(value);
+    }
+    if let Some(value) = take_port(reader, "PROMETHEUS_PORT", problems) {
+        config.observability.prometheus.port = value;
+    }
+    if let Some(value) = take_port(reader, "ALERTMANAGER_PORT", problems) {
+        config.observability.alertmanager.port = value;
+    }
+    if let Some(value) = take_port(reader, "GRAFANA_PORT", problems) {
+        config.observability.grafana.port = value;
+    }
+    if let Some(value) = take_secret(reader, "POSTGRES_EXPORTER_DATA_SOURCE", extracted) {
+        config.observability.postgres_exporter.data_source = Some(value);
+    }
+}
+
+fn import_auxiliary(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
+) {
+    if let Some(value) = reader.raw("ADMIN_BOOTSTRAP_EMAIL") {
+        config.admin_bootstrap.email = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "ADMIN_BOOTSTRAP_PASSWORD", extracted) {
+        config.admin_bootstrap.password = Some(value);
+    }
+    if let Some(value) = reader.raw("ADMIN_BOOTSTRAP_FULL_NAME") {
+        config.admin_bootstrap.full_name = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "ADMIN_CREATE_DEV_USERS", problems) {
+        config.admin_bootstrap.create_dev_users = value;
+    }
+    if let Some(value) = take_bool(reader, "UAT_STUDIO_ENABLED", problems) {
+        config.uat_studio.enabled = value;
+    }
+    if let Some(value) = take_port(reader, "UAT_STUDIO_PORT", problems) {
+        config.uat_studio.port = value;
+    }
+    if let Some(value) = take_port(reader, "UAT_STUDIO_NGINX_PORT", problems) {
+        config.uat_studio.nginx_port = value;
+    }
+    if let Some(value) = reader.raw("UAT_STUDIO_DOMAIN") {
+        config.uat_studio.domain = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "UAT_STUDIO_SSL", problems) {
+        config.uat_studio.ssl = value;
+    }
+    if let Some(value) = take_bool(reader, "LOCAL_MAIL_SINK_ENABLED", problems) {
+        config.mail_sink.enabled = value;
+    }
+    if let Some(value) = take_port(reader, "LOCAL_MAIL_SINK_SMTP_PORT", problems) {
+        config.mail_sink.smtp_port = value;
+    }
+    if let Some(value) = take_port(reader, "LOCAL_MAIL_SINK_HTTP_PORT", problems) {
+        config.mail_sink.http_port = value;
+    }
 }
 
 fn import_sandbox_and_seed(
@@ -2085,6 +2623,9 @@ fn import_sandbox_and_seed(
 ) {
     if let Some(value) = take_bool(reader, "SANDBOX_ENABLED", problems) {
         config.sandbox.enabled = value;
+    }
+    if let Some(value) = take_bool(reader, "SANDBOX_AUTO_SYNC_ON_DEPLOY", problems) {
+        config.sandbox.auto_sync_on_deploy = value;
     }
     if let Some(value) = reader.raw("SANDBOX_DB_NAME") {
         config.sandbox.db_name = value;
@@ -2149,15 +2690,78 @@ fn import_hosts(
     problems: &mut Vec<ConfigProblem>,
     extracted: &mut Vec<String>,
 ) {
-    // Tier SSH users apply to every node of the array (the TS grammar carries no user).
-    let core_user = reader.peek("CORE_SSH_USER").unwrap_or("ubuntu").to_owned();
-    let pg_user = config.database.pg_ssh_user.clone();
-    let redis_user = config.redis.ssh_user.clone();
-    let audit_user = config.audit_database.ssh_user.clone();
-    let log_user = config.log_database.ssh_user.clone();
-    let backup_user = config.backup.ssh_user.clone();
-    let object_user = config.object_storage.ssh_user.clone();
-    let fake_rails_user = config.services.fake_rails.ssh_user.clone();
+    // Global SSH defaults + tier SSH users (`DEPLOY_SSH_*` acts as fleet fallback).
+    let global_user = reader.raw("DEPLOY_SSH_USER");
+    let global_port = take_port(reader, "DEPLOY_SSH_PORT", problems);
+    let default_user = global_user.as_deref().unwrap_or("ubuntu");
+
+    let core_user = reader
+        .peek("CORE_SSH_USER")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(default_user)
+        .to_owned();
+    let admin_user = reader
+        .peek("ADMIN_SSH_USER")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&core_user)
+        .to_owned();
+    let merchant_user = reader
+        .peek("MERCHANT_SSH_USER")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&core_user)
+        .to_owned();
+    let checkout_user = reader
+        .peek("CHECKOUT_SSH_USER")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&core_user)
+        .to_owned();
+
+    let tier_or_default = |val: &str| {
+        if val == "ubuntu" {
+            default_user.to_owned()
+        } else {
+            val.to_owned()
+        }
+    };
+    let pg_user = tier_or_default(&config.database.pg_ssh_user);
+    let redis_user = tier_or_default(&config.redis.ssh_user);
+    let audit_user = tier_or_default(&config.audit_database.ssh_user);
+    let log_user = tier_or_default(&config.log_database.ssh_user);
+    let backup_user = tier_or_default(&config.backup.ssh_user);
+    let object_user = tier_or_default(&config.object_storage.ssh_user);
+    let fake_rails_user = tier_or_default(&config.services.fake_rails.ssh_user);
+
+    // Track explicit per-tier SSH users/keys on shared (address, ssh_port) to catch conflicts.
+    let mut explicit_users: BTreeMap<(String, u16), (String, String)> = BTreeMap::new();
+    let mut record_explicit_user =
+        |node: &ParsedNode,
+         key: &str,
+         user: &str,
+         has_explicit: bool,
+         problems: &mut Vec<ConfigProblem>| {
+            if !has_explicit {
+                return;
+            }
+            let endpoint = (node.ssh_host.clone(), node.ssh_port);
+            if let Some((prev_key, prev_user)) = explicit_users.get(&endpoint) {
+                if prev_user != user {
+                    problems.push(ConfigProblem::error(
+                    codes::SSH_HOST_CREDENTIAL_CONFLICT,
+                    format!("hosts[{}:{}].ssh_user", node.ssh_host, node.ssh_port),
+                    format!(
+                        "{key} specifies SSH user '{user}' on {}:{}, conflicting with {prev_key} ('{prev_user}')",
+                        node.ssh_host, node.ssh_port
+                    ),
+                ));
+                }
+            } else {
+                explicit_users.insert(endpoint, (key.to_owned(), user.to_owned()));
+            }
+        };
 
     // The primary node also carries the database endpoint and, with PgBouncer, the pooler role.
     if let Some(value) = reader.raw("PG_PRIMARY_NODE") {
@@ -2184,23 +2788,50 @@ fn import_hosts(
         }
     }
 
-    for (key, role, user) in [
-        ("CORE_NODES", Role::Core, &core_user),
-        ("ADMIN_NODES", Role::Admin, &core_user),
-        ("MERCHANT_NODES", Role::Merchant, &core_user),
-        ("CHECKOUT_NODES", Role::Checkout, &core_user),
-        ("PG_REPLICA_NODES", Role::PgReplica, &pg_user),
-        ("REDIS_NODES", Role::Redis, &redis_user),
-        ("AUDIT_DB_NODE", Role::AuditDb, &audit_user),
-        ("LOG_DB_NODE", Role::LogDb, &log_user),
-        ("BACKUP_NODE", Role::Backup, &backup_user),
-        ("OBJECT_STORAGE_NODE", Role::ObjectStorage, &object_user),
-        ("FAKE_RAILS_NODE", Role::FakeRails, &fake_rails_user),
+    for (key, role, user, user_env) in [
+        ("CORE_NODES", Role::Core, &core_user, "CORE_SSH_USER"),
+        ("ADMIN_NODES", Role::Admin, &admin_user, "ADMIN_SSH_USER"),
+        (
+            "MERCHANT_NODES",
+            Role::Merchant,
+            &merchant_user,
+            "MERCHANT_SSH_USER",
+        ),
+        (
+            "CHECKOUT_NODES",
+            Role::Checkout,
+            &checkout_user,
+            "CHECKOUT_SSH_USER",
+        ),
+        ("PG_REPLICA_NODES", Role::PgReplica, &pg_user, "PG_SSH_USER"),
+        ("REDIS_NODES", Role::Redis, &redis_user, "REDIS_SSH_USER"),
+        (
+            "AUDIT_DB_NODE",
+            Role::AuditDb,
+            &audit_user,
+            "AUDIT_DB_SSH_USER",
+        ),
+        ("LOG_DB_NODE", Role::LogDb, &log_user, "LOG_DB_SSH_USER"),
+        ("BACKUP_NODE", Role::Backup, &backup_user, "BACKUP_SSH_USER"),
+        (
+            "OBJECT_STORAGE_NODE",
+            Role::ObjectStorage,
+            &object_user,
+            "OBJECT_STORAGE_SSH_USER",
+        ),
+        (
+            "FAKE_RAILS_NODE",
+            Role::FakeRails,
+            &fake_rails_user,
+            "FAKE_RAILS_SSH_USER",
+        ),
     ] {
+        let has_explicit = non_empty(reader, user_env);
         if let Some(value) = reader.raw(key) {
             match parse_node_list(&value) {
                 Ok(nodes) => {
                     for node in &nodes {
+                        record_explicit_user(node, key, user, has_explicit, problems);
                         upsert_host(config, node, role, user);
                     }
                     // Co-located hosts are merged by address, so the host row keeps the first
@@ -2210,11 +2841,18 @@ fn import_hosts(
                     // An explicit `REDIS_URL` (imported earlier) wins, and the first node is the
                     // primary, as in the runtime (`pg-redis` endpoint: "first entry") and the
                     // role fallback below; a later entry may be a read-only replica.
-                    if key == "REDIS_NODES" && config.redis.host.is_none() {
+                    if key == "REDIS_NODES" {
                         if let Some(node) = nodes.first() {
                             config.redis.enabled = true;
-                            config.redis.host = Some(node.private_ip.clone());
-                            config.redis.port = node.service_port;
+                            if config.redis.host.is_none() {
+                                config.redis.host = Some(node.private_ip.clone());
+                            }
+                            // Co-located hosts are merged by address and keep the first node's
+                            // service port (usually 5432); take the Redis node's own port unless an
+                            // explicit REDIS_URL already set a non-default one.
+                            if config.redis.port == 5432 || config.redis.port == 6379 {
+                                config.redis.port = node.service_port;
+                            }
                         }
                     }
                 }
@@ -2278,6 +2916,80 @@ fn import_hosts(
         );
     }
 
+    // Single-target / shorthand expansion: `DEPLOY_TARGET_HOST` (or `DEPLOY_TARGET_IP`)
+    // synthesizes a co-located node carrying core, edges, DB, redis, audit, and log when no
+    // explicit host lists were declared.
+    let target_host = reader
+        .raw("DEPLOY_TARGET_HOST")
+        .or_else(|| reader.raw("DEPLOY_TARGET_IP"));
+    let explicit_priv = reader.raw("DEPLOY_PRIVATE_IP");
+    let explicit_pub = reader.raw("DEPLOY_PUBLIC_IP");
+    if let Some(addr) = target_host {
+        let _ = reader.raw("DEPLOY_TARGET_IP");
+        if config.hosts.is_empty() {
+            let ssh_port = global_port.unwrap_or(22);
+            let is_loopback = addr == "127.0.0.1" || addr == "::1" || addr == "localhost";
+            let private_ip = explicit_priv.unwrap_or_else(|| {
+                if is_loopback {
+                    "127.0.0.1".to_owned()
+                } else {
+                    addr.clone()
+                }
+            });
+            let mut roles = vec![
+                Role::PgPrimary,
+                Role::Redis,
+                Role::Core,
+                Role::Admin,
+                Role::Merchant,
+                Role::Checkout,
+                Role::AuditDb,
+                Role::LogDb,
+            ];
+            if config.database.pgbouncer {
+                roles.push(Role::Pgbouncer);
+            }
+            if config.services.backup.enabled {
+                roles.push(Role::Backup);
+            }
+            if config.services.object_storage.enabled {
+                roles.push(Role::ObjectStorage);
+            }
+            if config.services.fake_rails.enabled {
+                roles.push(Role::FakeRails);
+            }
+            config.hosts.push(Host {
+                name: "node-1".to_owned(),
+                address: addr.clone(),
+                ssh_port,
+                ssh_user: default_user.to_owned(),
+                roles,
+                private_ip: private_ip.clone(),
+                public_ip: explicit_pub.unwrap_or_default(),
+                service_port: Some(config.services.core.port),
+                ssh_key: None,
+                sudo_password: None,
+            });
+            if config.database.mode == DatabaseMode::External && config.database.host.is_none() {
+                config.database.mode = DatabaseMode::Managed;
+                config.database.tls = true;
+            }
+            if config.database.host.is_none() {
+                config.database.host = Some(private_ip.clone());
+            }
+            config.redis.enabled = true;
+            if config.redis.host.is_none() {
+                config.redis.host = Some(private_ip);
+            }
+        }
+    } else if let Some(pub_ip) = explicit_pub {
+        if let Some(first) = config.hosts.first_mut() {
+            if first.public_ip.is_empty() {
+                first.public_ip = pub_ip;
+            }
+        }
+    }
+
     if config.database.pgbouncer {
         let mut poolers: Vec<(String, u16)> = Vec::new();
         for host in &config.hosts {
@@ -2337,6 +3049,22 @@ fn attach_ssh_settings(
             }
             extracted.push(sudo_key);
         }
+    }
+    if let Some(key) = reader.raw("DEPLOY_SSH_KEY_PATH") {
+        for host in &mut config.hosts {
+            if host.ssh_key.is_none() {
+                host.ssh_key = Some(key.clone());
+            }
+        }
+    }
+    if reader.raw("DEPLOY_SUDO_PASSWORD").is_some() {
+        let reference = "secret:deploy_sudo_password".to_owned();
+        for host in &mut config.hosts {
+            if host.sudo_password.is_none() {
+                host.sudo_password = Some(reference.clone());
+            }
+        }
+        extracted.push("DEPLOY_SUDO_PASSWORD".to_owned());
     }
 }
 
@@ -2480,6 +3208,323 @@ fn merge_role_at_endpoint(
         return true;
     }
     false
+}
+
+/// Full in-memory compilation result from a `.env` map (v3 single source of truth).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledEnv {
+    /// Compiled `PgctlConfig` document (holds `secret:<name>` references only).
+    pub config: PgctlConfig,
+    /// In-memory plaintext secrets keyed by lowercase secret name (never persisted to TOML).
+    pub secrets: BTreeMap<String, String>,
+    /// Lowercase secret names generated automatically because `auto_generate_missing_secrets` is enabled.
+    pub generated_secrets: Vec<String>,
+    /// Combined import, validation, topology audit, and secret-strength findings.
+    pub problems: Vec<ConfigProblem>,
+    /// Deterministic SHA-256 hex digest of canonicalized input key/value pairs.
+    pub source_sha256: String,
+}
+
+/// Starter preset for [`generate_env_template`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvPreset {
+    SingleServer,
+    Staging,
+    ProductionHa,
+}
+
+fn csprng_hex(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    rand::rng().fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+/// Compile a parsed `.env` map into a validated [`PgctlConfig`] and in-memory secret store.
+#[must_use]
+pub fn compile_env(env: &BTreeMap<String, String>) -> CompiledEnv {
+    let mut hasher = Sha256::new();
+    for (k, v) in env {
+        hasher.update(k.as_bytes());
+        hasher.update(b"=");
+        hasher.update(v.as_bytes());
+        hasher.update(b"\n");
+    }
+    let source_sha256 = hex::encode(hasher.finalize());
+
+    let outcome = import_env_detailed(env);
+    let mut config = outcome.config;
+    let mut secrets = BTreeMap::new();
+    let mut generated_secrets = Vec::new();
+
+    for (key, value) in env {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_secret_key(key) || outcome.extracted_secrets.iter().any(|k| k == key) {
+            secrets.insert(key.to_ascii_lowercase(), trimmed.to_owned());
+        }
+    }
+
+    if config.deployment.auto_generate_missing_secrets {
+        let ensure = |slot: &mut Option<String>,
+                      key: &str,
+                      value_fn: fn() -> String,
+                      secrets: &mut BTreeMap<String, String>,
+                      generated: &mut Vec<String>| {
+            if slot.is_none() {
+                *slot = Some(format!("secret:{key}"));
+            }
+            if let Some(ref_name) = slot.as_deref().and_then(|r| r.strip_prefix("secret:")) {
+                if !secrets.contains_key(ref_name) {
+                    secrets.insert(ref_name.to_owned(), value_fn());
+                    generated.push(ref_name.to_owned());
+                }
+            }
+        };
+
+        ensure(
+            &mut config.services.core.kms_master_key,
+            "kms_master_key",
+            || csprng_hex(32),
+            &mut secrets,
+            &mut generated_secrets,
+        );
+        ensure(
+            &mut config.services.core.kms_master_key_hex,
+            "kms_master_key_hex",
+            || csprng_hex(32),
+            &mut secrets,
+            &mut generated_secrets,
+        );
+        if config.services.core.session_signing_v2_enabled {
+            ensure(
+                &mut config.services.core.session_signing_ed25519_seed,
+                "session_signing_ed25519_seed",
+                || csprng_hex(32),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+        }
+        if config.database.is_managed() {
+            ensure(
+                &mut config.database.owner_password,
+                "pg_db_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.database.app_password,
+                "pg_app_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.database.worker_password,
+                "pg_worker_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.database.replication_password,
+                "pg_replication_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.audit_database.password,
+                "audit_db_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.log_database.password,
+                "log_db_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+        }
+        if config.redis.enabled {
+            ensure(
+                &mut config.redis.password,
+                "redis_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+        }
+        if config.services.object_storage.enabled {
+            ensure(
+                &mut config.object_storage.kek,
+                "object_storage_kek_keyring",
+                || format!("v1:{}", csprng_hex(32)),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+        }
+        if config.backup_active() {
+            ensure(
+                &mut config.backup.access_key,
+                "backup_primary_s3_access_key",
+                || csprng_hex(16),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.backup.secret_key,
+                "backup_primary_s3_secret_key",
+                || csprng_hex(32),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.backup.encryption_key,
+                "backup_encryption_key_hex",
+                || csprng_hex(32),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+        }
+    }
+
+    let mut problems = outcome.problems;
+    problems.extend(validate(&config));
+    problems.extend(validate_secrets(&config, &secrets));
+    problems.sort_by(|a, b| (a.code, &a.path, &a.message).cmp(&(b.code, &b.path, &b.message)));
+    problems.dedup();
+
+    CompiledEnv {
+        config,
+        secrets,
+        generated_secrets,
+        problems,
+        source_sha256,
+    }
+}
+
+/// Generate a commented `.env` starter template for the requested preset.
+#[must_use]
+pub fn generate_env_template(preset: EnvPreset) -> String {
+    match preset {
+        EnvPreset::SingleServer => "\
+# Payment Gateway — Single-Server Development / Test Deployment
+DEPLOY_NAME=payment-gateway
+DEPLOY_ENV=development
+DEPLOY_MODE=auto
+DEPLOY_TARGET_HOST=127.0.0.1
+DEPLOY_SSH_USER=ubuntu
+DEPLOY_SSH_PORT=22
+AUTO_GENERATE_MISSING_SECRETS=true
+RESOURCE_PROFILE=auto
+
+# Domains (self-signed internal CA for single-server testbed)
+ADMIN_DOMAIN=admin.local
+MERCHANT_DOMAIN=merchant.local
+CHECKOUT_DOMAIN=checkout.local
+MERCHANT_SSL_MODE=self_signed
+CHECKOUT_SSL_MODE=self_signed
+
+# PostgreSQL 18 + Redis
+PG_MANAGE_VIA_SSH=true
+PGBOUNCER_ENABLED=true
+REDIS_ENABLED=true
+REDIS_TLS=true
+
+# Bootstrap initial admin user (optional)
+ADMIN_BOOTSTRAP_EMAIL=admin@gateway.local
+ADMIN_CREATE_DEV_USERS=true
+UAT_STUDIO_ENABLED=true
+"
+        .to_owned(),
+        EnvPreset::Staging => "\
+# Payment Gateway — Multi-Node Staging Deployment
+DEPLOY_NAME=payment-gateway-staging
+DEPLOY_ENV=staging
+DEPLOY_MODE=auto
+DEPLOY_SSH_USER=ubuntu
+SSH_KNOWN_HOSTS_POLICY=tofu
+AUTO_GENERATE_MISSING_SECRETS=true
+RESOURCE_PROFILE=balanced
+
+# Node topology: nodeId@sshHost:sshPort:privateIp:servicePort
+CORE_NODES=core-1@10.0.1.11:22:10.0.1.11:4000
+ADMIN_NODES=admin-1@10.0.1.30:22:10.0.1.30:4101
+MERCHANT_NODES=edge-1@10.0.1.40:22:10.0.1.40:4102
+CHECKOUT_NODES=edge-1@10.0.1.40:22:10.0.1.40:4103
+PG_PRIMARY_NODE=pg-pri@10.0.1.21:22:10.0.1.21:5432
+REDIS_NODES=redis-1@10.0.1.25:22:10.0.1.25:6379
+AUDIT_DB_NODE=pg-pri@10.0.1.21:22:10.0.1.21:5432
+LOG_DB_NODE=pg-pri@10.0.1.21:22:10.0.1.21:5432
+BACKUP_NODE=bak-1@10.0.1.50:22:10.0.1.50:4090
+OBJECT_STORAGE_NODE=obj-1@10.0.1.51:22:10.0.1.51:4095
+
+PG_MANAGE_VIA_SSH=true
+PGBOUNCER_ENABLED=true
+REDIS_TLS=true
+MERCHANT_DOMAIN=staging-merchant.example.com
+CHECKOUT_DOMAIN=staging-pay.example.com
+MERCHANT_SSL_MODE=certbot
+CHECKOUT_SSL_MODE=certbot
+CERTBOT_STAGING=true
+"
+        .to_owned(),
+        EnvPreset::ProductionHa => "\
+# Payment Gateway — Production HA Multi-Node Deployment
+DEPLOY_NAME=payment-gateway-prod
+DEPLOY_ENV=production
+DEPLOY_MODE=auto
+DEPLOY_SSH_USER=deploy
+SSH_KNOWN_HOSTS_POLICY=strict
+AUTO_GENERATE_MISSING_SECRETS=false
+RESOURCE_PROFILE=performance
+
+# Separate hosts for compute, public edges, HA PostgreSQL, Redis Sentinel, and backup/object vault
+CORE_NODES=core-1@10.10.1.11:22:10.10.1.11:4000,core-2@10.10.1.12:22:10.10.1.12:4000
+ADMIN_NODES=admin-1@10.10.1.30:22:10.10.1.30:4101
+MERCHANT_NODES=edge-1@10.10.2.40:22:10.10.2.40:4102,edge-2@10.10.2.41:22:10.10.2.41:4102
+CHECKOUT_NODES=edge-1@10.10.2.40:22:10.10.2.40:4103,edge-2@10.10.2.41:22:10.10.2.41:4103
+PG_PRIMARY_NODE=pg-1@10.10.3.21:22:10.10.3.21:5432
+PG_REPLICA_NODES=pg-2@10.10.3.22:22:10.10.3.22:5432
+REDIS_NODES=redis-1@10.10.3.25:22:10.10.3.25:6379
+AUDIT_DB_NODE=audit-1@10.10.3.23:22:10.10.3.23:5432
+LOG_DB_NODE=log-1@10.10.3.24:22:10.10.3.24:5432
+BACKUP_NODE=bak-1@10.10.4.50:22:10.10.4.50:4090
+OBJECT_STORAGE_NODE=obj-1@10.10.4.51:22:10.10.4.51:4095
+OBSERVABILITY_ENABLED=true
+OBSERVABILITY_HOST=admin-1
+
+PG_MANAGE_VIA_SSH=true
+PG_HA_MODE=patroni
+PGBOUNCER_ENABLED=true
+REDIS_TLS=true
+MERCHANT_DOMAIN=merchant.example.com
+CHECKOUT_DOMAIN=pay.example.com
+MERCHANT_SSL_MODE=certbot
+CHECKOUT_SSL_MODE=certbot
+CERTBOT_EMAIL=ops@example.com
+LAN_ALLOWED_CIDRS=10.10.0.0/16
+TRUSTED_PROXY_CIDRS=10.10.2.0/24
+
+# Supply strong production secrets here (never committed to git)
+# KMS_MASTER_KEY=...
+# PG_DB_PASSWORD=...
+# PG_APP_PASSWORD=...
+# PG_WORKER_PASSWORD=...
+# PG_REPLICATION_PASSWORD=...
+# AUDIT_DB_PASSWORD=...
+# LOG_DB_PASSWORD=...
+# REDIS_PASSWORD=...
+# OBJECT_STORAGE_KEK_KEYRING=...
+# BACKUP_ENCRYPTION_KEY_HEX=...
+"
+        .to_owned(),
+    }
 }
 
 #[cfg(test)]

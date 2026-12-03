@@ -9,10 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use pg_deploy_config::{load_toml_file, Host, ImplKind, PgctlConfig};
+use pg_deploy_config::{Host, ImplKind, PgctlConfig};
 use pg_deploy_plan::storage::{
-    codes, db_nodes, load_storage_file, patroni, plan_storage, HaMode, PatroniAction,
-    ProvisionMode, ProvisionTarget, StorageConfigFile, StorageSettings, Topology,
+    codes, db_nodes, patroni, plan_storage, HaMode, PatroniAction, ProvisionMode, ProvisionTarget,
+    StorageConfigFile, StorageSettings, Topology,
 };
 use pg_deploy_plan::{
     is_provisioner_managed, plan, route_table_json, workers_json, writable_path, PlannedService,
@@ -173,6 +173,41 @@ pub fn install_steps_for_service(
             format!("install -d -m 0700 /etc/pg/credentials/{name}"),
         ),
     ];
+    if let Some(cfg) = config {
+        if let Some(user_script) = pg_deploy_plan::systemd::ensure_service_user_script(name, user) {
+            steps.push(Step::script(
+                "create-service-user",
+                format!("ensure service user for {name}"),
+                true,
+                user_script,
+            ));
+        }
+        if !is_backup_daemon(name) {
+            let desired = plan(cfg);
+            let resources = pg_deploy_plan::resources::ResourcePlan::compute(
+                cfg,
+                &std::collections::BTreeMap::new(),
+            );
+            let env_map = pg_deploy_plan::service_env::render_service_env_map(
+                cfg,
+                &desired,
+                service,
+                &resources,
+                pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
+                env!("CARGO_PKG_VERSION"),
+                "unknown",
+            );
+            let env_text = pg_deploy_plan::service_env::render_config_env_text(&env_map);
+            let env_path = format!("/etc/pg/{name}/config.env");
+            steps.push(Step::upload(
+                "upload-config-env",
+                format!("upload {env_path} (non-secret runtime environment, 0640)"),
+                env_path,
+                0o640,
+                env_text.into_bytes(),
+            ));
+        }
+    }
     if is_backup_daemon(name) {
         steps.extend(backup_daemon_extra_steps(
             config,
@@ -458,7 +493,7 @@ fn config_home() -> PathBuf {
         .unwrap_or_else(|| home().join(".config"))
 }
 
-fn default_known_hosts() -> PathBuf {
+pub(crate) fn default_known_hosts() -> PathBuf {
     config_home().join("pgctl/known_hosts")
 }
 
@@ -472,11 +507,9 @@ fn state_dir(explicit: &Option<PathBuf>) -> PathBuf {
 }
 
 fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report> {
-    let path = file
-        .clone()
-        .or_else(|| cli.config.clone())
-        .ok_or_else(|| Report::usage("this command requires --file <pgctl.toml> (or --config)"))?;
-    load_toml_file(&path).map_err(|error| Report::failure(error.to_string()))
+    crate::config_load::load_deployment_source(cli, file.as_deref(), None)
+        .map(|loaded| loaded.config)
+        .map_err(|error| error.into_report())
 }
 
 fn find_host<'a>(config: &'a PgctlConfig, name: &str) -> Result<&'a Host, Report> {
@@ -628,10 +661,24 @@ pub fn run_service(cli: &Cli, command: &ServiceCommand) -> Report {
 }
 
 fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
-    let config = match load_config(cli, &args.file) {
-        Ok(config) => config,
-        Err(report) => return report,
+    let loaded = match crate::config_load::load_deployment_source(
+        cli,
+        args.file.as_deref(),
+        args.secrets.as_deref(),
+    ) {
+        Ok(loaded) => loaded,
+        Err(report) => return report.into_report(),
     };
+    let config = loaded.config.clone();
+    let effective_secrets_path =
+        if loaded.is_env_source && args.secrets.is_none() && !loaded.secrets.is_empty() {
+            if let Err(err) = loaded.materialize_state() {
+                return Report::failure(crate::redact::redact_line(&err));
+            }
+            Some(loaded.state_root.join("secrets.env"))
+        } else {
+            args.secrets.clone()
+        };
     let desired = plan(&config);
     let Some(service) = desired.service(&args.name) else {
         let names: Vec<&str> = desired
@@ -658,16 +705,30 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
             args.name
         ));
     }
-    let unit_credentials = match resolve_credentials(&config, &args.name, args.secrets.as_deref()) {
-        Ok(credentials) => credentials,
-        Err(message) => return Report::failure(message),
-    };
+    let unit_credentials =
+        match resolve_credentials(&config, &args.name, effective_secrets_path.as_deref()) {
+            Ok(credentials) => credentials,
+            Err(message) => return Report::failure(message),
+        };
     // Fail closed before any connection: systemd refuses a unit whose LoadCredential is missing,
     // so the certificate/secret files are resolved (and refused when absent) here.
     let plan_credentials: Vec<pg_deploy_plan::Credential> =
         pg_deploy_plan::credentials_for_config(&config, &args.name);
     let user = service_account(&config, &args.name);
     let metrics_bind = pg_deploy_plan::metrics_bind_for(&config, &args.name);
+    let resources = pg_deploy_plan::resources::ResourcePlan::compute(
+        &config,
+        &std::collections::BTreeMap::new(),
+    );
+    let quota = if config.resources.cgroup_limits {
+        resources.hosts.get(&service.host).and_then(|h| {
+            h.service_quotas
+                .iter()
+                .find(|q| q.unit_name == service.name)
+        })
+    } else {
+        None
+    };
     let unit = pg_deploy_plan::render_systemd_unit_with_options(
         service,
         &pg_deploy_plan::UnitOptions {
@@ -675,6 +736,9 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
             group: user,
             credentials: Some(plan_credentials.as_slice()),
             metrics_bind: metrics_bind.as_deref(),
+            memory_high_mb: quota.map(|q| q.memory_high_mb),
+            memory_max_mb: quota.map(|q| q.memory_max_mb),
+            cpu_weight: quota.map(|q| q.cpu_weight),
         },
     );
     let s3 = pg_deploy_plan::backup_daemon::s3_credentials_enabled(&config);
@@ -770,12 +834,9 @@ fn precondition(message: impl Into<String>) -> Report {
 }
 
 fn load_storage_config(cli: &Cli, file: &Option<PathBuf>) -> Result<StorageConfigFile, Report> {
-    let path = file.clone().or_else(|| cli.config.clone()).ok_or_else(|| {
-        Report::usage(
-            "db switchover/failover requires --file <pgctl.toml> (or the global --config)",
-        )
-    })?;
-    load_storage_file(&path).map_err(|error| Report::failure(error.to_string()))
+    crate::config_load::load_deployment_source(cli, file.as_deref(), None)
+        .map(|loaded| loaded.storage_file())
+        .map_err(|error| error.into_report())
 }
 
 /// Findings that block a Patroni switchover/failover.
@@ -1594,6 +1655,7 @@ mod tests {
                 group: Some("postgres"),
                 credentials: Some(plan_credentials.as_slice()),
                 metrics_bind: None,
+                ..pg_deploy_plan::UnitOptions::default()
             },
         );
         assert!(unit.contains("User=postgres"), "{unit}");
