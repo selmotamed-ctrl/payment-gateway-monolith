@@ -174,41 +174,102 @@ Today the codebase has three competing config shapes (`deploy.env`, `PgctlConfig
    - Define **one** `enum SecretId` (or `pub const` table) shared by `import_env.rs`, `storage/settings.rs`, `storage/redis.rs`, `backup_daemon.rs`, `object_storage.rs`, and `credential_upload.rs`.
    - Fixes every current secret-name mismatch (`pg_db_password` vs `pgw_owner_password`, `redis_password` vs `redis_core_password`, `backup_primary_s3_access_key` vs `backup_s3_access_key`, `backup_encryption_key_hex` vs `backup_encryption_key`).
 
-### 3.2 Ergonomic Single-Host Shorthand vs. Full Multi-Host `.env`
-To make deploying a test/staging server dead-simple while keeping full 1..N distributed expressiveness:
+### 3.2 Deploy `.env` File Structure, Parameters & How to Generate/Build One
 
-- **Shorthand Single-Host Mode** (when `DEPLOY_TARGET_HOST` is set and specific `*_NODES` are omitted):
-  ```ini
-  DEPLOY_NAME="pg-staging-01"
-  DEPLOY_ENV="test"
-  DEPLOY_MODE="auto"
-  DEPLOY_TARGET_HOST="102.203.203.96"     # Or "127.0.0.1" for localhost!
-  DEPLOY_SSH_USER="pgdeploy"
-  DEPLOY_SSH_PORT="22"
-  DEPLOY_SSH_KEY_PATH="~/.ssh/id_ed25519"
-  DEPLOY_PRIVATE_IP="127.0.0.1"           # Auto-defaults to 127.0.0.1 for single-host, or host IP
-  DEPLOY_PUBLIC_IP="102.203.203.96"
-  DEPLOY_DOMAIN_BASE="pg-dev.duckdns.org" # Optional: auto-derives admin-/merchant-/checkout-/uat- subdomains
-  # Enable optional tiers with simple booleans:
-  SANDBOX_ENABLED="true"
-  FAKE_RAILS_ENABLED="true"
-  BACKUP_ENABLED="true"
-  OBJECT_STORAGE_ENABLED="true"
-  UAT_STUDIO_ENABLED="true"
-  LOCAL_MAIL_SINK_ENABLED="true"
-  ```
-  The compiler automatically expands every enabled tier onto that host using canonical non-colliding ports, zero repetition of 11 `*_SSH_USER` and 11 `*_SSH_KEY_PATH` lines!
-- **Global SSH Defaults + Per-Tier/Per-Node Overrides**:
-  - `DEPLOY_SSH_USER`, `DEPLOY_SSH_PORT`, `DEPLOY_SSH_KEY_PATH`, `DEPLOY_SUDO_PASSWORD` act as defaults; `<TIER>_SSH_*` overrides per tier (fixing the `import_env.rs:2188-2191` bug where `CORE_SSH_USER` overwrote admin/merchant/checkout!); and inline node syntax supports optional per-node overrides.
-- **Upgraded Node Grammar (`parse_node_list`)**:
-  - Format: `nodeId@sshHost[:sshPort][:privateIp][:servicePort]` (supporting **IPv4**, **bracketed IPv6** `[::1]`, and **DNS hostnames** `db-1.internal` — removing the strict IPv4-only check at `import_env.rs:693`).
-- **Complete `.env` Key Additions (Closing All Unmapped Features)**:
-  - **Build & Transport**: `BUILD_STRATEGY="auto|local|remote"`, `SSH_KNOWN_HOSTS_POLICY="strict|prompt|tofu"`, `DEPLOY_PARALLEL="8"`, `RUST_TARGET_CPU="auto|x86-64-v2|x86-64-v3"`.
-  - **Resource & Tuning Overrides**: `RESOURCE_PROFILE="auto|compact|balanced|performance"`, `PG_RAM_GB=""` (blank = auto-allocate from host telemetry), `PG_IO_METHOD="auto"`, `PG_MAX_CONNECTIONS=""`, `PG_WORK_MEM_MB=""`, `PG_SYNCHRONOUS_COMMIT="on"`, `PG_SYNC_STANDBYS=""`, `PG_HA_MODE="none|manual-standby|patroni"`, `PG_CLIENT_CERT="verify-full"`, `PG_WORKER_USER="pgw_worker_login"`, `PG_WORKER_PASSWORD=""`, `PATRONI_*`, `REDIS_ENGINE="auto|valkey|redis"`, `REDIS_TLS="auto|true|false"`, `REDIS_ACL="true"`, `REDIS_HA_MODE="none|sentinel"`, `CORE_WORKERS=""`, `EDGE_WORKERS=""`.
-  - **Observability**: `OBSERVABILITY_ENABLED="false"`, `OBSERVABILITY_NODE=""`, `OBSERVABILITY_METRICS_BIND="127.0.0.1:9600"`, `GRAFANA_ADMIN_PASSWORD=""`, `ALERTMANAGER_WEBHOOK_URL=""`.
-  - **Watch & Rollback**: `WATCH_ENABLED="auto"`, `WATCH_WINDOW_MINUTES="10"`, `WATCH_MAX_ERROR_BPS="500"`, `WATCH_MAX_P95_MS="1500"`, `WATCH_MAX_WORKER_ERRORS="50"`, `WATCH_AUTO_ROLLBACK="true"`.
-  - **Bootstrap & Certbot**: `ADMIN_BOOTSTRAP_EMAIL=""`, `ADMIN_BOOTSTRAP_PASSWORD=""`, `ADMIN_BOOTSTRAP_NAME="Platform Administrator"`, `ADMIN_CREATE_DEV_USERS="false"`, `CERTBOT_EMAIL=""`, `CERTBOT_STAGING="false"`, `CERTBOT_AUTO_ISSUE="true"`, `TLS_PKI_DIR=""`.
-  - **Test/Dev Optional Tiers** (strictly refused when `DEPLOY_ENV=production`): `UAT_STUDIO_ENABLED="false"`, `UAT_STUDIO_PORT="5299"`, `UAT_STUDIO_DOMAIN=""`, `LOCAL_MAIL_SINK_ENABLED="false"`, `LOCAL_MAIL_SINK_SMTP_PORT="1025"`, `LOCAL_MAIL_SINK_HTTP_PORT="1080"`.
+Because the `.env` file is the **single source of truth** for the entire v3 engine, both operators and tools should follow the exact parser grammar, topology expansion rules, and parameter taxonomy implemented in `pg-deploy-config/src/import_env.rs`.
+
+#### A. File Syntax & Parsing Contract (`parse_env_source`)
+- Standard `KEY=VALUE` pairs, one per line. Blank lines and `#` comment lines are ignored; lines without `=` are skipped.
+- **Quotes & Inline Comments**: Double (`"..."`) or single (`'...'`) quoted values terminate at their matching closing quote (any trailing comment after the closing quote is ignored). Unquoted values trim surrounding whitespace and stop before ` #` (space followed by `#`).
+- **Overrides**: If the same `KEY` appears multiple times, the last entry wins.
+- **Strict Guards**:
+  - Unknown keys are preserved in `config.extra` and surface an `[UNMAPPED]` warning so typos are caught early.
+  - Cardholder PAN/CVV keys or Luhn-valid 13–19 digit values trigger `[PAN_RAIL_GUARD]` and abort immediately.
+  - Weak secrets (short, repeated, or sequential values) trigger `[WEAK_SECRET]` errors.
+
+#### B. How to Generate or Build a Deploy `.env` File
+
+1. **Recommended — Generate a Starter with `pgctl env init`** (or copy `deploy/deploy.env.example`):
+   ```bash
+   # Single-box dev / staging / UAT
+   pgctl env init --preset single-server --out deploy/deploy.env
+
+   # Multi-host staging (separated core, edges, DB/Redis, backup, vault)
+   pgctl env init --preset staging --out deploy/deploy.env
+
+   # Production HA (multi-core, Patroni PG HA replicas, separate audit/log DBs, Redis, strict host keys)
+   pgctl env init --preset production-ha --out deploy/deploy.env
+   ```
+   Pass `--force` to overwrite an existing file, and always set `chmod 600 deploy/deploy.env`.
+2. **Choose Topology Shape (Shorthand vs. Distributed Nodes)**:
+   - **Option 1 — Single-Host Shorthand** (1 machine running everything): set `DEPLOY_TARGET_HOST=<ip-or-dns>` (plus optional `DEPLOY_PRIVATE_IP`, `DEPLOY_PUBLIC_IP`, `DEPLOY_SSH_USER`, `DEPLOY_SSH_PORT`) and omit `*_NODES` arrays. The compiler automatically creates `node-1` with all enabled storage, compute, and auxiliary roles (`database.host` and `redis.host` default to `private_ip`, or `127.0.0.1` for loopback).
+     ```ini
+     DEPLOY_NAME=pg-staging-01
+     DEPLOY_ENV=staging
+     DEPLOY_MODE=auto
+     DEPLOY_TARGET_HOST=203.0.113.10
+     DEPLOY_SSH_USER=deploy
+     DEPLOY_SSH_PORT=22
+     DEPLOY_SSH_KEY_PATH=~/.ssh/id_ed25519
+     AUTO_GENERATE_MISSING_SECRETS=true
+     PG_MANAGE_VIA_SSH=true
+     PGBOUNCER_ENABLED=true
+     REDIS_ENABLED=true
+     REDIS_TLS=true
+     ADMIN_DOMAIN=admin.staging.example.com
+     MERCHANT_DOMAIN=merchant.staging.example.com
+     CHECKOUT_DOMAIN=pay.staging.example.com
+     MERCHANT_SSL_MODE=certbot
+     CHECKOUT_SSL_MODE=certbot
+     CERTBOT_EMAIL=ops@example.com
+     ```
+   - **Option 2 — Multi-Host Distributed (`*_NODES`)**: omit `DEPLOY_TARGET_HOST` and assign each tier with `nodeId@sshHost:sshPort:privateIp:servicePort` (comma-separated for multiple nodes; wrap IPv6 literals in brackets `[2001:db8::1]`). Hosts sharing `(sshHost, sshPort)` are deduplicated cleanly, while per-tier `<TIER>_SSH_{USER,PORT,KEY_PATH}` / `<TIER>_SUDO_PASSWORD` override `DEPLOY_SSH_*` defaults only on hosts carrying that tier's role.
+3. **Secrets & State Lifecycle**:
+   - **Dev / Staging convenience**: set `AUTO_GENERATE_MISSING_SECRETS=true` and omit passwords/keys. `pgctl up` generates CSPRNG hex secrets on first run, encrypts them into `.pgctl-state/<DEPLOY_NAME>/secrets.age` (keyed by `secrets.agekey`), and reuses them on subsequent runs.
+   - **Production strictness**: set `AUTO_GENERATE_MISSING_SECRETS=false` and supply high-entropy secrets directly in the `.env` file (or pre-seed `.pgctl-state/<DEPLOY_NAME>/secrets.age`).
+4. **Validate Before Running**:
+   ```bash
+   pgctl --env deploy/deploy.env config validate
+   pgctl --env deploy/deploy.env plan --probe
+   ```
+
+#### C. Complete `.env` Parameter Reference by Category
+
+- **1. Identity, Execution & Rollout**:
+  - `DEPLOY_NAME` (cluster identifier; keys `.pgctl-state/<name>/`), `DEPLOY_ENV` (`production` | `staging` | `development` | `test`), `DEPLOY_MODE` (`auto` | `fresh` | `update` | `rolling_update`)
+  - `BUILD_STRATEGY` (`auto` | `local` | `remote` | `skip`), `DEPLOY_PARALLEL` (max concurrent SSH workers, default `8`), `ROLLING_BATCH_SIZE` (`1`), `KEEP_RELEASES` (`5`), `SSH_KNOWN_HOSTS_POLICY` (`strict` | `prompt` | `tofu`), `AUTO_GENERATE_MISSING_SECRETS` (`true` | `false`), `AGE_FILE`, `SYSTEMD_CREDENTIALS`, `BUN_VERSION`, `BUN_SHA256`
+- **2. Fleet Topology & SSH Defaults**:
+  - Global/Shorthand: `DEPLOY_TARGET_HOST` (`DEPLOY_TARGET_IP` alias), `DEPLOY_PRIVATE_IP`, `DEPLOY_PUBLIC_IP`, `DEPLOY_SSH_USER`, `DEPLOY_SSH_PORT`, `DEPLOY_SSH_KEY_PATH`, `DEPLOY_SUDO_PASSWORD`
+  - Role Node Lists (`nodeId@sshHost:sshPort:privateIp:servicePort`): `CORE_NODES`, `ADMIN_NODES`, `MERCHANT_NODES`, `CHECKOUT_NODES`, `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `REDIS_NODES`, `AUDIT_DB_NODE`, `LOG_DB_NODE`, `BACKUP_NODE`, `OBJECT_STORAGE_NODE`, `FAKE_RAILS_NODE`
+  - Per-Tier SSH Overrides (`<TIER>` in `CORE`, `ADMIN`, `MERCHANT`, `CHECKOUT`, `DB`, `PG`, `REDIS`, `AUDIT_DB`, `LOG_DB`, `BACKUP`, `OBJECT_STORAGE`, `FAKE_RAILS`): `<TIER>_SSH_USER`, `<TIER>_SSH_PORT`, `<TIER>_SSH_KEY_PATH`, `<TIER>_SUDO_PASSWORD`
+- **3. Resource Sizing & OS Tuning**:
+  - `RESOURCE_PROFILE` (`auto` | `compact` | `balanced` | `performance`), `CORE_WORKERS`, `EDGE_WORKERS`, `CORE_DB_POOL_MAX`, `WORKER_DB_POOL_MAX`, `CGROUP_LIMITS`, `SYSCTL_TUNING`
+- **4. Core Service, Sandbox & Crypto**:
+  - `CORE_PORT` (`4000`), `CORE_REMOTE_DIR`, `BASE_CURRENCY` (`LYD`), `GATEWAY_TIMEZONE` (`Africa/Tripoli`), `STORAGE_SHARD_COUNT` (`16`), `READ_REPLICA_MAX_LAG_MS`, `IS_TEST_SERVER`
+  - `KMS_MASTER_KEY`, `KMS_MASTER_KEY_HEX`, `KMS_MASTER_KEY_ID`, `KMS_KEYS_JSON`
+  - `SESSION_SIGNING_V2_ENABLED`, `SESSION_SIGNING_KEY_ID`, `SESSION_SIGNING_ED25519_SEED`, `SESSION_REFRESH_TOKENS_ENABLED`, `SESSION_REFRESH_TTL_SECONDS`
+  - `VAULT_V2_WRITE_ENABLED`, `VAULT_V2_ACTIVE_VERSIONS`, `VAULT_V2_BOUND_AAD_ENABLED`
+  - `KYB_SCANNER_MODE` (`clamd` | `eicar`), `KYB_CLAMD_ADDRESS`, `KYB_RESCAN_DAYS`, `CLAMAV_MODE`, `CLAMAV_MAX_THREADS`, `CLAMAV_MIN_MEMORY_MB`
+  - `SANDBOX_ENABLED`, `SANDBOX_CORE_PORT` (`4005`), `SANDBOX_DB_NAME`, `SANDBOX_NODE`, `SANDBOX_REMOTE_DIR`, `SANDBOX_AUTO_SYNC_ON_DEPLOY`
+- **5. Edge Portals, Networking, Public TLS & Certbot**:
+  - Domains & Network: `ADMIN_DOMAIN`, `MERCHANT_DOMAIN`, `CHECKOUT_DOMAIN`, `CORS_ORIGINS`, `LAN_ALLOWED_CIDRS`, `TRUSTED_PROXY_CIDRS`, `CORE_BACK_URLS`, `SANDBOX_CORE_BACK_URLS`
+  - Ports & Edge UI Flags: `ADMIN_BACK_PORT` (`4101`), `ADMIN_NGINX_LAN_PORT` (`8443`), `ADMIN_SSL`, `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_HELP_PANELS`, `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`; `MERCHANT_BACK_PORT` (`4102`), `MERCHANT_HTTP_PORT`, `MERCHANT_HTTPS_PORT`, `MERCHANT_LAN_PORT`, `MERCHANT_LAN_SSL`; `CHECKOUT_BACK_PORT` (`4103`), `CHECKOUT_HTTP_PORT`, `CHECKOUT_HTTPS_PORT`, `CHECKOUT_LAN_PORT`, `CHECKOUT_LAN_SSL`, `PAY_RATE_LIMIT_MAX`
+  - TLS / PKI / Certbot: `MERCHANT_SSL_MODE` / `CHECKOUT_SSL_MODE` (`certbot` | `custom` | `self_signed`), `MERCHANT_SSL_CERT_PATH` / `MERCHANT_SSL_KEY_PATH`, `CHECKOUT_SSL_CERT_PATH` / `CHECKOUT_SSL_KEY_PATH`, `CERTBOT_AUTO_ISSUE`, `CERTBOT_EMAIL`, `CERTBOT_STAGING`, `CERTBOT_WEBROOT`, `TLS_PKI_DIR`, `ROTATE_MTLS_CERTS`, `MTLS_VALIDITY_DAYS`, `MTLS_RENEW_WITHIN_DAYS`
+- **6. PostgreSQL 18, PgBouncer, Patroni, Audit & Log DBs**:
+  - Core DB: `PG_MANAGE_VIA_SSH`, `PG_VERSION` (`18`), `DB_ENGINE`, `DB_NAME` / `PG_DB_NAME`, `DB_PORT`, `DB_USER` / `PG_DB_USER`, `PG_APP_USER`, `PG_WORKER_USER`, `PG_REPLICATION_USER`, `PG_DB_PASSWORD` / `DB_PASSWORD`, `PG_APP_PASSWORD`, `PG_WORKER_PASSWORD`, `PG_REPLICATION_PASSWORD`, `DATABASE_URL`, `LEADER_ELECTION_DATABASE_URL`, `PG_DATA_DIR`, `PG_RAM_GB`, `PG_IO_METHOD`, `PG_MAX_CONNECTIONS`, `PG_WORK_MEM_MB`, `PG_SYNCHRONOUS_COMMIT`, `PG_SYNC_STANDBYS`, `PG_REPLICA_REBUILD`, `PG_TLS_MODE`, `PG_CLIENT_CERT`
+  - PgBouncer & Patroni: `PGBOUNCER_ENABLED`, `PGBOUNCER_PORT` (`6432`), `PGBOUNCER_DEFAULT_POOL_SIZE`, `PGBOUNCER_MAX_CLIENT_CONN`, `PGBOUNCER_MAX_PREPARED_STATEMENTS`, `PG_HA_MODE` (`none` | `patroni`), `PATRONI_SCOPE`, `PATRONI_NAMESPACE`, `PATRONI_RESTAPI_PORT`, `PATRONI_SUPERUSER`, `PATRONI_SUPERUSER_PASSWORD`, `PATRONI_RESTAPI_PASSWORD`
+  - Audit & Log DBs: `AUDIT_DB_MANAGE_VIA_SSH`, `AUDIT_DB_NAME`, `AUDIT_DB_USER`, `AUDIT_DB_PASSWORD`, `PG_AUDIT_DATA_DIR`; `LOG_DB_MANAGE_VIA_SSH`, `LOG_DB_NAME`, `LOG_DB_USER`, `LOG_DB_PASSWORD`, `LOG_RETENTION_MONTHS`
+- **7. Redis / Valkey**:
+  - `REDIS_ENABLED`, `REDIS_MANAGE_VIA_SSH`, `REDIS_ENGINE` (`redis` | `valkey`), `REDIS_URL`, `REDIS_PORT` (`6379`), `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_ACL`, `REDIS_APPENDONLY`, `REDIS_MAXMEMORY`, `REDIS_HA_MODE` (`none` | `sentinel`), `REDIS_SENTINEL_PORT`, `REDIS_SENTINEL_QUORUM`, `REDIS_SENTINEL_HOSTS`
+- **8. Object Vault & Backup Daemon**:
+  - Object Storage: `OBJECT_STORAGE_ENABLED`, `OBJECT_STORAGE_MANAGE_VIA_SSH`, `OBJECT_STORAGE_DAEMON_PORT` (`4095`), `OBJECT_STORAGE_DAEMON_BIND_HOST`, `OBJECT_STORAGE_ROOT_DIR`, `OBJECT_STORAGE_KEK_KEYRING`, `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`, `OBJECT_STORAGE_ALLOWED_CLIENT_CNS`, `OBJECT_STORAGE_TRASH_RETENTION_DAYS`, `OBJECT_STORAGE_GC_GRACE_HOURS`
+  - Backup Daemon & S3/MinIO: `BACKUP_ENABLED`, `BACKUP_DAEMON_PORT` (`4090`), `BACKUP_ENGINE_MODE` (`pg-native` | `wal-g` | `barman`), `BACKUP_LOCAL_REPO_DIR`, `BACKUP_ENCRYPTION_KEY_HEX`, `BACKUP_COMPRESSION`, `BACKUP_ALLOW_INSECURE_HTTP`, `BACKUP_S3_MODE`, `BACKUP_PRIMARY_S3_ENDPOINT`, `BACKUP_PRIMARY_S3_BUCKET`, `BACKUP_PRIMARY_S3_ACCESS_KEY`, `BACKUP_PRIMARY_S3_SECRET_KEY`, `BACKUP_S3_ALLOW_INSECURE_HTTP`, `BACKUP_FULL_CRON`, `BACKUP_DELTA_CRON`, `BACKUP_DRILL_CRON`, `BACKUP_RETENTION_FULL_COUNT`, `BACKUP_RETENTION_WAL_DAYS`, `BACKUP_SCHEDULER_ENABLED`, `BACKUP_SECONDARY_SSH_TARGET`, `BACKUP_SCRATCH_PORT`, `BACKUP_SCRATCH_AUDIT_PORT`
+- **9. Observability & Post-Deploy Watch**:
+  - `OBSERVABILITY_ENABLED`, `OBSERVABILITY_HOST`, `PROMETHEUS_PORT` (`9090`), `ALERTMANAGER_PORT` (`9093`), `GRAFANA_PORT` (`3000`), `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `POSTGRES_EXPORTER_DATA_SOURCE`
+  - `WATCH_ENABLED`, `WATCH_WINDOW_MINUTES`, `WATCH_MAX_ERROR_BPS`, `WATCH_MAX_P95_MS`, `WATCH_MAX_WORKER_ERRORS`, `WATCH_AUTO_ROLLBACK`
+- **10. Bootstrap, Communication, Seeding & Non-Prod Dev Tiers**:
+  - Admin & Communication: `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`, `ADMIN_BOOTSTRAP_FULL_NAME`, `ADMIN_CREATE_DEV_USERS`, `COMMUNICATION_BOOTSTRAP_ENABLED`, `COMMUNICATION_EMAIL_ENABLED`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`, `SMTP_ALLOW_INSECURE`, `COMMUNICATION_SMS_ENABLED`, `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_SECRET`, `GOOGLE_AUTH_ENABLED`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PLATFORM_ALERT_EMAIL`
+  - Seeds & Non-Prod Tiers (refused in `production` without explicit opt-in where supported): `RUN_PRISMA_SEED`, `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY`, `SYNTHETIC_YEARS_SPAN`, `SEED_FAKE_RAILS_BLUEPRINTS`, `FAKE_RAILS_*`, `UAT_STUDIO_ENABLED`, `UAT_STUDIO_PORT`, `UAT_STUDIO_NGINX_PORT`, `UAT_STUDIO_DOMAIN`, `UAT_STUDIO_SSL`, `LOCAL_MAIL_SINK_ENABLED`, `LOCAL_MAIL_SINK_SMTP_PORT`, `LOCAL_MAIL_SINK_HTTP_PORT`
 
 ---
 
