@@ -33,5 +33,4 @@ deploy.env
 backend-rs/target/
 
 # retired TypeScript deploy tree (removed in the TS retirement); never commit local leftovers
-/deploy/
 **/deploy.env.local*
