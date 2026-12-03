@@ -31,7 +31,8 @@ use crate::workers::WorkerRegistry;
 const DEFAULT_TEST_URL: &str =
     "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
 const TEST_MASTER_KEY: &str = "0123456789abcdef0123456789abcdef";
-const EXPECTED_SCHEMA_VERSION: i32 = 46;
+/// The schema the code requires (generated); a stale literal made every DB test here skip.
+const EXPECTED_SCHEMA_VERSION: i32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION as i32;
 
 fn test_url() -> String {
     std::env::var("PG_TEST_DATABASE_URL")

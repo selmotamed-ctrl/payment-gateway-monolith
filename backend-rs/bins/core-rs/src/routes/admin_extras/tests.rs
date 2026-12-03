@@ -25,7 +25,8 @@ use crate::state::AppState;
 
 const MASTER_KEY: &str = "core-rs-admin-extras-test-key-0123456789";
 const DEFAULT_URL: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
-const EXPECTED_SCHEMA_VERSION: i64 = 46;
+/// The schema the code requires (generated); a stale literal made every DB test here skip.
+const EXPECTED_SCHEMA_VERSION: i32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION as i32;
 
 const INVENTORY: &str =
     include_str!("../../../../../tests/golden-vectors/route-inventory/routes.json");
@@ -133,7 +134,7 @@ async fn state_or_skip() -> Option<Arc<AppState>> {
             return None;
         }
     };
-    let version: Option<i64> = sqlx::query_scalar("SELECT max(version) FROM schema_versions")
+    let version: Option<i32> = sqlx::query_scalar("SELECT max(version)::int4 FROM schema_versions")
         .fetch_one(&state.pools.main)
         .await
         .ok();
@@ -610,7 +611,7 @@ async fn kyb_content_refuses_an_unscanned_document() {
     )
     .await;
     assert_eq!(response.status, 409);
-    assert_eq!(response.body["error"]["code"], "KIB_DOCUMENT_NOT_SCANNED");
+    assert_eq!(response.body["code"], "KIB_DOCUMENT_NOT_SCANNED");
 
     let missing = call(
         &state,
@@ -619,13 +620,63 @@ async fn kyb_content_refuses_an_unscanned_document() {
     )
     .await;
     assert_eq!(missing.status, 404);
-    assert_eq!(missing.body["error"]["code"], "ASSET_NOT_FOUND");
+    assert_eq!(missing.body["code"], "ASSET_NOT_FOUND");
 
     sqlx::query("DELETE FROM kyb_documents WHERE id = $1")
         .bind(document)
         .execute(&state.pools.main)
         .await
         .expect("cleanup kyb");
+}
+
+#[tokio::test]
+async fn kyb_content_decodes_a_clean_document_without_a_join_request() {
+    // `kyb_documents.size_bytes` is INTEGER and `join_request_id` is nullable: both used to fail
+    // the row decode with a 500. A clean document without a join request and without stored
+    // content must now decode and answer the documented 404.
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let merchant: Option<Uuid> = sqlx::query_scalar("SELECT id FROM merchants LIMIT 1")
+        .fetch_optional(&state.pools.main)
+        .await
+        .ok()
+        .flatten();
+    let Some(merchant) = merchant else {
+        eprintln!("SKIP: the test database has no merchant");
+        return;
+    };
+    let document = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO kyb_documents (id, created_at, updated_at, merchant_id, subject_type,
+                                    subject_id, doc_type, storage_key, original_file_name, sha256,
+                                    mime, size_bytes, av_status, status)
+         VALUES ($1, now(), now(), $2, 'MERCHANT'::\"KybSubjectType\", $3,
+                 'OTHER'::\"KybDocumentType\", 'legacy/key', 'doc.pdf', $4, 'application/pdf', 10,
+                 'CLEAN'::\"AvStatus\", 'UPLOADED'::\"KybDocumentStatus\")",
+    )
+    .bind(document)
+    .bind(merchant)
+    .bind(merchant.to_string())
+    .bind(random_hex())
+    .execute(&state.pools.main)
+    .await
+    .expect("kyb fixture");
+
+    let response = call(
+        &state,
+        &format!("/internal/admin/kyb-documents/{document}/content"),
+        &["kyb:read"],
+    )
+    .await;
+
+    sqlx::query("DELETE FROM kyb_documents WHERE id = $1")
+        .bind(document)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup kyb");
+    assert_eq!(response.status, 404, "{}", response.body);
+    assert_eq!(response.body["code"], "KIB_DOCUMENT_CONTENT_MISSING");
 }
 
 /* ---------------------------------------------------------------- backups */
@@ -767,7 +818,7 @@ async fn users_export_forwards_filters_and_writes_the_audit_row() {
     )
     .await;
     assert_eq!(denied.status, 403);
-    assert_eq!(denied.body["error"]["code"], "AUTHORITY_REQUIRED");
+    assert_eq!(denied.body["code"], "AUTHORITY_REQUIRED");
 
     purge_audit(&state, actor).await;
     delete_user(&state, actor).await;
@@ -907,5 +958,5 @@ async fn gateway_health_answers_404_for_an_unknown_gateway() {
     )
     .await;
     assert_eq!(response.status, 404);
-    assert_eq!(response.body["error"]["code"], "GATEWAY_NOT_FOUND");
+    assert_eq!(response.body["code"], "GATEWAY_NOT_FOUND");
 }

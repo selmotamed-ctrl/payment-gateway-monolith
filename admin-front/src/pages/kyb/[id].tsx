@@ -50,9 +50,21 @@ const EXPORT_CHECKS = [
     { key: "EXPORT_APPROVAL_CONFIRMED", label: "Export approval confirmed" },
 ] as const;
 
+const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
+/** Normalise the detail: list fields are always arrays, so a field the API omits cannot crash the page. */
 const parse = (payload: unknown): KybDocumentDetail => {
     const source = (payload ?? {}) as Record<string, unknown>;
-    return (source.kybDocument ?? source) as KybDocumentDetail;
+    const document = (source.kybDocument ?? source) as KybDocumentDetail;
+    return {
+        ...document,
+        duplicateMatches: asArray(document.duplicateMatches),
+        openRevalidations: asArray(document.openRevalidations),
+        auditTrail: asArray(document.auditTrail),
+        readiness: document.readiness
+            ? { ...document.readiness, blockers: asArray(document.readiness.blockers) }
+            : null,
+    } as KybDocumentDetail;
 };
 
 const detailItem = (label: string, value: unknown, _hint?: string, _source?: string, mono = false): DescriptionItem => ({

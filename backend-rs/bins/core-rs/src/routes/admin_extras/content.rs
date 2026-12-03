@@ -128,7 +128,7 @@ async fn kyb_content_inner(
     let id = uuid_param_400(request, 2)?;
     let row = sqlx::query(
         "SELECT id, join_request_id, av_status::text AS av_status, storage_object_id, mime,
-                original_file_name, size_bytes
+                original_file_name, size_bytes::int8 AS size_bytes
            FROM kyb_documents WHERE id = $1::uuid",
     )
     .bind(&id)
@@ -142,6 +142,23 @@ async fn kyb_content_inner(
             "The KYB document does not exist",
         )
     })?;
+    // Decode every column up front so a type mismatch surfaces on every document, not only on
+    // the clean ones that reach the vault. `size_bytes` is INTEGER, widened to int8 above.
+    let mime: String = row
+        .try_get("mime")
+        .map_err(super::support::database_error)?;
+    let original_file_name: Option<String> = row
+        .try_get("original_file_name")
+        .map_err(super::support::database_error)?;
+    // `join_request_id` is nullable (`ON DELETE SET NULL`, merchant-level documents).
+    let join_request_id: Option<String> = row
+        .try_get::<Option<Uuid>, _>("join_request_id")
+        .map(|value| value.map(|id| id.to_string()))
+        .map_err(super::support::database_error)?;
+    let size_bytes: i64 = row
+        .try_get("size_bytes")
+        .map_err(super::support::database_error)?;
+
     let av_status: String = row
         .try_get("av_status")
         .map_err(super::support::database_error)?;
@@ -165,20 +182,6 @@ async fn kyb_content_inner(
             ))
         }
     };
-    let mime: String = row
-        .try_get("mime")
-        .map_err(super::support::database_error)?;
-    let original_file_name: Option<String> = row
-        .try_get("original_file_name")
-        .map_err(super::support::database_error)?;
-    let join_request_id: String = row
-        .try_get::<Uuid, _>("join_request_id")
-        .map(|value| value.to_string())
-        .map_err(super::support::database_error)?;
-    let size_bytes: i64 = row
-        .try_get("size_bytes")
-        .map_err(super::support::database_error)?;
-
     let stored = read_authorized(
         &state.pools.main,
         principal,

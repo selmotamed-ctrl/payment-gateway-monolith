@@ -497,7 +497,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_academy/tests.rs` | 455 | 6 |
 | `backend-rs/bins/core-rs/src/routes/admin_academy/writes.rs` | 3202 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_aml/list.rs` | 427 | 2 |
-| `backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs` | 1669 | 12 |
+| `backend-rs/bins/core-rs/src/routes/admin_aml/tests.rs` | 1670 | 12 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/applications.rs` | 619 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/catalog.rs` | 449 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/common.rs` | 623 | 6 |
@@ -508,9 +508,9 @@
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/wallets.rs` | 689 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce.rs` | 453 | 4 |
 | `backend-rs/bins/core-rs/src/routes/admin_evolution.rs` | 2737 | 5 |
-| `backend-rs/bins/core-rs/src/routes/admin_extras/tests.rs` | 912 | 11 |
+| `backend-rs/bins/core-rs/src/routes/admin_extras/tests.rs` | 963 | 12 |
 | `backend-rs/bins/core-rs/src/routes/admin_extras/writes.rs` | 2329 | 7 |
-| `backend-rs/bins/core-rs/src/routes/admin_gateways/tests.rs` | 2046 | 9 |
+| `backend-rs/bins/core-rs/src/routes/admin_gateways/tests.rs` | 2047 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_ledger/support.rs` | 843 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_ledger/writes.rs` | 1191 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_ledger.rs` | 248 | 2 |
@@ -523,9 +523,9 @@
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360.rs` | 600 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/approval_actions.rs` | 2873 | 10 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/approvals.rs` | 1039 | 2 |
-| `backend-rs/bins/core-rs/src/routes/admin_operations/onboarding.rs` | 1570 | 1 |
+| `backend-rs/bins/core-rs/src/routes/admin_operations/onboarding.rs` | 1723 | 1 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/support.rs` | 729 | 3 |
-| `backend-rs/bins/core-rs/src/routes/admin_operations/tests.rs` | 982 | 14 |
+| `backend-rs/bins/core-rs/src/routes/admin_operations/tests.rs` | 1049 | 15 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/audit.rs` | 261 | 3 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/autocomplete.rs` | 595 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/model.rs` | 1036 | 6 |
@@ -569,9 +569,9 @@
 | `backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs` | 430 | 2 |
 | `backend-rs/bins/core-rs/src/routes/merchant/onboarding_writes.rs` | 5119 | 20 |
 | `backend-rs/bins/core-rs/src/routes/merchant/pos_stream.rs` | 945 | 13 |
-| `backend-rs/bins/core-rs/src/routes/merchant/report_catalog.rs` | 1973 | 8 |
+| `backend-rs/bins/core-rs/src/routes/merchant/report_catalog.rs` | 1989 | 8 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_engine.rs` | 1300 | 4 |
-| `backend-rs/bins/core-rs/src/routes/merchant/report_writes.rs` | 6176 | 23 |
+| `backend-rs/bins/core-rs/src/routes/merchant/report_writes.rs` | 6257 | 24 |
 | `backend-rs/bins/core-rs/src/routes/merchant/wallets.rs` | 1168 | 5 |
 | `backend-rs/bins/core-rs/src/routes/merchant.rs` | 2852 | 22 |
 | `backend-rs/bins/core-rs/src/routes/merchant_evolution.rs` | 1664 | 6 |
@@ -648,7 +648,7 @@
 | `backend-rs/bins/core-rs/src/worker_ports/reporting_evaluator.rs` | 1164 | 8 |
 | `backend-rs/bins/core-rs/src/worker_runtime.rs` | 2535 | 16 |
 | `backend-rs/bins/core-rs/src/workers.rs` | 192 | 2 |
-| `backend-rs/bins/core-rs/tests/admin_ledger.rs` | 1059 | 10 |
+| `backend-rs/bins/core-rs/tests/admin_ledger.rs` | 1071 | 10 |
 | `backend-rs/bins/core-rs/tests/evolution_e2e.rs` | 634 | 3 |
 | `backend-rs/bins/core-rs/tests/inventory_parity.rs` | 196 | 2 |
 | `backend-rs/bins/core-rs/tests/migrate_pg.rs` | 452 | 6 |
@@ -989,4 +989,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **983**
-- Total literal test declarations: **6348**
+- Total literal test declarations: **6351**

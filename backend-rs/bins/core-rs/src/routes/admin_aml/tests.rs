@@ -25,7 +25,8 @@ use crate::state::AppState;
 
 const TEST_DB: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
 const MASTER: &str = "phase-test-master-key-value";
-const SCHEMA_VERSION: i32 = 46;
+/// The schema the code requires (generated); a stale literal made every DB test here skip.
+const SCHEMA_VERSION: i32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION as i32;
 
 async fn test_state() -> Option<Arc<AppState>> {
     let pool = PgPoolOptions::new()

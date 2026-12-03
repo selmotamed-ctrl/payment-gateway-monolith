@@ -791,10 +791,22 @@ async fn audit_list_summary_detail_and_empty() {
     assert_eq!(summary.status, 200);
     let summary_body = summary.json();
     assert!(summary_body["summary"]["total"].as_i64().unwrap_or(0) >= 3);
-    assert_eq!(
-        summary_body["summary"]["byAction"].get(format!("TEST_ADMIN_LEDGER_{marker}_0")),
-        Some(&json!(1))
-    );
+    // `byAction` is the top 25 actions by count. On a shared database with more distinct actions
+    // the marker (count 1) can be outside the top 25, so it is only checked when it must appear.
+    let by_action = summary_body["summary"]["byAction"]
+        .as_object()
+        .expect("byAction object");
+    assert!(by_action.len() <= 25);
+    let distinct_actions: i64 = sqlx::query_scalar("SELECT count(DISTINCT action) FROM audit_log")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("distinct actions");
+    if distinct_actions <= 25 {
+        assert_eq!(
+            by_action.get(&format!("TEST_ADMIN_LEDGER_{marker}_0")),
+            Some(&json!(1))
+        );
+    }
     assert!(
         summary_body["summary"]["byEntityType"]["TEST_ENTITY"]
             .as_i64()

@@ -3707,6 +3707,8 @@ Output generation:
 
 Submission enforces `pg_compliance::gate`: the report must be `APPROVED`, every required output current/`VALIDATED` with a matching payload hash, and the schema `CONFIRMED`. `PROVISIONAL_SCHEMA`/`INVALID`/missing outputs block filing (`REPORT_SCHEMA_NOT_CONFIRMED`). The seven baseline schemas and five baseline return kinds (STR, LTR, PSP-M, AML-Q, AML-A) are provisional because no FIU XSD/CBL workbook is committed.
 
+KYB document detail (`GET /internal/admin/kyb-documents/:id`, `admin_operations/onboarding.rs::kyb_detail`) returns `duplicateMatches`, the same SHA-256 under other merchants (newest 20, with merchant and join-request status). The duplicate counts are derived from that list. It also returns `openRevalidations` (`OPEN` only), `openJoinRequest` (the linked request when open, otherwise the merchant's newest `SUBMITTED`/`IN_REVIEW`/`INFO_REQUESTED`/`PENDING_CHECKER` one), `canRequestReplacement` (an open join request exists) and `canRequestRevalidation` (merchant `ACTIVE`, document not `UPLOADED`, no open join request, no open revalidation). `readiness` is `null` on this route; the join-request detail carries it. The KYB content route decodes `size_bytes` (`INTEGER`) as `int8` and a nullable `join_request_id`.
+
 The baseline schemas and their default bindings are created lazily by `ensure_baseline_reporting_schemas` (`routes/admin_writes/aml.rs`) on the first `GET /aml/report-schemas`, `GET /aml/report-schema-defaults` or output generation. The Reporting Studio issues the two reads in parallel, so seeding runs in one transaction under a PostgreSQL advisory lock, and the schema insert absorbs a conflict on either unique index (`seed_key` or `(authority, schema_code, version)`). Before 2026-12-03 the losing first-use call answered `500`.
 
 External filing adapters are encrypted, maker-checker configured and transport-tested; a filing creates a `PENDING` submission before dispatch, records the authority reference and reconciles the result. Manual filing records the evidence without an adapter.
@@ -6187,7 +6189,7 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 
 <a id="corereport-engine"></a>
 
-> **Part ID:** `core.report-engine` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `final-audit-2026-12-02`
+> **Part ID:** `core.report-engine` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `final-audit-2026-12-02`
 
 # Dynamic Report Engine SDK and Report Studio Host
 
@@ -6331,7 +6333,7 @@ The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and
 
 ## 9. Merchant reporting line
 
-The merchant line is physically separate from the staff registry. It has its own tables, its own host catalog (`routes/merchant/report_catalog.json`) and its own transcript.
+The merchant line is physically separate from the staff registry. It has its own tables, its own host catalog (`routes/merchant/report_catalog.json`) and its own transcript. Both merchant catalog builders (`merchant/report_catalog.rs`, `merchant/report_writes.rs`) carry each column's `dbColumnName`, `type`, `enumName` and `minorUnitScale` from that snapshot into `CatalogColumn`. The compiler derives bind types and casts (`$n::uuid`, `::timestamp`, enum casts) and money scaling from them. Before 2026-12-03 they were dropped, so a merchant spec filtering a UUID or timestamp column failed Layer 2 with `uuid = text`. Merchant hosts keep `maxSeqScanCost = 1` (TS parity): any sequential scan of a large table (`payment_attempts`, journals, audit, outbox) is refused, including on an empty table.
 
 ### 9.1 Merchant host catalog
 

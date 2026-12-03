@@ -549,6 +549,17 @@ struct SnapColumn {
     name: String,
     #[serde(default)]
     sensitivity: String,
+    // The compiler needs these: `dbColumnName` (13 columns differ from their name), `type` (bind
+    // hints and casts; without it every bind was text and `uuid = text` failed verification),
+    // `enumName` (enum casts) and `minorUnitScale` (money scaling).
+    #[serde(default)]
+    db_column_name: Option<String>,
+    #[serde(default, rename = "type")]
+    column_type: Option<String>,
+    #[serde(default)]
+    enum_name: Option<String>,
+    #[serde(default)]
+    minor_unit_scale: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -598,10 +609,15 @@ fn merchant_catalog() -> &'static Catalog {
                 parse_domain(&model.domain),
             );
             for column in &model.columns {
-                entry.columns.insert(
-                    column.name.clone(),
-                    CatalogColumn::new(&column.name, parse_sensitivity(&column.sensitivity)),
-                );
+                entry.columns.insert(column.name.clone(), {
+                    let mut entry =
+                        CatalogColumn::new(&column.name, parse_sensitivity(&column.sensitivity));
+                    entry.db_column_name = column.db_column_name.clone();
+                    entry.column_type = column.column_type.clone();
+                    entry.enum_name = column.enum_name.clone();
+                    entry.minor_unit_scale = column.minor_unit_scale;
+                    entry
+                });
             }
             entry.required_authorities = model.required_authorities.clone();
             entry.natural_roles = model.natural_roles.clone();
@@ -5583,7 +5599,8 @@ mod db_tests {
     const TEST_DB: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
     const MASTER: &str = "report-assets-db-test-master-key-0123456789";
     const KEK: &str = "v1:2222222222222222222222222222222222222222222222222222222222222222";
-    const SCHEMA_VERSION: i32 = 46;
+    // The schema the code requires (generated); a stale literal made these DB tests skip.
+    const SCHEMA_VERSION: i32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION as i32;
 
     fn database_url() -> String {
         std::env::var("PG_TEST_DATABASE_URL")
@@ -5611,6 +5628,13 @@ mod db_tests {
                 "SKIP: test database schema version is {version:?}, expected {SCHEMA_VERSION}"
             );
             return None;
+        }
+        // The bundle dry run reads through the report read-only line, which falls back to the
+        // process `DATABASE_URL`; give it the test database when the runner did not export one.
+        if std::env::var("REPORT_READONLY_DATABASE_URL").is_err()
+            && std::env::var("DATABASE_URL").is_err()
+        {
+            std::env::set_var("REPORT_READONLY_DATABASE_URL", &url);
         }
         match AppState::connect(CoreConfig::for_tests(&url, MASTER)).await {
             Ok(state) => Some(state),
@@ -5728,7 +5752,9 @@ mod db_tests {
             "datasets": [{
                 "dataset_id": "dataset0",
                 "description": "rows",
-                "from_model": "payment_attempts",
+                // Not a large table: merchant reports refuse any sequential scan on
+                // `payment_attempts`, which the planner always picks on the empty test table.
+                "from_model": "wallets",
                 "select": [{ "alias": "id", "column": "id" }],
                 "where": {
                     "kind": "GROUP",
@@ -6171,5 +6197,60 @@ mod db_tests {
                 .expect("staff object");
 
         cleanup(&state, user, merchant, &[], &[bundle_id], &[object_id]).await;
+    }
+}
+
+#[cfg(test)]
+mod catalog_type_tests {
+    //! The merchant catalog must carry each column's type, database name, enum and scale from
+    //! `report_catalog.json`. Without them every bind was untyped text, so a merchant report that
+    //! filtered a UUID or timestamp column failed verification with `uuid = text`.
+
+    #[test]
+    fn merchant_catalog_columns_are_typed_and_binds_are_cast() {
+        let catalog = super::merchant_catalog();
+        let attempts = catalog
+            .models
+            .get("payment_attempts")
+            .expect("payment_attempts");
+        let merchant = attempts.columns.get("merchant_id").expect("merchant_id");
+        assert_eq!(merchant.column_type.as_deref(), Some("uuid"));
+        assert!(catalog
+            .models
+            .values()
+            .flat_map(|model| model.columns.values())
+            .all(|column| column.column_type.is_some()));
+
+        let dataset: pg_report_engine::DatasetSpec = serde_json::from_value(serde_json::json!({
+            "dataset_id": "d", "from_model": "payment_attempts",
+            "select": [{"alias": "id", "column": "id"}],
+            "where": {"kind": "GROUP", "logic": "AND", "conditions": [
+                {"kind": "PREDICATE", "column": "merchant_id", "op": "eq",
+                 "binding": {"source": "INPUT", "input_key": "merchantId"}},
+                {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                 "binding": {"source": "LITERAL", "value": ["2026-01-01", "2026-01-10"]}}
+            ]}
+        }))
+        .expect("dataset");
+        let inputs = serde_json::json!({"merchantId": "00000000-0000-4000-8000-000000000000"});
+        let compiled = pg_report_engine::compile_dataset_query(
+            &dataset,
+            catalog,
+            inputs.as_object().expect("object"),
+            &pg_report_engine::CompilerOptions::new(),
+        )
+        .expect("compiles");
+        assert!(
+            compiled.sql.contains("\"merchant_id\" = $1::uuid"),
+            "{}",
+            compiled.sql
+        );
+        assert!(
+            compiled
+                .sql
+                .contains("BETWEEN $2::timestamp AND $3::timestamp"),
+            "{}",
+            compiled.sql
+        );
     }
 }

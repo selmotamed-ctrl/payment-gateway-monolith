@@ -153,6 +153,17 @@ struct SnapColumn {
     name: String,
     #[serde(default)]
     sensitivity: String,
+    // The compiler needs these: `dbColumnName` (13 columns differ from their name), `type` (bind
+    // hints and casts; without it every bind was text and `uuid = text` failed verification),
+    // `enumName` (enum casts) and `minorUnitScale` (money scaling).
+    #[serde(default)]
+    db_column_name: Option<String>,
+    #[serde(default, rename = "type")]
+    column_type: Option<String>,
+    #[serde(default)]
+    enum_name: Option<String>,
+    #[serde(default)]
+    minor_unit_scale: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,10 +214,15 @@ fn merchant_catalog() -> &'static Catalog {
                 parse_domain(&model.domain),
             );
             for column in &model.columns {
-                entry.columns.insert(
-                    column.name.clone(),
-                    CatalogColumn::new(&column.name, parse_sensitivity(&column.sensitivity)),
-                );
+                entry.columns.insert(column.name.clone(), {
+                    let mut entry =
+                        CatalogColumn::new(&column.name, parse_sensitivity(&column.sensitivity));
+                    entry.db_column_name = column.db_column_name.clone();
+                    entry.column_type = column.column_type.clone();
+                    entry.enum_name = column.enum_name.clone();
+                    entry.minor_unit_scale = column.minor_unit_scale;
+                    entry
+                });
             }
             entry.merchant_scopable =
                 model

@@ -689,6 +689,73 @@ async fn onboarding_incident_approval_and_attempt_details_answer() {
 }
 
 #[tokio::test]
+async fn kyb_detail_lists_cross_merchant_duplicates_and_always_returns_arrays() {
+    // The admin KYB page reads `duplicateMatches.length`; the port omitted the field, so the page
+    // crashed. The same file under another merchant must appear as a match.
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let merchants: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM merchants ORDER BY created_at LIMIT 2")
+            .fetch_all(&state.pools.main)
+            .await
+            .unwrap_or_default();
+    if merchants.len() < 2 {
+        eprintln!("SKIP: the test database needs two merchants");
+        return;
+    }
+    let sha = format!("{:064x}", uuid::Uuid::new_v4().as_u128());
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    for (id, merchant) in [(first, merchants[0]), (second, merchants[1])] {
+        sqlx::query(
+            "INSERT INTO kyb_documents (id, created_at, updated_at, merchant_id, subject_type,
+                                        subject_id, doc_type, storage_key, original_file_name,
+                                        sha256, mime, size_bytes, av_status, status)
+             VALUES ($1, now(), now(), $2, 'MERCHANT'::\"KybSubjectType\", $3,
+                     'OTHER'::\"KybDocumentType\", 'legacy/key', 'doc.pdf', $4,
+                     'application/pdf', 10, 'CLEAN'::\"AvStatus\",
+                     'UPLOADED'::\"KybDocumentStatus\")",
+        )
+        .bind(id)
+        .bind(merchant)
+        .bind(merchant.to_string())
+        .bind(&sha)
+        .execute(&state.pools.main)
+        .await
+        .expect("kyb fixture");
+    }
+    let principal = principal(&["kyb:read"]);
+    let request = request_path(&format!("/internal/admin/kyb-documents/{first}"));
+    let response = detail_result(super::onboarding::kyb_detail(
+        &state,
+        &request,
+        Some(&principal),
+    ))
+    .await;
+    let _ = sqlx::query("DELETE FROM kyb_documents WHERE id = ANY($1)")
+        .bind(vec![first, second])
+        .execute(&state.pools.main)
+        .await;
+
+    assert_eq!(response.status, 200, "{}", response.body);
+    let document = &response.body["kybDocument"];
+    let matches = document["duplicateMatches"]
+        .as_array()
+        .expect("duplicateMatches array");
+    assert_eq!(matches.len(), 1, "{document}");
+    assert_eq!(matches[0]["id"], second.to_string());
+    assert_eq!(matches[0]["merchant"]["id"], merchants[1].to_string());
+    assert_eq!(document["duplicateDocumentCount"], 1);
+    assert_eq!(document["duplicateMerchantCount"], 1);
+    assert!(document["openRevalidations"].is_array());
+    assert!(document["auditTrail"].is_array());
+    assert!(document["canRequestReplacement"].is_boolean());
+    // An UPLOADED document can never be re-verified (TS rule).
+    assert_eq!(document["canRequestRevalidation"], false);
+}
+
+#[tokio::test]
 async fn detail_unknown_ids_are_typed_404s() {
     let Some(state) = state_or_skip().await else {
         return;

@@ -31,7 +31,9 @@ use super::support::{
 const USERS_FROM: &str = "users";
 
 fn users_columns() -> ColumnMap {
+    // `id` is the list builder's sort tie-breaker; without it every export answered 500.
     ColumnMap::new()
+        .with("id", "id", ColumnKind::Uuid)
         .with("email", "email", ColumnKind::Text)
         .with("phone", "phone", ColumnKind::Text)
         .with("role", "role::text", ColumnKind::Text)
@@ -98,7 +100,12 @@ pub(crate) async fn users_export(
         _ => {}
     }
     let sql = format!(
-        "SELECT * FROM users {where_sql} ORDER BY {} LIMIT 5000",
+        // Explicit columns: `role`/`status` are enums and must be read as text, and `SELECT *`
+        // would also fetch the password hash and MFA secret ciphertext for no reason.
+        "SELECT id, email, phone, role::text AS role, merchant_id, authorities_map, \
+                status::text AS status, is_maker, is_checker, mfa_required, \
+                invitation_expires_at, created_at, updated_at \
+           FROM users {where_sql} ORDER BY {} LIMIT 5000",
         built.order_by_sql
     );
     let rows = super::support::bind_where(&sql, &built)

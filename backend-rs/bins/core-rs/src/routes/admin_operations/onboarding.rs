@@ -44,6 +44,13 @@ const JOIN_OPEN_STATUSES: &[&str] = &[
     "INFO_REQUESTED",
     "PENDING_CHECKER",
 ];
+/// `KYB_OPEN_JOIN_STATUSES`: a join request that can still take a replacement document.
+const KYB_OPEN_JOIN_STATUSES: &[&str] = &[
+    "SUBMITTED",
+    "IN_REVIEW",
+    "INFO_REQUESTED",
+    "PENDING_CHECKER",
+];
 const KYB_REJECTION_REASONS: &[&str] = &[
     "BLURRY_OR_UNREADABLE",
     "EXPIRED_DOCUMENT",
@@ -1165,6 +1172,94 @@ fn kyb_row(row: &sqlx::postgres::PgRow, duplicates: &Map<String, Value>) -> Valu
     })
 }
 
+/// `duplicateDocumentsForHash`: other merchants' documents with the same SHA-256 (newest 20).
+async fn kyb_duplicate_matches(
+    state: &AppState,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Vec<Value>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT kd.id, kd.merchant_id, kd.join_request_id, kd.doc_type::text AS doc_type,
+                kd.status::text AS status, kd.av_status::text AS av_status, kd.created_at,
+                kd.reviewed_at, m.legal_name, m.trade_name, m.status::text AS merchant_status,
+                m.kyb_status::text AS merchant_kyb_status, jr.status::text AS join_status
+           FROM kyb_documents kd
+           JOIN merchants m ON m.id = kd.merchant_id
+           LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+          WHERE kd.sha256 = $1 AND kd.id <> $2 AND kd.merchant_id <> $3
+          ORDER BY kd.created_at DESC
+          LIMIT 20",
+    )
+    .bind(text(row, "sha256"))
+    .bind(
+        row.try_get::<uuid::Uuid, _>("id")
+            .map_err(super::support::database_error)?,
+    )
+    .bind(
+        row.try_get::<uuid::Uuid, _>("merchant_id")
+            .map_err(super::support::database_error)?,
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(super::support::database_error)?;
+    Ok(rows
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": uuid_json(entry, "id"),
+                "merchantId": uuid_json(entry, "merchant_id"),
+                "joinRequestId": uuid_json(entry, "join_request_id"),
+                "docType": text(entry, "doc_type"),
+                "status": text(entry, "status"),
+                "avStatus": text(entry, "av_status"),
+                "createdAt": ts_json(entry, "created_at"),
+                "reviewedAt": ts_json(entry, "reviewed_at"),
+                "merchant": {
+                    "id": uuid_json(entry, "merchant_id"),
+                    "legalName": text(entry, "legal_name"),
+                    "tradeName": text(entry, "trade_name"),
+                    "status": text(entry, "merchant_status"),
+                    "kybStatus": text(entry, "merchant_kyb_status"),
+                },
+                "joinRequest": super::support::opt_text(entry, "join_status").map(|status| {
+                    json!({"id": uuid_json(entry, "join_request_id"), "status": status})
+                }),
+            })
+        })
+        .collect())
+}
+
+/// `openJoinRequestForDocument`: the linked join request when it is still open, otherwise the
+/// merchant's newest open one.
+async fn kyb_open_join_request(
+    state: &AppState,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<Value>, ApiError> {
+    let statuses: Vec<String> = KYB_OPEN_JOIN_STATUSES
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect();
+    let linked: Option<uuid::Uuid> = row
+        .try_get::<Option<uuid::Uuid>, _>("join_request_id")
+        .map_err(super::support::database_error)?;
+    let merchant: uuid::Uuid = row
+        .try_get("merchant_id")
+        .map_err(super::support::database_error)?;
+    let found = sqlx::query(
+        "SELECT id, status::text AS status FROM join_requests
+          WHERE status::text = ANY($3::text[])
+            AND (id = $1 OR merchant_id = $2)
+          ORDER BY (id = $1) DESC NULLS LAST, created_at DESC
+          LIMIT 1",
+    )
+    .bind(linked)
+    .bind(merchant)
+    .bind(&statuses)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(super::support::database_error)?;
+    Ok(found.map(|entry| json!({"id": uuid_json(&entry, "id"), "status": text(&entry, "status")})))
+}
+
 async fn duplicate_map(
     state: &AppState,
     hashes: &[String],
@@ -1395,17 +1490,75 @@ pub(super) async fn kyb_detail(
     let hashes = vec![text(&row, "sha256")];
     let duplicates = duplicate_map(state, &hashes).await?;
     let audit = audit_trail(state, "KYB_DOCUMENT", &id, 100).await?;
+    // `openRevalidations` is the OPEN requests only (TS `status: "OPEN"`).
     let revalidations = sqlx::query(
         "SELECT id, doc_type::text AS doc_type, reason_code, message, status::text AS status,
                 requested_at, due_at, fulfilled_at, resolution_notes
-         FROM kyb_revalidation_requests WHERE document_id = $1 ORDER BY requested_at DESC",
+         FROM kyb_revalidation_requests WHERE document_id = $1 AND status::text = 'OPEN'
+         ORDER BY requested_at DESC",
     )
     .bind(super::support::uuid_bind(&id))
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
+    let duplicate_matches = kyb_duplicate_matches(state, &row).await?;
+    let open_join = kyb_open_join_request(state, &row).await?;
+    let open_revalidation_count = revalidations.len();
     let mut document = kyb_row(&row, &duplicates);
     if let Some(object) = document.as_object_mut() {
+        // `duplicateMatches` (TS `duplicateDocumentsForHash`): the same file under other merchants.
+        // The counts are derived from the matches exactly like the TS handler.
+        let other_merchants: std::collections::BTreeSet<String> = duplicate_matches
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .get("merchantId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        object.insert(
+            "duplicateMerchantCount".to_owned(),
+            json!(other_merchants.len()),
+        );
+        object.insert(
+            "duplicateDocumentCount".to_owned(),
+            json!(duplicate_matches.len()),
+        );
+        object.insert(
+            "duplicateMatches".to_owned(),
+            Value::Array(duplicate_matches),
+        );
+        // The join-request readiness lives on the join request detail; the page renders it only
+        // when present.
+        object.insert("readiness".to_owned(), Value::Null);
+        let open_join_status = open_join.as_ref().and_then(|entry| {
+            entry
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        object.insert(
+            "canRequestReplacement".to_owned(),
+            Value::Bool(
+                open_join_status
+                    .as_deref()
+                    .is_some_and(|status| KYB_OPEN_JOIN_STATUSES.contains(&status)),
+            ),
+        );
+        let merchant_active =
+            super::support::opt_text(&row, "merchant_status").as_deref() == Some("ACTIVE");
+        let uploaded = text(&row, "status") == "UPLOADED";
+        object.insert(
+            "canRequestRevalidation".to_owned(),
+            Value::Bool(
+                merchant_active && !uploaded && open_join.is_none() && open_revalidation_count == 0,
+            ),
+        );
+        object.insert(
+            "openJoinRequest".to_owned(),
+            open_join.unwrap_or(Value::Null),
+        );
         object.insert(
             "openRevalidations".to_owned(),
             Value::Array(
