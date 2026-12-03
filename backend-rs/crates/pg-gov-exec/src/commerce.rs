@@ -1360,7 +1360,10 @@ async fn execute_application(
         let rounded = money_fixed_4(parsed);
         assignments.push((
             "expected_monthly_volume",
-            BoundValue::Decimal(Some(parsed.round_dp(4))),
+            BoundValue::Decimal(Some(parsed.round_dp_with_strategy(
+                4,
+                rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+            ))),
         ));
         before.insert(
             "expectedMonthlyVolume".to_owned(),

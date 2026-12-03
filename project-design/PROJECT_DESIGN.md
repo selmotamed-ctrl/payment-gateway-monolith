@@ -607,7 +607,7 @@ core-rs / backup daemon -> mTLS object-storage-daemon :4095 -> pgos1 vault
 - **Multi-host verification.** The topology code, planner and unit tests exist, but no production-shaped multi-host deployment, replica failover, rolling batch or two-host restore is recorded.
 - **Storage-plane mTLS.** The deploy engine generates PostgreSQL/Redis certificates; the runtime uses PgBouncer/`sslmode=no-verify` rather than a verified client certificate.
 - **Core node identity.** All core nodes share the server certificate role. Singleton workers rely on session advisory locks; claim workers rely on `SKIP LOCKED` and leases.
-- **Sandbox session mirror.** The Rust auth path does not mirror a Live user into the Sandbox database, so a Live session without a Sandbox user row is refused with `SESSION_USER_MISSING`.
+- **Sandbox session mirror.** The Sandbox core mirrors a verified Live session's user (and merchant envelope) into the Sandbox database on first use; see `00-platform/05-sandbox-execution-plane.md` §4.
 - **Object vault replication.** One daemon node; backup parity and KEK escrow are the recovery mechanism.
 
 ### Missing / deferred
@@ -749,7 +749,7 @@ There is no mapping from a certificate to a specific core node or tenant. One ce
    - HS256 is the historical mode; `SESSION_SIGNING_V2_ENABLED=true` switches signing to EdDSA (Ed25519) with a key id and publishes the public JWK through `GET /internal/auth/jwks.json`. The verifier dual-accepts HS256 and EdDSA so existing sessions survive the rollout; EdDSA is accepted as soon as a published key exists.
    - Issuer, channel audience (`payment-gateway-admin`/`-merchant`/`-checkout`), expiry and signature are checked.
    - `jti` revocation is checked in the shared auth state (Redis) and the durable `session_revocations` table; logout revokes the session.
-   - The user row is re-read: a missing user is `SESSION_USER_MISSING`, a non-`ACTIVE` user is `SESSION_USER_INACTIVE`, an empty authority set is `SESSION_AUTHORITIES_EMPTY`. Authorities never come from the token.
+   - The user row is re-read (on the Sandbox core a missing row is first mirrored from the signed claims, `auth/sandbox_mirror.rs`): a missing user is `SESSION_USER_MISSING`, a non-`ACTIVE` user is `SESSION_USER_INACTIVE`, an empty authority set is `SESSION_AUTHORITIES_EMPTY`. Authorities never come from the token.
    - `sessions_invalid_before` lets a staff change invalidate older sessions.
    - Refresh-token families (`SESSION_REFRESH_TOKENS_ENABLED`, default follows Ed25519) store only token digests, rotate on use and detect reuse; a family is revoked on replay.
 
@@ -946,7 +946,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 - **Storage mTLS.** Client certificates are issued; runtime PostgreSQL/Redis connections do not require a verified client certificate.
 - **WORM retention.** Object-lock retention is advisory metadata plus a no-overwrite rule; the daemon cannot enforce S3 Object Lock.
 - **Raw-body PAN guard.** The helper exists; the raw upload/inbound routes do not call it.
-- **Sandbox continuity.** The Live-to-Sandbox session mirror is not ported.
+- **Sandbox continuity.** The Live-to-Sandbox session mirror creates or refreshes the Sandbox user from verified claims only; a Live suspension reaches it through revocation and token expiry, not a Live row re-read.
 
 ### Missing / deferred
 
@@ -959,7 +959,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 ### Known bugs / risks
 
 - **Code risk:** the verified edge CN is not persisted in `http_access_logs`/`audit_outbox` (there is no column), so a forwarded-client-IP record cannot prove which edge forwarded the request.
-- **Code risk:** the sandbox session mirror gap means a Live-only staff user cannot use Sandbox Studio until a Sandbox user row exists.
+- **Code risk:** a mirrored Sandbox user is not re-checked against the Live user row.
 - **Operational risk:** rotating the master key without retaining the old key id makes existing ciphertext unreadable.
 - **Documentation gap:** historical claims that storage mTLS is enforced end to end and that every PII column is blind-indexed are wider than the code.
 
@@ -970,7 +970,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 - `backend-rs/crates/pg-crypto/tests/**` covers Vault v1/v2, canonicalisation, webhooks, PII helpers and the audit anchor.
 - `backend-rs/bins/admin-edge/src/http_tests.rs` covers the LAN guard and edge security behavior.
 - `backend-rs/bins/merchant-edge/tests/**` and `backend-rs/bins/checkout-edge/tests/**` cover mTLS, env isolation, zero-trust checkout, raw inbound and sandbox routing.
-- `backend-rs/bins/object-storage-daemon-rs/tests/**` covers mTLS CN/SAN authorization and `pgos1`.
+- The in-file tests of `backend-rs/bins/object-storage-daemon-rs/src/main.rs` cover mTLS CN/SAN authorization and `pgos1`.
 - `backend-rs/bins/backup-daemon-rs/tests/**` covers the control/WAL certificate planes and policy checks.
 - `backend-rs/bins/pgctl/src/pki/**` covers issuance, renewal, revocation and inventory.
 
@@ -1100,7 +1100,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 | Edge | Key group |
 | :--- | :--- |
 | `admin-edge` | `PORT` (4101), `ADMIN_BIND_HOST` (127.0.0.1), `CORE_BACK_URL(S)`, `SANDBOX_CORE_BACK_URL(S)`, mTLS paths, `CORE_REQUEST_TIMEOUT_MS`/`CORE_TOTAL_DEADLINE_MS`/`CORE_MAX_RESPONSE_BYTES`, `TRUSTED_PROXY_CIDRS`, `ADMIN_LAN_CIDRS`, `ADMIN_AUTHORITY_HINTS`, `MAX_JSON_BODY_BYTES` (4 MiB), `MAX_UPLOAD_BYTES` (20 MiB), `UPLOAD_ALLOWED_MIME`, `UPLOAD_RATE_LIMIT_MAX`, `ADMIN_RATE_LIMIT_*`, `AUTH_RATE_LIMIT_*`, `BACKUP_JOB_RATE_LIMIT_MAX`, `SESSION_COOKIE_MODE`, `SESSION_COOKIE_SECURE`, `RECONCILIATION_TIMEOUT_MS`, `METRICS_BIND` |
-| `merchant-edge` | `PORT` (4102), `BIND_HOST` (0.0.0.0), core and Sandbox URL pools, mTLS paths, timeouts/limits, `TRUSTED_PROXY_CIDRS`, `MAX_JSON_BODY_BYTES` (2 MiB), `MAX_UPLOAD_BYTES` (10 MiB), `UPLOAD_ALLOWED_MIME`, `UPLOAD_RATE_LIMIT_MAX`, `PG_LIVE_TOKEN_PREFIX`, `AUTH_API_EXTERNAL_RATE_LIMIT_*`, `TOKEN_MAX_SCOPES`, `TOKEN_MAX_TTL_DAYS`, `TOKEN_DEFAULT_TTL_DAYS`, `CORS_ALLOWED_ORIGINS`, `SESSION_COOKIE_MODE`, `SESSION_COOKIE_SECURE`, `MAX_STREAMS_PER_IP`, `POS_STREAM_TIMEOUT_MS`, `METRICS_BIND` |
+| `merchant-edge` | `PORT` (4102), `BIND_HOST` (0.0.0.0), core and Sandbox URL pools, mTLS paths, timeouts/limits, `TRUSTED_PROXY_CIDRS`, `MAX_JSON_BODY_BYTES` (2 MiB), `MAX_UPLOAD_BYTES` (10 MiB), `UPLOAD_ALLOWED_MIME`, `UPLOAD_RATE_LIMIT_MAX`, `PG_LIVE_TOKEN_PREFIX`, `AUTH_RATE_LIMIT_*` / `API_RATE_LIMIT_*` / `EXTERNAL_RATE_LIMIT_*` (`_MAX`, `_WINDOW_MS`), `TOKEN_MAX_SCOPES`, `TOKEN_MAX_TTL_DAYS`, `TOKEN_DEFAULT_TTL_DAYS`, `CORS_ALLOWED_ORIGINS`, `SESSION_COOKIE_MODE`, `SESSION_COOKIE_SECURE`, `MAX_STREAMS_PER_IP`, `POS_STREAM_TIMEOUT_MS`, `METRICS_BIND` |
 | `checkout-edge` | `PORT` (4103), `BIND_HOST` (0.0.0.0), core and Sandbox URL pools, mTLS paths, timeouts/limits, `TRUSTED_PROXY_CIDRS`, `MAX_JSON_BODY_BYTES` (1 MiB), `MAX_INBOUND_BODY_BYTES` (1 MiB), `CHECKOUT_FRONT_BASE_URL`, `CHECKOUT_FRONT_STATUS_PATH` (`/pay/status`), `PAY_RATE_LIMIT_*`, `INBOUND_RATE_LIMIT_*`, `CORS_ALLOWED_ORIGINS`, `MAX_STREAMS_PER_IP`, `METRICS_BIND` |
 | `fake-rails-rs` | `HOST` (127.0.0.1), `PORT` (4104), `LOG_LEVEL`, `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_DATA_DIR`, `CORE_INBOUND_BASE_URL`, admin credentials, JWT secret, seeder/control tokens, allowed CIDRs, webhook timeout, max body, portal rate limits |
 
@@ -1792,7 +1792,7 @@ The historical alert catalog is implemented as monitor checks that open operator
 - `backend-rs/bins/core-rs/tests/**` covers health, the CLI, the audit routes and Evolution end-to-end.
 - `backend-rs/bins/core-rs/src/routes/admin_system/system.rs` and `admin_extras/backups.rs` cover queue/outbox/backup views.
 - `backend-rs/bins/backup-daemon-rs/tests/**` covers the daemon health/overview, catalog and drill surface.
-- `backend-rs/bins/object-storage-daemon-rs/tests/**` covers vault health, scrub and the access log.
+- The in-file tests of `backend-rs/bins/object-storage-daemon-rs/src/main.rs` cover vault health, scrub and the access log.
 
 The finalization run executed the full workspace suite against PostgreSQL 18 + Redis (5,301 passed / 3 skipped / 0 failed), including the live database/log/audit tests. No live monitoring stack, long scrape soak or alert-router test was run for this documentation change.
 
@@ -1833,7 +1833,7 @@ The finalization run executed the full workspace suite against PostgreSQL 18 + R
 
 <a id="platformsandbox"></a>
 
-> **Part ID:** `platform.sandbox` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-2026-12-02`
+> **Part ID:** `platform.sandbox` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `system-finalization-2026-12-02`
 
 # Parallel Sandbox Execution Plane
 
@@ -1879,18 +1879,25 @@ A SANDBOX database always rejects LIVE rows. A LIVE database rejects SANDBOX row
 
 | Family | Behaviour |
 | :--- | :--- |
-| Merchant overview/wallet/payment (19 routes) | Creates the merchant sandbox envelope on first use; returns wallet/application/link/attempt/token counts and live balances; wallet top-up/credit/debit/set-exact posts a balanced `ADJUSTMENT` (`DR TREASURY / CR wallet` or reverse) and audits `WALLET_TOPUP`; wallet detail and paginated shard ledger; payment detail, real sandbox refund, dispute simulation/resolution; 1-100 seeded historical payments; merchant reset that deletes only that merchant's sandbox state while keeping the append-only journal. |
+| Merchant overview/wallet/payment (19 routes) | Creates the merchant sandbox envelope on first use (a no-op primary-key upsert, so the Studio's parallel first calls do not race); returns wallet/application/link/attempt/token counts and live balances; wallet top-up/credit/debit/set-exact posts a balanced `ADJUSTMENT` (`DR TREASURY / CR wallet` or reverse) and audits `WALLET_TOPUP`; wallet detail and paginated shard ledger; payment detail, real sandbox refund, dispute simulation/resolution; 1-100 seeded historical payments; merchant reset that deletes only that merchant's sandbox state while keeping the append-only journal. |
 | Staff overview/merchants/audits (6 routes) | Sandbox overview, merchant portfolio/detail, scoped/global reset, sync audit history. |
 | Fake Rails accounts/clearing (12 routes) | Merchant-scoped test accounts, shared presets cloned into merchant-owned copies, clearing pools/statement/settle, and the staff control center (chaos scenarios, transactions, webhook replay/fire, tester statements). |
 | Studio resources | The sandbox resource lists (`wallets`, `applications`, `links`, `payments`, `tokens`) use the normal merchant router against the Sandbox database; the Studio's `/mirror/*` routes are Live-parity forwards to the same internal namespaces. |
 
-On the Sandbox plane a Live-minted session is supposed to be mirrored into the sandbox database on first use (merchant envelope + user with the signed authorities). **The Rust auth path does not implement that mirror yet**: a session whose user does not exist in the Sandbox database answers `SESSION_USER_MISSING`. Until it is ported, Sandbox Studio requires a Sandbox-native user row (for example a user created in the Sandbox database by a local dev seed).
+On the Sandbox plane a Live-minted session is mirrored into the sandbox database on first use (`core-rs/src/auth/sandbox_mirror.rs`, port of `ensureSandboxMirrorUser`). It runs only on the Sandbox core and only after the signature, audience, expiry and revocation checks, so every written value comes from the signed claims:
+
+- **First use:** creates the user row (`sandbox+<id>@sandbox.local`, `ACTIVE`, `is_maker = true`, `is_checker` for `SECURITY_ADMIN`/`FINANCE`/`MLRO`/`COMPLIANCE`, `mfa_required = false`; the `mfa` claim still drives the MFA guard) and, for a merchant session, an `ACTIVE`/`VERIFIED` `SANDBOX` merchant envelope. Both inserts are `ON CONFLICT DO NOTHING`, so the concurrent first calls of a page resolve the same row.
+- **Refresh:** only from a token issued after the row's `updated_at`, only while the row is `ACTIVE`, and only when the role, merchant, authorities or app scopes differ. A stale token cannot downgrade a newer mirror, and a locally suspended mirror stays suspended.
+- **Not mirrored:** claims with an unknown role, a malformed subject or merchant id, or no authorities. These keep the `SESSION_USER_MISSING` answer.
+
+The Live core never writes a user row from a token.
 
 ## 5. Edge routing
 
 - **`merchant-edge`:** `/api/v1/merchant/sandbox/*` -> `SANDBOX_CORE_BACK_URL(S)` through the sandbox proxy in `src/handlers.rs`. `/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*` and `/webhooks/test-ping` map to the sandbox control routes; the resource lists map to the sandbox core's `/internal/merchant/*`; `/mirror/*` raw-forwards to `/internal/merchant/*` for the Live-parity pages. The external API accepts `pg_live_*` and `pg_test_*` and selects the pool from the prefix.
 - **`admin-edge`:** `/api/v1/admin/sandbox/*` -> sandbox core only (overview, merchant overview/reset, wallet balance, Fake Rails accounts/clearing/scenarios/transactions/webhooks/statements, sync audit, Evolution sandbox sync). `/mirror/*` raw-forwards to `/internal/admin/*` except the reconciliation summary/export, which maps to the core `/reconciliation/summary[/export]` routes.
 - **`checkout-edge`:** `sbx_*` links and `SANDBOX` inbound environments -> sandbox core; `pl_*` and LIVE inbound -> Live core. The inspector routes (`sandbox-accounts`, `sandbox-inspector`, `sandbox-simulate`) refuse a non-`sbx_` key.
+- **Portal 401 handling:** `admin-front` and `merchant-front` no longer treat a `401` from a `/v1/{admin,merchant}/sandbox/*` call as a lost session. The interceptor first asks the Live `auth/me` once (one shared check for concurrent failures). It signs the user out only on an explicit Live `401`; otherwise it shows a single "The Sandbox could not verify your session" warning (EN/AR catalogued).
 - Each edge keeps one pool per plane; a Sandbox failure never fails over to Live (and the reverse). An unconfigured sandbox node answers `503 SANDBOX_NODE_UNAVAILABLE`. Sandbox calls add `x-execution-plane: SANDBOX` and `x-sandbox-proxy: <edge>`.
 
 ## 6. Sandbox Studio UI
@@ -1927,7 +1934,7 @@ The Sandbox database is a second object-storage control plane while the vault is
 
 ## 10. Verification
 
-- Core: `sandboxPlane.test.ts` ports (plane resolution, token prefixes, boot fence, strict DB fence both directions, Fake Rails gateway fence), `phase1-mtls-and-schema`, `inventory_parity`, and the sandbox route tests in `bins/core-rs/src/routes/sandbox/**`.
+- Core: `auth/sandbox_mirror.rs` tests (claim validation, refresh rule, DB-backed first-use/concurrent/refresh/suspended/merchant-envelope cases, Live plane still `SESSION_USER_MISSING`), `sandboxPlane.test.ts` ports (plane resolution, token prefixes, boot fence, strict DB fence both directions, Fake Rails gateway fence), `phase1-mtls-and-schema`, `inventory_parity`, and the sandbox route tests in `bins/core-rs/src/routes/sandbox/**`.
 - Fake Rails: `tests/http.rs` covers personas, reserve/capture/release/refund/over-reserve, auto-enrolment, merchant reset, clearing statement/pools, the control plane and the v2 inspector.
 - Edges: `admin-edge/src/http_tests.rs` (LAN guard, sandbox proxy, reconciliation summary exception), `merchant-edge/tests/security_and_sandbox.rs`, `checkout-edge/tests/sandbox_checkout_forward.rs` and the route matrix.
 - Deploy: `pg-deploy-plan` tests cover the second core, aliases, edge sandbox URLs, firewall/SAN and metrics ports; `pgctl sandbox_sync.rs` covers the staging merge/audit.
@@ -1935,7 +1942,7 @@ The Sandbox database is a second object-storage control plane while the vault is
 
 ## 11. Gaps
 
-See the frontmatter. The deployment now provisions/migrates/seeds the second core and database, the synthetic clearing statement is ingested through the reconciliation statement ingestor, and `pgctl sandbox sync` performs a real merge. Remaining: the Live→Sandbox session mirror, the HTTP sync route being audit/bookkeeping only, a dedicated Fake Rails challenge table, sandbox role preview, and multi-host evidence.
+See the frontmatter. The deployment now provisions/migrates/seeds the second core and database, the synthetic clearing statement is ingested through the reconciliation statement ingestor, and `pgctl sandbox sync` performs a real merge. Remaining: Live user-row re-checks for mirrored users, the HTTP sync route being audit/bookkeeping only, a dedicated Fake Rails challenge table, sandbox role preview, and multi-host evidence.
 
 ## Sandbox safeguard checklists (2026-11-23)
 
@@ -1946,6 +1953,7 @@ Sandbox merchant reset, demo/history seeding, Fake Rails account reset, scenario
 - 2026-11-13: v38 parallel plane, fence, sandbox control API and edge routing.
 - 2026-11-16: sandbox control authorities and mirror refresh in the then-current implementation.
 - 2026-11-23: safeguard checklists and reset confirmation.
+- 2026-12-03: ported the Live→Sandbox session mirror (P8-T05) and made portal sandbox 401s verify the Live session before signing out.
 - 2026-12-02: rewritten for the Rust `core-rs`/`sandbox` routes, `pgctl sandbox sync`, the Evolution sync route and the current gaps.
 
 ---
@@ -2689,7 +2697,7 @@ Method distribution: 344 GET, 239 POST, 29 PATCH, 28 PUT, 13 DELETE.
 
 ### 5.3 Keyset and export keys
 
-`ListSpec` names `search`, `contains`, `equals`, `in`, `booleans`, `dates`, `ranges`, `sortable`, `defaultSort`, `defaultPageSize` and `keysetFields`. The generated route matrix and the per-domain table registry (`admin-front/src/components/Table/tableRegistry.ts`) are the source of the per-endpoint subset.
+`ListSpec` names `search`, `contains`, `equals`, `in`, `booleans`, `dates`, `ranges`, `sortable`, `defaultSort`, `defaultPageSize` and `keysetFields`. The generated route matrix and the per-domain table registry (`admin-front/src/tables/tableRegistry.ts`) are the source of the per-endpoint subset.
 
 ## 6. Operational usage
 
@@ -2948,6 +2956,8 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 
 `ApiConsumerAuth` has ten methods: `NONE`, `API_KEY` (header/query/body), `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE` (HMAC-SHA256/512), `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
 
+The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row with an explicit `$2::text::"GatewayEnvironmentType"` cast. Binding the environment as plain text made every live inquiry fail with `operator does not exist: "GatewayEnvironmentType" = text` (found by the seeded local deployment); the cast is required because PostgreSQL has no implicit text→enum comparison.
+
 `pg-egress` enforces one validated destination per call:
 
 1. URL syntax, length, no control characters, no backslash, no encoded separators, no `.`/`..` segments;
@@ -3176,6 +3186,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
+- 2026-12-03: fixed the egress adapter's `GatewayEnvironmentType` cast; a live seeded poll inquiry had failed with `operator does not exist: "GatewayEnvironmentType" = text`.
 
 ---
 
@@ -3197,7 +3208,7 @@ Primary crates:
 - `backend-rs/crates/pg-ledger` — SQL poster, account resolution/cache, shard reads, checkpoints/invariant reads, projection and repair.
 - `backend-rs/crates/pg-workers/src/{checkpoint,platform_workers/ledger}.rs` — checkpoint, invariant and scaler workers.
 - `backend-rs/bins/core-rs/src/routes/{admin_ledger,admin_writes/finance}.rs` — finance/GL APIs.
-- `backend-rs/crates/pg-gov-exec/{finance,evolution,templates}.rs` — adjustment, cash-out, chargeback and AML postings.
+- `backend-rs/crates/pg-gov-exec/src/{finance,evolution,templates}.rs` — adjustment, cash-out, chargeback and AML postings.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -3516,7 +3527,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - `backend-rs/crates/pg-ledger/src/{poster,accounts,projection,reads,repair,template}.rs`
 - `backend-rs/crates/pg-workers/src/{checkpoint,platform_workers/ledger}.rs`
 - `backend-rs/bins/core-rs/src/routes/{admin_ledger/**,admin_writes/finance.rs}`
-- `backend-rs/crates/pg-gov-exec/{finance,evolution,templates}.rs`
+- `backend-rs/crates/pg-gov-exec/src/{finance,evolution,templates}.rs`
 - `backend-rs/db/migrations/20261105090000_append_only_ledger_guards`, `20261201090000_evolution_database_v2`
 
 ### Generated appendices
@@ -3535,7 +3546,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 <a id="coregovernance"></a>
 
-> **Part ID:** `core.governance` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `final-audit-2026-12-02`
+> **Part ID:** `core.governance` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `final-audit-2026-12-02`
 
 # Governance and Compliance
 
@@ -3695,6 +3706,8 @@ Output generation:
 - encrypt and hash every output (revision, schema version, validation status `NOT_GENERATED`/`PROVISIONAL_SCHEMA`/`VALIDATED`/`INVALID`).
 
 Submission enforces `pg_compliance::gate`: the report must be `APPROVED`, every required output current/`VALIDATED` with a matching payload hash, and the schema `CONFIRMED`. `PROVISIONAL_SCHEMA`/`INVALID`/missing outputs block filing (`REPORT_SCHEMA_NOT_CONFIRMED`). The seven baseline schemas and five baseline return kinds (STR, LTR, PSP-M, AML-Q, AML-A) are provisional because no FIU XSD/CBL workbook is committed.
+
+The baseline schemas and their default bindings are created lazily by `ensure_baseline_reporting_schemas` (`routes/admin_writes/aml.rs`) on the first `GET /aml/report-schemas`, `GET /aml/report-schema-defaults` or output generation. The Reporting Studio issues the two reads in parallel, so seeding runs in one transaction under a PostgreSQL advisory lock, and the schema insert absorbs a conflict on either unique index (`seed_key` or `(authority, schema_code, version)`). Before 2026-12-03 the losing first-use call answered `500`.
 
 External filing adapters are encrypted, maker-checker configured and transport-tested; a filing creates a `PENDING` submission before dispatch, records the authority reference and reconciles the result. Manual filing records the evidence without an adapter.
 
@@ -5392,11 +5405,11 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 | `BACKUP_RETENTION_FULL_COUNT` / `BACKUP_RETENTION_WAL_DAYS` | WAL-G full count / Barman window and displayed policy | `8` / `14` |
 | `BACKUP_ALERT_LAG_SECONDS` / `SCHEDULER_ENABLED` / `SCHEDULER_TICK_MS` | Alert threshold and scheduler | `300`, `true`, `30000` |
 | `BACKUP_DAEMON_PORT` / `BACKUP_DAEMON_BIND_HOST` / `BACKUP_DAEMON_CERT_PATH` / `BACKUP_DAEMON_KEY_PATH` / `BACKUP_DAEMON_CA_CERT_PATH` / `BACKUP_ALLOW_INSECURE_HTTP` | Listener and mTLS | `4090`, `127.0.0.1`, unset, `false` |
-| `BACKUP_METRICS_BIND` | Optional loopback Prometheus listener | empty |
+| `METRICS_BIND` | Optional loopback Prometheus listener | empty |
 | `PG_PRIMARY_*` / `PG_AUDIT_DB_NAME` / `PG_AUDIT_DATA_DIR` / `PG_LOG_DB_NAME` / `PG_REPLICA_NODES` | Database connections, audit/log targets, replica nodes for lag | local defaults, unset |
 | `PG_DATA_DIR` / `PG_BIN_DIR` / `WALG_BIN` / `BARMAN_BIN` / `BARMAN_CLOUD_BIN` | Data and binaries | PostgreSQL 18 defaults, standard names |
 | `BARMAN_SERVER` / `BARMAN_AUDIT_SERVER` / `BACKUP_CATALOG_PATH` | Barman names and catalog | core DB name / audit DB name, `/var/lib/pg-backup/catalog.json` |
-| `BACKUP_SCRATCH_DIR` / `SCRATCH_PORT` / `AUDIT_DIR` / `AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
+| `BACKUP_SCRATCH_DIR` / `BACKUP_SCRATCH_PORT` / `BACKUP_SCRATCH_AUDIT_DIR` / `BACKUP_SCRATCH_AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
 | `BACKUP_WAL_PUSH_MAX_BYTES` / `BACKUP_STREAM_ALERT_BYTES` / `BACKUP_WAL_CLIENT_CNS` | WAL push size, stream lag alert, allowed CNs | 64 MiB / 256 MiB / `wal-archive-client` |
 | `BACKUP_LOCAL_REPO_DIR` / `BACKUP_SECONDARY_MIRROR_DELETE` | Tier 1 repository and mirror delete opt-in | pg-native default / `false` |
 | `REDIS_URL` / `REDIS_CLI_BIN` | Optional Redis snapshot | unset / `redis-cli` |
@@ -5609,7 +5622,11 @@ Seasonality tables cover 2021–2028.
 
 Each model is written in 250-row `INSERT … VALUES` chunks with `ON CONFLICT DO NOTHING`, skipping duplicates; shard rows and checkpoints use 2,500-row `unnest` upserts. The writer skips an empty collection. The six read-only reference collections are expected from the baseline blueprint seed. The writer fails loudly if a non-empty collection has no write spec.
 
-The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain.
+`journal_lines` is the exception to chunk-level autocommit: schema 48 added the deferred `journal_entry_balanced` constraint trigger, and a 250-row chunk can end in the middle of a multi-line entry. The writer wraps every `journal_lines` chunk in one transaction so the trigger fires only after all lines of every entry are present; per-chunk commits would raise `JOURNAL_ENTRY_UNBALANCED` (net = the missing half of the straddling entry).
+
+The credential reference set is filtered by the target database plane: `load_references` reads `system_execution_plane.plane` and selects only `credential_sets.env = plane`. Without that filter `pick_route` could choose an 8% SANDBOX credential while seeding the LIVE database and the attempt insert would trip `SANDBOX_FENCE_VIOLATION`.
+
+The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
 
 **The system drafting principal.** The running core creates the non-human maker `system-drafter@payment-gateway.internal` (`ensureSystemAutomationUser`) as soon as a worker drafts a chargeback, report or ledger alert, and PostgreSQL assigns its UUID. The seeder MUST reuse that id: `runSyntheticSeeder` calls `ensureSystemAutomationUser` before `createContext` (so `loadReferences` sees the row) and `g01_admin` takes the id from the references instead of the id factory. Generating a second id for the same unique e-mail made the `users` chunk skip the row and left approvals violating `approval_requests_maker_user_id_fkey` (found 2026-11-27 on a fresh deploy whose workers booted before step 12). The constants live in `pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL` and `pg_workers::cases`, so DB-free generator tests do not import the env-bound governance module.
 
@@ -5646,7 +5663,7 @@ Fake Rails stores the history so "Inquire now" on a seeded UNKNOWN attempt, refu
 - creates periodic revalidation requests and sets those merchants to `KYB PENDING`;
 - stages synthetic reconciliation statement CSVs in the vault and binds them to their `reconciliation_runs` rows, so the reconciliation download and parse paths have real files.
 
-Unlike the base generators, this enrichment uses the real Vault and object-storage client.
+Unlike the base generators, this enrichment uses the real Vault and object-storage client. The operator must pass `OBJECT_STORAGE_DAEMON_URL`, the mTLS client certificate/key, the CA, `OBJECT_STORAGE_KEK_KEYRING` and `OBJECT_STORAGE_ACTIVE_KEK_VERSION`. If those are omitted the client falls back to the local `/tmp/pg-object-storage-dev` filesystem store, the blobs are sealed with a different KEK, and a later backup/restore drill fails its object-storage decryption check even though the database write succeeded. The verified local COMPACT run with the daemon environment produced 616 ACTIVE blobs and a passing object-storage drill (616/616 restored, 10/10 samples).
 
 ### 3.11 Completed-run registry
 
@@ -5846,6 +5863,7 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-11-04 — Realism rework: engine-template ledger, lifecycle-valid attempts, profile volumes drive generation, Tripoli time, Vault-encrypted columns, approvals bound to real subjects, namespaced ids, derived route health, read models, full invariant suite and DB/dataset equality.
 - 2026-11-27 — Fixed the `approval_requests_maker_user_id_fkey` failure on a fresh deploy by reusing the runtime system-drafter id.
 - 2026-12-02 — Rewritten for the Rust seeder: `core-rs seed synthetic`, 56 collections / 48 write steps + 2 projection tables, daily-balance rebuild, object-vault statement/KYB enrichment, CLI safety and the opt-in DB fixture. Retired all `core-back/prisma/syntheticSeeder` paths.
+- 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.
 
 ---
 
@@ -7154,7 +7172,7 @@ Coverage:
 
 <a id="edgeadmin"></a>
 
-> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-f1-f5`
+> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-03 · **Verified against:** `system-finalization-f1-f5`
 
 # Admin Edge BFF
 
@@ -7306,7 +7324,7 @@ Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`
 | `UPLOAD_ALLOWED_MIME` | `text/csv,application/vnd.ms-excel,application/json` | Reconciliation upload types. |
 | `UPLOAD_RATE_LIMIT_MAX` | `20` | Uploads per admin window. |
 | `ADMIN_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Protected router limiter. |
-| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `10` / `900000` | Auth limiter. |
+| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `10` / `900000` | Auth limiter for the credential routes (login, MFA, password). `GET /auth/me` is a session read on every page load and uses the general portal limiter instead (2026-12-03). |
 | `BACKUP_JOB_RATE_LIMIT_MAX` | `6` | Backup trigger/drill per 10 min. |
 | `SESSION_COOKIE_MODE` / `SESSION_COOKIE_SECURE` | `false` / `true` | Cookie session mode and Secure flag. |
 | `RECONCILIATION_TIMEOUT_MS` | `120000` | Reconciliation upload forward timeout (1 s–10 min). |
@@ -7421,7 +7439,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 <a id="edgemerchant"></a>
 
-> **Part ID:** `edge.merchant` · **Status:** `partial` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-f1-f5`
+> **Part ID:** `edge.merchant` · **Status:** `partial` · **Last verified:** 2026-12-03 · **Verified against:** `system-finalization-f1-f5`
 
 # Merchant Edge BFF
 
@@ -7436,14 +7454,14 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 It owns request validation, edge translation to the canonical core contract, upload verification, rate limiting, the public merchant API shape and mTLS forwarding to `/internal/merchant/*`. It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no authority decisions.
 
-The route table has **125 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 19 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel). Group counts are asserted by `routes.rs`:
+The route table has **126 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 20 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel, and `GET /api/v1/merchant/options/:kind` → core `/internal/merchant/options/:kind`, restored 2026-12-03 — without it the wallet-create application picker, the cash-out wallet picker and the table filters were empty). Group counts are asserted by `routes.rs`:
 
 | Group | Count |
 | :--- | ---: |
 | Public (`/health`, external event schema/OpenAPI, report asset download) | 4 |
 | Auth | 17 |
 | Onboarding | 9 |
-| Protected portal | 81 (80 forwards/raw + the sandbox wildcard) |
+| Protected portal | 82 (81 forwards/raw + the sandbox wildcard) |
 | External API | 14 |
 
 ## 2. Design intent (extracted and synthesized from ./design)
@@ -7591,7 +7609,7 @@ Core stamps the application/merchant scope on every external route; the edge nev
 | `UPLOAD_ALLOWED_MIME` | `image/png,image/jpeg,application/pdf` | Allowed upload types. |
 | `UPLOAD_RATE_LIMIT_MAX` | `10` | Uploads per API window. |
 | `PG_LIVE_TOKEN_PREFIX` | `pg_live_` | Live external token prefix (4–32 chars). |
-| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `20` / `900000` | Auth limiter. |
+| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `20` / `900000` | Auth limiter for the credential routes (login, MFA, password). `GET /auth/me` is a session read on every page load and uses the general portal limiter instead (2026-12-03). |
 | `API_RATE_LIMIT_MAX` / `_WINDOW_MS` | `300` / `60000` | Portal/onboarding limiter. |
 | `EXTERNAL_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | External token limiter. |
 | `TOKEN_DEFAULT_TTL_DAYS` / `TOKEN_MAX_TTL_DAYS` / `TOKEN_MAX_SCOPES` | `90` / `365` / `20` | Token create policy. |
@@ -7684,7 +7702,7 @@ Key suites:
 ### Code paths
 
 - `backend-rs/bins/merchant-edge/src/main.rs`, `lib.rs`, `server.rs` — binary, listener, readiness.
-- `backend-rs/bins/merchant-edge/src/routes.rs` — 125-route table.
+- `backend-rs/bins/merchant-edge/src/routes.rs` — 126-route table.
 - `backend-rs/bins/merchant-edge/src/{schemas,contract,validate}.rs` — input and translation.
 - `backend-rs/bins/merchant-edge/src/{app,handlers,forward,upstream,multipart}.rs` — pipeline, forwarding, transport, uploads.
 - `backend-rs/bins/merchant-edge/src/{access_log,limits,config,error,http}.rs`.
@@ -9771,7 +9789,7 @@ Every execution:
 
 - resolves the merchant only from the authenticated principal;
 - injects `<alias>.merchant_id = $merchant` as a top-level AND on the base model and every joined alias (spec-supplied merchant predicates are never trusted);
-- verifies the compiled alias set and selects a hidden `__scope_merchant_id` column, asserting every returned row before stripping it; a mismatch aborts, is audited (`MERCHANT_REPORT_SCOPE_VIOLATION`) and opens a P1 `MANUAL_REVIEW` case;
+- verifies the compiled alias set and selects a hidden `__scope_merchant_id` column, asserting every returned row before stripping it; a mismatch aborts the run with `403 MERCHANT_SCOPE_VIOLATION` (`core-rs/src/routes/report_host.rs`). The designed audit row (`MERCHANT_REPORT_SCOPE_VIOLATION`) and P1 `MANUAL_REVIEW` case are **not emitted yet** — the case mapping exists (`pg-workers/src/cases.rs`, `REPORT_SCOPE_VIOLATION`) but nothing raises the `merchant_report_scope` subject (see gaps);
 - enforces ≤ 6 datasets, ≤ 2 joins, ≤ 20 selects, ≤ 2 window fields, ≤ 24 sections, ≤ 10,000 rows, a bounded date range ≤ 92 days, spec ≤ 256 KB, zip ≤ 2 MB, 5 s statement timeout, a lower EXPLAIN cost cap and no large-table sequential scans;
 - checks the platform policy, merchant Studio suspension, hourly verify (30)/execute (60) limits, the daily DB-time budget (10 minutes), code/version quotas (50 codes, 20 versions each), one running execution per merchant and a global merchant semaphore, and a 60 s result cache keyed by merchant + application scope + spec + inputs + chrome fingerprint.
 
@@ -11452,6 +11470,8 @@ Every table sets `deny_unknown_fields`, so a typo such as `prot = 4000` fails wh
 
 `pgctl config validate --file pgctl.toml` prints every finding with a stable code (section 3.7). `pgctl config schema` prints the JSON Schema generated by `schemars`. `pgctl plan --file pgctl.toml [--json]` renders the desired state (see `deploy.planner`).
 
+Because the TypeScript services are retired, the importer always writes `impl = "rs"` for core, edges, Fake Rails, backup and object storage. `impl = "ts"`/`"both"` remain parseable only so historical documents load. The Redis node list keeps the **first** node's host/port (the runtime treats it as the primary) and does not overwrite an explicit `REDIS_URL`; co-located hosts are merged by address, so the host row's first `service_port` (usually 5432) must not be used for the cache endpoint.
+
 ### 3.2 Hosts, roles and addresses
 
 `[[hosts]]` is the only machine list. Roles are a closed enum: `db`, `core`, `admin`, `merchant`, `checkout`, `fake-rails`, `pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `object-storage`. A host may carry several roles; the planner groups by host, not by role.
@@ -11459,7 +11479,7 @@ Every table sets `deny_unknown_fields`, so a typo such as `prot = 4000` fails wh
 - `address` is the SSH endpoint; IPv4, IPv6 and DNS names are accepted (broader than the old IPv4-only grammar).
 - `private_ip` is advertised to peers and written into TLS SANs and firewall rules. Empty falls back to `address` (`Host::peer_address`).
 - `public_ip` is used for public vhost verification and included in the host's certificate SANs.
-- `service_port` overrides the host's primary listener (for example a core on 4010).
+- `service_port` overrides the host's primary listener (for example a core on 4010) only on a single-service host. On a host that carries several service roles (a co-located test box or a combined compute/storage node) one number cannot describe every listener, so each service keeps its configured/default port; the accessory `pgbouncer` role the importer adds to PostgreSQL hosts is not counted (`pg-deploy-plan/src/plan.rs` `port_for`).
 - `ssh_key` and `sudo_password` are the only credential fields: the key is a path expanded on the control host, the sudo password is a `secret:<name>` reference written to the SSH channel's stdin, never argv.
 - `sudo_password` is optional when the account is NOPASSWD.
 
@@ -11510,7 +11530,7 @@ A secret is a reference of the form `secret:<name>`; a literal value in a secret
 
 The values live in a 0600 store resolved by `pgctl secrets` (`$PGCTL_SECRETS_FILE`, default `~/.config/pgctl/secrets.env`); `pgctl secrets encrypt` writes the age-encrypted form, and `pgctl secrets check` rejects weak or badly permissioned values (`WEAK_SECRET`). `pgctl provision apply --secrets <path>` and `pgctl service install --secrets <path>` resolve every reference on the control host before the first SSH connection; the plan itself never contains a value. Services receive secrets through systemd `LoadCredential=` files under `/etc/pg/credentials/<service>/` (mode 0400, root-owned), not through a checked-in env file.
 
-`pgctl config import --env-file deploy.env --out pgctl.toml [--secrets-out secrets.env]` converts the retired file once: mapped keys land in their field, node lists become `[[hosts]]`, secrets are reported by name and only written with the explicit `--secrets-out` opt-in, and every other key is kept under `[extra]` with an `UNMAPPED` warning.
+`pgctl config import --env-file deploy.env --out pgctl.toml [--secrets-out secrets.env]` converts the retired file once: mapped keys land in their field, node lists become `[[hosts]]`, secrets are reported by name and only written with the explicit `--secrets-out` opt-in, and every other key is kept under `[extra]` with an `UNMAPPED` warning. Every imported service is planned as the Rust implementation (`impl = "rs"`); `impl = "ts"` stays parseable for historical documents but is never produced. `REDIS_NODES` sets the cache endpoint from its **first** node (the primary) unless an explicit `REDIS_URL` was given, so a co-located Redis keeps its own port instead of the shared host row's.
 
 ### 3.7 Validation
 
@@ -11677,6 +11697,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
+- 2026-12-03: importer plans `impl = "rs"` and keeps the first Redis node endpoint without overriding `REDIS_URL`; `port_for` ignores `hosts[].service_port` on multi-role hosts (excluding the accessory `pgbouncer` role). Verified by the one-host local test deployment (`deploy/deploy.env.local-test`).
 
 ---
 
@@ -11769,7 +11790,7 @@ A release embeds `deploy-plan.json` (schema 1) next to `manifest.json`. `pgctl d
 
 ### 3.7 Ports and collisions
 
-The planner trusts validation for collisions and only resolves a configured `service_port` per host. The validation rules that matter to the plan are:
+The planner trusts validation for collisions and only resolves a configured `service_port` per host. That port applies only when the host carries a single service role (ignoring the accessory `pgbouncer` role); on a multi-role host every service keeps its configured/default port. The validation rules that matter to the plan are:
 
 - compute roles on one host may not claim the same listener;
 - a storage listener may not collide with a compute listener;
@@ -12444,7 +12465,7 @@ A deployment is composed of these commands. Each prints what it will do and only
 
 ### 3.1a Read-only preflight
 
-`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
+`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. Since the TypeScript retirement a missing parity ledger is a warning, not a blocker (there is no TypeScript backend left to compare against); a ledger passed with `--parity-ledger` is still enforced. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
 
 - the release archive exists and matches its `.sha256`; the manifest parses and its identity matches;
 - the Rust binaries exist (staged `bin/` or archive);
@@ -12455,6 +12476,42 @@ A deployment is composed of these commands. Each prints what it will do and only
 - disk (2 GiB hard, 5 GiB warning) and memory (256 MiB hard, 1 GiB warning) leave headroom.
 
 The report is a blocker list; `--probe-timeout-ms 0` skips the network probes. `pgctl cutover apply` and `rollback` are retired: the TypeScript (PM2) stack they hand over from no longer ships, so only `plan`, `preflight` and `status` remain, and a mutating call is refused unless `PGCTL_ALLOW_RETIRED_CUTOVER=1` is set for a historical replay. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
+
+### 3.1b Local test stack (verified 2026-12-03)
+
+The local test deployment uses the same document and the `pgctl local` supervisor instead of the
+18-stage remote pipeline. The operator input is `deploy/deploy.env.local-test`; the generated
+state is `.local/pgctl-local/pgctl.toml` plus `.local/pgctl-local/secrets.env`:
+
+```bash
+pgctl config import --env-file deploy/deploy.env.local-test \
+  --out .local/pgctl-local/pgctl.toml --secrets-out .local/pgctl-local/secrets.env
+pgctl config validate --file .local/pgctl-local/pgctl.toml
+PGCTL_SECRETS_FILE=.local/pgctl-local/secrets.env \
+PGCTL_LOCAL_STATE_DIR=.local/pgctl-local \
+  pgctl --config .local/pgctl-local/pgctl.toml local up --profile full
+```
+
+`local up` renders one private `config.env` per service under `<state>/env`, starts the eight
+Rust services in dependency order (Live/Sandbox core, three edges, Fake Rails, vault, backup),
+waits for each listener, supervises them and records the pids in `run.json`. `local down` stops
+only the processes it started and verifies the command line so a recycled pid is not signalled.
+
+Local-only wiring that the renderer now owns:
+
+- backup `BACKUP_WAL_SPOOL_DIR`/`BACKUP_STAGING_DIR` are redirected inside the state directory
+  (the production `/var/lib/pg-backup/...` paths are service-owned);
+- `WAL_FETCH_BIN` points at the absolute `target/release/backup-daemon-rs` so a restore drill’s
+  scratch PostgreSQL can decrypt WAL;
+- the `[communication]` table is rendered as `COMMUNICATION_*`, `SMTP_*`, `SMS_*` and `GOOGLE_*`
+  variables for the core (without them merchant sign-in refuses email unconfigured);
+- the object vault, Fake Rails and backup client certificates/KEK are rendered into the core and
+  backup environments.
+
+The local stack is installed as systemd units from `scripts/local-deploy/systemd` by
+`scripts/local-deploy/install-units.sh`: `pg-local-stack` (the supervisor), `pg-local-mail-sink`, the four
+Vite portal previews and `pg-local-uat-studio`. `DEPLOYMENT_GUIDE.md` documents the full
+single-host procedure, the verification matrix, the compact seed and the backup/drill acceptance.
 
 ### 3.2 Release build
 
@@ -12741,6 +12798,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust release/handoff/pgctl pipeline; PM2, rsync, `deploy/templates/**` and the 14-step TypeScript script are retired.
+- 2026-12-03: added the verified single-host `pgctl local` test pipeline (config import, generated env, backup spool/staging and `WAL_FETCH_BIN`, communication env, systemd unit templates, portals/UAT); documented in `DEPLOYMENT_GUIDE.md`.
 
 ---
 
@@ -13141,6 +13199,12 @@ Bodies other than WAL are capped at 256 KiB; responses are `no-store` with recur
 
 **mTLS roles.** The listener verifies the client chain and classifies the leaf CN: `BACKUP_ALLOWED_CLIENT_CNS` (default `backup-client`) is `control` (everything except WAL upload); `BACKUP_WAL_CLIENT_CNS` (default `wal-archive-client`) is `wal` (only `PUT /v1/wal/...`); anything else is 403. A database host therefore can push WAL but cannot read the catalog, change the policy or trigger jobs. `BACKUP_ALLOW_INSECURE_HTTP=true` (development only) serves plain HTTP with role `open`.
 
+The ntex server uses the ntex 4 wildcard route `/{tail}*`. The Actix-style `/{tail:.*}` matched
+only one path segment: `/health` answered while every `/v1/...` route returned a bodyless 404.
+The process entry point is `#[ntex::main(name = "backup-daemon-rs", signals = true)]`; a
+`#[tokio::main]` entry builds the runtime without the ntex `System` and panics with
+`System is not running` when the server starts.
+
 **Job queue.** Every backup and drill, HTTP or scheduled, runs through one FIFO queue, one job at a time; a scheduled slot that finds the queue busy is skipped with a warning; the queue holds 25 waiting jobs, beyond which a request gets 429 and a FAILED run row. `Idempotency-Key` (1-128 chars of `[A-Za-z0-9._:-]`) returns 202 with the original job id and `deduplicated: true`; keys are scoped per route, expire after 24 h and the dedupe check + enqueue are atomic.
 
 **Restart behaviour.** Keys persist to `<catalog>/idempotency-keys.json`. At boot, `QUEUED`/`RUNNING` runs from the previous process are marked `FAILED` (“interrupted…”), and keys are restored only for jobs that really finished, so an operator retry starts a fresh job instead of being handed a dead one.
@@ -13170,6 +13234,8 @@ The audit chain accepts the trigger's canonical JSON form or the application's s
 - The backup host's listener 4090 is opened by `pgctl firewall` to core/edge sources.
 - Core forwards a well-formed `Idempotency-Key` and returns `deduplicated` without a new local row; `/overview` adds `walArchiveHealthy`. `admin-edge` relays the key and exposes `/system/backups/catalog`.
 - WAL-G/Barman modes receive their env files and pinned versions, but the database-side archive settings they need are not rendered by the Rust provisioners yet (gap).
+- Local `pgctl local up` redirects `BACKUP_WAL_SPOOL_DIR`/`BACKUP_STAGING_DIR` into the private state directory and sets `WAL_FETCH_BIN` to the absolute compiled `backup-daemon-rs`; the production unit uses `/opt/pg/current/bin/backup-daemon-rs`. Without the explicit binary path a restore drill’s scratch PostgreSQL answers `backup-daemon-rs: command not found`.
+- A full local backup of the verified test deployment (`target=all`, `kind=full`) produced a 42.7 MB run with `local-repo`, `redis` and `object-storage` targets, and the following drill passed double-entry (0.0000), shard parity, audit-chain and object-storage checks (616/616 restored ACTIVE objects, 10/10 decrypted samples).
 
 ## 4. Contracts and invariants
 
@@ -13272,7 +13338,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 - `backend-rs/bins/backup-daemon-rs/src/{main.rs,server.rs,config.rs,job_queue.rs,engine.rs,engine/**,artifacts.rs,catalog.rs,crypto.rs,drill.rs,object_storage.rs,wal_streamer.rs,wal_archive.rs,wal_names.rs,scheduler.rs,startup.rs,instance_lock.rs}`.
 - `backend-rs/crates/pg-deploy-plan/src/{backup_daemon.rs,minio.rs}`.
 - `backend-rs/bins/pgctl/src/{commands_provision.rs,credential_upload.rs,release/build.rs}`.
-- `backend-rs/bins/core-rs/src/routes/admin_system/system.rs`, `backend-rs/bins/admin-edge/src/backups*`.
+- `backend-rs/bins/core-rs/src/routes/admin_system/system.rs`, `backend-rs/bins/admin-edge/src/routes.rs` (backup routes).
 
 ### Generated appendices
 
@@ -13283,6 +13349,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust `backup-daemon-rs`; the Bun daemon, `node:tls` bridge and `walFetchCli.ts` are retired.
+- 2026-12-03: fixed the ntex entry point and `/{tail}*` route (all `/v1/...` routes 404ed), redirected the local WAL spool/staging and set `WAL_FETCH_BIN`; verified a 42.7 MB full backup and a passing restore drill including object-storage parity.
 
 ---
 
@@ -13369,7 +13436,7 @@ The backup daemon's own `/health` reports the engine, storage tiers, WAL stream 
 
 | Point | What it proves |
 | :--- | :--- |
-| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present, disk/memory headroom (exit 3 on a blocker). |
+| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present (a missing ledger only warns after the TS retirement), disk/memory headroom (exit 3 on a blocker). |
 | `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
 | `pgctl local status` | The same table without failing (diagnostic). |
 | Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |
@@ -13660,7 +13727,7 @@ Start sequence:
 7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
 8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`.
 
-**Ports** (schema defaults): core 4000, sandbox core 4005, admin-back 4101, merchant-back 4102, checkout-back 4103, Fake Rails 4104, portals 5101-5104 (preview).
+**Ports** (schema defaults): core 4000, sandbox core 4005, admin-edge 4101, merchant-edge 4102, checkout-edge 4103, Fake Rails 4104, portals 5101-5104 (preview).
 
 **Portals reach their edge through the Vite preview proxy.** Production builds call a relative `/api`; `vite preview` proxies it to the edge, so the browser only talks to the portal's forwarded origin: no CORS, no cross-origin cookies, and edge ports need no forwarding. Vite blocks unknown `Host` headers, so each portal is started with its forwarded host through the existing allowed-hosts hook.
 

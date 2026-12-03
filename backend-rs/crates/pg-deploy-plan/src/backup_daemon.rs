@@ -643,8 +643,8 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
             backup.allowed_client_cns.join(",")
         ),
         format!("BACKUP_WAL_CLIENT_CNS={}", backup.wal_client_cns.join(",")),
-        format!("BACKUP_SCHEDULER_ENABLED={}", backup.scheduler_enabled),
-        format!("BACKUP_SCHEDULER_TICK_MS={}", backup.scheduler_tick_ms),
+        format!("SCHEDULER_ENABLED={}", backup.scheduler_enabled),
+        format!("SCHEDULER_TICK_MS={}", backup.scheduler_tick_ms),
         format!("BACKUP_COMMAND_TIMEOUT_MS={}", backup.command_timeout_ms),
         format!("BACKUP_ALERT_LAG_SECONDS={}", backup.alert_lag_seconds),
         format!("BACKUP_WAL_SPOOL_DIR={WAL_SPOOL_DIR}"),

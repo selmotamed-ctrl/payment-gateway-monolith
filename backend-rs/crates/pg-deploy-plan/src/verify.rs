@@ -73,10 +73,20 @@ pub fn verification_checks(plan: &Plan) -> Vec<VerificationCheck> {
             &host.private_ip
         };
         let address_ip = bracketed(ip);
+        // The object-storage daemon serves only `GET /v1/health`; every other service answers on
+        // `/health` (`object-storage-daemon-rs/src/main.rs`).
+        let health_path = if service.name.starts_with("pg-object-storage-daemon") {
+            "/v1/health"
+        } else {
+            "/health"
+        };
         let (name, url, address) = match kind {
             CheckKind::MtlsHealth => (
                 format!("{}.health", service.name),
-                Some(format!("https://{address_ip}:{}/health", service.port)),
+                Some(format!(
+                    "https://{address_ip}:{}{health_path}",
+                    service.port
+                )),
                 None,
             ),
             CheckKind::HttpHealth => (
@@ -178,7 +188,7 @@ mod tests {
         let storage = by_name(&checks, "pg-object-storage-daemon.health");
         assert_eq!(
             storage.url.as_deref(),
-            Some("https://10.0.0.50:4095/health")
+            Some("https://10.0.0.50:4095/v1/health")
         );
     }
 

@@ -526,6 +526,24 @@ fn build_routes() -> Vec<RouteDef> {
         ),
     ));
 
+    // -------------------------------------------------------------- options
+    // Autocomplete lists of the portal (wallet-create application picker, cash-out wallet picker,
+    // table filters). Core scopes them to the session merchant and its authorities.
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/merchant/options/:kind",
+        Protected,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/merchant/options/:kind",
+                "/internal/merchant/options/:kind",
+            )
+            .params(s::options_params_schema())
+            .query(s::options_query_schema()),
+        ),
+    ));
+
     // -------------------------------------------------------------- wallets
     routes.push(RouteDef::new(
         "GET",
@@ -1888,13 +1906,14 @@ mod tests {
     #[test]
     fn every_inventory_route_is_registered() {
         // The 105 API routes of the route inventory plus `/health`, the sandbox wildcard and the
-        // Evolution/system-finalization routes the inventory cannot enumerate.
-        assert_eq!(ROUTES.len(), 125);
+        // Evolution/system-finalization routes the inventory cannot enumerate, plus the portal
+        // option lists (`/options/:kind`, restored 2026-12-03).
+        assert_eq!(ROUTES.len(), 126);
         let api = ROUTES
             .iter()
             .filter(|route| route.pattern.starts_with("/api/v1"))
             .count();
-        assert_eq!(api, 124);
+        assert_eq!(api, 125);
     }
 
     #[test]
@@ -1904,8 +1923,8 @@ mod tests {
         assert_eq!(count(RouteGroup::Auth), 17);
         assert_eq!(count(RouteGroup::Onboarding), 9);
         assert_eq!(count(RouteGroup::External), 14);
-        // 80 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
-        assert_eq!(count(RouteGroup::Protected), 81);
+        // 81 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
+        assert_eq!(count(RouteGroup::Protected), 82);
         assert_eq!(ROUTES.iter().filter(|route| route.method == "*").count(), 1);
     }
 

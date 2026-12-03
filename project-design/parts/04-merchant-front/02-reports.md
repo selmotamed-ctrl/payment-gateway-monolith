@@ -29,6 +29,7 @@ tests:
   - tests/unit/report-engine-sdk-mirror.test.ts
   - tests/unit/system-finalization.test.ts
 gaps:
+  - A report scope violation only returns 403 MERCHANT_SCOPE_VIOLATION; the MERCHANT_REPORT_SCOPE_VIOLATION audit row and the P1 MANUAL_REVIEW case are not emitted (audit 2026-12-03).
   - Merchant reports have no delivery scheduling or emailing; exports are XLSX and browser print.
   - Merchant chrome migration prompts are generated in the merchant host; platform chrome lists remain hidden.
   - Per-merchant concurrency is enforced in-process per core node; a multi-node deployment needs a shared semaphore for a strict global cap.
@@ -66,7 +67,7 @@ Every execution:
 
 - resolves the merchant only from the authenticated principal;
 - injects `<alias>.merchant_id = $merchant` as a top-level AND on the base model and every joined alias (spec-supplied merchant predicates are never trusted);
-- verifies the compiled alias set and selects a hidden `__scope_merchant_id` column, asserting every returned row before stripping it; a mismatch aborts, is audited (`MERCHANT_REPORT_SCOPE_VIOLATION`) and opens a P1 `MANUAL_REVIEW` case;
+- verifies the compiled alias set and selects a hidden `__scope_merchant_id` column, asserting every returned row before stripping it; a mismatch aborts the run with `403 MERCHANT_SCOPE_VIOLATION` (`core-rs/src/routes/report_host.rs`). The designed audit row (`MERCHANT_REPORT_SCOPE_VIOLATION`) and P1 `MANUAL_REVIEW` case are **not emitted yet** — the case mapping exists (`pg-workers/src/cases.rs`, `REPORT_SCOPE_VIOLATION`) but nothing raises the `merchant_report_scope` subject (see gaps);
 - enforces ≤ 6 datasets, ≤ 2 joins, ≤ 20 selects, ≤ 2 window fields, ≤ 24 sections, ≤ 10,000 rows, a bounded date range ≤ 92 days, spec ≤ 256 KB, zip ≤ 2 MB, 5 s statement timeout, a lower EXPLAIN cost cap and no large-table sequential scans;
 - checks the platform policy, merchant Studio suspension, hourly verify (30)/execute (60) limits, the daily DB-time budget (10 minutes), code/version quotas (50 codes, 20 versions each), one running execution per merchant and a global merchant semaphore, and a 60 s result cache keyed by merchant + application scope + spec + inputs + chrome fingerprint.
 

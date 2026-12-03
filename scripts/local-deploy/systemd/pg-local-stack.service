@@ -1,0 +1,21 @@
+[Unit]
+Description=Payment Gateway local test stack (pgctl local up --profile full)
+Documentation=file://@REPO@/DEPLOYMENT_GUIDE.md
+After=network-online.target postgresql-local.service valkey.service
+Wants=postgresql-local.service valkey.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@REPO@
+Environment=PGCTL_SECRETS_FILE=@REPO@/.local/pgctl-local/secrets.env
+Environment=PGCTL_LOCAL_STATE_DIR=@REPO@/.local/pgctl-local
+ExecStart=@REPO@/backend-rs/target/release/pgctl --config @REPO@/.local/pgctl-local/pgctl.toml local up --profile full
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

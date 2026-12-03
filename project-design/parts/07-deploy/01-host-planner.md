@@ -116,7 +116,7 @@ A release embeds `deploy-plan.json` (schema 1) next to `manifest.json`. `pgctl d
 
 ### 3.7 Ports and collisions
 
-The planner trusts validation for collisions and only resolves a configured `service_port` per host. The validation rules that matter to the plan are:
+The planner trusts validation for collisions and only resolves a configured `service_port` per host. That port applies only when the host carries a single service role (ignoring the accessory `pgbouncer` role); on a multi-role host every service keeps its configured/default port. The validation rules that matter to the plan are:
 
 - compute roles on one host may not claim the same listener;
 - a storage listener may not collide with a compute listener;

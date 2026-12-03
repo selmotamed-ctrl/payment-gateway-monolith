@@ -424,6 +424,31 @@ pub fn wallet_params_schema() -> Schema {
     Schema::object(vec![("id", Field::required(identifier()))])
 }
 
+/// `{ kind }` params of the portal option lists (the kinds core serves at
+/// `GET /internal/merchant/options/:kind`).
+#[must_use]
+pub fn options_params_schema() -> Schema {
+    Schema::object(vec![(
+        "kind",
+        Field::required(Schema::Enum(&[
+            "applications",
+            "wallets",
+            "users",
+            "rails",
+            "gateways",
+        ])),
+    )])
+}
+
+/// `?search&limit` of the portal option lists.
+#[must_use]
+pub fn options_query_schema() -> Schema {
+    Schema::object(vec![
+        ("search", Field::optional(Schema::string().max(200))),
+        ("limit", Field::optional(page_size())),
+    ])
+}
+
 /// `{ id, month }` params of the statement export.
 #[must_use]
 pub fn wallet_month_params_schema() -> Schema {

@@ -73,7 +73,7 @@ cd merchant-front && bun run build
 cd checkout-front && bun run build
 cd fake-rails-front && bun run build
 cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build
-cd uat-studio && bun test && bun run build
+cd uat-studio && bun run build && bun test   # the server test serves the built dist/
 ```
 
 Database-backed suites require PostgreSQL 18 and Redis; report skipped suites explicitly. Run `scripts/run-benchmarks.sh` for storage benchmarks.

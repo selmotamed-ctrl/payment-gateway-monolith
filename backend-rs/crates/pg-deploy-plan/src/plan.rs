@@ -306,18 +306,31 @@ impl<'a> Builder<'a> {
     }
 
     fn port_for(&self, host: &str, role: Role, default: u16) -> u16 {
-        self.config
+        let Some(candidate) = self
+            .config
             .hosts
             .iter()
             .find(|candidate| candidate.name == host)
-            .and_then(|candidate| {
-                if candidate.roles.contains(&role) {
-                    candidate.service_port
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(default)
+        else {
+            return default;
+        };
+        if !candidate.roles.contains(&role) {
+            return default;
+        }
+        // `hosts[].service_port` is the legacy single-service node port. On a host that carries
+        // several roles (a co-located test box or a combined compute/storage node) one number
+        // cannot describe every listener, so the per-service configured/default port wins.
+        // PgBouncer is an accessory the importer adds to every PostgreSQL host when pooling is on;
+        // it does not make a dedicated primary/replica node "co-located", so it is not counted.
+        let service_roles = candidate
+            .roles
+            .iter()
+            .filter(|candidate_role| **candidate_role != Role::Pgbouncer)
+            .count();
+        if service_roles > 1 {
+            return default;
+        }
+        candidate.service_port.unwrap_or(default)
     }
 
     /// Place a tier. Returns `(name, host)` pairs.
@@ -1217,6 +1230,68 @@ mod tests {
         config.hosts[1].service_port = Some(4010);
         let plan = plan(&config);
         assert_eq!(plan.service("pg-core-back").map(|s| s.port), Some(4010));
+    }
+
+    #[test]
+    fn a_replica_with_the_accessory_pgbouncer_role_keeps_its_node_port() {
+        let mut config = single_host();
+        config.hosts.push(Host {
+            name: "pg-rep-1".to_owned(),
+            address: "10.0.0.22".to_owned(),
+            ssh_user: "deploy".to_owned(),
+            private_ip: "10.0.0.22".to_owned(),
+            service_port: Some(5433),
+            roles: vec![Role::PgReplica, Role::Pgbouncer],
+            ..Host::default()
+        });
+        let plan = plan(&config);
+        assert_eq!(
+            plan.service("pg-postgres-replica-pg-rep-1")
+                .map(|service| service.port),
+            Some(5433)
+        );
+    }
+
+    #[test]
+    fn co_located_roles_keep_their_own_service_ports() {
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.hosts = vec![Host {
+            name: "all-in-one".to_owned(),
+            address: "127.0.0.1".to_owned(),
+            ssh_user: "local".to_owned(),
+            private_ip: "127.0.0.1".to_owned(),
+            service_port: Some(5432),
+            roles: vec![
+                Role::PgPrimary,
+                Role::Core,
+                Role::Admin,
+                Role::Merchant,
+                Role::Checkout,
+                Role::Redis,
+                Role::FakeRails,
+                Role::Backup,
+                Role::ObjectStorage,
+            ],
+            ..Host::default()
+        }];
+        config.database.mode = pg_deploy_config::DatabaseMode::External;
+        config.redis.enabled = true;
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        config.services.backup.enabled = true;
+        config.services.object_storage.enabled = true;
+        let plan = plan(&config);
+        for (name, port) in [
+            ("pg-core-back", 4000),
+            ("pg-admin-back", 4101),
+            ("pg-merchant-back", 4102),
+            ("pg-checkout-back", 4103),
+            ("pg-fake-rails-back", 4104),
+            ("pg-backup-daemon", 4090),
+            ("pg-object-storage-daemon", 4095),
+        ] {
+            assert_eq!(plan.service(name).map(|s| s.port), Some(port), "{name}");
+        }
     }
 
     #[test]

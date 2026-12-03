@@ -566,6 +566,20 @@ fn prepare_with_request_id(
     if req.path.starts_with("/api/v1") {
         match route.group {
             RouteGroup::Public => {}
+            RouteGroup::Auth if is_session_read(&req.method, &req.path) => {
+                // `GET /auth/me` is an authenticated session read made on every page load, not a
+                // credential attempt: it shares the portal limiter instead of the login limiter
+                // (10 per 15 minutes per address would sign out every user behind one address).
+                let hit = app.limiters.api.hit(&rate_limit_key(&client_ip, &[]));
+                if !hit.allowed {
+                    return Err(rate_limited(
+                        hit,
+                        app.limiters.api.window_seconds(),
+                        true,
+                        "Too many merchant portal requests, please retry later",
+                    ));
+                }
+            }
             RouteGroup::Auth => {
                 // Logout is deliberately outside the login limiter.
                 if !matches!(route.action, Action::Logout) {
@@ -784,6 +798,11 @@ pub fn custom_issue(path: &str, message: &str) -> Vec<crate::validate::Issue> {
         message,
         Vec::new(),
     )]
+}
+
+/// `GET /api/v1/merchant/auth/me`: the session read that the portal makes on every page load.
+fn is_session_read(method: &str, path: &str) -> bool {
+    method == "GET" && path == "/api/v1/merchant/auth/me"
 }
 
 #[cfg(test)]
@@ -1065,6 +1084,35 @@ mod tests {
         assert!(cookie.contains("HttpOnly"));
         assert!(cookie.contains("SameSite=Strict"));
         assert!(cookie.contains("Secure"));
+    }
+
+    #[tokio::test]
+    async fn the_session_read_is_outside_the_login_limiter() {
+        let (app, core) = state_with(|config| config.auth_rate_limit_max = 1);
+        let harness = Harness { app, core };
+        for _ in 0..5 {
+            harness.core.push_json(200, json!({ "id": "u-1" }));
+            let response = harness
+                .send(
+                    IncomingRequest::synthetic("GET", "/api/v1/merchant/auth/me")
+                        .with_peer("198.51.100.50")
+                        .with_header("authorization", "Bearer session-token"),
+                )
+                .await;
+            assert_ne!(response.status, 429);
+        }
+        harness
+            .core
+            .push_json(401, json!({ "code": "INVALID_CREDENTIALS" }));
+        let attempt = || {
+            IncomingRequest::synthetic("POST", "/api/v1/merchant/auth/login")
+                .with_peer("198.51.100.50")
+                .with_json(
+                    &json!({ "identifier": "a@example.com", "password": "wrong-password-1" }),
+                )
+        };
+        assert_ne!(harness.send(attempt()).await.status, 429);
+        assert_eq!(harness.send(attempt()).await.status, 429);
     }
 
     #[tokio::test]

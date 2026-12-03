@@ -258,9 +258,7 @@ fn condition_matches(binding: &FieldBinding, scope: &Value) -> bool {
             Some(_) => true,
         },
         ConditionOperator::Gt => {
-            let actual = js_string(value).trim().parse::<f64>();
-            let expected = js_string(condition.value.as_ref()).trim().parse::<f64>();
-            matches!((actual, expected), (Ok(actual), Ok(expected)) if actual > expected)
+            compare_numbers(value, condition.value.as_ref()) == Some(Ordering::Greater)
         }
     }
 }
@@ -957,9 +955,24 @@ pub fn validate_xml_with_blueprint(
 
 /// Orders two values like the generator's numeric condition (`Number(a) > Number(b)`).
 #[must_use]
+///
+/// Amounts are compared exactly as decimals (an `f64` loses precision near the `numeric(18,4)`
+/// maximum, so a threshold could compare equal when it is not); only a value outside the decimal
+/// range falls back to the JS `Number` comparison.
 pub fn compare_numbers(left: Option<&Value>, right: Option<&Value>) -> Option<Ordering> {
-    let left = js_string(left).trim().parse::<f64>().ok()?;
-    let right = js_string(right).trim().parse::<f64>().ok()?;
+    let left = js_string(left);
+    let right = js_string(right);
+    let (left, right) = (left.trim(), right.trim());
+    let exact = |text: &str| {
+        text.parse::<rust_decimal::Decimal>()
+            .ok()
+            .or_else(|| rust_decimal::Decimal::from_scientific(text).ok())
+    };
+    if let (Some(left), Some(right)) = (exact(left), exact(right)) {
+        return Some(left.cmp(&right));
+    }
+    let left = left.parse::<f64>().ok()?;
+    let right = right.parse::<f64>().ok()?;
     left.partial_cmp(&right)
 }
 
@@ -967,6 +980,22 @@ pub fn compare_numbers(left: Option<&Value>, right: Option<&Value>) -> Option<Or
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn numeric_conditions_compare_money_exactly() {
+        // Indistinguishable as f64, distinct as numeric(18,4).
+        let big = json!("99999999999999.0001");
+        let threshold = json!("99999999999999.0000");
+        assert_eq!(
+            compare_numbers(Some(&big), Some(&threshold)),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_numbers(Some(&json!(10)), Some(&json!("1e1"))),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_numbers(Some(&json!("abc")), Some(&json!(1))), None);
+    }
 
     fn schema() -> CompiledSchema {
         crate::xml::compile_schema(

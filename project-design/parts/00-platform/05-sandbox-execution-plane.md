@@ -3,10 +3,14 @@ id: platform.sandbox
 title: Parallel Sandbox Execution Plane
 status: implemented
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 verified_against: system-finalization-2026-12-02
 code:
   - backend-rs/bins/core-rs/src/state.rs
+  - backend-rs/bins/core-rs/src/auth.rs
+  - backend-rs/bins/core-rs/src/auth/sandbox_mirror.rs
+  - admin-front/src/state/api/index.ts
+  - merchant-front/src/state/api/index.ts
   - backend-rs/bins/core-rs/src/security/plane_fence.rs
   - backend-rs/bins/core-rs/src/routes/sandbox.rs
   - backend-rs/bins/core-rs/src/routes/sandbox/**
@@ -35,6 +39,7 @@ design_sources:
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/core-rs/src/auth/sandbox_mirror.rs
   - backend-rs/bins/core-rs/tests/migrate_pg.rs
   - backend-rs/crates/pg-guard/tests/**
   - backend-rs/bins/fake-rails-rs/tests/**
@@ -45,7 +50,7 @@ tests:
   - backend-rs/crates/pg-deploy-plan/src/plan.rs
   - tests/unit/guide-content.test.ts
 gaps:
-  - The Live-to-Sandbox session mirror is not ported; a Live session whose user row is absent from the Sandbox database is refused with `SESSION_USER_MISSING`, so Sandbox Studio needs a Sandbox-native user row.
+  - A mirrored Sandbox user is not re-checked against the Live user row; a Live suspension or `sessionsInvalidBefore` reaches the Sandbox plane only through the session revocation flag and token expiry (TS parity).
   - The Admin `POST /internal/admin/sandbox/sync` route records the plan/audit and row counts; the real cross-database copy runs through `pgctl sandbox sync`, not from that HTTP route.
   - Live-to-sandbox sync is limited to the 12 allow-listed reference tables; merchant-created sandbox state and operator-customised non-reference data are not copied.
   - Fake Rails challenge counters (`attempt_count`, `resend_count`) remain implicit in the transaction row rather than a dedicated challenge table.
@@ -97,18 +102,25 @@ A SANDBOX database always rejects LIVE rows. A LIVE database rejects SANDBOX row
 
 | Family | Behaviour |
 | :--- | :--- |
-| Merchant overview/wallet/payment (19 routes) | Creates the merchant sandbox envelope on first use; returns wallet/application/link/attempt/token counts and live balances; wallet top-up/credit/debit/set-exact posts a balanced `ADJUSTMENT` (`DR TREASURY / CR wallet` or reverse) and audits `WALLET_TOPUP`; wallet detail and paginated shard ledger; payment detail, real sandbox refund, dispute simulation/resolution; 1-100 seeded historical payments; merchant reset that deletes only that merchant's sandbox state while keeping the append-only journal. |
+| Merchant overview/wallet/payment (19 routes) | Creates the merchant sandbox envelope on first use (a no-op primary-key upsert, so the Studio's parallel first calls do not race); returns wallet/application/link/attempt/token counts and live balances; wallet top-up/credit/debit/set-exact posts a balanced `ADJUSTMENT` (`DR TREASURY / CR wallet` or reverse) and audits `WALLET_TOPUP`; wallet detail and paginated shard ledger; payment detail, real sandbox refund, dispute simulation/resolution; 1-100 seeded historical payments; merchant reset that deletes only that merchant's sandbox state while keeping the append-only journal. |
 | Staff overview/merchants/audits (6 routes) | Sandbox overview, merchant portfolio/detail, scoped/global reset, sync audit history. |
 | Fake Rails accounts/clearing (12 routes) | Merchant-scoped test accounts, shared presets cloned into merchant-owned copies, clearing pools/statement/settle, and the staff control center (chaos scenarios, transactions, webhook replay/fire, tester statements). |
 | Studio resources | The sandbox resource lists (`wallets`, `applications`, `links`, `payments`, `tokens`) use the normal merchant router against the Sandbox database; the Studio's `/mirror/*` routes are Live-parity forwards to the same internal namespaces. |
 
-On the Sandbox plane a Live-minted session is supposed to be mirrored into the sandbox database on first use (merchant envelope + user with the signed authorities). **The Rust auth path does not implement that mirror yet**: a session whose user does not exist in the Sandbox database answers `SESSION_USER_MISSING`. Until it is ported, Sandbox Studio requires a Sandbox-native user row (for example a user created in the Sandbox database by a local dev seed).
+On the Sandbox plane a Live-minted session is mirrored into the sandbox database on first use (`core-rs/src/auth/sandbox_mirror.rs`, port of `ensureSandboxMirrorUser`). It runs only on the Sandbox core and only after the signature, audience, expiry and revocation checks, so every written value comes from the signed claims:
+
+- **First use:** creates the user row (`sandbox+<id>@sandbox.local`, `ACTIVE`, `is_maker = true`, `is_checker` for `SECURITY_ADMIN`/`FINANCE`/`MLRO`/`COMPLIANCE`, `mfa_required = false`; the `mfa` claim still drives the MFA guard) and, for a merchant session, an `ACTIVE`/`VERIFIED` `SANDBOX` merchant envelope. Both inserts are `ON CONFLICT DO NOTHING`, so the concurrent first calls of a page resolve the same row.
+- **Refresh:** only from a token issued after the row's `updated_at`, only while the row is `ACTIVE`, and only when the role, merchant, authorities or app scopes differ. A stale token cannot downgrade a newer mirror, and a locally suspended mirror stays suspended.
+- **Not mirrored:** claims with an unknown role, a malformed subject or merchant id, or no authorities. These keep the `SESSION_USER_MISSING` answer.
+
+The Live core never writes a user row from a token.
 
 ## 5. Edge routing
 
 - **`merchant-edge`:** `/api/v1/merchant/sandbox/*` -> `SANDBOX_CORE_BACK_URL(S)` through the sandbox proxy in `src/handlers.rs`. `/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*` and `/webhooks/test-ping` map to the sandbox control routes; the resource lists map to the sandbox core's `/internal/merchant/*`; `/mirror/*` raw-forwards to `/internal/merchant/*` for the Live-parity pages. The external API accepts `pg_live_*` and `pg_test_*` and selects the pool from the prefix.
 - **`admin-edge`:** `/api/v1/admin/sandbox/*` -> sandbox core only (overview, merchant overview/reset, wallet balance, Fake Rails accounts/clearing/scenarios/transactions/webhooks/statements, sync audit, Evolution sandbox sync). `/mirror/*` raw-forwards to `/internal/admin/*` except the reconciliation summary/export, which maps to the core `/reconciliation/summary[/export]` routes.
 - **`checkout-edge`:** `sbx_*` links and `SANDBOX` inbound environments -> sandbox core; `pl_*` and LIVE inbound -> Live core. The inspector routes (`sandbox-accounts`, `sandbox-inspector`, `sandbox-simulate`) refuse a non-`sbx_` key.
+- **Portal 401 handling:** `admin-front` and `merchant-front` no longer treat a `401` from a `/v1/{admin,merchant}/sandbox/*` call as a lost session. The interceptor first asks the Live `auth/me` once (one shared check for concurrent failures). It signs the user out only on an explicit Live `401`; otherwise it shows a single "The Sandbox could not verify your session" warning (EN/AR catalogued).
 - Each edge keeps one pool per plane; a Sandbox failure never fails over to Live (and the reverse). An unconfigured sandbox node answers `503 SANDBOX_NODE_UNAVAILABLE`. Sandbox calls add `x-execution-plane: SANDBOX` and `x-sandbox-proxy: <edge>`.
 
 ## 6. Sandbox Studio UI
@@ -145,7 +157,7 @@ The Sandbox database is a second object-storage control plane while the vault is
 
 ## 10. Verification
 
-- Core: `sandboxPlane.test.ts` ports (plane resolution, token prefixes, boot fence, strict DB fence both directions, Fake Rails gateway fence), `phase1-mtls-and-schema`, `inventory_parity`, and the sandbox route tests in `bins/core-rs/src/routes/sandbox/**`.
+- Core: `auth/sandbox_mirror.rs` tests (claim validation, refresh rule, DB-backed first-use/concurrent/refresh/suspended/merchant-envelope cases, Live plane still `SESSION_USER_MISSING`), `sandboxPlane.test.ts` ports (plane resolution, token prefixes, boot fence, strict DB fence both directions, Fake Rails gateway fence), `phase1-mtls-and-schema`, `inventory_parity`, and the sandbox route tests in `bins/core-rs/src/routes/sandbox/**`.
 - Fake Rails: `tests/http.rs` covers personas, reserve/capture/release/refund/over-reserve, auto-enrolment, merchant reset, clearing statement/pools, the control plane and the v2 inspector.
 - Edges: `admin-edge/src/http_tests.rs` (LAN guard, sandbox proxy, reconciliation summary exception), `merchant-edge/tests/security_and_sandbox.rs`, `checkout-edge/tests/sandbox_checkout_forward.rs` and the route matrix.
 - Deploy: `pg-deploy-plan` tests cover the second core, aliases, edge sandbox URLs, firewall/SAN and metrics ports; `pgctl sandbox_sync.rs` covers the staging merge/audit.
@@ -153,7 +165,7 @@ The Sandbox database is a second object-storage control plane while the vault is
 
 ## 11. Gaps
 
-See the frontmatter. The deployment now provisions/migrates/seeds the second core and database, the synthetic clearing statement is ingested through the reconciliation statement ingestor, and `pgctl sandbox sync` performs a real merge. Remaining: the Live→Sandbox session mirror, the HTTP sync route being audit/bookkeeping only, a dedicated Fake Rails challenge table, sandbox role preview, and multi-host evidence.
+See the frontmatter. The deployment now provisions/migrates/seeds the second core and database, the synthetic clearing statement is ingested through the reconciliation statement ingestor, and `pgctl sandbox sync` performs a real merge. Remaining: Live user-row re-checks for mirrored users, the HTTP sync route being audit/bookkeeping only, a dedicated Fake Rails challenge table, sandbox role preview, and multi-host evidence.
 
 ## Sandbox safeguard checklists (2026-11-23)
 
@@ -164,4 +176,5 @@ Sandbox merchant reset, demo/history seeding, Fake Rails account reset, scenario
 - 2026-11-13: v38 parallel plane, fence, sandbox control API and edge routing.
 - 2026-11-16: sandbox control authorities and mirror refresh in the then-current implementation.
 - 2026-11-23: safeguard checklists and reset confirmation.
+- 2026-12-03: ported the Live→Sandbox session mirror (P8-T05) and made portal sandbox 401s verify the Live session before signing out.
 - 2026-12-02: rewritten for the Rust `core-rs`/`sandbox` routes, `pgctl sandbox sync`, the Evolution sync route and the current gaps.

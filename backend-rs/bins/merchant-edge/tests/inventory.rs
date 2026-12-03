@@ -72,6 +72,9 @@ const EVOLUTION_ROUTE_ADDITIONS: &[(&str, &str)] = &[
     ("POST", "/api/v1/merchant/auth/refresh"),
     // Merchant UI workstream: cashier cancel of the screen's pending attempt.
     ("POST", "/api/v1/merchant/pos/screens/:screenCode/cancel"),
+    // Audit 2026-12-03: the portal option lists core serves at `/internal/merchant/options/:kind`
+    // were never exposed, leaving the wallet/cash-out pickers and table filters empty.
+    ("GET", "/api/v1/merchant/options/:kind"),
 ];
 
 #[test]

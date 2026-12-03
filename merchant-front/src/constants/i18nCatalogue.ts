@@ -1,6 +1,7 @@
 export const appCatalogue: Record<string, [string, string]> = {
     "Common": ["Common", "عام"],
     "Actions": ["Actions", "إجراءات"],
+    "The Sandbox could not verify your session. Your Live session is still active.": ["The Sandbox could not verify your session. Your Live session is still active.", "تعذر على بيئة الاختبار التحقق من جلستك. جلستك في البيئة الحية ما زالت نشطة."],
     "Search": ["Search", "بحث"],
     "Filter": ["Filter", "تصفية"],
     "Filters": ["Filters", "عوامل التصفية"],

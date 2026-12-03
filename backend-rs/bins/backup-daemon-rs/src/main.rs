@@ -72,7 +72,7 @@ enum Command {
     },
 }
 
-#[tokio::main(name = "backup-daemon-rs")]
+#[ntex::main(name = "backup-daemon-rs", signals = true)]
 async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(

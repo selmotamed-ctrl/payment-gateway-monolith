@@ -1488,9 +1488,10 @@ pub struct Backup {
     pub secondary_mirror_delete: bool,
     /// WAL archive lag that raises an alert, in seconds (`BACKUP_ALERT_LAG_SECONDS`).
     pub alert_lag_seconds: u32,
-    /// Let the daemon's scheduler own the cron entries (`BACKUP_SCHEDULER_ENABLED`).
+    /// Let the daemon's scheduler own the cron entries (deploy.env `BACKUP_SCHEDULER_ENABLED`; the
+    /// daemon env key is `SCHEDULER_ENABLED`).
     pub scheduler_enabled: bool,
-    /// Scheduler tick (`BACKUP_SCHEDULER_TICK_MS`).
+    /// Scheduler tick (deploy.env `BACKUP_SCHEDULER_TICK_MS`; daemon env key `SCHEDULER_TICK_MS`).
     pub scheduler_tick_ms: u32,
     /// Daemon bind address; empty means the backup node's private IP.
     pub daemon_bind_host: String,

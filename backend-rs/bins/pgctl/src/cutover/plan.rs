@@ -466,14 +466,10 @@ pub fn build_plan(
         ],
     };
 
+    // A missing ledger no longer blocks: the TypeScript backend and its parity ledger are retired
+    // (tag `ts-backend-final`). A ledger that is passed still contributes its blockers.
     if let Some(parity) = &parity {
         blockers.extend(parity.blockers());
-    } else {
-        blockers.push(PlanBlocker {
-            code: "PARITY_LEDGER_MISSING".to_owned(),
-            message: "the route parity ledger could not be read; pass --parity-ledger <backend-rs/tools/parity/status.json>"
-                .to_owned(),
-        });
     }
 
     let mut steps = Vec::new();
@@ -1097,12 +1093,13 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_todo_ledger_is_a_blocker() {
+    fn a_missing_ledger_is_not_a_blocker_but_a_todo_ledger_is() {
+        // The TypeScript backend is retired, so no ledger means nothing to compare against.
         let plan = build_plan(&config(), &release(), None, &PlanOptions::default());
-        assert!(plan
+        assert!(!plan
             .blockers
             .iter()
-            .any(|blocker| blocker.code == "PARITY_LEDGER_MISSING"));
+            .any(|blocker| blocker.code.starts_with("PARITY")));
         let mut parity = parity();
         parity.todo = 2;
         let plan = build_plan(&config(), &release(), Some(parity), &PlanOptions::default());

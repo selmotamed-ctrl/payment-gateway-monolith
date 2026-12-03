@@ -564,13 +564,24 @@ pub async fn load_references(pool: &PgPool) -> Result<SeedReferences, SyntheticS
         });
     }
 
+    // The seeder writes into one physical plane. Since v38 the LIVE database rejects SANDBOX
+    // rows (and the sandbox database rejects LIVE rows), so only load the credential sets that
+    // belong to this database's plane. Otherwise `pick_route` can select an 8% SANDBOX credential
+    // while seeding the LIVE database and the attempt insert trips the plane fence.
+    let plane: String =
+        sqlx::query_scalar("SELECT plane::text FROM system_execution_plane WHERE id = 1")
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_else(|| "LIVE".to_owned());
     let credential_rows = sqlx::query(
         r#"SELECT c.id::text AS id, c.gateway_id::text AS gateway_id, g.code AS gateway_code,
                   c.env::text AS env, c.owner_type::text AS owner_type,
                   c.settlement_target::text AS settlement_target,
                   c.owner_merchant_id::text AS owner_merchant_id, c.status::text AS status
-           FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id"#,
+           FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id
+          WHERE c.env::text = $1"#,
     )
+    .bind(&plane)
     .fetch_all(pool)
     .await?;
     for row in &credential_rows {

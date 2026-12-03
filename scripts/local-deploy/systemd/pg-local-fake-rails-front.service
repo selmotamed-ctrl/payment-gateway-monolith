@@ -1,0 +1,19 @@
+[Unit]
+Description=Payment Gateway Fake-Rails portal (Vite preview :5104)
+After=network-online.target pg-local-stack.service
+Wants=pg-local-stack.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@REPO@/fake-rails-front
+Environment=NODE_ENV=production
+ExecStart=@BUN@ run preview -- --port 5104 --strictPort --host 127.0.0.1
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

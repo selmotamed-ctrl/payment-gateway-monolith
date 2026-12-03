@@ -90,7 +90,7 @@ allow_insecure_http = false
 
 [tls]
 mode = "self-signed"
-pki_dir = "core-back/certs"
+pki_dir = ".local/certs"
 
 [network]
 trusted_proxies = ["127.0.0.1/32", "::1/128"]

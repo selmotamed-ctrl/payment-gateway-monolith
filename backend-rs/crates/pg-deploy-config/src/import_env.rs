@@ -2068,12 +2068,14 @@ fn import_services(
     if let Some(value) = reader.raw("FAKE_RAILS_PRIVATE_IP") {
         config.services.fake_rails.private_ip = Some(value);
     }
-    // Every service starts on the TS implementation until the port says otherwise.
-    config.services.core.implementation = ImplKind::Ts;
-    config.services.edges.implementation = ImplKind::Ts;
-    config.services.fake_rails.implementation = ImplKind::Ts;
-    config.services.backup.implementation = ImplKind::Ts;
-    config.services.object_storage.implementation = ImplKind::Ts;
+    // The TypeScript services are retired (tags `ts-deploy-final` / `ts-backend-final`), so an
+    // imported document always plans the Rust implementation. `impl = "ts"` remains parseable for
+    // historical documents but is never produced by the importer.
+    config.services.core.implementation = ImplKind::Rs;
+    config.services.edges.implementation = ImplKind::Rs;
+    config.services.fake_rails.implementation = ImplKind::Rs;
+    config.services.backup.implementation = ImplKind::Rs;
+    config.services.object_storage.implementation = ImplKind::Rs;
 }
 
 fn import_sandbox_and_seed(
@@ -2198,8 +2200,22 @@ fn import_hosts(
         if let Some(value) = reader.raw(key) {
             match parse_node_list(&value) {
                 Ok(nodes) => {
-                    for node in nodes {
-                        upsert_host(config, &node, role, user);
+                    for node in &nodes {
+                        upsert_host(config, node, role, user);
+                    }
+                    // Co-located hosts are merged by address, so the host row keeps the first
+                    // service port (5432). The Redis node's own endpoint must not be lost: the
+                    // cache URL is built from `redis.port`, not from the shared host row. Setting
+                    // host/port here also prevents the role fallback below from reading 5432.
+                    // An explicit `REDIS_URL` (imported earlier) wins, and the first node is the
+                    // primary, as in the runtime (`pg-redis` endpoint: "first entry") and the
+                    // role fallback below; a later entry may be a read-only replica.
+                    if key == "REDIS_NODES" && config.redis.host.is_none() {
+                        if let Some(node) = nodes.first() {
+                            config.redis.enabled = true;
+                            config.redis.host = Some(node.private_ip.clone());
+                            config.redis.port = node.service_port;
+                        }
                     }
                 }
                 Err(message) => {
@@ -2576,6 +2592,51 @@ EMPTY=
             .problems
             .iter()
             .any(|problem| problem.path == "VAULT_V2_ACTIVE_VERSIONS"));
+    }
+
+    #[test]
+    fn co_located_redis_port_and_rust_impl_survive_import() {
+        let outcome = import_env_detailed(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("PG_PRIMARY_NODE", "pg-pri@127.0.0.1:22:127.0.0.1:5432"),
+            ("REDIS_NODES", "redis-1@127.0.0.1:22:127.0.0.1:6379"),
+            ("CORE_NODES", "core-1@127.0.0.1:22:127.0.0.1:4000"),
+        ]));
+        let config = &outcome.config;
+        // The shared host row keeps 5432; the Redis endpoint must keep 6379.
+        assert_eq!(config.redis.port, 6379);
+        assert_eq!(config.redis.host.as_deref(), Some("127.0.0.1"));
+        assert!(config.redis.enabled);
+        // The TypeScript services are retired, so imports plan Rust.
+        assert_eq!(config.services.core.implementation, ImplKind::Rs);
+        assert_eq!(config.services.edges.implementation, ImplKind::Rs);
+        assert_eq!(config.services.fake_rails.implementation, ImplKind::Rs);
+        assert_eq!(config.services.backup.implementation, ImplKind::Rs);
+        assert_eq!(config.services.object_storage.implementation, ImplKind::Rs);
+    }
+
+    #[test]
+    fn redis_nodes_use_the_primary_and_never_override_an_explicit_redis_url() {
+        let listed = import_env_detailed(&env(&[
+            ("DEPLOY_ENV", "development"),
+            (
+                "REDIS_NODES",
+                "redis-1@10.0.0.31:22:10.0.0.31:6379,redis-2@10.0.0.32:22:10.0.0.32:6380",
+            ),
+        ]));
+        assert_eq!(listed.config.redis.host.as_deref(), Some("10.0.0.31"));
+        assert_eq!(listed.config.redis.port, 6379);
+
+        let explicit = import_env_detailed(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("REDIS_URL", "rediss://cache.internal:6390"),
+            ("REDIS_NODES", "redis-1@10.0.0.31:22:10.0.0.31:6379"),
+        ]));
+        assert_eq!(
+            explicit.config.redis.host.as_deref(),
+            Some("cache.internal")
+        );
+        assert_eq!(explicit.config.redis.port, 6390);
     }
 
     #[test]

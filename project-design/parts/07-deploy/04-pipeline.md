@@ -101,7 +101,7 @@ A deployment is composed of these commands. Each prints what it will do and only
 
 ### 3.1a Read-only preflight
 
-`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
+`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. Since the TypeScript retirement a missing parity ledger is a warning, not a blocker (there is no TypeScript backend left to compare against); a ledger passed with `--parity-ledger` is still enforced. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
 
 - the release archive exists and matches its `.sha256`; the manifest parses and its identity matches;
 - the Rust binaries exist (staged `bin/` or archive);
@@ -112,6 +112,42 @@ A deployment is composed of these commands. Each prints what it will do and only
 - disk (2 GiB hard, 5 GiB warning) and memory (256 MiB hard, 1 GiB warning) leave headroom.
 
 The report is a blocker list; `--probe-timeout-ms 0` skips the network probes. `pgctl cutover apply` and `rollback` are retired: the TypeScript (PM2) stack they hand over from no longer ships, so only `plan`, `preflight` and `status` remain, and a mutating call is refused unless `PGCTL_ALLOW_RETIRED_CUTOVER=1` is set for a historical replay. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
+
+### 3.1b Local test stack (verified 2026-12-03)
+
+The local test deployment uses the same document and the `pgctl local` supervisor instead of the
+18-stage remote pipeline. The operator input is `deploy/deploy.env.local-test`; the generated
+state is `.local/pgctl-local/pgctl.toml` plus `.local/pgctl-local/secrets.env`:
+
+```bash
+pgctl config import --env-file deploy/deploy.env.local-test \
+  --out .local/pgctl-local/pgctl.toml --secrets-out .local/pgctl-local/secrets.env
+pgctl config validate --file .local/pgctl-local/pgctl.toml
+PGCTL_SECRETS_FILE=.local/pgctl-local/secrets.env \
+PGCTL_LOCAL_STATE_DIR=.local/pgctl-local \
+  pgctl --config .local/pgctl-local/pgctl.toml local up --profile full
+```
+
+`local up` renders one private `config.env` per service under `<state>/env`, starts the eight
+Rust services in dependency order (Live/Sandbox core, three edges, Fake Rails, vault, backup),
+waits for each listener, supervises them and records the pids in `run.json`. `local down` stops
+only the processes it started and verifies the command line so a recycled pid is not signalled.
+
+Local-only wiring that the renderer now owns:
+
+- backup `BACKUP_WAL_SPOOL_DIR`/`BACKUP_STAGING_DIR` are redirected inside the state directory
+  (the production `/var/lib/pg-backup/...` paths are service-owned);
+- `WAL_FETCH_BIN` points at the absolute `target/release/backup-daemon-rs` so a restore drill’s
+  scratch PostgreSQL can decrypt WAL;
+- the `[communication]` table is rendered as `COMMUNICATION_*`, `SMTP_*`, `SMS_*` and `GOOGLE_*`
+  variables for the core (without them merchant sign-in refuses email unconfigured);
+- the object vault, Fake Rails and backup client certificates/KEK are rendered into the core and
+  backup environments.
+
+The local stack is installed as systemd units from `scripts/local-deploy/systemd` by
+`scripts/local-deploy/install-units.sh`: `pg-local-stack` (the supervisor), `pg-local-mail-sink`, the four
+Vite portal previews and `pg-local-uat-studio`. `DEPLOYMENT_GUIDE.md` documents the full
+single-host procedure, the verification matrix, the compact seed and the backup/drill acceptance.
 
 ### 3.2 Release build
 
@@ -398,3 +434,4 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust release/handoff/pgctl pipeline; PM2, rsync, `deploy/templates/**` and the 14-step TypeScript script are retired.
+- 2026-12-03: added the verified single-host `pgctl local` test pipeline (config import, generated env, backup spool/staging and `WAL_FETCH_BIN`, communication env, systemd unit templates, portals/UAT); documented in `DEPLOYMENT_GUIDE.md`.

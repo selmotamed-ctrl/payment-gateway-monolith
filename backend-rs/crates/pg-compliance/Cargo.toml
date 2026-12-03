@@ -10,6 +10,7 @@ publish.workspace = true
 chrono-tz.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rust_decimal.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 regex = "1"

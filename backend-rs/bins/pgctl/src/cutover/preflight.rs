@@ -611,11 +611,14 @@ pub fn evaluate(
                 ));
             }
         }
+        // The TS→Rust parity ledger was archived with the TypeScript backend (tag
+        // `ts-backend-final`); after the retirement there is nothing left to compare against, so a
+        // missing ledger is informational. A ledger that is passed is still enforced above.
         None => checks.push(check(
             "parity",
-            CheckStatus::Fail,
-            true,
-            "the parity ledger was not read; pass --parity-ledger <backend-rs/tools/parity/status.json>",
+            CheckStatus::Warn,
+            false,
+            "no parity ledger: the TypeScript backend is retired (tag ts-backend-final); pass --parity-ledger <status.json> to check an archived ledger",
         )),
     }
 
@@ -1503,12 +1506,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_parity_ledger_is_a_blocker() {
+    fn a_missing_parity_ledger_only_warns_after_the_ts_retirement() {
         let mut facts = passing_facts();
         facts.parity = None;
         let report = evaluate(&config(), facts, Some(&release()));
-        assert!(!report.ok);
-        assert!(report.blockers.iter().any(|line| line.contains("parity")));
+        assert!(!report.blockers.iter().any(|line| line.contains("parity")));
+        assert!(report
+            .checks
+            .iter()
+            .any(|check| check.id == "parity" && check.status == CheckStatus::Warn));
     }
 
     #[test]

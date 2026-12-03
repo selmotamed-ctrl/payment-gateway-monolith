@@ -3,7 +3,7 @@ id: edge.merchant
 title: Merchant Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 verified_against: system-finalization-f1-f5
 code:
   - backend-rs/bins/merchant-edge/src/**
@@ -40,14 +40,14 @@ gaps:
 
 It owns request validation, edge translation to the canonical core contract, upload verification, rate limiting, the public merchant API shape and mTLS forwarding to `/internal/merchant/*`. It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no authority decisions.
 
-The route table has **125 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 19 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel). Group counts are asserted by `routes.rs`:
+The route table has **126 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 20 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel, and `GET /api/v1/merchant/options/:kind` → core `/internal/merchant/options/:kind`, restored 2026-12-03 — without it the wallet-create application picker, the cash-out wallet picker and the table filters were empty). Group counts are asserted by `routes.rs`:
 
 | Group | Count |
 | :--- | ---: |
 | Public (`/health`, external event schema/OpenAPI, report asset download) | 4 |
 | Auth | 17 |
 | Onboarding | 9 |
-| Protected portal | 81 (80 forwards/raw + the sandbox wildcard) |
+| Protected portal | 82 (81 forwards/raw + the sandbox wildcard) |
 | External API | 14 |
 
 ## 2. Design intent (extracted and synthesized from ./design)
@@ -195,7 +195,7 @@ Core stamps the application/merchant scope on every external route; the edge nev
 | `UPLOAD_ALLOWED_MIME` | `image/png,image/jpeg,application/pdf` | Allowed upload types. |
 | `UPLOAD_RATE_LIMIT_MAX` | `10` | Uploads per API window. |
 | `PG_LIVE_TOKEN_PREFIX` | `pg_live_` | Live external token prefix (4–32 chars). |
-| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `20` / `900000` | Auth limiter. |
+| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `20` / `900000` | Auth limiter for the credential routes (login, MFA, password). `GET /auth/me` is a session read on every page load and uses the general portal limiter instead (2026-12-03). |
 | `API_RATE_LIMIT_MAX` / `_WINDOW_MS` | `300` / `60000` | Portal/onboarding limiter. |
 | `EXTERNAL_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | External token limiter. |
 | `TOKEN_DEFAULT_TTL_DAYS` / `TOKEN_MAX_TTL_DAYS` / `TOKEN_MAX_SCOPES` | `90` / `365` / `20` | Token create policy. |
@@ -288,7 +288,7 @@ Key suites:
 ### Code paths
 
 - `backend-rs/bins/merchant-edge/src/main.rs`, `lib.rs`, `server.rs` — binary, listener, readiness.
-- `backend-rs/bins/merchant-edge/src/routes.rs` — 125-route table.
+- `backend-rs/bins/merchant-edge/src/routes.rs` — 126-route table.
 - `backend-rs/bins/merchant-edge/src/{schemas,contract,validate}.rs` — input and translation.
 - `backend-rs/bins/merchant-edge/src/{app,handlers,forward,upstream,multipart}.rs` — pipeline, forwarding, transport, uploads.
 - `backend-rs/bins/merchant-edge/src/{access_log,limits,config,error,http}.rs`.

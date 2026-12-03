@@ -126,6 +126,12 @@ Bodies other than WAL are capped at 256 KiB; responses are `no-store` with recur
 
 **mTLS roles.** The listener verifies the client chain and classifies the leaf CN: `BACKUP_ALLOWED_CLIENT_CNS` (default `backup-client`) is `control` (everything except WAL upload); `BACKUP_WAL_CLIENT_CNS` (default `wal-archive-client`) is `wal` (only `PUT /v1/wal/...`); anything else is 403. A database host therefore can push WAL but cannot read the catalog, change the policy or trigger jobs. `BACKUP_ALLOW_INSECURE_HTTP=true` (development only) serves plain HTTP with role `open`.
 
+The ntex server uses the ntex 4 wildcard route `/{tail}*`. The Actix-style `/{tail:.*}` matched
+only one path segment: `/health` answered while every `/v1/...` route returned a bodyless 404.
+The process entry point is `#[ntex::main(name = "backup-daemon-rs", signals = true)]`; a
+`#[tokio::main]` entry builds the runtime without the ntex `System` and panics with
+`System is not running` when the server starts.
+
 **Job queue.** Every backup and drill, HTTP or scheduled, runs through one FIFO queue, one job at a time; a scheduled slot that finds the queue busy is skipped with a warning; the queue holds 25 waiting jobs, beyond which a request gets 429 and a FAILED run row. `Idempotency-Key` (1-128 chars of `[A-Za-z0-9._:-]`) returns 202 with the original job id and `deduplicated: true`; keys are scoped per route, expire after 24 h and the dedupe check + enqueue are atomic.
 
 **Restart behaviour.** Keys persist to `<catalog>/idempotency-keys.json`. At boot, `QUEUED`/`RUNNING` runs from the previous process are marked `FAILED` (“interrupted…”), and keys are restored only for jobs that really finished, so an operator retry starts a fresh job instead of being handed a dead one.
@@ -155,6 +161,8 @@ The audit chain accepts the trigger's canonical JSON form or the application's s
 - The backup host's listener 4090 is opened by `pgctl firewall` to core/edge sources.
 - Core forwards a well-formed `Idempotency-Key` and returns `deduplicated` without a new local row; `/overview` adds `walArchiveHealthy`. `admin-edge` relays the key and exposes `/system/backups/catalog`.
 - WAL-G/Barman modes receive their env files and pinned versions, but the database-side archive settings they need are not rendered by the Rust provisioners yet (gap).
+- Local `pgctl local up` redirects `BACKUP_WAL_SPOOL_DIR`/`BACKUP_STAGING_DIR` into the private state directory and sets `WAL_FETCH_BIN` to the absolute compiled `backup-daemon-rs`; the production unit uses `/opt/pg/current/bin/backup-daemon-rs`. Without the explicit binary path a restore drill’s scratch PostgreSQL answers `backup-daemon-rs: command not found`.
+- A full local backup of the verified test deployment (`target=all`, `kind=full`) produced a 42.7 MB run with `local-repo`, `redis` and `object-storage` targets, and the following drill passed double-entry (0.0000), shard parity, audit-chain and object-storage checks (616/616 restored ACTIVE objects, 10/10 decrypted samples).
 
 ## 4. Contracts and invariants
 
@@ -257,7 +265,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 - `backend-rs/bins/backup-daemon-rs/src/{main.rs,server.rs,config.rs,job_queue.rs,engine.rs,engine/**,artifacts.rs,catalog.rs,crypto.rs,drill.rs,object_storage.rs,wal_streamer.rs,wal_archive.rs,wal_names.rs,scheduler.rs,startup.rs,instance_lock.rs}`.
 - `backend-rs/crates/pg-deploy-plan/src/{backup_daemon.rs,minio.rs}`.
 - `backend-rs/bins/pgctl/src/{commands_provision.rs,credential_upload.rs,release/build.rs}`.
-- `backend-rs/bins/core-rs/src/routes/admin_system/system.rs`, `backend-rs/bins/admin-edge/src/backups*`.
+- `backend-rs/bins/core-rs/src/routes/admin_system/system.rs`, `backend-rs/bins/admin-edge/src/routes.rs` (backup routes).
 
 ### Generated appendices
 
@@ -268,3 +276,4 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust `backup-daemon-rs`; the Bun daemon, `node:tls` bridge and `walFetchCli.ts` are retired.
+- 2026-12-03: fixed the ntex entry point and `/{tail}*` route (all `/v1/...` routes 404ed), redirected the local WAL spool/staging and set `WAL_FETCH_BIN`; verified a 42.7 MB full backup and a passing restore drill including object-storage parity.

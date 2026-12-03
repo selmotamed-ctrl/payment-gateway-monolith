@@ -270,12 +270,23 @@ pub const API_TOKEN_V2_PUBLIC_ID_LEN: usize = 16;
 ///
 /// Lookup uses `public_id` directly (indexed O(1) lookup, avoiding hash scans) and verifies
 /// `HMAC-SHA256(pepper, secret)` in constant time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ApiTokenV2 {
     raw: String,
     plane: ExecutionPlane,
     public_id: String,
     secret: String,
+}
+
+/// Never prints the raw token or its secret half; the public id is safe to show.
+impl std::fmt::Debug for ApiTokenV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiTokenV2")
+            .field("plane", &self.plane)
+            .field("public_id", &self.public_id)
+            .field("secret", &"<redacted>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl ApiTokenV2 {

@@ -1,0 +1,14 @@
+[Unit]
+Description=Payment Gateway local mail sink (SMTP 1025, inbox 1080)
+After=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+ExecStart=@PYTHON@ @REPO@/scripts/local-mail-sink.py --smtp-host 127.0.0.1 --smtp-port 1025 --http-host 127.0.0.1 --http-port 1080
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

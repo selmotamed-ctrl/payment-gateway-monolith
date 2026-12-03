@@ -3,7 +3,7 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-domain-gov/src/**
@@ -198,6 +198,8 @@ Output generation:
 - encrypt and hash every output (revision, schema version, validation status `NOT_GENERATED`/`PROVISIONAL_SCHEMA`/`VALIDATED`/`INVALID`).
 
 Submission enforces `pg_compliance::gate`: the report must be `APPROVED`, every required output current/`VALIDATED` with a matching payload hash, and the schema `CONFIRMED`. `PROVISIONAL_SCHEMA`/`INVALID`/missing outputs block filing (`REPORT_SCHEMA_NOT_CONFIRMED`). The seven baseline schemas and five baseline return kinds (STR, LTR, PSP-M, AML-Q, AML-A) are provisional because no FIU XSD/CBL workbook is committed.
+
+The baseline schemas and their default bindings are created lazily by `ensure_baseline_reporting_schemas` (`routes/admin_writes/aml.rs`) on the first `GET /aml/report-schemas`, `GET /aml/report-schema-defaults` or output generation. The Reporting Studio issues the two reads in parallel, so seeding runs in one transaction under a PostgreSQL advisory lock, and the schema insert absorbs a conflict on either unique index (`seed_key` or `(authority, schema_code, version)`). Before 2026-12-03 the losing first-use call answered `500`.
 
 External filing adapters are encrypted, maker-checker configured and transport-tested; a filing creates a `PENDING` submission before dispatch, records the authority reference and reconciles the result. Manual filing records the evidence without an adapter.
 

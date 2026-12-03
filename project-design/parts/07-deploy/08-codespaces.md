@@ -34,7 +34,6 @@ gaps:
   - "Only the OTP-pull rails (Edfali, Sadad) were verified end to end through the launcher; the other seeded rails may still have contract drift (TRACKER GAP-080)."
   - "The launcher supervises plain child processes through `pgctl local up`; it is not a production process manager and does not restart a crashed service."
   - "The default `merchant-demo` profile does not start the object-storage vault; object-storage operations there fail closed. The `full` profile starts it when the document enables it (TRACKER GAP-083 narrowed)."
-  - "`scripts/codespaces-start.sh` and `scripts/deploy-localhost.sh` still pass `--unscoped` to `core-rs admin dev-users`, which the Rust CLI does not accept; `DEV_MERCHANT_UNSCOPED=true` is the implemented switch."
   - "Docker is required for the devcontainer; the launcher itself only needs PostgreSQL 18, Rust, Bun and OpenSSL."
 ---
 
@@ -93,7 +92,7 @@ Start sequence:
 7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
 8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`.
 
-**Ports** (schema defaults): core 4000, sandbox core 4005, admin-back 4101, merchant-back 4102, checkout-back 4103, Fake Rails 4104, portals 5101-5104 (preview).
+**Ports** (schema defaults): core 4000, sandbox core 4005, admin-edge 4101, merchant-edge 4102, checkout-edge 4103, Fake Rails 4104, portals 5101-5104 (preview).
 
 **Portals reach their edge through the Vite preview proxy.** Production builds call a relative `/api`; `vite preview` proxies it to the edge, so the browser only talks to the portal's forwarded origin: no CORS, no cross-origin cookies, and edge ports need no forwarding. Vite blocks unknown `Host` headers, so each portal is started with its forwarded host through the existing allowed-hosts hook.
 

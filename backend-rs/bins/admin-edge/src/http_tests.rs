@@ -687,6 +687,44 @@ async fn auth_rate_limit_refusals_carry_the_draft6_headers() {
 }
 
 #[ntex::test]
+async fn the_session_read_is_outside_the_login_limiter() {
+    // The portal calls `GET /auth/me` on every page load; with a login budget of one it must
+    // still answer, while a second login attempt is refused.
+    let harness = Harness::new(&[("AUTH_RATE_LIMIT_MAX", "1")]).await;
+    let token = staff();
+    for _ in 0..5 {
+        harness.core.enqueue(200, json!({"id":"u-1"}));
+        let response = harness
+            .call("GET", "/api/v1/admin/auth/me", Some(&token), None, None)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let login =
+        serde_json::to_vec(&json!({"identifier":"ops@example.com","password":"wrong-password"}))
+            .expect("json");
+    let first = harness
+        .call(
+            "POST",
+            "/api/v1/admin/auth/login",
+            None,
+            Some("application/json"),
+            Some(login.clone()),
+        )
+        .await;
+    assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+    let refused = harness
+        .call(
+            "POST",
+            "/api/v1/admin/auth/login",
+            None,
+            Some("application/json"),
+            Some(login),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[ntex::test]
 async fn auth_limit_counts_failures_only() {
     let harness = Harness::new(&[("AUTH_RATE_LIMIT_MAX", "2")]).await;
     harness

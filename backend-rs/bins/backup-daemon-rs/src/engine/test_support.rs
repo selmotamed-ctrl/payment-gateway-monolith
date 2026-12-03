@@ -131,13 +131,20 @@ pub fn stub_program(
         shell_quote(&env_file.to_string_lossy()),
         body
     );
-    std::fs::write(&path, script).expect("stub script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("stub permissions");
-    }
+    // The executable must never be opened for writing by this (multi-threaded) test process: a
+    // sibling test that forks while the write fd is open makes the child inherit it, and the later
+    // exec fails with ETXTBSY ("Text file busy"). Write a non-executable source file here and let a
+    // short-lived `install` child create the executable inode, so no writable fd to it can leak.
+    let source = directory.join(format!(".{name}.src"));
+    std::fs::write(&source, script).expect("stub script");
+    let status = std::process::Command::new("install")
+        .arg("-m")
+        .arg("0755")
+        .arg(&source)
+        .arg(&path)
+        .status()
+        .expect("install stub");
+    assert!(status.success(), "install stub {}", path.display());
     path
 }
 

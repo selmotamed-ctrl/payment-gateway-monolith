@@ -1382,6 +1382,15 @@ async fn insert_table(
         prepared.push(values);
     }
     let mut written = 0_u64;
+    // `journal_lines` carries the deferred `journal_entry_balanced` constraint trigger (v48).
+    // A 250-row chunk can end in the middle of a multi-line entry, and the trigger would fire at
+    // that chunk's implicit commit with the rest of the entry still unwritten. Keep every chunk of
+    // this table in one transaction so the trigger sees all lines of every entry.
+    let mut lines_tx = if step.spec.table == "journal_lines" {
+        Some(pool.begin().await?)
+    } else {
+        None
+    };
     for chunk in prepared.chunks(250) {
         let sql = insert_sql(&step.spec, chunk.len());
         let mut query = sqlx::query(AssertSqlSafe(sql.clone()));
@@ -1390,8 +1399,14 @@ async fn insert_table(
                 query = bind_value(query, value);
             }
         }
-        let result = query.execute(pool).await?;
+        let result = match lines_tx.as_mut() {
+            Some(transaction) => query.execute(&mut **transaction).await?,
+            None => query.execute(pool).await?,
+        };
         written += result.rows_affected();
+    }
+    if let Some(transaction) = lines_tx {
+        transaction.commit().await?;
     }
     Ok(written)
 }

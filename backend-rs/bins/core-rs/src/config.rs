@@ -37,7 +37,10 @@ pub struct MtlsPaths {
 }
 
 /// Everything the P3 shell reads from the environment.
-#[derive(Debug, Clone)]
+///
+/// `Debug` is hand-written: `master_key` (KMS master key) and `redis_url` (may embed a password)
+/// are never printed.
+#[derive(Clone)]
 pub struct CoreConfig {
     pub host: String,
     pub port: u16,
@@ -67,6 +70,37 @@ pub struct CoreConfig {
     /// `SESSION_SIGNING_*` / `SESSION_REFRESH_*` (E-SEC-01/02), validated at boot so a missing seed
     /// fails startup instead of silently keeping HS256.
     pub session_signing: SessionSigningSettings,
+}
+
+impl std::fmt::Debug for CoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |present: bool| if present { "<redacted>" } else { "<unset>" };
+        f.debug_struct("CoreConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("mtls_required", &self.mtls_required)
+            .field("mtls", &self.mtls)
+            .field("mtls_reload_seconds", &self.mtls_reload_seconds)
+            .field("master_key", &redacted(self.master_key.is_some()))
+            .field("execution_plane", &self.execution_plane)
+            .field("redis_url", &redacted(self.redis_url.is_some()))
+            .field("release", &self.release)
+            .field("commit", &self.commit)
+            .field("node_id", &self.node_id)
+            .field("workers_enabled", &self.workers_enabled)
+            .field("background_jobs_enabled", &self.background_jobs_enabled)
+            .field(
+                "background_jobs_drained_externally",
+                &self.background_jobs_drained_externally,
+            )
+            .field("queue_threshold_ms", &self.queue_threshold_ms)
+            .field("log_buffer_max", &self.log_buffer_max)
+            .field("log_flush_interval_ms", &self.log_flush_interval_ms)
+            .field("database", &self.database)
+            .field("vault_v2", &self.vault_v2)
+            .field("session_signing", &self.session_signing)
+            .finish()
+    }
 }
 
 impl CoreConfig {

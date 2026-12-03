@@ -13,7 +13,6 @@
     "rs:test": "cd backend-rs && cargo test --workspace",
     "rs:nextest": "cd backend-rs && cargo nextest run --workspace --no-fail-fast",
     "rs:deny": "cd backend-rs && cargo deny check",
-    "rs:build": "cd backend-rs && cargo build --release --workspace",
-    "rs:parity": "bun backend-rs/tools/parity/parity-md.ts --check --strict"
+    "rs:build": "cd backend-rs && cargo build --release --workspace"
   }
 }

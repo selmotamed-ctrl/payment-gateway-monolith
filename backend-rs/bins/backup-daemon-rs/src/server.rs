@@ -1347,7 +1347,9 @@ pub async fn serve_with_options(
     let metrics_engine = Arc::clone(&state.options.engine);
     let server = HttpServer::new(async move |_| {
         let state = Arc::clone(&state);
-        App::new().service(ntex::web::resource("/{tail:.*}").to(
+        // ntex 4 wildcard syntax. The Actix-style `/{tail:.*}` only matched one path segment,
+        // so `/health` worked while every `/v1/...` route answered 404.
+        App::new().service(ntex::web::resource("/{tail}*").to(
             async move |request: HttpRequest, payload: ntex::web::types::Payload| {
                 let state = Arc::clone(&state);
                 let is_wal = request.path().starts_with("/v1/wal/");

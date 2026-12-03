@@ -58,7 +58,10 @@ pub const MAX_WAIT_MS: u64 = 24 * 60 * 60 * 1000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 
 /// The execution context of one step (`StepExecutionContext`).
-#[derive(Debug, Clone, Default)]
+///
+/// `Debug` is hand-written: `credentials` holds decrypted gateway secrets and `customer_fields`
+/// may hold a PAN, so only their key names are printed.
+#[derive(Clone, Default)]
 pub struct StepContext {
     pub phase: Option<FlowPhase>,
     pub gateway_meta: Map<String, Value>,
@@ -73,6 +76,27 @@ pub struct StepContext {
     pub constants: Map<String, Value>,
     pub template_values: Map<String, Value>,
     pub pan_field_names: Vec<String>,
+}
+
+impl std::fmt::Debug for StepContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let keys = |map: &Map<String, Value>| map.keys().cloned().collect::<Vec<_>>();
+        f.debug_struct("StepContext")
+            .field("phase", &self.phase)
+            .field("gateway_meta", &self.gateway_meta)
+            .field("route_meta", &self.route_meta)
+            .field("credentials (keys)", &keys(&self.credentials))
+            .field("attempt", &self.attempt)
+            .field("customer_fields (keys)", &keys(&self.customer_fields))
+            .field("state", &self.state)
+            .field("previous_response", &self.previous_response.is_some())
+            .field("urls", &self.urls)
+            .field("client_context", &self.client_context)
+            .field("constants", &self.constants)
+            .field("template_values (keys)", &keys(&self.template_values))
+            .field("pan_field_names", &self.pan_field_names)
+            .finish()
+    }
 }
 
 impl StepContext {

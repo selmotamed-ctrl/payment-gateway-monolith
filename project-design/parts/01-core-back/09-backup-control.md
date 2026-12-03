@@ -324,11 +324,11 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 | `BACKUP_RETENTION_FULL_COUNT` / `BACKUP_RETENTION_WAL_DAYS` | WAL-G full count / Barman window and displayed policy | `8` / `14` |
 | `BACKUP_ALERT_LAG_SECONDS` / `SCHEDULER_ENABLED` / `SCHEDULER_TICK_MS` | Alert threshold and scheduler | `300`, `true`, `30000` |
 | `BACKUP_DAEMON_PORT` / `BACKUP_DAEMON_BIND_HOST` / `BACKUP_DAEMON_CERT_PATH` / `BACKUP_DAEMON_KEY_PATH` / `BACKUP_DAEMON_CA_CERT_PATH` / `BACKUP_ALLOW_INSECURE_HTTP` | Listener and mTLS | `4090`, `127.0.0.1`, unset, `false` |
-| `BACKUP_METRICS_BIND` | Optional loopback Prometheus listener | empty |
+| `METRICS_BIND` | Optional loopback Prometheus listener | empty |
 | `PG_PRIMARY_*` / `PG_AUDIT_DB_NAME` / `PG_AUDIT_DATA_DIR` / `PG_LOG_DB_NAME` / `PG_REPLICA_NODES` | Database connections, audit/log targets, replica nodes for lag | local defaults, unset |
 | `PG_DATA_DIR` / `PG_BIN_DIR` / `WALG_BIN` / `BARMAN_BIN` / `BARMAN_CLOUD_BIN` | Data and binaries | PostgreSQL 18 defaults, standard names |
 | `BARMAN_SERVER` / `BARMAN_AUDIT_SERVER` / `BACKUP_CATALOG_PATH` | Barman names and catalog | core DB name / audit DB name, `/var/lib/pg-backup/catalog.json` |
-| `BACKUP_SCRATCH_DIR` / `SCRATCH_PORT` / `AUDIT_DIR` / `AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
+| `BACKUP_SCRATCH_DIR` / `BACKUP_SCRATCH_PORT` / `BACKUP_SCRATCH_AUDIT_DIR` / `BACKUP_SCRATCH_AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
 | `BACKUP_WAL_PUSH_MAX_BYTES` / `BACKUP_STREAM_ALERT_BYTES` / `BACKUP_WAL_CLIENT_CNS` | WAL push size, stream lag alert, allowed CNs | 64 MiB / 256 MiB / `wal-archive-client` |
 | `BACKUP_LOCAL_REPO_DIR` / `BACKUP_SECONDARY_MIRROR_DELETE` | Tier 1 repository and mirror delete opt-in | pg-native default / `false` |
 | `REDIS_URL` / `REDIS_CLI_BIN` | Optional Redis snapshot | unset / `redis-cli` |

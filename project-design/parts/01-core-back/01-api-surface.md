@@ -247,7 +247,7 @@ Method distribution: 344 GET, 239 POST, 29 PATCH, 28 PUT, 13 DELETE.
 
 ### 5.3 Keyset and export keys
 
-`ListSpec` names `search`, `contains`, `equals`, `in`, `booleans`, `dates`, `ranges`, `sortable`, `defaultSort`, `defaultPageSize` and `keysetFields`. The generated route matrix and the per-domain table registry (`admin-front/src/components/Table/tableRegistry.ts`) are the source of the per-endpoint subset.
+`ListSpec` names `search`, `contains`, `equals`, `in`, `booleans`, `dates`, `ranges`, `sortable`, `defaultSort`, `defaultPageSize` and `keysetFields`. The generated route matrix and the per-domain table registry (`admin-front/src/tables/tableRegistry.ts`) are the source of the per-endpoint subset.
 
 ## 6. Operational usage
 

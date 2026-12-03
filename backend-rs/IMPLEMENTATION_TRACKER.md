@@ -1,8 +1,14 @@
 # backend-rs implementation tracker
 
-> Live work log for the Rust/ntex port. Any agent can resume from here.
+> **HISTORICAL — frozen 2026-12-03.** This was the work log of the TS→Rust port. The port and the
+> TypeScript retirement are complete; the counts, rules ("TS code wins", "do not run cargo until the
+> verification window") and tools (`tools/parity`, `tools/route-inventory`, `tools/codegen`,
+> `rs:parity`) below describe that period and are **not current**. Current status, counts and gaps
+> live in `project-design/parts/00-platform/06-rust-ntex-port.md` (`platform.rust-ntex-port`) and
+> `project-design/TRACKER.md`. Do not update this file; record new work there.
+>
 > Plan: `design/14-rust-port/porting_to_ntex_rust.md` and chapters 1-9.
-> Canonical tracking part: `project-design/parts/09-future-and-unimplemented/05-rust-ntex-port.md`.
+> Canonical tracking part: `project-design/parts/00-platform/06-rust-ntex-port.md`.
 > Last updated: 2026-12-01 (session 8, completion wave + full verification).
 
 ## 1. How to resume

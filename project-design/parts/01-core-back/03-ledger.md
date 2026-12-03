@@ -53,7 +53,7 @@ Primary crates:
 - `backend-rs/crates/pg-ledger` — SQL poster, account resolution/cache, shard reads, checkpoints/invariant reads, projection and repair.
 - `backend-rs/crates/pg-workers/src/{checkpoint,platform_workers/ledger}.rs` — checkpoint, invariant and scaler workers.
 - `backend-rs/bins/core-rs/src/routes/{admin_ledger,admin_writes/finance}.rs` — finance/GL APIs.
-- `backend-rs/crates/pg-gov-exec/{finance,evolution,templates}.rs` — adjustment, cash-out, chargeback and AML postings.
+- `backend-rs/crates/pg-gov-exec/src/{finance,evolution,templates}.rs` — adjustment, cash-out, chargeback and AML postings.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -372,7 +372,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - `backend-rs/crates/pg-ledger/src/{poster,accounts,projection,reads,repair,template}.rs`
 - `backend-rs/crates/pg-workers/src/{checkpoint,platform_workers/ledger}.rs`
 - `backend-rs/bins/core-rs/src/routes/{admin_ledger/**,admin_writes/finance.rs}`
-- `backend-rs/crates/pg-gov-exec/{finance,evolution,templates}.rs`
+- `backend-rs/crates/pg-gov-exec/src/{finance,evolution,templates}.rs`
 - `backend-rs/db/migrations/20261105090000_append_only_ledger_guards`, `20261201090000_evolution_database_v2`
 
 ### Generated appendices

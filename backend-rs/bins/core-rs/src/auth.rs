@@ -22,12 +22,13 @@
 //! - the `mfa` claim is **not** inspected here; the central authoriser re-checks it on every
 //!   staff route and the sensitive merchant families (`crate::security::mfa`, S-SEC-04). API
 //!   tokens are exempt there, exactly like the TS guard;
-//! - the Sandbox user mirror (`authDoubleCheck.ts:232-290`) is **not** ported yet: a session whose
-//!   user does not exist in the Sandbox database answers `SESSION_USER_MISSING` until P8-T05
-//!   ports the mirror. This is the one remaining functional gap of this module: a Live staff or
-//!   merchant session cannot use the Sandbox plane until it lands.
+//! - on the Sandbox plane a verified Live session whose user is absent from the Sandbox database
+//!   is mirrored into it from the signed claims (`sandbox_mirror`, port of
+//!   `ensureSandboxMirrorUser`, P8-T05); the Live plane never writes a user row here.
 
 #![forbid(unsafe_code)]
+
+mod sandbox_mirror;
 
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
@@ -741,10 +742,17 @@ impl AuthService {
             .sub
             .parse::<uuid::Uuid>()
             .map_err(|_| api_error(AuthError::session_user_missing()))?;
-        let user = pg_db::find_user(&self.pool, user_id)
-            .await
-            .map_err(db_error)?
-            .ok_or_else(|| api_error(AuthError::session_user_missing()))?;
+        let user = match (
+            self.plane,
+            sandbox_mirror::MirrorClaims::from_session(claims),
+        ) {
+            (ExecutionPlane::Sandbox, Some(mirror)) => {
+                sandbox_mirror::ensure_user(&self.pool, &mirror).await
+            }
+            _ => pg_db::find_user(&self.pool, user_id).await,
+        }
+        .map_err(db_error)?
+        .ok_or_else(|| api_error(AuthError::session_user_missing()))?;
         if !user.is_active() {
             return Err(api_error(AuthError::session_user_inactive()));
         }

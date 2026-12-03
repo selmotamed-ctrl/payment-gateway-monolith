@@ -6406,17 +6406,32 @@ fn generation_cipher_key(format: &str) -> &'static str {
 }
 
 /// `ensureBaselineReportingSchemas`: every provisional CBL baseline exists and has a default
-/// binding. The inserts are idempotent and race-safe (the seed key is unique).
+/// binding. The inserts are idempotent and serialised by an advisory lock (see the body).
 ///
 /// The TypeScript `ensureBaselineReportingSchemas` is called by the schema list, the default
 /// bindings list and the output generator; [`crate::routes::admin_aml`] calls this helper from the
 /// two read handlers so a fresh database has the baselines before the first Studio use.
 pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(), ApiError> {
+    // The Reporting Studio loads the schema list and the default bindings in parallel, and both
+    // call this helper. Without serialisation the two first-use inserts race: `ON CONFLICT` only
+    // absorbs the arbiter index, so the loser failed on the `(authority, schema_code, version)`
+    // unique index with a 500. A transaction-scoped advisory lock makes concurrent callers run one
+    // after the other (every core node shares the database, so this also covers multi-node).
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('pg:ensure_baseline_reporting_schemas', 0))",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?;
     for seed in pg_compliance::baseline_schemas::seeds() {
         let mut schema_id: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM regulatory_report_schemas WHERE seed_key = $1")
                 .bind(&seed.seed_key)
-                .fetch_optional(pool)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(crate::routes::common::database_error)?;
         if schema_id.is_none() {
@@ -6433,7 +6448,7 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
                          $6::text::\"ReportOutputFormat\", $7, $8, $9, 1, \
                          $10::text::\"RegulatorySchemaStatus\", $11, $12, $13, $14::jsonb, \
                          $15::jsonb, $16) \
-                 ON CONFLICT (seed_key) DO NOTHING RETURNING id",
+                 ON CONFLICT DO NOTHING RETURNING id",
             )
             .bind(pg_types::new_v7())
             .bind(now_naive())
@@ -6451,7 +6466,7 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
             .bind(&seed.compiled)
             .bind(&seed.mapping)
             .bind(&seed.seed_key)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(crate::routes::common::database_error)?;
             if schema_id.is_none() {
@@ -6459,7 +6474,7 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
                     "SELECT id FROM regulatory_report_schemas WHERE seed_key = $1",
                 )
                 .bind(&seed.seed_key)
-                .fetch_optional(pool)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(crate::routes::common::database_error)?;
             }
@@ -6481,10 +6496,13 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
         .bind(&seed.report_code)
         .bind(&seed.format)
         .bind(schema_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(crate::routes::common::database_error)?;
     }
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
     Ok(())
 }
 
@@ -9923,5 +9941,86 @@ mod tests {
         assert_eq!(js_string(&json!(["a", 1])), "a,1");
         assert_eq!(js_string(&json!({ "a": 1 })), "[object Object]");
         assert_eq!(js_string(&Value::Null), "null");
+    }
+}
+
+#[cfg(test)]
+mod baseline_race_tests {
+    //! The Reporting Studio's parallel first load: concurrent `ensure_baseline_reporting_schemas`
+    //! calls on a database without baselines must all succeed and seed each baseline once.
+    //! Runs on a throwaway migrated database (the shared test database already has baselines).
+
+    use sqlx::AssertSqlSafe;
+
+    const DEFAULT_URL: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
+
+    fn with_database(base: &str, database: &str) -> String {
+        let mut parsed = url::Url::parse(base).expect("test database URL");
+        parsed.set_path(&format!("/{database}"));
+        parsed.to_string()
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_use_seeds_each_baseline_once_without_errors() {
+        let base = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| DEFAULT_URL.to_owned());
+        let Ok(admin) = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&base)
+            .await
+        else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {base}");
+            return;
+        };
+        let name = format!(
+            "pgw_baseline_race_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        if let Err(error) = sqlx::query(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+            .execute(&admin)
+            .await
+        {
+            eprintln!("SKIP: cannot create a scratch database: {error}");
+            return;
+        }
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(10)
+            .connect(&with_database(&base, &name))
+            .await
+            .expect("scratch pool");
+        let history = crate::migrate::MigrationHistory::load_default().expect("history");
+        crate::migrate::Migrator::new(history)
+            .deploy(&pool)
+            .await
+            .expect("migrate scratch database");
+
+        let calls = (0..8).map(|_| super::ensure_baseline_reporting_schemas(&pool));
+        let results = futures_util::future::join_all(calls).await;
+        let seeds = pg_compliance::baseline_schemas::seeds();
+        let schemas: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM regulatory_report_schemas WHERE seed_key IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count schemas");
+        let bindings: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM regulatory_schema_default_bindings")
+                .fetch_one(&pool)
+                .await
+                .expect("count bindings");
+
+        pool.close().await;
+        let _ = sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await;
+
+        for result in results {
+            assert!(result.is_ok(), "a concurrent first-use call failed");
+        }
+        assert_eq!(schemas, i64::try_from(seeds.len()).expect("len"));
+        assert_eq!(bindings, i64::try_from(seeds.len()).expect("len"));
     }
 }

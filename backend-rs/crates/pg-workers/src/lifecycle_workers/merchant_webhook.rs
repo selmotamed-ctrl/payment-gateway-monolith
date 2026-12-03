@@ -292,8 +292,8 @@ impl AttemptTableShape {
     }
 }
 
-/// One claimed delivery.
-#[derive(Debug, Clone)]
+/// One claimed delivery. `Debug` never prints the body or the signing-secret ciphertexts.
+#[derive(Clone)]
 pub struct ClaimedDelivery {
     pub id: Uuid,
     pub endpoint_id: Uuid,
@@ -308,6 +308,34 @@ pub struct ClaimedDelivery {
     pub previous_secret_ciphertext: Option<String>,
     pub previous_secret_expires_at: Option<NaiveDateTime>,
     pub failing_since: Option<NaiveDateTime>,
+}
+
+impl std::fmt::Debug for ClaimedDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimedDelivery")
+            .field("id", &self.id)
+            .field("endpoint_id", &self.endpoint_id)
+            .field("merchant_id", &self.merchant_id)
+            .field("event_id", &self.event_id)
+            .field("event_type", &self.event_type)
+            .field("body_len", &self.body.len())
+            .field("attempts", &self.attempts)
+            .field("endpoint_status", &self.endpoint_status)
+            .field("secret_ciphertext", &"<redacted>")
+            .field(
+                "previous_secret_ciphertext",
+                &self
+                    .previous_secret_ciphertext
+                    .as_ref()
+                    .map(|_| "<redacted>"),
+            )
+            .field(
+                "previous_secret_expires_at",
+                &self.previous_secret_expires_at,
+            )
+            .field("failing_since", &self.failing_since)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The delivery outcome before bookkeeping.

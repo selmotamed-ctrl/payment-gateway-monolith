@@ -128,6 +128,38 @@ async fn merchants_list_and_detail() {
         check_eq!(number(merchant, "openDisputes"), 0);
         check_eq!(number(merchant, "pendingCashouts"), 1);
 
+        // A merchant with a join request: `joinRequests[].onboardingChannel` is the
+        // `"OnboardingChannel"` enum column and must be read as text (it answered 500 before).
+        let join_id = Uuid::new_v4();
+        let inserted = sqlx::query(
+            "INSERT INTO join_requests (id, created_at, updated_at, merchant_id, \
+                submitted_by_user_id, status, onboarding_channel, sla_due_at, proposed_risk_tier, four_eyes_required, \
+                four_eyes_reasons, profile_json) \
+             VALUES ($1, now(), now(), $2, (SELECT id FROM users ORDER BY created_at LIMIT 1), \
+                'DRAFT', 'ADMIN_ASSISTED', now(), 'STANDARD', \
+                false, '[]'::jsonb, '{}'::jsonb)",
+        )
+        .bind(join_id)
+        .bind(fixture.merchant)
+        .execute(&pool)
+        .await;
+        let with_join = merchants::detail(&pool, Some(&full), &fixture.merchant.to_string()).await;
+        let _ = sqlx::query("DELETE FROM join_requests WHERE id = $1")
+            .bind(join_id)
+            .execute(&pool)
+            .await;
+        inserted.map_err(|error| format!("insert join request: {error}"))?;
+        let with_join = ok("merchant detail with a join request", with_join)?;
+        let joins = rows(
+            with_join.get("merchant").ok_or("merchant key")?,
+            "joinRequests",
+        );
+        check_eq!(joins.len(), 1);
+        check_eq!(
+            test_support::text(&joins[0], "onboardingChannel"),
+            "ADMIN_ASSISTED"
+        );
+
         let missing = merchants::detail(&pool, Some(&full), &Uuid::new_v4().to_string())
             .await
             .expect_err("missing merchant");

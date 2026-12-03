@@ -322,7 +322,7 @@ Coverage:
 
 ## Admin Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-03
 
 ## 1. Purpose and scope
 
@@ -472,7 +472,7 @@ Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`
 | `UPLOAD_ALLOWED_MIME` | `text/csv,application/vnd.ms-excel,application/json` | Reconciliation upload types. |
 | `UPLOAD_RATE_LIMIT_MAX` | `20` | Uploads per admin window. |
 | `ADMIN_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Protected router limiter. |
-| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `10` / `900000` | Auth limiter. |
+| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `10` / `900000` | Auth limiter for the credential routes (login, MFA, password). `GET /auth/me` is a session read on every page load and uses the general portal limiter instead (2026-12-03). |
 | `BACKUP_JOB_RATE_LIMIT_MAX` | `6` | Backup trigger/drill per 10 min. |
 | `SESSION_COOKIE_MODE` / `SESSION_COOKIE_SECURE` | `false` / `true` | Cookie session mode and Secure flag. |
 | `RECONCILIATION_TIMEOUT_MS` | `120000` | Reconciliation upload forward timeout (1 s–10 min). |

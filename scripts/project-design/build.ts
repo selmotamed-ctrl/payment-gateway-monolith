@@ -411,13 +411,16 @@ const renderEnvMatrix = (): string => {
   const configFiles = [
     "backend-rs/bins/core-rs/src/config.rs",
     "backend-rs/bins/backup-daemon-rs/src/config.rs",
-    "backend-rs/bins/object-storage-daemon-rs/src/config.rs",
+    "backend-rs/crates/pg-config/src/object_storage.rs",
     "backend-rs/bins/fake-rails-rs/src/config.rs",
-    "backend-rs/crates/pg-edge/src/env.rs",
+    "backend-rs/bins/admin-edge/src/config.rs",
+    "backend-rs/bins/merchant-edge/src/config.rs",
+    "backend-rs/bins/checkout-edge/src/config.rs",
   ];
   for (const file of configFiles) {
     const path = join(ROOT, file);
-    if (!existsSync(path)) continue;
+    // A moved config file must fail the build, not silently drop its keys from the env catalog.
+    if (!existsSync(path)) throw new Error(`env catalog source missing: ${file}`);
     const source = readFileSync(path, "utf8");
     const keys = new Set<string>();
     for (const match of source.matchAll(/["']([A-Z][A-Z0-9_]{2,})["']/g)) {

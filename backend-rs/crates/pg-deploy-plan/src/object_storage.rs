@@ -845,6 +845,8 @@ fn credential_placements(
 #[must_use]
 pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
     let credentials = settings.credentials_dir();
+    // systemd places each `LoadCredential=<id>:<source>` file under `$CREDENTIALS_DIRECTORY/<id>`,
+    // so the paths name the credential ids of `systemd::credentials_for`, not the source files.
     let tls = |file: &str| {
         if settings.allow_insecure_http {
             String::new()
@@ -868,15 +870,15 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
         ),
         (
             "OBJECT_STORAGE_DAEMON_TLS_CA_PATH".to_owned(),
-            tls("internal-ca.crt"),
+            tls("tls-ca"),
         ),
         (
             "OBJECT_STORAGE_DAEMON_TLS_CERT_PATH".to_owned(),
-            tls("object-storage-daemon.crt"),
+            tls("tls-server-cert"),
         ),
         (
             "OBJECT_STORAGE_DAEMON_TLS_KEY_PATH".to_owned(),
-            tls("object-storage-daemon.key"),
+            tls("tls-server-key"),
         ),
         (
             "OBJECT_STORAGE_ALLOWED_CLIENT_CNS".to_owned(),
@@ -1256,7 +1258,7 @@ pub fn render_credential_check_script(credentials: &[CredentialPlacement]) -> St
 /// Verify that the daemon refuses a TLS client without a certificate (mTLS is enforced).
 #[must_use]
 pub fn render_mtls_refusal_check(settings: &ObjectStorageSettings) -> String {
-    let ca = shell_quote(&format!("{}/internal-ca.crt", settings.credentials_dir()));
+    let ca = shell_quote(&format!("{}/tls-ca", settings.credentials_dir()));
     let port = settings.port;
     format!(
         "set -u
@@ -1992,7 +1994,9 @@ mod tests {
             "OBJECT_STORAGE_DAEMON_BIND_HOST='10.0.0.50'",
             "OBJECT_STORAGE_DAEMON_PORT='4095'",
             "OBJECT_STORAGE_ROOT_DIR='/var/lib/pg-object-storage/vault'",
-            "OBJECT_STORAGE_DAEMON_TLS_CA_PATH='/run/credentials/pg-object-storage-daemon/internal-ca.crt'",
+            "OBJECT_STORAGE_DAEMON_TLS_CA_PATH='/run/credentials/pg-object-storage-daemon/tls-ca'",
+            "OBJECT_STORAGE_DAEMON_TLS_CERT_PATH='/run/credentials/pg-object-storage-daemon/tls-server-cert'",
+            "OBJECT_STORAGE_DAEMON_TLS_KEY_PATH='/run/credentials/pg-object-storage-daemon/tls-server-key'",
             "OBJECT_STORAGE_ALLOWED_CLIENT_CNS='object-storage-client,backup-client'",
             "OBJECT_STORAGE_REQUIRE_MTLS='true'",
             "OBJECT_STORAGE_KEK_CREDENTIAL='kek'",
@@ -2317,7 +2321,7 @@ mod tests {
         assert!(listener.contains("[:.]4095$"));
         let refusal = render_mtls_refusal_check(&settings);
         assert!(refusal.contains("openssl s_client"));
-        assert!(refusal.contains("/run/credentials/pg-object-storage-daemon/internal-ca.crt"));
+        assert!(refusal.contains("/run/credentials/pg-object-storage-daemon/tls-ca"));
         let plaintext = render_plaintext_health_check(&settings);
         assert!(plaintext.contains("\"ok\":true"));
         assert!(plaintext.contains("/dev/tcp/10.0.0.50/4095"));

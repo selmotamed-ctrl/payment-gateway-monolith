@@ -1654,7 +1654,176 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             );
         }
     }
+    communication_env(ctx, &mut env)?;
     Ok(env)
+}
+
+/// Render the communication bootstrap (`COMMUNICATION_*`, `SMTP_*`, `SMS_*`, `GOOGLE_*`).
+///
+/// The core reads these variables directly (they also seed the `communication.*` Platform
+/// Settings on first boot). Without them a local core considers email unconfigured and refuses
+/// merchant sign-in with `AUTH_MAINTENANCE_EMAIL_NOT_CONFIGURED`.
+fn communication_env(ctx: &LocalContext, env: &mut EnvMap) -> Result<(), String> {
+    let communication = &ctx.config.communication;
+    env.insert(
+        "COMMUNICATION_BOOTSTRAP_ENABLED".to_owned(),
+        bool_text(communication.bootstrap_enabled).to_owned(),
+    );
+    env.insert(
+        "COMMUNICATION_EMAIL_ENABLED".to_owned(),
+        bool_text(communication.email_enabled).to_owned(),
+    );
+    if communication.email_enabled {
+        if let Some(host) = communication
+            .smtp
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("SMTP_HOST".to_owned(), host.to_owned());
+        }
+        env.insert("SMTP_PORT".to_owned(), communication.smtp.port.to_string());
+        env.insert(
+            "SMTP_SECURITY".to_owned(),
+            communication.smtp.security.as_str().to_owned(),
+        );
+        if let Some(user) = communication
+            .smtp
+            .user
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("SMTP_USER".to_owned(), user.to_owned());
+        }
+        if let Some(password) = ctx.secrets.optional(
+            communication.smtp.password.as_deref(),
+            "communication.smtp.password",
+        )? {
+            env.insert("SMTP_PASSWORD".to_owned(), password);
+        }
+        if let Some(from) = communication
+            .smtp
+            .from_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("SMTP_FROM_EMAIL".to_owned(), from.to_owned());
+        }
+        env.insert(
+            "SMTP_FROM_NAME".to_owned(),
+            communication.smtp.from_name.clone(),
+        );
+        if let Some(reply_to) = communication
+            .smtp
+            .reply_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("SMTP_REPLY_TO".to_owned(), reply_to.to_owned());
+        }
+        env.insert(
+            "SMTP_TIMEOUT_MS".to_owned(),
+            communication.smtp.timeout_ms.to_string(),
+        );
+        env.insert(
+            "SMTP_ALLOW_INSECURE".to_owned(),
+            bool_text(communication.smtp.allow_insecure).to_owned(),
+        );
+    }
+    env.insert(
+        "COMMUNICATION_SMS_ENABLED".to_owned(),
+        bool_text(communication.sms_enabled).to_owned(),
+    );
+    if communication.sms_enabled {
+        if let Some(url) = communication
+            .sms
+            .webhook_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("SMS_WEBHOOK_URL".to_owned(), url.to_owned());
+        }
+        if let Some(secret) = ctx.secrets.optional(
+            communication.sms.webhook_secret.as_deref(),
+            "communication.sms.webhook_secret",
+        )? {
+            env.insert("SMS_WEBHOOK_SECRET".to_owned(), secret);
+        }
+        if let Some(sender_id) = communication
+            .sms
+            .sender_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("SMS_SENDER_ID".to_owned(), sender_id.to_owned());
+        }
+        env.insert(
+            "SMS_TIMEOUT_MS".to_owned(),
+            communication.sms.timeout_ms.to_string(),
+        );
+    }
+    env.insert(
+        "GOOGLE_AUTH_ENABLED".to_owned(),
+        bool_text(communication.google.enabled).to_owned(),
+    );
+    if communication.google.enabled {
+        if let Some(client_id) = communication
+            .google
+            .client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("GOOGLE_CLIENT_ID".to_owned(), client_id.to_owned());
+        }
+        if let Some(secret) = ctx.secrets.optional(
+            communication.google.client_secret.as_deref(),
+            "communication.google.client_secret",
+        )? {
+            env.insert("GOOGLE_CLIENT_SECRET".to_owned(), secret);
+        }
+        if let Some(domain) = communication
+            .google
+            .hosted_domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("GOOGLE_HOSTED_DOMAIN".to_owned(), domain.to_owned());
+        }
+        if let Some(redirect) = communication
+            .google
+            .redirect_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            env.insert("GOOGLE_REDIRECT_URI".to_owned(), redirect.to_owned());
+        }
+    }
+    if let Some(email) = communication
+        .platform_alert_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        env.insert("PLATFORM_ALERT_EMAIL".to_owned(), email.to_owned());
+    }
+    if let Some(phone) = communication
+        .platform_alert_sms
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        env.insert("PLATFORM_ALERT_SMS".to_owned(), phone.to_owned());
+    }
+    Ok(())
 }
 
 /// Fake Rails listener of the plan, if any.
@@ -1943,6 +2112,34 @@ fn backup_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap, St
             &Backup::default().scratch_dir,
             "scratch",
         ),
+    );
+    // The daemon's WAL spool and catalog staging directory have no pgctl.toml field yet. Their
+    // production defaults (/var/lib/pg-backup/...) are root-owned service paths, so a local run
+    // must keep them inside the private state directory as well.
+    env.insert(
+        "BACKUP_WAL_SPOOL_DIR".to_owned(),
+        ctx.state
+            .root
+            .join("backup")
+            .join("wal_spool")
+            .display()
+            .to_string(),
+    );
+    env.insert(
+        "BACKUP_STAGING_DIR".to_owned(),
+        ctx.state
+            .root
+            .join("backup")
+            .join("staging")
+            .display()
+            .to_string(),
+    );
+    // The restore drill's scratch PostgreSQL executes `'<WAL_FETCH_BIN>' wal-fetch …`. The
+    // production unit points at /opt/pg/current/bin/backup-daemon-rs; a local run must use the
+    // compiled binary by absolute path because target/release is not on the daemon's PATH.
+    env.insert(
+        "WAL_FETCH_BIN".to_owned(),
+        ctx.bin_dir.join("backup-daemon-rs").display().to_string(),
     );
     env.insert("BACKUP_DAEMON_PORT".to_owned(), service.port.to_string());
     env.insert(
@@ -3070,15 +3267,12 @@ fn resolve_cert_dir(config: &PgctlConfig, repo_root: &Path) -> PathBuf {
     if configured.join("internal-ca.crt").is_file() {
         return configured;
     }
-    // `pgctl pki dev` writes the development PKI under `<repo>/.local/certs`; use it (or legacy
-    // `core-back/certs` if still present) when the configured directory has no material yet.
+    // `pgctl pki dev` writes the development PKI under `<repo>/.local/certs`; use it when the
+    // configured directory has no material yet. The retired `core-back/certs` location is never
+    // consulted: a stale CA left there by the TypeScript backend must not be picked up.
     let local = repo_root.join(".local/certs");
     if local.join("internal-ca.crt").is_file() {
         return local;
-    }
-    let legacy = repo_root.join("core-back/certs");
-    if legacy.join("internal-ca.crt").is_file() {
-        return legacy;
     }
     configured
 }

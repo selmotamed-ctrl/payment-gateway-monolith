@@ -121,7 +121,7 @@ The backup daemon's own `/health` reports the engine, storage tiers, WAL stream 
 
 | Point | What it proves |
 | :--- | :--- |
-| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present, disk/memory headroom (exit 3 on a blocker). |
+| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present (a missing ledger only warns after the TS retirement), disk/memory headroom (exit 3 on a blocker). |
 | `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
 | `pgctl local status` | The same table without failing (diagnostic). |
 | Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |

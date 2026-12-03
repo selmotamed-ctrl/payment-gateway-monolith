@@ -1313,7 +1313,12 @@ impl ReconciliationJobHandler {
                 .settled_amount
                 .or(attempt.total_charged_amount)
                 .unwrap_or(attempt.requested_amount);
-            let amount_matches = expected.round_dp(4) == row.amount.round_dp(4);
+            let amount_matches = expected
+                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+                == row.amount.round_dp_with_strategy(
+                    4,
+                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                );
             let result = if amount_matches {
                 matched += 1;
                 RECON_MATCHED
@@ -1349,7 +1354,13 @@ impl ReconciliationJobHandler {
             .await?;
 
             let accrued_fee = attempt.gateway_fee_amount.unwrap_or(Decimal::ZERO);
-            let variance = row.fee.round_dp(4) - accrued_fee.round_dp(4);
+            let variance = row
+                .fee
+                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+                - accrued_fee.round_dp_with_strategy(
+                    4,
+                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                );
             if variance != Decimal::ZERO {
                 let Some(currency) = context.currency.clone() else {
                     warn!(run_id = %run_id, attempt_id = %attempt.id, "fee variance without currency context");
@@ -1684,7 +1695,8 @@ impl ReconciliationJobHandler {
         }
         let mut posted = 0_u64;
         for group in groups.values() {
-            let settled = (group.gross - group.fee).round_dp(4);
+            let settled = (group.gross - group.fee)
+                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
             if settled <= Decimal::ZERO {
                 continue;
             }
@@ -1885,7 +1897,10 @@ impl ReconciliationJobHandler {
                 let rail_id: Uuid = attempt.try_get("rail_id").map_err(row_error)?;
                 let attempt_currency: Option<String> = attempt.try_get("currency").unwrap_or(None);
                 let amount: Decimal = item.try_get("statement_amount").map_err(row_error)?;
-                let amount = amount.abs().round_dp(4);
+                let amount = amount.abs().round_dp_with_strategy(
+                    4,
+                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                );
                 if amount <= Decimal::ZERO {
                     continue;
                 }
@@ -2578,8 +2593,14 @@ async fn insert_item(
     .bind(our_reference)
     .bind(provider_reference)
     .bind(row.batch_reference.as_deref())
-    .bind(row.amount.round_dp(4))
-    .bind(row.fee.round_dp(4))
+    .bind(
+        row.amount
+            .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero),
+    )
+    .bind(
+        row.fee
+            .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero),
+    )
     .bind(result)
     .bind(&row.row_type)
     .bind(context.currency.as_deref())

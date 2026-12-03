@@ -426,7 +426,9 @@ pub struct MerchantEnvelope {
 /// `ensureSandboxMerchantEnvelope` + `ensureSandboxPayoutProfile`.
 ///
 /// The GET sandbox overview endpoints create the envelope on first use (a side effect of the
-/// TypeScript handler; kept so a fresh Sandbox merchant sees the same screen).
+/// TypeScript handler; kept so a fresh Sandbox merchant sees the same screen). The Studio fires
+/// several first calls at once, so the insert is a no-op upsert on the primary key: a racing
+/// caller gets the winner's row back instead of a duplicate-key 500.
 pub async fn ensure_merchant_envelope(
     pool: &PgPool,
     merchant_id: Uuid,
@@ -463,6 +465,7 @@ pub async fn ensure_merchant_envelope(
                                         payout_account_hash)
                  VALUES ($1, now(), $2, $2, 'ACTIVE'::\"MerchantStatus\",
                          'VERIFIED'::\"KybStatus\", 'SANDBOX', 'LY', $3, $4::jsonb, $5)
+                 ON CONFLICT (id) DO UPDATE SET id = merchants.id
                  RETURNING trade_name, payout_bank_details_json, payout_account_hash",
             )
             .bind(merchant_id)

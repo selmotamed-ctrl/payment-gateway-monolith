@@ -62,19 +62,19 @@ Business CLIs: `core-rs migrate deploy|status|rehearse|lint`, `schema check-sql-
 `seed base|fake-rails`, `admin create|dev-users`, `cases backfill`, `audit legacy-evidence|
 currency-mismatch|spec-hashes`.
 
-Root shortcuts: `bun run rs:check`, `bun run rs:test`, `bun run rs:build`, `bun run rs:parity`.
+Root shortcuts: `bun run rs:check`, `bun run rs:test`, `bun run rs:nextest`, `bun run rs:deny`,
+`bun run rs:build`.
 
-Parity tooling (run from the repository root):
+Contract gates (the TypeScript parity generators were retired with the TS backend):
 
 ```bash
-bun backend-rs/tools/route-inventory/index.ts --check   # P0-T04 inventories
-bun backend-rs/tools/golden/check.ts                    # P0-T06 cross-language vectors
+cd backend-rs && cargo run -p core-rs -- routes check     # route policy inventory
+cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256   # frozen golden vectors
 ```
 
-The 25 vector files live in `tests/golden-vectors/`; the Rust consumers are listed in `PARITY.md`
-(sessions, API tokens, MFA, audit hashes, transforms, cursors, screening, templates, spec schema,
-PGBKv2 and Redis messages, plus the original eight). `tools/golden/check.ts` re-generates every file
-from the TypeScript code and fails on drift.
+The vector files live in `tests/golden-vectors/` and are frozen: `MANIFEST.sha256` pins their
+content now that the TypeScript generator is gone. The Rust consumers are listed in `PARITY.md`
+(historical).
 
 ## Run the object-storage daemon
 

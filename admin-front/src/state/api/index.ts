@@ -22,18 +22,65 @@ api.interceptors.request.use((config) => {
     return config;
 });
 
-api.interceptors.response.use(undefined, (error) => {
+/** True for calls served by the isolated Sandbox core (Studio controls and the Live mirror). */
+export const isSandboxPlaneUrl = (url: string): boolean => /(^|\/)v1\/admin\/sandbox\//.test(url);
+
+let liveSessionCheck: Promise<boolean> | null = null;
+
+/**
+ * A 401 from the Sandbox core does not prove the Live session ended: the Sandbox plane has its own
+ * database and can refuse a session the Live core still accepts. Ask the Live core once (shared by
+ * every concurrent failure) before deciding to sign the user out. Only an explicit Live 401 counts
+ * as an expired session; a network error keeps the user signed in.
+ */
+export const liveSessionStillValid = (token: string): Promise<boolean> => {
+    liveSessionCheck ??= fetch(`${getBaseUrl()}/v1/admin/auth/me`, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { ...sessionHeaders(token), "X-Client-Channel": "admin" },
+    })
+        .then((response) => response.status !== 401)
+        .catch(() => true)
+        .finally(() => {
+            setTimeout(() => {
+                liveSessionCheck = null;
+            }, 5_000);
+        });
+    return liveSessionCheck;
+};
+
+const expireSession = (): void => {
+    const redirect = router.currentRoute.value.fullPath;
+    showSnackBar({
+        type: "warning",
+        message: "Your session expired. Please sign in again.",
+    });
+    void logout({ redirect });
+};
+
+let sandboxWarningShown = false;
+
+api.interceptors.response.use(undefined, async (error) => {
     const extractedError = extractApiError(error);
     if (extractedError) {
         const url = String(error?.config?.url ?? "");
         const isCredentialRequest = url.includes("/auth/login") || url.includes("/auth/mfa");
-        if (extractedError.status == 401 && !isCredentialRequest && user.value?.token) {
-            const redirect = router.currentRoute.value.fullPath;
-            showSnackBar({
-                type: "warning",
-                message: "Your session expired. Please sign in again.",
-            });
-            void logout({ redirect });
+        const token = user.value?.token;
+        if (extractedError.status == 401 && !isCredentialRequest && token) {
+            if (isSandboxPlaneUrl(url) && (await liveSessionStillValid(token))) {
+                if (!sandboxWarningShown) {
+                    sandboxWarningShown = true;
+                    setTimeout(() => {
+                        sandboxWarningShown = false;
+                    }, 10_000);
+                    showSnackBar({
+                        type: "warning",
+                        message: "The Sandbox could not verify your session. Your Live session is still active.",
+                    });
+                }
+            } else if (user.value?.token === token) {
+                expireSession();
+            }
         } else if (isAppSuspendedError(extractedError)) {
             void logout();
         }

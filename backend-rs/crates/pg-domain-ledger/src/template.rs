@@ -268,7 +268,13 @@ pub fn validate_template(template: &JournalTemplate) -> Result<ValidatedTemplate
         if line.amount < Decimal::ZERO {
             return Err(TemplateError::NegativeAmount { index });
         }
-        if line.amount.is_zero() {
+        // Validate the amount exactly as it will be stored (`numeric(18,4)`, half-up as the
+        // poster's `money4`): raw amounts that balance can stop balancing once each line is
+        // rounded (1.00005 vs 0.500025 + 0.500025), and a sub-0.00005 line would be stored as 0.
+        let amount = line
+            .amount
+            .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+        if amount.is_zero() {
             if line.optional {
                 continue;
             }
@@ -276,18 +282,18 @@ pub fn validate_template(template: &JournalTemplate) -> Result<ValidatedTemplate
         }
         match line.direction {
             Direction::Debit => {
-                debits += line.amount;
+                debits += amount;
                 has_debit = true;
             }
             Direction::Credit => {
-                credits += line.amount;
+                credits += amount;
                 has_credit = true;
             }
         }
         lines.push(ValidatedLine {
             gl_account_id: line.gl_account_id,
             direction: line.direction,
-            amount: line.amount,
+            amount,
             shard_id: 0,
         });
     }
@@ -511,6 +517,36 @@ mod tests {
             line(3, Direction::Credit, "97.0000", false),
             line(4, Direction::Credit, "3.0000", false),
         ]
+    }
+
+    #[test]
+    fn balance_is_checked_on_the_stored_four_decimal_amounts() {
+        // Balanced before rounding, unbalanced once each line is stored at numeric(18,4).
+        let unbalanced = template(vec![
+            line(1, Direction::Debit, "1.00005", false),
+            line(2, Direction::Credit, "0.500025", false),
+            line(3, Direction::Credit, "0.500025", false),
+        ]);
+        assert!(matches!(
+            validate_template(&unbalanced),
+            Err(TemplateError::Unbalanced { .. })
+        ));
+        // A line that rounds to zero is a zero line, not a silent 0.0000 row.
+        let dust = template(vec![
+            line(1, Direction::Debit, "0.00004", false),
+            line(2, Direction::Credit, "0.00004", false),
+        ]);
+        assert!(matches!(
+            validate_template(&dust),
+            Err(TemplateError::ZeroAmount { index: 0 })
+        ));
+        // Validated lines carry the stored (half-up) amount.
+        let rounded = template(vec![
+            line(1, Direction::Debit, "1.00005", false),
+            line(2, Direction::Credit, "1.00005", false),
+        ]);
+        let validated = validate_template(&rounded).expect("valid");
+        assert_eq!(validated.debits, dec("1.0001"));
     }
 
     #[test]

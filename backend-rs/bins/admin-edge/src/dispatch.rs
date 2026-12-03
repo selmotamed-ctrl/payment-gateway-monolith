@@ -598,8 +598,12 @@ async fn route_request(
         return error_response(&not_found(&method, &path));
     };
     let is_logout = matches!(route.kind, Kind::Local(Local::Logout));
+    // `GET /auth/me` is an authenticated session read made on every page load, not a credential
+    // attempt: it shares the admin limiter instead of the login limiter (10 per 15 minutes per
+    // address would sign out every operator behind one address).
+    let is_session_read = method == "GET" && relative == "/auth/me";
 
-    if is_auth && !is_logout {
+    if is_auth && !is_logout && !is_session_read {
         if let Some(response) = limited(
             state.limiters.auth.check(&limiter_ip),
             state.limiters.auth.window_seconds(),
@@ -610,7 +614,7 @@ async fn route_request(
             return response;
         }
     }
-    if !is_auth {
+    if !is_auth || is_session_read {
         if let Some(response) = admin_limiter(&state, &limiter_ip) {
             return response;
         }

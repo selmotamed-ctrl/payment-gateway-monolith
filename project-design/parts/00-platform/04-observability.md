@@ -454,7 +454,7 @@ The historical alert catalog is implemented as monitor checks that open operator
 - `backend-rs/bins/core-rs/tests/**` covers health, the CLI, the audit routes and Evolution end-to-end.
 - `backend-rs/bins/core-rs/src/routes/admin_system/system.rs` and `admin_extras/backups.rs` cover queue/outbox/backup views.
 - `backend-rs/bins/backup-daemon-rs/tests/**` covers the daemon health/overview, catalog and drill surface.
-- `backend-rs/bins/object-storage-daemon-rs/tests/**` covers vault health, scrub and the access log.
+- The in-file tests of `backend-rs/bins/object-storage-daemon-rs/src/main.rs` cover vault health, scrub and the access log.
 
 The finalization run executed the full workspace suite against PostgreSQL 18 + Redis (5,301 passed / 3 skipped / 0 failed), including the live database/log/audit tests. No live monitoring stack, long scrape soak or alert-router test was run for this documentation change.
 

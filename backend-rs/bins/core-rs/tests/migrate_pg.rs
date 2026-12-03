@@ -88,6 +88,12 @@ async fn drop_database(admin: &PgPool, name: &str) {
     .await;
 }
 
+/// Serialises the tests of this binary. Each test migrates its own scratch database, but the
+/// history creates cluster-global roles (`pgw_*_rt`) with a check-then-create `DO` block; two
+/// databases migrating concurrently on one cluster race on `pg_authid` and one fails with a
+/// duplicate-key error. Roles are global, so per-database isolation cannot prevent it.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn scratch() -> Option<(PgPool, String, String)> {
     let base = database_url();
     let admin = connect_or_skip(&base).await?;
@@ -109,6 +115,7 @@ async fn scratch() -> Option<(PgPool, String, String)> {
 
 #[tokio::test]
 async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
+    let _serial = SERIAL.lock().await;
     let Some((pool, _url, name)) = scratch().await else {
         return;
     };
@@ -222,6 +229,7 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
 
 #[tokio::test]
 async fn prisma_created_rows_are_accepted_and_not_reapplied() {
+    let _serial = SERIAL.lock().await;
     let Some((pool, _url, name)) = scratch().await else {
         return;
     };
@@ -280,6 +288,7 @@ async fn prisma_created_rows_are_accepted_and_not_reapplied() {
 
 #[tokio::test]
 async fn a_changed_checksum_is_refused_and_reported_as_modified() {
+    let _serial = SERIAL.lock().await;
     let Some((pool, _url, name)) = scratch().await else {
         return;
     };
@@ -323,6 +332,7 @@ async fn a_changed_checksum_is_refused_and_reported_as_modified() {
 
 #[tokio::test]
 async fn an_unresolved_failed_row_is_refused() {
+    let _serial = SERIAL.lock().await;
     let Some((pool, _url, name)) = scratch().await else {
         return;
     };
@@ -361,6 +371,7 @@ async fn an_unresolved_failed_row_is_refused() {
 
 #[tokio::test]
 async fn rehearse_keeps_and_drops_a_scratch_database() {
+    let _serial = SERIAL.lock().await;
     let base = database_url();
     let Some(admin) = connect_or_skip(&base).await else {
         return;
@@ -403,6 +414,7 @@ async fn rehearse_keeps_and_drops_a_scratch_database() {
 
 #[tokio::test]
 async fn schema_rehearsal_refuses_database_level_side_effects() {
+    let _serial = SERIAL.lock().await;
     let base = database_url();
     let Some(admin) = connect_or_skip(&base).await else {
         return;

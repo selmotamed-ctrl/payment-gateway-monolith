@@ -83,7 +83,6 @@ tests:
   - backend-rs/tests/golden-vectors/MANIFEST.sha256
 gaps:
   - A production-shaped multi-host deploy, rolling handoff across hosts and a two-host backup/object-storage drill are not recorded; single-host live deployments are.
-  - The Live-to-Sandbox session mirror is not implemented in the Rust auth path, so a Live session without a Sandbox user row is refused with `SESSION_USER_MISSING`.
   - `SERVER_PDF` remains the retained TypeScript-parity `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
   - WAL-G and Barman are compiled backup engines but have never run in a live lab; `pg-native` is the default.
   - Hardware HSM/cloud KMS adapters are a trait seam (`pg_crypto::key_provider`); only the local credential provider ships.

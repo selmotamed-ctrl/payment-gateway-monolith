@@ -169,7 +169,11 @@ Seasonality tables cover 2021–2028.
 
 Each model is written in 250-row `INSERT … VALUES` chunks with `ON CONFLICT DO NOTHING`, skipping duplicates; shard rows and checkpoints use 2,500-row `unnest` upserts. The writer skips an empty collection. The six read-only reference collections are expected from the baseline blueprint seed. The writer fails loudly if a non-empty collection has no write spec.
 
-The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain.
+`journal_lines` is the exception to chunk-level autocommit: schema 48 added the deferred `journal_entry_balanced` constraint trigger, and a 250-row chunk can end in the middle of a multi-line entry. The writer wraps every `journal_lines` chunk in one transaction so the trigger fires only after all lines of every entry are present; per-chunk commits would raise `JOURNAL_ENTRY_UNBALANCED` (net = the missing half of the straddling entry).
+
+The credential reference set is filtered by the target database plane: `load_references` reads `system_execution_plane.plane` and selects only `credential_sets.env = plane`. Without that filter `pick_route` could choose an 8% SANDBOX credential while seeding the LIVE database and the attempt insert would trip `SANDBOX_FENCE_VIOLATION`.
+
+The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
 
 **The system drafting principal.** The running core creates the non-human maker `system-drafter@payment-gateway.internal` (`ensureSystemAutomationUser`) as soon as a worker drafts a chargeback, report or ledger alert, and PostgreSQL assigns its UUID. The seeder MUST reuse that id: `runSyntheticSeeder` calls `ensureSystemAutomationUser` before `createContext` (so `loadReferences` sees the row) and `g01_admin` takes the id from the references instead of the id factory. Generating a second id for the same unique e-mail made the `users` chunk skip the row and left approvals violating `approval_requests_maker_user_id_fkey` (found 2026-11-27 on a fresh deploy whose workers booted before step 12). The constants live in `pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL` and `pg_workers::cases`, so DB-free generator tests do not import the env-bound governance module.
 
@@ -206,7 +210,7 @@ Fake Rails stores the history so "Inquire now" on a seeded UNKNOWN attempt, refu
 - creates periodic revalidation requests and sets those merchants to `KYB PENDING`;
 - stages synthetic reconciliation statement CSVs in the vault and binds them to their `reconciliation_runs` rows, so the reconciliation download and parse paths have real files.
 
-Unlike the base generators, this enrichment uses the real Vault and object-storage client.
+Unlike the base generators, this enrichment uses the real Vault and object-storage client. The operator must pass `OBJECT_STORAGE_DAEMON_URL`, the mTLS client certificate/key, the CA, `OBJECT_STORAGE_KEK_KEYRING` and `OBJECT_STORAGE_ACTIVE_KEK_VERSION`. If those are omitted the client falls back to the local `/tmp/pg-object-storage-dev` filesystem store, the blobs are sealed with a different KEK, and a later backup/restore drill fails its object-storage decryption check even though the database write succeeded. The verified local COMPACT run with the daemon environment produced 616 ACTIVE blobs and a passing object-storage drill (616/616 restored, 10/10 samples).
 
 ### 3.11 Completed-run registry
 
@@ -406,3 +410,4 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-11-04 — Realism rework: engine-template ledger, lifecycle-valid attempts, profile volumes drive generation, Tripoli time, Vault-encrypted columns, approvals bound to real subjects, namespaced ids, derived route health, read models, full invariant suite and DB/dataset equality.
 - 2026-11-27 — Fixed the `approval_requests_maker_user_id_fkey` failure on a fresh deploy by reusing the runtime system-drafter id.
 - 2026-12-02 — Rewritten for the Rust seeder: `core-rs seed synthetic`, 56 collections / 48 write steps + 2 projection tables, daily-balance rebuild, object-vault statement/KYB enrichment, CLI safety and the opt-in DB fixture. Retired all `core-back/prisma/syntheticSeeder` paths.
+- 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.

@@ -31,3 +31,7 @@ deploy.env
 **/.report-assets
 # Rust port build output
 backend-rs/target/
+
+# retired TypeScript deploy tree (removed in the TS retirement); never commit local leftovers
+/deploy/
+**/deploy.env.local*

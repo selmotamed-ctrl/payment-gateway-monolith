@@ -858,6 +858,7 @@ export const appCatalogue: Record<string, [string, string]> = {
     "Retry page": ["Retry page", "إعادة تحميل الصفحة"],
     "Go to Dashboard": ["Go to Dashboard", "الانتقال إلى لوحة التحكم"],
     "Your session expired. Please sign in again.": ["Your session expired. Please sign in again.", "انتهت صلاحية جلستك. يرجى تسجيل الدخول مجدداً."],
+    "The Sandbox could not verify your session. Your Live session is still active.": ["The Sandbox could not verify your session. Your Live session is still active.", "تعذر على بيئة الاختبار التحقق من جلستك. جلستك في البيئة الحية ما زالت نشطة."],
     "Sign in to continue to your previous page.": ["Sign in to continue to your previous page.", "سجّل الدخول للمتابعة إلى صفحتك السابقة."],
     "Audit events": ["Audit events", "أحداث التدقيق"],
     "Audit health": ["Audit health", "صحة التدقيق"],

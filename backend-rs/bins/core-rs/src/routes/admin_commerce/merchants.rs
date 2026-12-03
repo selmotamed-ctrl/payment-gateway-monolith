@@ -758,7 +758,7 @@ async fn load_join_requests(
     merchant_id: uuid::Uuid,
 ) -> Result<Vec<Value>, ApiError> {
     let rows = sqlx::query(
-        "SELECT id, status::text AS status, onboarding_channel, \
+        "SELECT id, status::text AS status, onboarding_channel::text AS onboarding_channel, \
          proposed_risk_tier::text AS proposed_risk_tier, submitted_at, sla_due_at, sla_paused_at, \
          created_at, decision, decision_reason_code, four_eyes_required \
          FROM join_requests WHERE merchant_id = $1 ORDER BY created_at DESC LIMIT 10",

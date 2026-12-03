@@ -1,0 +1,19 @@
+[Unit]
+Description=Payment Gateway Admin portal (Vite preview :5101)
+After=network-online.target pg-local-stack.service
+Wants=pg-local-stack.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@REPO@/admin-front
+Environment=NODE_ENV=production
+ExecStart=@BUN@ run preview -- --port 5101 --strictPort --host 127.0.0.1
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

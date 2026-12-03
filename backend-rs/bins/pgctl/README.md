@@ -35,7 +35,7 @@ root key never has to leave the host that runs `pki init`.
 | `pki revoke --name X` / `--serial HEX` | Add the serial to `revoked.json`, increment the CRL number and sign `crl.pem`. Idempotent; unknown serials fail. |
 | `pki inventory [--write]` | Print/refresh the deterministic inventory (serial, SHA-256 fingerprint, not-after, roles). |
 | `pki verify [--file pgctl.toml]` | Check the chain, expiry, SANs/CN, revocation, CRL and file modes. Exit 1 with one line per problem. |
-| `pki dev [--dir D]` | Complete local/CI bundle, default `<repo>/core-back/certs`. Refuses `/etc`, `/var/lib/pg*`, `/opt/pg`, `/srv/pg`. |
+| `pki dev [--dir D]` | Complete local/CI bundle, default `<repo>/.local/certs`. Refuses `/etc`, `/var/lib/pg*`, `/opt/pg`, `/srv/pg`. |
 | `pki storage --file pgctl.toml` | Print the storage TLS plan section (paths, SANs, `verify-full` settings). |
 
 `--now <unix>` on `init`, `renew`, `revoke`, `verify` and `dev` evaluates the command at a fixed clock; it
@@ -107,7 +107,7 @@ staging box that moves to another LAN keeps working), and when it is inside the 
 
 `pki dev` replaces `core-back/scripts/generate-mtls-certs.ts` for local/CI use:
 
-- default output `<repo>/core-back/certs`, with the same file names
+- default output `<repo>/.local/certs`, with the same file names
   (`internal-ca.crt`, `core-back.crt`, `admin-back-client.crt`, …);
 - root + intermediate + everything in the catalogue, including the storage server certificates;
 - dev core CN is `core-back` (TS compatibility), production is `core-back.internal`;

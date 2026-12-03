@@ -49,7 +49,6 @@ gaps:
   - A production-shaped multi-host deployment, rolling failover and a two-host backup/object-storage restore drill have not been recorded; single-host live runs and single-host restore drills are.
   - The Voucher Provider Management System and its Smart AI half remain design-only in `09-future-and-unimplemented/`.
   - Server-side PDF generation remains the TypeScript-parity `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
-  - The Live-to-Sandbox session mirror is not ported; a Live session whose user row is absent from the Sandbox database is refused with `SESSION_USER_MISSING`.
   - WAL-G and Barman are retained as explicit backup engines but have never run in a live lab; `pg-native` is the default.
   - The object vault is a single mTLS daemon node; parity backup and KEK escrow exist, but the daemon itself has no intra-cluster replication.
   - The deploy config parses the admin UI visibility flags, but `pgctl` does not render `runtime-config.js` or inject the `VITE_*` constants; portals use their committed runtime-config/build defaults.

@@ -1,0 +1,19 @@
+[Unit]
+Description=Payment Gateway UAT Studio (Bun, :5299)
+After=network-online.target pg-local-stack.service
+Wants=pg-local-stack.service
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@REPO@/uat-studio
+EnvironmentFile=@REPO@/.local/pgctl-local/uat.env
+ExecStart=@BUN@ run server/index.ts
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

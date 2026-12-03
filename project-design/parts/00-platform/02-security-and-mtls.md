@@ -49,7 +49,6 @@ gaps:
   - Tenant RLS policies cover 15 merchant tables, but route-level enforcement depends on a handler using `UowOptions::with_tenant`; most handlers scope by `merchant_id` in SQL instead.
   - The object-storage daemon cannot enforce S3 Object Lock; WORM retention is an advisory sidecar plus a no-overwrite rule.
   - Raw-body PAN scanning (`security::pan::guard_bytes`) exists but no raw upload/inbound route calls it yet; card data is refused on the JSON path.
-  - The Live-to-Sandbox session mirror is not ported; a Live session without a Sandbox user row is refused with `SESSION_USER_MISSING`.
   - PostgreSQL/Redis client certificates are issued by `pgctl pki` but the runtime database connections use PgBouncer/`sslmode=no-verify`, not a verified client certificate.
 ---
 
@@ -122,7 +121,7 @@ There is no mapping from a certificate to a specific core node or tenant. One ce
    - HS256 is the historical mode; `SESSION_SIGNING_V2_ENABLED=true` switches signing to EdDSA (Ed25519) with a key id and publishes the public JWK through `GET /internal/auth/jwks.json`. The verifier dual-accepts HS256 and EdDSA so existing sessions survive the rollout; EdDSA is accepted as soon as a published key exists.
    - Issuer, channel audience (`payment-gateway-admin`/`-merchant`/`-checkout`), expiry and signature are checked.
    - `jti` revocation is checked in the shared auth state (Redis) and the durable `session_revocations` table; logout revokes the session.
-   - The user row is re-read: a missing user is `SESSION_USER_MISSING`, a non-`ACTIVE` user is `SESSION_USER_INACTIVE`, an empty authority set is `SESSION_AUTHORITIES_EMPTY`. Authorities never come from the token.
+   - The user row is re-read (on the Sandbox core a missing row is first mirrored from the signed claims, `auth/sandbox_mirror.rs`): a missing user is `SESSION_USER_MISSING`, a non-`ACTIVE` user is `SESSION_USER_INACTIVE`, an empty authority set is `SESSION_AUTHORITIES_EMPTY`. Authorities never come from the token.
    - `sessions_invalid_before` lets a staff change invalidate older sessions.
    - Refresh-token families (`SESSION_REFRESH_TOKENS_ENABLED`, default follows Ed25519) store only token digests, rotate on use and detect reuse; a family is revoked on replay.
 
@@ -319,7 +318,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 - **Storage mTLS.** Client certificates are issued; runtime PostgreSQL/Redis connections do not require a verified client certificate.
 - **WORM retention.** Object-lock retention is advisory metadata plus a no-overwrite rule; the daemon cannot enforce S3 Object Lock.
 - **Raw-body PAN guard.** The helper exists; the raw upload/inbound routes do not call it.
-- **Sandbox continuity.** The Live-to-Sandbox session mirror is not ported.
+- **Sandbox continuity.** The Live-to-Sandbox session mirror creates or refreshes the Sandbox user from verified claims only; a Live suspension reaches it through revocation and token expiry, not a Live row re-read.
 
 ### Missing / deferred
 
@@ -332,7 +331,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 ### Known bugs / risks
 
 - **Code risk:** the verified edge CN is not persisted in `http_access_logs`/`audit_outbox` (there is no column), so a forwarded-client-IP record cannot prove which edge forwarded the request.
-- **Code risk:** the sandbox session mirror gap means a Live-only staff user cannot use Sandbox Studio until a Sandbox user row exists.
+- **Code risk:** a mirrored Sandbox user is not re-checked against the Live user row.
 - **Operational risk:** rotating the master key without retaining the old key id makes existing ciphertext unreadable.
 - **Documentation gap:** historical claims that storage mTLS is enforced end to end and that every PII column is blind-indexed are wider than the code.
 
@@ -343,7 +342,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 - `backend-rs/crates/pg-crypto/tests/**` covers Vault v1/v2, canonicalisation, webhooks, PII helpers and the audit anchor.
 - `backend-rs/bins/admin-edge/src/http_tests.rs` covers the LAN guard and edge security behavior.
 - `backend-rs/bins/merchant-edge/tests/**` and `backend-rs/bins/checkout-edge/tests/**` cover mTLS, env isolation, zero-trust checkout, raw inbound and sandbox routing.
-- `backend-rs/bins/object-storage-daemon-rs/tests/**` covers mTLS CN/SAN authorization and `pgos1`.
+- The in-file tests of `backend-rs/bins/object-storage-daemon-rs/src/main.rs` cover mTLS CN/SAN authorization and `pgos1`.
 - `backend-rs/bins/backup-daemon-rs/tests/**` covers the control/WAL certificate planes and policy checks.
 - `backend-rs/bins/pgctl/src/pki/**` covers issuance, renewal, revocation and inventory.
 

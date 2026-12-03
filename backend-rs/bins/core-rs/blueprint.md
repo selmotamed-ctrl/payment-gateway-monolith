@@ -557,7 +557,7 @@ Method distribution: 344 GET, 239 POST, 29 PATCH, 28 PUT, 13 DELETE.
 
 ### 5.3 Keyset and export keys
 
-`ListSpec` names `search`, `contains`, `equals`, `in`, `booleans`, `dates`, `ranges`, `sortable`, `defaultSort`, `defaultPageSize` and `keysetFields`. The generated route matrix and the per-domain table registry (`admin-front/src/components/Table/tableRegistry.ts`) are the source of the per-endpoint subset.
+`ListSpec` names `search`, `contains`, `equals`, `in`, `booleans`, `dates`, `ranges`, `sortable`, `defaultSort`, `defaultPageSize` and `keysetFields`. The generated route matrix and the per-domain table registry (`admin-front/src/tables/tableRegistry.ts`) are the source of the per-endpoint subset.
 
 ## 6. Operational usage
 
@@ -812,6 +812,8 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 
 `ApiConsumerAuth` has ten methods: `NONE`, `API_KEY` (header/query/body), `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE` (HMAC-SHA256/512), `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
 
+The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row with an explicit `$2::text::"GatewayEnvironmentType"` cast. Binding the environment as plain text made every live inquiry fail with `operator does not exist: "GatewayEnvironmentType" = text` (found by the seeded local deployment); the cast is required because PostgreSQL has no implicit text→enum comparison.
+
 `pg-egress` enforces one validated destination per call:
 
 1. URL syntax, length, no control characters, no backslash, no encoded separators, no `.`/`..` segments;
@@ -1040,6 +1042,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
+- 2026-12-03: fixed the egress adapter's `GatewayEnvironmentType` cast; a live seeded poll inquiry had failed with `operator does not exist: "GatewayEnvironmentType" = text`.
 
 ## Double-Entry Ledger
 
@@ -1057,7 +1060,7 @@ Primary crates:
 - `backend-rs/crates/pg-ledger` — SQL poster, account resolution/cache, shard reads, checkpoints/invariant reads, projection and repair.
 - `backend-rs/crates/pg-workers/src/{checkpoint,platform_workers/ledger}.rs` — checkpoint, invariant and scaler workers.
 - `backend-rs/bins/core-rs/src/routes/{admin_ledger,admin_writes/finance}.rs` — finance/GL APIs.
-- `backend-rs/crates/pg-gov-exec/{finance,evolution,templates}.rs` — adjustment, cash-out, chargeback and AML postings.
+- `backend-rs/crates/pg-gov-exec/src/{finance,evolution,templates}.rs` — adjustment, cash-out, chargeback and AML postings.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -1376,7 +1379,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - `backend-rs/crates/pg-ledger/src/{poster,accounts,projection,reads,repair,template}.rs`
 - `backend-rs/crates/pg-workers/src/{checkpoint,platform_workers/ledger}.rs`
 - `backend-rs/bins/core-rs/src/routes/{admin_ledger/**,admin_writes/finance.rs}`
-- `backend-rs/crates/pg-gov-exec/{finance,evolution,templates}.rs`
+- `backend-rs/crates/pg-gov-exec/src/{finance,evolution,templates}.rs`
 - `backend-rs/db/migrations/20261105090000_append_only_ledger_guards`, `20261201090000_evolution_database_v2`
 
 ### Generated appendices
@@ -1393,7 +1396,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 ## Governance and Compliance
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-03
 
 ## 1. Purpose and scope
 
@@ -1551,6 +1554,8 @@ Output generation:
 - encrypt and hash every output (revision, schema version, validation status `NOT_GENERATED`/`PROVISIONAL_SCHEMA`/`VALIDATED`/`INVALID`).
 
 Submission enforces `pg_compliance::gate`: the report must be `APPROVED`, every required output current/`VALIDATED` with a matching payload hash, and the schema `CONFIRMED`. `PROVISIONAL_SCHEMA`/`INVALID`/missing outputs block filing (`REPORT_SCHEMA_NOT_CONFIRMED`). The seven baseline schemas and five baseline return kinds (STR, LTR, PSP-M, AML-Q, AML-A) are provisional because no FIU XSD/CBL workbook is committed.
+
+The baseline schemas and their default bindings are created lazily by `ensure_baseline_reporting_schemas` (`routes/admin_writes/aml.rs`) on the first `GET /aml/report-schemas`, `GET /aml/report-schema-defaults` or output generation. The Reporting Studio issues the two reads in parallel, so seeding runs in one transaction under a PostgreSQL advisory lock, and the schema insert absorbs a conflict on either unique index (`seed_key` or `(authority, schema_code, version)`). Before 2026-12-03 the losing first-use call answered `500`.
 
 External filing adapters are encrypted, maker-checker configured and transport-tested; a filing creates a `PENDING` submission before dispatch, records the authority reference and reconciles the result. Manual filing records the evidence without an adapter.
 
@@ -3228,11 +3233,11 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 | `BACKUP_RETENTION_FULL_COUNT` / `BACKUP_RETENTION_WAL_DAYS` | WAL-G full count / Barman window and displayed policy | `8` / `14` |
 | `BACKUP_ALERT_LAG_SECONDS` / `SCHEDULER_ENABLED` / `SCHEDULER_TICK_MS` | Alert threshold and scheduler | `300`, `true`, `30000` |
 | `BACKUP_DAEMON_PORT` / `BACKUP_DAEMON_BIND_HOST` / `BACKUP_DAEMON_CERT_PATH` / `BACKUP_DAEMON_KEY_PATH` / `BACKUP_DAEMON_CA_CERT_PATH` / `BACKUP_ALLOW_INSECURE_HTTP` | Listener and mTLS | `4090`, `127.0.0.1`, unset, `false` |
-| `BACKUP_METRICS_BIND` | Optional loopback Prometheus listener | empty |
+| `METRICS_BIND` | Optional loopback Prometheus listener | empty |
 | `PG_PRIMARY_*` / `PG_AUDIT_DB_NAME` / `PG_AUDIT_DATA_DIR` / `PG_LOG_DB_NAME` / `PG_REPLICA_NODES` | Database connections, audit/log targets, replica nodes for lag | local defaults, unset |
 | `PG_DATA_DIR` / `PG_BIN_DIR` / `WALG_BIN` / `BARMAN_BIN` / `BARMAN_CLOUD_BIN` | Data and binaries | PostgreSQL 18 defaults, standard names |
 | `BARMAN_SERVER` / `BARMAN_AUDIT_SERVER` / `BACKUP_CATALOG_PATH` | Barman names and catalog | core DB name / audit DB name, `/var/lib/pg-backup/catalog.json` |
-| `BACKUP_SCRATCH_DIR` / `SCRATCH_PORT` / `AUDIT_DIR` / `AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
+| `BACKUP_SCRATCH_DIR` / `BACKUP_SCRATCH_PORT` / `BACKUP_SCRATCH_AUDIT_DIR` / `BACKUP_SCRATCH_AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
 | `BACKUP_WAL_PUSH_MAX_BYTES` / `BACKUP_STREAM_ALERT_BYTES` / `BACKUP_WAL_CLIENT_CNS` | WAL push size, stream lag alert, allowed CNs | 64 MiB / 256 MiB / `wal-archive-client` |
 | `BACKUP_LOCAL_REPO_DIR` / `BACKUP_SECONDARY_MIRROR_DELETE` | Tier 1 repository and mirror delete opt-in | pg-native default / `false` |
 | `REDIS_URL` / `REDIS_CLI_BIN` | Optional Redis snapshot | unset / `redis-cli` |
@@ -3441,7 +3446,11 @@ Seasonality tables cover 2021–2028.
 
 Each model is written in 250-row `INSERT … VALUES` chunks with `ON CONFLICT DO NOTHING`, skipping duplicates; shard rows and checkpoints use 2,500-row `unnest` upserts. The writer skips an empty collection. The six read-only reference collections are expected from the baseline blueprint seed. The writer fails loudly if a non-empty collection has no write spec.
 
-The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain.
+`journal_lines` is the exception to chunk-level autocommit: schema 48 added the deferred `journal_entry_balanced` constraint trigger, and a 250-row chunk can end in the middle of a multi-line entry. The writer wraps every `journal_lines` chunk in one transaction so the trigger fires only after all lines of every entry are present; per-chunk commits would raise `JOURNAL_ENTRY_UNBALANCED` (net = the missing half of the straddling entry).
+
+The credential reference set is filtered by the target database plane: `load_references` reads `system_execution_plane.plane` and selects only `credential_sets.env = plane`. Without that filter `pick_route` could choose an 8% SANDBOX credential while seeding the LIVE database and the attempt insert would trip `SANDBOX_FENCE_VIOLATION`.
+
+The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
 
 **The system drafting principal.** The running core creates the non-human maker `system-drafter@payment-gateway.internal` (`ensureSystemAutomationUser`) as soon as a worker drafts a chargeback, report or ledger alert, and PostgreSQL assigns its UUID. The seeder MUST reuse that id: `runSyntheticSeeder` calls `ensureSystemAutomationUser` before `createContext` (so `loadReferences` sees the row) and `g01_admin` takes the id from the references instead of the id factory. Generating a second id for the same unique e-mail made the `users` chunk skip the row and left approvals violating `approval_requests_maker_user_id_fkey` (found 2026-11-27 on a fresh deploy whose workers booted before step 12). The constants live in `pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL` and `pg_workers::cases`, so DB-free generator tests do not import the env-bound governance module.
 
@@ -3478,7 +3487,7 @@ Fake Rails stores the history so "Inquire now" on a seeded UNKNOWN attempt, refu
 - creates periodic revalidation requests and sets those merchants to `KYB PENDING`;
 - stages synthetic reconciliation statement CSVs in the vault and binds them to their `reconciliation_runs` rows, so the reconciliation download and parse paths have real files.
 
-Unlike the base generators, this enrichment uses the real Vault and object-storage client.
+Unlike the base generators, this enrichment uses the real Vault and object-storage client. The operator must pass `OBJECT_STORAGE_DAEMON_URL`, the mTLS client certificate/key, the CA, `OBJECT_STORAGE_KEK_KEYRING` and `OBJECT_STORAGE_ACTIVE_KEK_VERSION`. If those are omitted the client falls back to the local `/tmp/pg-object-storage-dev` filesystem store, the blobs are sealed with a different KEK, and a later backup/restore drill fails its object-storage decryption check even though the database write succeeded. The verified local COMPACT run with the daemon environment produced 616 ACTIVE blobs and a passing object-storage drill (616/616 restored, 10/10 samples).
 
 ### 3.11 Completed-run registry
 
@@ -3678,6 +3687,7 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-11-04 — Realism rework: engine-template ledger, lifecycle-valid attempts, profile volumes drive generation, Tripoli time, Vault-encrypted columns, approvals bound to real subjects, namespaced ids, derived route health, read models, full invariant suite and DB/dataset equality.
 - 2026-11-27 — Fixed the `approval_requests_maker_user_id_fkey` failure on a fresh deploy by reusing the runtime system-drafter id.
 - 2026-12-02 — Rewritten for the Rust seeder: `core-rs seed synthetic`, 56 collections / 48 write steps + 2 projection tables, daily-balance rebuild, object-vault statement/KYB enrichment, CLI safety and the opt-in DB fixture. Retired all `core-back/prisma/syntheticSeeder` paths.
+- 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.
 
 ## Tests and Benchmarks
 

@@ -216,7 +216,13 @@ pub fn money4(value: Option<Decimal>) -> String {
 /// Map a sqlx failure to the TS error envelope.
 #[must_use]
 pub fn database_error(error: sqlx::Error) -> ApiError {
-    crate::auth::db_error(pg_db::DbError::from(error))
+    // Logged here rather than through `crate::auth::db_error`, whose message names the
+    // authentication path: a route failure must not read as an auth failure when triaging.
+    tracing::error!(
+        error = %crate::security::pan::redact_text(&error.to_string()),
+        "route database operation failed"
+    );
+    ApiError::server_error()
 }
 
 // ---------------------------------------------------------------------------------------------
