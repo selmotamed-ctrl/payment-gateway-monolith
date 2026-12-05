@@ -231,6 +231,29 @@ pub fn render_service_env_map(
                 env.insert("FAKE_RAILS_CONTROL_URL".to_owned(), fr);
             }
         }
+        if config.services.backup.enabled {
+            if let Some(backup) = plan
+                .services
+                .iter()
+                .find(|s| s.name == "pg-backup-daemon")
+                .and_then(|s| {
+                    plan.host(&s.host).map(|h| {
+                        let scheme = if config.backup.allow_insecure_http {
+                            "http"
+                        } else {
+                            "https"
+                        };
+                        format!("{scheme}://{}:{}", peer_ip(h), s.port)
+                    })
+                })
+            {
+                env.insert("BACKUP_DAEMON_URL".to_owned(), backup);
+            }
+            env.insert(
+                "BACKUP_DAEMON_TIMEOUT_MS".to_owned(),
+                config.backup.daemon_timeout_ms.to_string(),
+            );
+        }
         if config.services.object_storage.enabled {
             if let Some(obj) = plan
                 .services

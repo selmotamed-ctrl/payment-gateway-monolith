@@ -62,11 +62,11 @@
 | `backend-rs/crates/pg-deploy-config/src/schema.rs` | 76 | 3 |
 | `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 196 | 1 |
 | `backend-rs/crates/pg-deploy-config/src/validate.rs` | 3912 | 44 |
-| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1632 | 20 |
+| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1645 | 20 |
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 511 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 704 | 6 |
-| `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 408 | 3 |
+| `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 423 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/metrics.rs` | 266 | 5 |
 | `backend-rs/crates/pg-deploy-plan/src/minio.rs` | 1823 | 12 |
 | `backend-rs/crates/pg-deploy-plan/src/mode.rs` | 277 | 1 |
@@ -77,7 +77,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 150 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 471 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 792 | 4 |
+| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 815 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 708 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
@@ -91,7 +91,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 487 | 15 |
-| `backend-rs/crates/pg-deploy-plan/src/systemd.rs` | 1206 | 15 |
+| `backend-rs/crates/pg-deploy-plan/src/systemd.rs` | 1232 | 16 |
 | `backend-rs/crates/pg-deploy-plan/src/telemetry.rs` | 436 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/verify.rs` | 324 | 7 |
 | `backend-rs/crates/pg-deploy-plan/tests/planner_parity.rs` | 182 | 3 |
@@ -736,7 +736,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 3032 | 6 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 3036 | 6 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 949 | 8 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1813 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -977,4 +977,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **971**
-- Total literal test declarations: **6305**
+- Total literal test declarations: **6306**

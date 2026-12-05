@@ -635,6 +635,13 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
             lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_CERT_PATH=%d/obj-client-cert\n");
             lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_KEY_PATH=%d/obj-client-key\n");
         }
+        // The backup daemon control plane requires the dedicated backup-client CN; the core's
+        // monitor and admin backup routes read these three variables directly.
+        if has("tls-ca") && has("backup-client-cert") && has("backup-client-key") {
+            lines.push_str("Environment=BACKUP_DAEMON_CA_CERT_PATH=%d/tls-ca\n");
+            lines.push_str("Environment=BACKUP_DAEMON_CLIENT_CERT_PATH=%d/backup-client-cert\n");
+            lines.push_str("Environment=BACKUP_DAEMON_CLIENT_KEY_PATH=%d/backup-client-key\n");
+        }
         // Redis mTLS: the CA and the redis-client leaf are credentials, not files in the
         // root-only /etc/pg/credentials source directory.
         if has("tls-ca") && has("redis-client-cert") && has("redis-client-key") {
@@ -880,6 +887,25 @@ mod tests {
         assert!(lines.contains("Environment=REDIS_CA_CERT_PATH=%d/tls-ca"));
         assert!(lines.contains("Environment=REDIS_CLIENT_CERT_PATH=%d/redis-client-cert"));
         assert!(lines.contains("Environment=REDIS_CLIENT_KEY_PATH=%d/redis-client-key"));
+    }
+
+    #[test]
+    fn core_backup_client_paths_point_at_load_credential_files() {
+        let mut credentials = credentials_for("pg-core-back");
+        credentials.push(Credential::new(
+            "backup-client-cert",
+            "pg-core-back",
+            "backup-client.crt",
+        ));
+        credentials.push(Credential::new(
+            "backup-client-key",
+            "pg-core-back",
+            "backup-client.key",
+        ));
+        let lines = credential_environment_lines("pg-core-back", &credentials);
+        assert!(lines.contains("Environment=BACKUP_DAEMON_CA_CERT_PATH=%d/tls-ca"));
+        assert!(lines.contains("Environment=BACKUP_DAEMON_CLIENT_CERT_PATH=%d/backup-client-cert"));
+        assert!(lines.contains("Environment=BACKUP_DAEMON_CLIENT_KEY_PATH=%d/backup-client-key"));
     }
 
     #[test]

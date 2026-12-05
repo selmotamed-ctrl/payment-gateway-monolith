@@ -386,6 +386,19 @@ pub fn credentials(config: &PgctlConfig, service_name: &str) -> Vec<Credential> 
             "object_storage_kek_keyring",
         ));
     }
+    // The pre-migration trigger runs on the backup host and calls the daemon's own control plane.
+    // Installing the client leaf here keeps the trigger independent of the legacy
+    // `/var/lib/pg-backup/shared/certs` copy.
+    credentials.push(Credential::new(
+        "backup-client-cert",
+        service_name,
+        "backup-client.crt",
+    ));
+    credentials.push(Credential::new(
+        "backup-client-key",
+        service_name,
+        "backup-client.key",
+    ));
     credentials
 }
 

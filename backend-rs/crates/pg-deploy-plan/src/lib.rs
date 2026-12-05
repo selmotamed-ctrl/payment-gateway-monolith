@@ -203,6 +203,21 @@ pub fn credentials_for_config(
                 "object_storage_kek_keyring",
             ));
         }
+        if config.services.backup.enabled {
+            // The core's backup monitor and admin routes call the daemon control plane over mTLS
+            // with the dedicated `backup-client` leaf (the daemon allows that CN and rejects
+            // `pg-client`).
+            credentials.push(Credential::new(
+                "backup-client-cert",
+                service_name,
+                "backup-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "backup-client-key",
+                service_name,
+                "backup-client.key",
+            ));
+        }
         if config.services.fake_rails.enabled
             && config
                 .services

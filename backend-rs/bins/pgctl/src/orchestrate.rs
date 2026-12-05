@@ -1495,8 +1495,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     let backup_trigger = format!(
                         "set -eu; \
                          CA=/etc/pg/credentials/pg-backup-daemon/internal-ca.crt; \
-                         CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
-                         KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
+                         CERT=/etc/pg/credentials/pg-backup-daemon/backup-client.crt; \
+                         KEY=/etc/pg/credentials/pg-backup-daemon/backup-client.key; \
+                         if [ ! -s \"$CERT\" ] || [ ! -s \"$KEY\" ]; then \
+                           CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
+                           KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
+                         fi; \
                          test -s \"$CA\" && test -s \"$CERT\" && test -s \"$KEY\" || {{ echo 'pre-migration backup refused: backup-daemon mTLS material is missing' >&2; exit 1; }}; \
                          API=\"https://{backup_url_host}:{b_port}\"; \
                          AUTH=(--cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\"); \
