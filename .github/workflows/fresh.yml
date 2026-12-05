@@ -30,6 +30,14 @@ on:
         description: "Stream detailed stage and subcommand logs (secrets remain redacted)."
         type: boolean
         default: false
+      runner:
+        description: "Runner label. Use a larger runner (for example ubuntu-latest-4-cores) or a self-hosted label if the target is private."
+        type: string
+        default: "ubuntu-latest"
+      portal_build_parallel:
+        description: "How many portal/UAT builds to run at once (1-6). Higher uses more RAM."
+        type: number
+        default: 2
 
 permissions:
   contents: read
@@ -43,8 +51,8 @@ jobs:
   fresh:
     name: Fresh deploy
     # A private target needs a self-hosted runner; the deploy must be able to reach
-    # the target host over SSH.
-    runs-on: ubuntu-latest
+    # the target host over SSH. Pick a larger runner label for more CPU/RAM.
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     steps:
       - name: Checkout
@@ -60,6 +68,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend-rs
+          # Keep the expensive release build cached even if the deploy fails.
+          cache-on-failure: true
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
@@ -158,16 +168,88 @@ jobs:
           set -euo pipefail
           # pgctl builds every enabled portal (and UAT when configured) with
           # `bun run build`, so the lockfile installs must exist before the deploy.
-          for workspace in packages/ui admin-front merchant-front checkout-front fake-rails-front uat-studio; do
-            echo "::group::bun install ${workspace}"
-            (cd "${workspace}" && bun install --frozen-lockfile)
-            echo "::endgroup::"
+          # These are independent workspaces, so install them concurrently.
+          printf '%s\n' packages/ui admin-front merchant-front checkout-front fake-rails-front uat-studio |
+            xargs -P 6 -I{} sh -c '
+              set -e
+              echo "::group::bun install {}"
+              cd "{}"
+              bun install --frozen-lockfile
+              echo "::endgroup::"
+            '
+
+      - name: Build release binaries, portals and UAT in parallel
+        env:
+          PORTAL_BUILD_PARALLEL: ${{ inputs.portal_build_parallel }}
+        run: |
+          set -euo pipefail
+          parallel="${PORTAL_BUILD_PARALLEL:-2}"
+          case "${parallel}" in
+            ''|*[!0-9]*) parallel=2 ;;
+          esac
+          if [ "${parallel}" -lt 1 ]; then parallel=1; fi
+          if [ "${parallel}" -gt 6 ]; then parallel=6; fi
+
+          # Start the Rust release build first; it is the long pole. This is the
+          # same package set as pgctl's local builder, so `--skip-build` can use it.
+          (
+            cd backend-rs
+            cargo build --release --bins \
+              --package core-rs \
+              --package admin-edge \
+              --package merchant-edge \
+              --package checkout-edge \
+              --package fake-rails-rs \
+              --package backup-daemon-rs \
+              --package object-storage-daemon-rs \
+              --package pgctl \
+              --package wal-fetch
+          ) &
+          rust_pid=$!
+
+          # Build the four portals and UAT concurrently. pgctl publishes existing
+          # dist/ directories when the deploy runs with `--skip-build`.
+          printf '%s\n' admin-front merchant-front checkout-front fake-rails-front uat-studio |
+            xargs -P "${parallel}" -I{} sh -c '
+              set -e
+              echo "::group::bun run build {}"
+              cd "{}"
+              bun run build
+              echo "::endgroup::"
+            '
+
+          if ! wait "${rust_pid}"; then
+            echo "::error::Rust release build failed."
+            exit 1
+          fi
+
+          # --skip-build publishes existing dist/ directories; fail early if a
+          # portal build did not produce one instead of silently keeping the old UI.
+          for dir in admin-front merchant-front checkout-front fake-rails-front uat-studio; do
+            test -d "${dir}/dist" || {
+              echo "::error::missing ${dir}/dist after the frontend build"
+              exit 1
+            }
+          done
+
+          # pgctl strips binaries when it builds them; --skip-build does not, so
+          # strip here to keep the release upload small.
+          for bin in core-rs admin-edge merchant-edge checkout-edge fake-rails-rs backup-daemon-rs object-storage-daemon-rs pgctl wal-fetch; do
+            test -x "backend-rs/target/release/${bin}" || {
+              echo "::error::missing release binary ${bin}"
+              exit 1
+            }
+            strip --strip-unneeded "backend-rs/target/release/${bin}" 2>/dev/null || true
           done
 
       - name: Fresh deploy
+        env:
+          # The release binaries were built by the previous step; do not rebuild
+          # pgctl (or let pgctl rebuild the workspace) during the deploy.
+          PGCTL_SKIP_BOOTSTRAP: "1"
         run: |
           set -euo pipefail
-          FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes)
+          FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes --skip-build)
           if [ "${{ inputs.skip_preflight }}" = "true" ]; then
             FLAGS+=(--skip-preflight)
           fi

@@ -279,10 +279,10 @@ pgctl up --env deploy/deploy.env --dry-run
 1. Add two repository secrets: `DEPLOY_ENV` (the full `.env` contents) and `SSH_KEY` (the target's passphrase-less private key).
 2. Open **Actions → Fresh deploy → Run workflow**.
 
-The job writes `deploy/deploy.env` and `~/.ssh/deploy_key` (both `0600`), installs Rust 1.100.1, Bun, `zstd` and the frozen frontend lockfiles, then runs:
+The job writes `deploy/deploy.env` and `~/.ssh/deploy_key` (both `0600`), installs Rust 1.100.1, Bun, `zstd` and the frozen frontend lockfiles. It then pre-builds the release binaries and all portals/UAT (the Rust build and portal builds run concurrently) and runs the deploy with `--skip-build`, so `pgctl` reuses those artifacts instead of rebuilding them sequentially. The optional `runner` input selects a larger runner (for example `ubuntu-latest-4-cores`); `portal_build_parallel` controls how many portal builds run at once (default 2).
 
 ```bash
-./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes
+PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes --skip-build
 ```
 
 `--accept-new-host-keys` is required on an ephemeral runner with an empty `known_hosts`; changed host keys are still rejected. The optional `skip_preflight` and `skip_watch` inputs map to `--skip-preflight` / `--skip-watch`. The optional `verbose` input streams each orchestration stage and the underlying `pgctl` subcommand reports (firewall, storage, service install, nginx, verify, watch) live; secrets remain redacted. Without it the workflow prints the stage list and the compact final report only. A `fresh-deploy` concurrency group serialises runs, the production `--i-know-what-i-am-doing` guard is unchanged, and no secret value is printed. Use a self-hosted runner if the target is not reachable from GitHub-hosted runners.

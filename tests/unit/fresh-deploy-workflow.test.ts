@@ -26,9 +26,21 @@ describe("fresh deploy workflow", () => {
 
   test("runs the destructive fresh deploy with non-interactive flags", () => {
     expect(workflow).toContain('./deploy/deploy.sh deploy/deploy.env "${FLAGS[@]}"');
-    expect(workflow).toContain("FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes)");
+    expect(workflow).toContain(
+      "FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes --skip-build)",
+    );
     expect(workflow).toContain("--skip-preflight");
     expect(workflow).toContain("--skip-watch");
+  });
+
+  test("parallelises the builds and reuses them in the deploy", () => {
+    expect(workflow).toContain("Build release binaries, portals and UAT in parallel");
+    expect(workflow).toContain("portal_build_parallel");
+    expect(workflow).toContain("xargs -P");
+    expect(workflow).toContain('PGCTL_SKIP_BOOTSTRAP: "1"');
+    expect(workflow).toContain("--skip-build");
+    expect(workflow).toContain("runner:");
+    expect(workflow).toContain("runs-on: ${{ inputs.runner }}");
   });
 
   test("installs the toolchain and frontend lockfiles the deploy builds need", () => {

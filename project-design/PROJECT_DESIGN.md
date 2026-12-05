@@ -12779,10 +12779,10 @@ pgctl rollback --to <version-commit> --dry-run
 - `DEPLOY_ENV` — the complete deployment `.env`; the workflow writes it to `deploy/deploy.env` (0600).
 - `SSH_KEY` — the target's passphrase-less private key; the workflow writes it to `~/.ssh/deploy_key` (0600) and appends `DEPLOY_SSH_KEY_PATH=~/.ssh/deploy_key` after the secret content, so it overrides a global key path in the secret (per-role `*_SSH_KEY_PATH` values still win). The key is validated with `ssh-keygen -y` before the deploy so an encrypted or malformed key fails immediately.
 
-The job installs Rust 1.100.1 (the workspace toolchain), Bun and `zstd`, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio` (pgctl builds every enabled portal), and runs:
+The job installs Rust 1.100.1 (the workspace toolchain), Bun and `zstd`, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio` in parallel, then pre-builds the nine release binaries and all four portals/UAT. The Rust release build and the portal builds run concurrently; `portal_build_parallel` bounds the portal builds (default 2), and the `runner` input selects a larger runner. The deploy reuses the artifacts with `PGCTL_SKIP_BOOTSTRAP=1` and `--skip-build`, so `pgctl` does not rebuild them sequentially:
 
 ```bash
-./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes
+PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes --skip-build
 ```
 
 `--accept-new-host-keys` is required on an ephemeral hosted runner (empty `known_hosts`; changed keys are still rejected) and `--yes` keeps the run non-interactive. Optional dispatch inputs `skip_preflight` and `skip_watch` add `--skip-preflight` / `--skip-watch`; `verbose` adds `--verbose`, which streams each orchestration log line and the firewall/storage/service/nginx/verify/watch subcommand reports to stderr live (secrets are redacted), while the final report stays compact. A `fresh-deploy` concurrency group serialises runs because `--force-fresh` drops and recreates the databases after the engine's mandatory pre-wipe dump. The production guard is unchanged: a `DEPLOY_ENV=production` file still needs `--i-know-what-i-am-doing`. The job has `contents: read` and never prints secret values (only the env key names).
