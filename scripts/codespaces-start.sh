@@ -96,6 +96,7 @@ init_secrets() {
       local val
       if [[ "$name" == "DEV_PASSWORD" || "$name" == "FAKE_RAILS_ADMIN_PASSWORD" ]]; then val="$(gen_pwd)"
       elif [[ "$name" == "OBJECT_STORAGE_KEK_KEYRING" ]]; then val="v1:$(openssl rand -hex 32)"
+      elif [[ "$name" == "KMS_KEYS_JSON" ]]; then val="{\"credential-set\":\"$(openssl rand -base64 32 | tr -d '\n')\"}"
       else val="$(gen_hex)"; fi
       printf -v "$name" '%s' "$val"
       printf '%s=%q\n' "$name" "$val" >> "$SECRETS_FILE"
@@ -103,7 +104,7 @@ init_secrets() {
     fi
   }
   touch "$SECRETS_FILE"; chmod 600 "$SECRETS_FILE"
-  for s in KMS_MASTER_KEY OBJECT_STORAGE_KEK_KEYRING DEV_PASSWORD FAKE_RAILS_ADMIN_PASSWORD FAKE_RAILS_JWT_SECRET FAKE_RAILS_SEEDER_TOKEN FAKE_RAILS_CONTROL_TOKEN; do
+  for s in KMS_MASTER_KEY KMS_KEYS_JSON OBJECT_STORAGE_KEK_KEYRING DEV_PASSWORD FAKE_RAILS_ADMIN_PASSWORD FAKE_RAILS_JWT_SECRET FAKE_RAILS_SEEDER_TOKEN FAKE_RAILS_CONTROL_TOKEN; do
     ensure "$s"
   done
 }
@@ -220,12 +221,12 @@ cmd_start() {
 
   step "Seed Base Data & Dev Users"
   if [[ ! -f "$STATE/seed.done" ]]; then
-    MTLS_REQUIRED=false DATABASE_URL="$DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base >/dev/null
-    MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base >/dev/null
-    MTLS_REQUIRED=false DEV_PASSWORD="$DEV_PASSWORD" DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users >/dev/null
+    MTLS_REQUIRED=false DATABASE_URL="$DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" seed base >/dev/null
+    MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" "$CORE_BIN" seed base >/dev/null
+    MTLS_REQUIRED=false KMS_KEYS_JSON="$KMS_KEYS_JSON" DEV_PASSWORD="$DEV_PASSWORD" DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users >/dev/null
     : > "$STATE/seed.done"
   fi
-  MTLS_REQUIRED=false \
+  MTLS_REQUIRED=false KMS_KEYS_JSON="$KMS_KEYS_JSON" \
   FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
     FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:$FAKE_RAILS_BACK_PORT" \
     FAKE_RAILS_BROWSER_BASE_URL="$(public_url "$FAKE_RAILS_FRONT_PORT")" \
