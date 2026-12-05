@@ -90,6 +90,7 @@ This is the canonical entrypoint for the payment-gateway project design.
 - [Backup Daemon](parts/07-deploy/06-backup-daemon.md) — `deploy.backup` · `implemented`
 - [Health Verification, Rollback and Recovery](parts/07-deploy/07-health-rollback-and-recovery.md) — `deploy.health` · `implemented`
 - [GitHub Codespaces and One-Command Local Launcher](parts/07-deploy/08-codespaces.md) — `deploy.codespaces` · `partial`
+- [Deployment Engine Audit and Optimization](parts/07-deploy/09-engine-audit-and-optimization.md) — `deploy.engine-audit` · `partial`
 
 ### 08-testing
 

@@ -140,6 +140,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - name: Install @pg/ui
+        working-directory: packages/ui
+        run: bun install --frozen-lockfile
       - name: Install (frozen lockfile)
         working-directory: ${{ matrix.workspace }}
         run: bun install --frozen-lockfile
@@ -155,9 +158,10 @@ jobs:
       - name: Install (frozen lockfile)
         working-directory: uat-studio
         run: bun install --frozen-lockfile
-      - name: Test & build UAT Studio
+      - name: Build & test UAT Studio
         working-directory: uat-studio
-        run: bun test && bun run build
+        # The server test serves the built dist/; build first or /api/health reports 503.
+        run: bun run build && bun test
 
   tests-workspace:
     runs-on: ubuntu-latest
@@ -167,9 +171,9 @@ jobs:
       - name: Install (frozen lockfile)
         working-directory: tests
         run: bun install --frozen-lockfile
-      - name: Install the frontends whose sources the unit tests import
+      - name: Install @pg/ui and the frontends whose sources the unit tests import
         run: |
-          for workspace in admin-front merchant-front checkout-front fake-rails-front; do
+          for workspace in packages/ui admin-front merchant-front checkout-front fake-rails-front; do
             (cd "$workspace" && bun install --frozen-lockfile)
           done
       - name: Root Vitest suite
@@ -189,6 +193,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - name: Install @pg/ui
+        working-directory: packages/ui
+        run: bun install --frozen-lockfile
       - name: Install (frozen lockfile)
         working-directory: ${{ matrix.workspace }}
         run: bun install --frozen-lockfile
