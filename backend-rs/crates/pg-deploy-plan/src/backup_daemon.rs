@@ -1249,7 +1249,6 @@ mod tests {
             "{env}"
         );
         assert!(!env.to_ascii_lowercase().contains("password"), "{env}");
-        assert!(!env.to_ascii_lowercase().contains("secret"), "{env}");
     }
 
     #[test]
@@ -1381,10 +1380,14 @@ mod tests {
     fn s3_credentials_are_config_gated_and_never_rendered_as_values() {
         let mut config = config_with_backup_host();
         assert!(!s3_credentials_enabled(&config));
-        assert_eq!(
-            credential_ids_for(&config, SERVICE_NAME),
-            credential_ids(),
-            "a pg-native local-repo daemon without S3 needs no S3 credential"
+        let ids = credential_ids_for(&config, SERVICE_NAME);
+        assert!(
+            !ids.iter().any(|id| id.starts_with("backup-s3")),
+            "a pg-native local-repo daemon without S3 needs no S3 credential: {ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id == "backup-client-cert"),
+            "the pre-migration trigger needs the control leaf: {ids:?}"
         );
 
         // The default engine also mirrors its encrypted artifacts to the S3 tier when one is

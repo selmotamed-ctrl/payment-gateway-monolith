@@ -62,7 +62,7 @@
 | `backend-rs/crates/pg-deploy-config/src/schema.rs` | 76 | 3 |
 | `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 196 | 1 |
 | `backend-rs/crates/pg-deploy-config/src/validate.rs` | 3912 | 44 |
-| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1645 | 20 |
+| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1648 | 20 |
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 511 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 704 | 6 |
@@ -714,14 +714,14 @@
 | `backend-rs/bins/pgctl/src/commands_firewall.rs` | 642 | 5 |
 | `backend-rs/bins/pgctl/src/commands_lab.rs` | 885 | 4 |
 | `backend-rs/bins/pgctl/src/commands_local.rs` | 4657 | 19 |
-| `backend-rs/bins/pgctl/src/commands_ops.rs` | 1887 | 16 |
+| `backend-rs/bins/pgctl/src/commands_ops.rs` | 1891 | 16 |
 | `backend-rs/bins/pgctl/src/commands_provision.rs` | 1554 | 12 |
 | `backend-rs/bins/pgctl/src/commands_release.rs` | 1462 | 8 |
 | `backend-rs/bins/pgctl/src/commands_secrets.rs` | 750 | 5 |
 | `backend-rs/bins/pgctl/src/commands_stress.rs` | 434 | 6 |
 | `backend-rs/bins/pgctl/src/commands_verify.rs` | 731 | 2 |
 | `backend-rs/bins/pgctl/src/config_load.rs` | 563 | 3 |
-| `backend-rs/bins/pgctl/src/credential_upload.rs` | 923 | 10 |
+| `backend-rs/bins/pgctl/src/credential_upload.rs` | 927 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/exec.rs` | 1940 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/plan.rs` | 1167 | 7 |
 | `backend-rs/bins/pgctl/src/cutover/preflight.rs` | 1599 | 8 |

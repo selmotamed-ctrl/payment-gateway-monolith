@@ -1564,6 +1564,8 @@ mod tests {
             "internal-ca.crt",
             "backup-daemon.crt",
             "backup-daemon.key",
+            "backup-client.crt",
+            "backup-client.key",
             "crl.pem",
         ] {
             std::fs::write(pki.join(file), format!("fixture {file}")).expect("pki file");
@@ -1647,6 +1649,8 @@ mod tests {
             "internal-ca.crt",
             "backup-daemon.crt",
             "backup-daemon.key",
+            "backup-client.crt",
+            "backup-client.key",
             "crl.pem",
         ] {
             std::fs::write(pki.join(file), "fixture").expect("pki file");

@@ -1474,7 +1474,7 @@ mod tests {
 
         let (userlist, u_secrets) = pgbouncer_userlist(&settings);
         assert!(
-            userlist.contains("\"pgw_worker_login\" \"{{scram:pg_worker_password}}\""),
+            userlist.contains("\"pgw_worker_login\" \"{{secret:pg_worker_password}}\""),
             "{userlist}"
         );
         assert!(u_secrets.iter().any(|s| s == "pg_worker_password"));

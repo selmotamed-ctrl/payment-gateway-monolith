@@ -618,6 +618,8 @@ mod tests {
             "internal-ca.crt",
             "backup-daemon.crt",
             "backup-daemon.key",
+            "backup-client.crt",
+            "backup-client.key",
             "crl.pem",
         ] {
             std::fs::write(dir.path().join(name), format!("fixture-{name}")).expect("write");
@@ -653,6 +655,8 @@ mod tests {
             "internal-ca.crt",
             "backup-daemon.crt",
             "backup-daemon.key",
+            "backup-client.crt",
+            "backup-client.key",
             "crl.pem",
         ] {
             std::fs::write(dir.path().join(name), "fixture").expect("write");

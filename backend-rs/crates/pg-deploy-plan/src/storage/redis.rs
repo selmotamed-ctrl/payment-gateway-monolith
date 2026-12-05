@@ -616,7 +616,7 @@ mod tests {
         // must present the redis-client leaf uploaded next to the server material.
         assert!(text.contains("client.crt"));
         assert!(text.contains("client.key"));
-        assert!(text.contains("missing /etc/pg-redis/tls/client.crt"));
+        assert!(text.contains("missing /etc/pg-redis/tls/$f"));
     }
 
     #[test]
