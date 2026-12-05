@@ -86,7 +86,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/pgbouncer.rs` | 389 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1126 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 656 | 3 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 659 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1483 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |

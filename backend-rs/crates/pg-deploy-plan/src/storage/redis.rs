@@ -327,8 +327,11 @@ fn redis_steps(
             ),
             VerifyExpect::ExitZero,
         ));
-        let (acl_script, acl_secrets) =
-            redis_checked_script(redis, "core", "ACL LIST", "grep -q '^user default off'");
+        // `ACL LIST` is an admin command and every service user deliberately lacks `@admin`.
+        // Verify the provisioned ACL file instead: it is root-managed and the only source the
+        // running server loads.
+        let acl_script =
+            format!("set -eu\ngrep -q '^user default off' {REDIS_CONFIG_DIR}/users.acl");
         steps.push(script_step(
             "verify-acl",
             "the default user is disabled",
@@ -336,7 +339,7 @@ fn redis_steps(
             true,
             acl_script,
             RestartPolicy::None,
-            acl_secrets,
+            Vec::new(),
         ));
     }
     steps
