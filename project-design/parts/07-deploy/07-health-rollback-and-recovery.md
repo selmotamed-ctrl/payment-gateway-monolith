@@ -3,7 +3,7 @@ id: deploy.health
 title: Health Verification, Rollback and Recovery
 status: implemented
 confidence: high
-last_verified: 2026-12-03
+last_verified: 2026-12-04
 verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
@@ -150,7 +150,9 @@ A full multi-host verification is therefore a composition of `lab run` (or the m
 
 ### 3.7 Rolling and handoff gates
 
-`pgctl deploy` selects changed services from the release diff. Handoff-capable services (core, edges) start `@next`, wait for readiness, switch the link, drain the old instance and stop `@next`; a failed readiness probe aborts before the switch. Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted and verified by their own unit check.
+`pgctl deploy` selects changed services from the release diff. Handoff-capable services (core, edges) start `@next`, wait for readiness, switch the link, drain the old instance and stop `@next`; a failed readiness probe aborts before the switch. The current instance probes `port+20000`; `@next` probes `port+21000` (both below the ephemeral range and non-overlapping, so co-located services cannot steal each other's readiness port). Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted and verified by their own unit check.
+
+Fleet verification gives each check 45 s and, if the SSH transport fails (timeout/reset rather than a service error), reconnects once and retries the whole host before reporting failures. This prevents a transient network change from turning a healthy fleet into 17 false failures.
 
 The handoff is local by design (`--execute` refuses a remote host). A multi-host rollout is a sequence of `service install` + `deploy --execute` per host, with the same per-host gate.
 
@@ -349,3 +351,5 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - 2026-12-02: rewritten for the Rust health payloads, handoff, watch and rollback; the TypeScript `healthVerifier` and PM2 rollback caveat are retired.
 - 2026-12-03: implemented cross-host `pgctl verify`, live SSH `/metrics` polling (`pgctl watch --live`), remote `pgctl rollback --execute` with live DB schema check (`schema_min`/`schema_max`), `pgctl status`, `pgctl logs`, and guarded `pgctl destroy`.
 - 2026-12-03: updated live watch / Stage 16 `pgctl up` exit codes (`EXIT_ROLLBACK_OK = 4`, `EXIT_ROLLBACK_FAILED = 5`) and aligned status sections with cross-host verification, remote auto-rollback, and `keep_releases` pruning.
+- 2026-12-04 (deploy-engine hardening): `pgctl verify` and Stage 15 use `verify_fleet_with_secrets` (resolving secret-backed `host.sudo_password`), resolve systemd units from `Plan` (`pg-postgres-*`/`pg-audit-db`/`pg-log-db`, `pg-pgbouncer`, `pg-redis`, `*-nginx`), execute `MtlsHealth` and PostgreSQL `TcpConnect` checks privileged, and pick service-matched client certificates for `pg-backup-daemon`, `pg-object-storage-daemon`, and `pg-core*`.
+- 2026-12-04 (verification resilience): check timeout 20s -> 45s, curl probes 5s -> 10s, and one automatic reconnect + whole-host retry when the transport itself fails. Handoff readiness ports moved to `port+20000` current / `port+21000` next to stop co-located collisions.

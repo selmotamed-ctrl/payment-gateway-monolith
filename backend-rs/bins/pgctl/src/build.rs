@@ -140,6 +140,8 @@ pub fn build_rust_release(
                 "object-storage-daemon-rs",
                 "--package",
                 "pgctl",
+                "--package",
+                "wal-fetch",
             ])
             .status()
             .map_err(|e| format!("failed to run cargo build --release: {e}"))?;
@@ -161,13 +163,29 @@ pub fn build_rust_release(
             None
         };
         if let Some(strip_cmd) = strip_bin {
+            let pid = std::process::id();
             for bin in BINARIES {
                 let p = bin_dir.join(bin);
                 if p.is_file() {
-                    let _ = Command::new(strip_cmd)
+                    // Strip into a sibling temp file and rename atomically so stripping a
+                    // currently running executable (e.g. `pgctl` itself) never hits ETXTBSY.
+                    let tmp = bin_dir.join(format!(".{bin}.strip.{pid}"));
+                    let status = Command::new(strip_cmd)
                         .arg("--strip-unneeded")
+                        .arg("-o")
+                        .arg(&tmp)
                         .arg(&p)
                         .status();
+                    match status {
+                        Ok(s) if s.success() => {
+                            if std::fs::rename(&tmp, &p).is_err() {
+                                let _ = std::fs::remove_file(&tmp);
+                            }
+                        }
+                        _ => {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    }
                 }
             }
         }

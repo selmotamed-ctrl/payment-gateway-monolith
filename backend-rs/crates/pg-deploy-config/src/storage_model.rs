@@ -501,6 +501,17 @@ pub struct AdminBootstrapConfig {
     pub full_name: Option<String>,
     /// Also create development users via `core-rs admin dev-users` (refused in production).
     pub create_dev_users: bool,
+    /// Reference (`secret:<name>`) to the shared development password (`DEV_PASSWORD`); required
+    /// when `create_dev_users` is set.
+    pub dev_password: Option<String>,
+    /// Development maker admin (default `dev-admin@payment-gateway.local`).
+    pub dev_admin_email: Option<String>,
+    /// Development checker admin (default `dev-checker@payment-gateway.local`).
+    pub dev_checker_email: Option<String>,
+    /// Development merchant user (default `dev-merchant@payment-gateway.local`).
+    pub dev_merchant_email: Option<String>,
+    /// Additional named superuser admins seeded with the dev password (test team accounts).
+    pub dev_extra_admins: Vec<String>,
 }
 
 /// `[uat_studio]`: optional UAT Studio portal/backend (development/staging/test only).
@@ -508,12 +519,23 @@ pub struct AdminBootstrapConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct UatStudioConfig {
     pub enabled: bool,
+    /// Host that serves UAT Studio (default: the first core host).
     pub host: Option<String>,
+    /// Loopback backend listener (5299).
     pub port: u16,
+    /// Nginx TLS listener of the UAT vhost (443, shared by `server_name`).
     pub nginx_port: u16,
+    /// Public FQDN of the UAT vhost; with `tls.mode = "certbot"` it gets its own ACME certificate.
     pub domain: Option<String>,
     pub ssl: bool,
+    /// Optional source allowlist for the vhost (empty = any source; basic auth still applies).
     pub allowed_cidrs: Vec<String>,
+    /// HTTP basic-auth user in front of UAT Studio (and the mail inbox under `/mail/`).
+    pub basic_auth_user: Option<String>,
+    /// Reference (`secret:<name>`) to the basic-auth password; required with a public `domain`.
+    pub basic_auth_password: Option<String>,
+    /// UAT runs ("tracks") created idempotently after deploy, one per tester name.
+    pub tracks: Vec<String>,
 }
 
 impl Default for UatStudioConfig {
@@ -526,6 +548,9 @@ impl Default for UatStudioConfig {
             domain: None,
             ssl: true,
             allowed_cidrs: Vec::new(),
+            basic_auth_user: None,
+            basic_auth_password: None,
+            tracks: Vec::new(),
         }
     }
 }

@@ -17,7 +17,7 @@ Pick the layout that matches your environment before creating `.env`. **Co-locat
 ### Non-Negotiable Production Rules (Enforced by `pgctl`)
 1. **Never place PostgreSQL on a public edge host** in `DEPLOY_ENV=production` (`PROD_DB_ON_PUBLIC_EDGE` blocks it).
 2. **Keep backups and Object Storage off the primary DB host** (and configure S3 or off-site SSH mirroring).
-3. **Never expose `admin` publicly**: bind `ADMIN_DOMAIN` only on private DNS/VPN and restrict `LAN_ALLOWED_CIDRS`.
+3. **Keep `admin` LAN-only by default**: bind `ADMIN_DOMAIN` only on private DNS/VPN and restrict `LAN_ALLOWED_CIDRS`. Publishing it is an explicit opt-in: `ADMIN_EXPOSE_PUBLIC=true` + `ADMIN_PUBLIC_HOST=<fqdn>` (and `ADMIN_NGINX_LAN_PORT=443` to share the public listener). Outside `DEPLOY_ENV=development|test` it is refused unless `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` (`ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`); every exposure is reported as `ADMIN_PUBLIC_EXPOSURE`. The vhost then has no LAN allowlist, so MFA, strong passwords and server-side maker-checker are the only barriers.
 4. **Never leave dev tiers enabled in production**: `FAKE_RAILS_ENABLED`, `UAT_STUDIO_ENABLED`, `LOCAL_MAIL_SINK_ENABLED`, `ADMIN_CREATE_DEV_USERS`, and `self_signed` public TLS are blocked in production.
 
 ---
@@ -100,6 +100,29 @@ WATCH_ENABLED=true
 WATCH_WINDOW_MINUTES=5
 WATCH_AUTO_ROLLBACK=true
 ```
+
+#### Recipe 1b: Shared Test Server (seeded users, UAT Studio, public admin)
+
+A complete worked example lives in `deploy/pg-dev/` (gitignored: it holds secrets). On top of Recipe 1:
+
+```ini
+DEPLOY_ENV=staging
+ADMIN_PUBLIC_HOST=admin.test.example.com
+ADMIN_EXPOSE_PUBLIC=true
+ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true       # required outside development/test
+ADMIN_NGINX_LAN_PORT=443
+ADMIN_CREATE_DEV_USERS=true
+DEV_PASSWORD=...                          # shared test password (secret)
+DEV_EXTRA_ADMIN_EMAILS=alice@test.dev,bob@test.dev
+UAT_STUDIO_ENABLED=true
+UAT_STUDIO_DOMAIN=uat.test.example.com
+UAT_STUDIO_BASIC_AUTH_USER=uat
+UAT_STUDIO_BASIC_AUTH_PASSWORD=...        # secret; UAT Studio has no login of its own
+UAT_STUDIO_TRACKS=alice,bob
+LOCAL_MAIL_SINK_ENABLED=true              # OTP/notification inbox at https://<uat-domain>/mail/
+```
+
+`pgctl up` then seeds the dev maker/checker/merchant plus the extra admins, deploys UAT Studio behind basic auth with its own ACME certificate, and creates one UAT track per name.
 
 #### Recipe 2: Multi-Node Production HA (`*_NODES` Topology)
 
@@ -230,8 +253,10 @@ pgctl up --env deploy/deploy.env --dry-run
 
 #### What Happens Automatically
 - **Auto Mode (`DEPLOY_MODE=auto`)**: Inspects `/var/lib/pgctl/deploy-state.json` and existing data on each machine to choose **`fresh`** (initial OS/PKI/DB/seed setup), **`update`** (pre-migrate backup trigger + forward migrations + config convergence + zero-downtime `SO_REUSEPORT` handoffs), **`scale-out`** (bootstrapping newly added nodes while updating peers), or **`repair`** (resuming interrupted stages).
-- **Emptiness Protection**: A `fresh` deploy refuses to touch hosts that already contain PG tables, Redis keys, or vault files unless you pass `--force-fresh` (plus `--i-know-what-i-am-doing` in production), which dumps a safety backup to `/var/lib/pgctl/pre-wipe-backups/` first and **never** deletes `/var/lib/pg-backup`.
-- **Live Watch & Auto-Rollback**: After verification passes, `pgctl up` monitors Prometheus `/metrics` when `WATCH_ENABLED=true`. If error rate, p95 latency, or worker errors breach SLOs and `WATCH_AUTO_ROLLBACK=true`, it automatically rolls back compute services to the previous release.
+- **Portals**: every enabled admin/merchant/checkout/Fake Rails role gets its built SPA automatically; no `--with-portals` flag is required.
+- **Safe force-fresh**: A `fresh` deploy refuses to touch hosts that already contain data unless you pass `--force-fresh` (plus `--i-know-what-i-am-doing` in production). It then writes a verified `pg_dump` of the Live database to `/var/lib/pgctl/pre-wipe-backups/` and aborts if that dump cannot be written. It never deletes `/var/lib/pg-backup`. On a force-fresh, package/TLS/service-configuration convergence markers are preserved, so only data-bearing PostgreSQL/audit/log steps re-run.
+- **Content-addressed rollout**: release archives and portal bundles are reused when the host already has them. If the archive is absent but every deployed file matches the local manifest, `pgctl` adopts the tree and uploads only the small manifest/SBOM; uploads are chunked, resumable and SHA-verified.
+- **Live Watch & Auto-Rollback**: After verification passes, `pgctl up` monitors Prometheus `/metrics` when `WATCH_ENABLED=true`. If error rate, p95 latency, or worker errors breach SLOs and `WATCH_AUTO_ROLLBACK=true`, it automatically rolls back compute services to the previous release. `WATCH_ENABLED=false` skips the window (the deploy summary prints per-stage timings).
 
 #### Common `pgctl up` Options
 

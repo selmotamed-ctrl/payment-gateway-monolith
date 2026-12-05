@@ -481,6 +481,14 @@ pub struct TierSettings {
     pub partitions_ahead: u32,
 }
 
+fn non_empty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
+    if value.trim().is_empty() {
+        fallback
+    } else {
+        value.trim()
+    }
+}
+
 fn tier_default(database: &str, owner: &str, writer: &str) -> TierSettings {
     TierSettings {
         database: database.to_owned(),
@@ -559,8 +567,26 @@ pub struct HostRef {
     pub port: u16,
 }
 
+fn role_port(host: &pg_deploy_config::Host, role: Role, default: u16) -> u16 {
+    if role == Role::Pgbouncer {
+        if host.roles == [Role::Pgbouncer] {
+            return host.service_port.unwrap_or(default);
+        }
+        return default;
+    }
+    let service_roles = host
+        .roles
+        .iter()
+        .filter(|candidate| **candidate != Role::Pgbouncer)
+        .count();
+    if service_roles > 1 {
+        return default;
+    }
+    host.service_port.unwrap_or(default)
+}
+
 impl HostRef {
-    fn from_host(host: &pg_deploy_config::Host, port: u16) -> Self {
+    fn from_host(host: &pg_deploy_config::Host, role: Role, default_port: u16) -> Self {
         Self {
             id: host.name.clone(),
             address: host.address.clone(),
@@ -569,7 +595,7 @@ impl HostRef {
             } else {
                 host.private_ip.clone()
             },
-            port: host.service_port.unwrap_or(port),
+            port: role_port(host, role, default_port),
         }
     }
 }
@@ -602,7 +628,7 @@ impl Topology {
         let primary = config
             .hosts_with_role(Role::PgPrimary)
             .first()
-            .map(|host| HostRef::from_host(host, config.database.port))
+            .map(|host| HostRef::from_host(host, Role::PgPrimary, config.database.port))
             .or_else(|| {
                 config.database.host.as_ref().map(|host| HostRef {
                     id: "database".to_owned(),
@@ -614,12 +640,12 @@ impl Topology {
         let replicas = config
             .hosts_with_role(Role::PgReplica)
             .iter()
-            .map(|host| HostRef::from_host(host, config.database.port))
+            .map(|host| HostRef::from_host(host, Role::PgReplica, config.database.port))
             .collect::<Vec<_>>();
         let mut pgbouncer = config
             .hosts_with_role(Role::Pgbouncer)
             .iter()
-            .map(|host| HostRef::from_host(host, config.database.pgbouncer_port))
+            .map(|host| HostRef::from_host(host, Role::Pgbouncer, config.database.pgbouncer_port))
             .collect::<Vec<_>>();
         if pgbouncer.is_empty() && config.database.pgbouncer {
             if let Some(primary) = &primary {
@@ -635,23 +661,23 @@ impl Topology {
             redis: config
                 .hosts_with_role(Role::Redis)
                 .iter()
-                .map(|host| HostRef::from_host(host, config.redis.port))
+                .map(|host| HostRef::from_host(host, Role::Redis, config.redis.port))
                 .collect(),
             audit: config
                 .first_host_with_role(Role::AuditDb)
-                .map(|host| HostRef::from_host(host, config.database.port)),
+                .map(|host| HostRef::from_host(host, Role::AuditDb, config.database.port)),
             log: config
                 .first_host_with_role(Role::LogDb)
-                .map(|host| HostRef::from_host(host, config.database.port)),
+                .map(|host| HostRef::from_host(host, Role::LogDb, config.database.port)),
             core: config
                 .hosts_with_role(Role::Core)
                 .iter()
-                .map(|host| HostRef::from_host(host, config.services.core.port))
+                .map(|host| HostRef::from_host(host, Role::Core, config.services.core.port))
                 .collect(),
             backup: config
                 .hosts_with_role(Role::Backup)
                 .iter()
-                .map(|host| HostRef::from_host(host, config.services.backup.port))
+                .map(|host| HostRef::from_host(host, Role::Backup, config.services.backup.port))
                 .collect(),
         }
     }
@@ -699,20 +725,45 @@ impl StorageSettings {
                 db: config.redis.db,
                 tls: config.redis.tls,
                 password: config.redis.password.clone(),
+                maxmemory: if config.redis.maxmemory.trim().is_empty() {
+                    RedisSettings::default().maxmemory
+                } else {
+                    config.redis.maxmemory.trim().to_owned()
+                },
                 ..RedisSettings::default()
             },
             // One owner role (`pgw_owner`) owns both databases, so both tiers use the same
             // password reference; a per-tier override is allowed only when the other tier is
             // absent (otherwise the last apply would rotate the shared role's password).
+            // The database name, writer role and writer password come from `[audit_database]` /
+            // `[log_database]` (the same values the services' AUDIT_/LOG_DATABASE_URL use), so
+            // the provisioned tier and the runtime connection strings always agree.
             audit: TierSettings {
                 owner_password: Some("secret:pgw_owner_password".to_owned()),
-                writer_password: Some("secret:audit_db_password".to_owned()),
-                ..tier_default("payment_gateway_audit", "pgw_owner", "gw_audit_writer")
+                writer_password: config
+                    .audit_database
+                    .password
+                    .clone()
+                    .or_else(|| Some("secret:audit_db_password".to_owned())),
+                ..tier_default(
+                    non_empty_or(&config.audit_database.name, "payment_gateway_audit"),
+                    "pgw_owner",
+                    non_empty_or(&config.audit_database.user, "gw_audit_writer"),
+                )
             },
             log: TierSettings {
                 owner_password: Some("secret:pgw_owner_password".to_owned()),
-                writer_password: Some("secret:log_db_password".to_owned()),
-                ..tier_default("payment_gateway_log", "pgw_owner", "gw_log_writer")
+                writer_password: config
+                    .log_database
+                    .password
+                    .clone()
+                    .or_else(|| Some("secret:log_db_password".to_owned())),
+                retention_months: u32::from(config.log_database.retention_months.max(1)),
+                ..tier_default(
+                    non_empty_or(&config.log_database.name, "payment_gateway_log"),
+                    "pgw_owner",
+                    non_empty_or(&config.log_database.user, "gw_log_writer"),
+                )
             },
             clamav: ClamavSettings::default(),
         };

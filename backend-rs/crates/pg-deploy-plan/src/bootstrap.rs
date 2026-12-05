@@ -202,6 +202,7 @@ pub fn fresh_emptiness_probe_script(config: &PgctlConfig) -> String {
         .collect::<Vec<_>>()
         .join(",");
     let redis_port = config.redis.port;
+    let pg_port = config.database.port;
     let vault_dir = if config.object_storage.root.trim().is_empty() {
         "/var/lib/pg-object-storage"
     } else {
@@ -210,16 +211,20 @@ pub fn fresh_emptiness_probe_script(config: &PgctlConfig) -> String {
 
     format!(
         "set +e\n\
-         if command -v psql >/dev/null 2>&1 && systemctl is-active --quiet postgresql 2>/dev/null; then\n\
-           DBS=$(su - postgres -c \"psql -Atqc \\\"SELECT string_agg(datname, ',') FROM pg_database WHERE datname IN ({sql_list})\\\"\" 2>/dev/null || true)\n\
-           ROWS=$(su - postgres -c \"psql -d {} -Atqc \\\"SELECT COALESCE(SUM(n_live_tup),0) FROM pg_stat_user_tables\\\"\" 2>/dev/null || echo 0)\n\
+         if command -v psql >/dev/null 2>&1 && command -v pg_isready >/dev/null 2>&1 && su - postgres -c \"pg_isready -q -p {pg_port}\" 2>/dev/null; then\n\
+           DBS=$(su - postgres -c \"psql -p {pg_port} -Atqc \\\"SELECT string_agg(datname, ',') FROM pg_database WHERE datname IN ({sql_list})\\\"\" 2>/dev/null || true)\n\
+           ROWS=$(su - postgres -c \"psql -p {pg_port} -d {} -Atqc \\\"SELECT COALESCE(SUM(n_live_tup),0) FROM pg_stat_user_tables\\\"\" 2>/dev/null || echo 0)\n\
            printf 'PG_DBS=%s\\nPG_ROWS=%s\\n' \"$DBS\" \"$ROWS\"\n\
          else\n\
            printf 'PG_DBS=\\nPG_ROWS=0\\n'\n\
          fi\n\
          CLI=$(command -v redis-cli || command -v valkey-cli || true)\n\
          if [ -n \"$CLI\" ]; then\n\
-           RKEYS=$($CLI --tls --cacert /etc/pg-redis/tls/ca-chain.crt -p {redis_port} DBSIZE 2>/dev/null | grep -oE '[0-9]+' || $CLI -p {redis_port} DBSIZE 2>/dev/null | grep -oE '[0-9]+' || echo 0)\n\
+           CA_ARG=\"\"\n\
+           for c in /etc/pg-redis/tls/ca-chain.crt /etc/redis/tls/ca-chain.crt; do\n\
+             if [ -f \"$c\" ]; then CA_ARG=\"--tls --cacert $c\"; break; fi\n\
+           done\n\
+           RKEYS=$($CLI $CA_ARG -p {redis_port} DBSIZE 2>/dev/null | grep -oE '[0-9]+' || $CLI -p {redis_port} DBSIZE 2>/dev/null | grep -oE '[0-9]+' || echo 0)\n\
            printf 'REDIS_KEYS=%s\\n' \"$RKEYS\"\n\
          else\n\
            printf 'REDIS_KEYS=0\\n'\n\
@@ -278,31 +283,58 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
     }
 
     let mut script = format!(
-        "set -e\ninstall -d -m 0700 {}\n",
+        "set -e\ninstall -d -m 0700 {}\n\
+         systemctl stop 'pg-core-*' 'pg-admin-*' 'pg-merchant-*' 'pg-checkout-*' 'pg-fake-rails-*' pg-backup-daemon pg-object-storage-daemon pg-uat-studio pg-mail-sink pgbouncer 2>/dev/null || true\n\
+         for u in $(systemctl list-units --all --plain --no-legend 'pg-*@next.service' 2>/dev/null | awk '{{print $1}}'); do systemctl stop \"$u\" 2>/dev/null || true; done\n\
+         systemctl reset-failed 'pg-*@next.service' 2>/dev/null || true\n",
         shell_quote(PRE_WIPE_BACKUP_DIR)
     );
     if host.has_role(Role::PgPrimary) || host.has_role(Role::AuditDb) || host.has_role(Role::LogDb)
     {
+        let pg_port = config.database.port;
         let main_db = shell_quote(&config.database.name);
+        let main_lit = config.database.name.replace('\'', "''");
         let dump_file = format!(
             "{PRE_WIPE_BACKUP_DIR}/pre-wipe-{}-{epoch}.dump",
             config.database.name
         );
-        script.push_str(&format!(
-            "if command -v pg_dump >/dev/null 2>&1 && systemctl is-active --quiet postgresql 2>/dev/null; then\n\
-               su - postgres -c \"pg_dump -Fc -d {main_db} -f {}\" 2>/dev/null || true\n\
-             fi\n",
-            shell_quote(&dump_file)
-        ));
+        let mut drop_sql = String::new();
         for db in &dbs {
             let ident = db.replace('"', "\"\"");
             let lit = db.replace('\'', "''");
-            script.push_str(&format!(
-                "if systemctl is-active --quiet postgresql 2>/dev/null; then\n\
-                   su - postgres -c \"psql -v ON_ERROR_STOP=1 -c \\\"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{lit}' AND pid <> pg_backend_pid();\\\"\" >/dev/null 2>&1 || true\n\
-                   su - postgres -c \"psql -c \\\"DROP DATABASE IF EXISTS \\\\\\\"{ident}\\\\\\\";\\\"\" >/dev/null 2>&1 || true\n\
-                 fi\n"
+            drop_sql.push_str(&format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{lit}' AND pid <> pg_backend_pid();\n\
+                 DROP DATABASE IF EXISTS \"{ident}\" WITH (FORCE);\n"
             ));
+        }
+        script.push_str(&format!(
+            "if command -v pg_isready >/dev/null 2>&1 && su - postgres -c \"pg_isready -q -p {pg_port}\" 2>/dev/null; then\n\
+               main_exists=$(su - postgres -c \"psql -p {pg_port} -tAc \\\"SELECT count(*) FROM pg_database WHERE datname = '{main_lit}'\\\"\" 2>/dev/null) || {{\n\
+                 echo 'pre-wipe safety check failed: cannot inspect the primary database; refusing to wipe' >&2; exit 1\n\
+               }}\n\
+               if [ \"${{main_exists:-0}}\" != '0' ]; then\n\
+                 if ! command -v pg_dump >/dev/null 2>&1; then\n\
+                   echo 'pre-wipe safety backup refused: pg_dump is not installed' >&2; exit 1\n\
+                 fi\n\
+                 if ! su - postgres -c \"pg_dump -Fc -p {pg_port} -d {main_db}\" > {} 2>/dev/null; then\n\
+                   echo 'pre-wipe safety backup failed; refusing to drop databases' >&2; exit 1\n\
+                 fi\n\
+                 chmod 0600 {} 2>/dev/null || true\n\
+                 echo \"pre-wipe safety backup: {}\"\n\
+               fi\n\
+               su - postgres -c \"psql -v ON_ERROR_STOP=1 -p {pg_port}\" <<'PGCTL_WIPE_SQL'\n\
+{drop_sql}PGCTL_WIPE_SQL\n\
+             fi\n",
+            shell_quote(&dump_file),
+            shell_quote(&dump_file),
+            dump_file,
+        ));
+        if pg_port == 5432 {
+            script.push_str(
+                "if command -v pg_dropcluster >/dev/null 2>&1 && pg_lsclusters -h 2>/dev/null | awk '$1==\"18\" && $2==\"primary\"{found=1} END{exit !found}'; then\n\
+                   pg_dropcluster --stop 18 primary 2>/dev/null || true\n\
+                 fi\n",
+            );
         }
     }
     if host.has_role(Role::Redis) {
@@ -310,8 +342,14 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
         script.push_str(&format!(
             "CLI=$(command -v redis-cli || command -v valkey-cli || true)\n\
              if [ -n \"$CLI\" ]; then\n\
-               $CLI --tls --cacert /etc/pg-redis/tls/ca-chain.crt -p {port} FLUSHALL >/dev/null 2>&1 || $CLI -p {port} FLUSHALL >/dev/null 2>&1 || true\n\
-             fi\n"
+               CA_ARG=\"\"\n\
+               for c in /etc/pg-redis/tls/ca-chain.crt /etc/redis/tls/ca-chain.crt; do\n\
+                 if [ -f \"$c\" ]; then CA_ARG=\"--tls --cacert $c\"; break; fi\n\
+               done\n\
+               $CLI $CA_ARG -p {port} FLUSHALL >/dev/null 2>&1 || $CLI -p {port} FLUSHALL >/dev/null 2>&1 || true\n\
+             fi\n\
+             systemctl stop redis-server redis valkey 2>/dev/null || true\n\
+             rm -f /var/lib/pg-redis/*.rdb /var/lib/pg-redis/*.aof /var/lib/redis/*.rdb /var/lib/redis/*.aof 2>/dev/null || true\n"
         ));
     }
     if host.has_role(Role::ObjectStorage) {
@@ -325,6 +363,25 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
             shell_quote(vault_dir)
         ));
     }
+    if host.has_role(Role::FakeRails) {
+        // The emulator keeps its accounts, hosted sessions and clearing state in a local SQLite
+        // database. `fresh` must start from an empty emulator (the TS engine did the same); the
+        // directory is recreated service-owned by `pgctl service install`.
+        script.push_str("rm -rf /var/lib/pg-fake-rails 2>/dev/null || true\n");
+    }
+    // `fresh` resets data, not the installed OS/package/TLS configuration. Keep the converged
+    // package/config/TLS markers and re-run only the steps whose effect lived in the dropped
+    // databases or whose unit was stopped by the wipe. Service-start markers are invalidated so
+    // PgBouncer/Redis/object storage/backup definitely come back after the reset.
+    script.push_str(
+        "markers=/var/lib/pgctl/state/provision\n\
+         rm -f $markers/postgres/node-*/roles-databases.check $markers/postgres/node-*/verify-*.check $markers/postgres/node-*/apply-cluster.check 2>/dev/null || true\n\
+         rm -f $markers/pgbouncer/node-*/apply-pgbouncer.check $markers/pgbouncer/node-*/verify-*.check 2>/dev/null || true\n\
+         rm -f $markers/redis/node-*/apply-redis.check $markers/redis/node-*/verify-ping.check 2>/dev/null || true\n\
+         rm -f $markers/object-storage/node-*/apply-daemon.check $markers/object-storage/node-*/verify-*.check 2>/dev/null || true\n\
+         rm -f $markers/backup-daemon/node-*/service.check $markers/backup-daemon/node-*/verify-*.check 2>/dev/null || true\n\
+         rm -rf $markers/audit-log 2>/dev/null || true\n",
+    );
     script
 }
 
@@ -400,9 +457,26 @@ mod tests {
         assert_eq!(report.redis_keys, 19);
         assert_eq!(report.vault_files, 4);
 
+        let probe = fresh_emptiness_probe_script(&cfg);
+        assert!(probe.contains("pg_isready -q -p 5432"));
+        assert!(!probe.contains("systemctl is-active --quiet postgresql"));
+
         let reset = pre_wipe_backup_and_reset_script(&cfg, &cfg.hosts[0], 1700000000);
-        assert!(reset.contains("pg_dump -Fc"));
+        assert!(reset.contains("pg_dump -Fc -p 5432"));
+        assert!(reset.contains("refusing to drop databases"));
+        assert!(reset.contains("pg_isready -q -p 5432"));
+        assert!(reset.contains("datname = 'payment_gateway_prod'"));
+        assert!(!reset.contains("'''"));
+        assert!(reset.contains("WITH (FORCE);"));
+        assert!(reset.contains("systemctl stop 'pg-core-*'"));
         assert!(!reset.contains("/var/lib/pg-backup"));
+        assert!(reset.contains("roles-databases.check"));
+        assert!(reset.contains("apply-pgbouncer.check"));
+        assert!(reset.contains("apply-redis.check"));
+        assert!(reset.contains("apply-daemon.check"));
+        assert!(reset.contains("backup-daemon/node-*/service.check"));
+        assert!(reset.contains("rm -rf $markers/audit-log"));
+        assert!(!reset.contains("rm -rf /var/lib/pgctl/state/provision"));
     }
 
     #[test]

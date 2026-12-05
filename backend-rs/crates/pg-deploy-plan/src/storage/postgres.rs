@@ -393,7 +393,7 @@ fn primary_steps(
         StepKind::TlsMaterial,
         true,
         tls_material_script(&tls_dir, "postgres", "postgres", true),
-        RestartPolicy::None,
+        RestartPolicy::Reload,
         Vec::new(),
     ));
     steps.push(file_step(
@@ -500,9 +500,11 @@ fn primary_steps(
         steps.push(verify_step(
             "verify-checksum-version",
             "pg_controldata reports checksum version 1",
+            // Debian/Ubuntu keep `pg_controldata` under the versioned bin dir (no PATH wrapper).
             format!(
-                "pg_controldata {} | awk -F: '/Data page checksum version/ {{gsub(/ /,\"\",$2); print $2}}'",
-                cluster.data_dir
+                "$(command -v pg_controldata || echo /usr/lib/postgresql/{major}/bin/pg_controldata) {} | awk -F: '/Data page checksum version/ {{gsub(/ /,\"\",$2); print $2}}'",
+                cluster.data_dir,
+                major = super::settings::POSTGRES_MAJOR,
             ),
             VerifyExpect::Equals {
                 value: "1".to_owned(),
@@ -608,7 +610,7 @@ fn replica_steps(
         StepKind::TlsMaterial,
         true,
         tls_material_script(&tls_dir, "postgres", "postgres", true),
-        RestartPolicy::None,
+        RestartPolicy::Reload,
         Vec::new(),
     ));
     steps.push(file_step(

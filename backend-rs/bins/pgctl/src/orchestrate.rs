@@ -11,7 +11,7 @@ use pg_deploy_config::{Environment, Host, ImplKind, KnownHostsPolicy, Role};
 use pg_deploy_plan::bootstrap::{
     ensure_host_directories_script, fresh_emptiness_probe_script, package_install_script,
     parse_fresh_emptiness_probe, pre_wipe_backup_and_reset_script, read_remote_state_script,
-    sysctl_conf, uat_studio_unit, write_remote_state_script, RemoteDeployState,
+    sysctl_conf, write_remote_state_script, RemoteDeployState,
 };
 use pg_deploy_plan::diff::ServiceView;
 use pg_deploy_plan::mode::resolve_modes;
@@ -36,6 +36,7 @@ use crate::config_load::load_deployment_source;
 use crate::pki::issue::PkiPaths;
 use crate::preflight::{evaluate_preflight, PreflightSeverity};
 use crate::release::handoff::{execute_remote_handoff, prune_old_releases_script, HandoffPlan};
+use crate::release::manifest::{load_manifest, FileEntry, Manifest};
 use crate::release::{build as build_release, BuildOptions};
 use crate::ssh::transport::shell_quote;
 use crate::ssh::{is_local_host, KnownHosts, RemoteRunner, SshTarget};
@@ -49,6 +50,8 @@ struct UpCheckpoints {
     release_dir: Option<String>,
     archive_path: Option<String>,
     manifest_path: Option<String>,
+    #[serde(default)]
+    sbom_path: Option<String>,
 }
 
 impl UpCheckpoints {
@@ -80,17 +83,84 @@ fn synthetic_cli(base: &Cli, effective_config: &Path, json: bool) -> Cli {
 fn connect_host(
     host: &Host,
     known_hosts: &mut KnownHosts,
-    sudo_password: Option<String>,
+    secrets: Option<&crate::secrets::SecretMap>,
+    sudo_password_env: &str,
     policy: KnownHostsPolicy,
 ) -> Result<RemoteRunner, String> {
     let mut target = SshTarget::from_host(host);
     if is_local_host(&target.address) && target.key_path.is_none() {
         target.address = format!("local://{}", target.address);
     }
+    let sudo_password = crate::config_load::resolve_sudo_password(host, secrets, sudo_password_env);
     RemoteRunner::connect_with_policy(&target, known_hosts, policy, sudo_password, |_, _| {
         policy == KnownHostsPolicy::Tofu
     })
     .map_err(|err| format!("connect {}: {err}", host.name))
+}
+
+/// Adopt an already-extracted remote release tree when every deployed file matches the local
+/// manifest, uploading only the small manifest and SBOM.
+///
+/// This is the safe slow-link path: nothing is trusted by name; every file hash is read back with
+/// one `sha256sum` command, and the two files that changed (`manifest.json`, `sbom.json`) are
+/// content-verified by [`RemoteRunner::upload`]. Any mismatch or error returns `false` and the
+/// caller falls back to the full signed archive.
+fn adopt_existing_release(
+    runner: &mut RemoteRunner,
+    rel_root: &str,
+    manifest: Option<&Manifest>,
+    manifest_path: Option<&Path>,
+    sbom_path: Option<&Path>,
+) -> bool {
+    let (Some(manifest), Some(manifest_path), Some(sbom_path)) =
+        (manifest, manifest_path, sbom_path)
+    else {
+        return false;
+    };
+    // `manifest.json` is outside the archive and `sbom.json` is uploaded below.
+    let deployed: Vec<&FileEntry> = manifest
+        .files
+        .iter()
+        .filter(|entry| entry.path != manifest.sbom)
+        .collect();
+    if deployed.is_empty() {
+        return false;
+    }
+    let mut script = format!("set -e\ncd {}\nsha256sum --", shell_quote(rel_root));
+    for entry in &deployed {
+        script.push(' ');
+        script.push_str(&shell_quote(&entry.path));
+    }
+    script.push('\n');
+    let Ok(output) = runner.run_privileged_checked(&script, Duration::from_secs(180)) else {
+        return false;
+    };
+    let mut actual = BTreeMap::new();
+    for line in output.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(hash), Some(path)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        actual.insert(path.to_owned(), hash.to_owned());
+    }
+    if deployed
+        .iter()
+        .any(|entry| actual.get(&entry.path) != Some(&entry.sha256))
+    {
+        return false;
+    }
+    let Ok(manifest_bytes) = std::fs::read(manifest_path) else {
+        return false;
+    };
+    let Ok(sbom_bytes) = std::fs::read(sbom_path) else {
+        return false;
+    };
+    let manifest_remote = format!("{rel_root}/manifest.json");
+    let sbom_remote = format!("{rel_root}/{}", manifest.sbom);
+    runner
+        .upload(&manifest_remote, 0o644, &manifest_bytes)
+        .is_ok()
+        && runner.upload(&sbom_remote, 0o644, &sbom_bytes).is_ok()
 }
 
 fn exec_args(
@@ -115,6 +185,19 @@ fn should_skip(cp: &UpCheckpoints, resume: bool, stage: &str) -> bool {
 fn mark_done(cp: &mut UpCheckpoints, cp_path: &Path, stage: &str) -> Result<(), String> {
     cp.completed.insert(stage.to_owned());
     cp.save(cp_path)
+}
+
+fn fail_with_subreport(mut log_lines: Vec<String>, r: Report) -> Report {
+    for line in r.stdout {
+        if !line.trim().is_empty() {
+            log_lines.push(line);
+        }
+    }
+    Report {
+        exit: r.exit,
+        stdout: log_lines,
+        stderr: r.stderr,
+    }
 }
 
 /// Filter helpers for `--only` tier subsets and `--nodes` host selection.
@@ -194,6 +277,14 @@ fn service_matches_only(only: &[String], svc_name: &str) -> bool {
 pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     let started = Instant::now();
     let mut log_lines: Vec<String> = Vec::new();
+    let mut stage_timings: Vec<(&'static str, u64)> = Vec::new();
+    let mut stage_mark = Instant::now();
+    macro_rules! stage_done {
+        ($name:expr) => {{
+            stage_timings.push(($name, stage_mark.elapsed().as_secs()));
+            stage_mark = Instant::now();
+        }};
+    }
 
     if args.rotate_certs && (!args.only.is_empty() || !args.nodes.is_empty()) {
         return Report::usage("--rotate-certs cannot be combined with --only or --nodes");
@@ -254,9 +345,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             }
         }
     };
-    let sudo_password = std::env::var(&args.sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
+    let secrets_ref = &loaded.secrets;
+    let sudo_env_ref = &args.sudo_password_env;
 
     let effective_policy = if args.accept_new_host_keys {
         KnownHostsPolicy::Tofu
@@ -276,6 +366,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         loaded.config.hosts.len(),
         plan_data.services.len()
     ));
+    stage_done!("load & validate");
 
     // Persist auditable plan.json beside state dir.
     if let Ok(plan_json) = serde_json::to_string_pretty(&plan_data) {
@@ -322,6 +413,16 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             stderr,
         };
     }
+    for finding in preflight
+        .findings
+        .iter()
+        .filter(|finding| finding.severity != PreflightSeverity::Error)
+    {
+        log_lines.push(format!(
+            "  WARN [{}] {}@{}: {}",
+            finding.phase, finding.code, finding.host, finding.message
+        ));
+    }
     log_lines.push(format!(
         "[2/16] preflight passed ({} finding(s), mode={})",
         preflight.findings.len(),
@@ -331,6 +432,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             "live"
         }
     ));
+    stage_done!("preflight");
     if args.preflight_only {
         return Report::ok(log_lines);
     }
@@ -371,14 +473,32 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         mode_plan.fleet_mode.as_str(),
         resource_plan.hosts.len()
     ));
+    stage_done!("mode & resource plan");
 
     // -------------------------------------------------------------------------
-    // Stage 4: Build Artifacts (Rust + optional Portals / UAT)
+    // Stage 4: Build Artifacts (Rust + enabled Portals / UAT)
     // -------------------------------------------------------------------------
     let repo_root = find_repo_root(args.repo_root.as_deref()).ok();
     let mut bin_dir = args.bin_dir.clone();
     let mut built_portals = false;
     let mut built_uat = false;
+    // The single `.env` is the source of truth: whenever an edge/fake-rails role is part of
+    // the deployment, its portal is built and rolled out automatically. `--only` still scopes
+    // the run, and `--with-portals` remains a force flag.
+    let portal_roles_enabled = [Role::Admin, Role::Merchant, Role::Checkout, Role::FakeRails]
+        .iter()
+        .any(|role| !loaded.config.hosts_with_role(*role).is_empty());
+    let want_portals = args.with_portals
+        || if args.only.is_empty() {
+            portal_roles_enabled
+        } else {
+            want_tier(
+                &args.only,
+                &["portals", "admin", "merchant", "checkout", "fake-rails"],
+            )
+        };
+    let want_uat =
+        args.with_uat || loaded.config.uat_studio.enabled || want_tier(&args.only, &["uat-studio"]);
 
     if !args.skip_build && !args.dry_run && !should_skip(&cp, effective_resume, "build") {
         let Some(repo) = repo_root.as_ref() else {
@@ -396,11 +516,6 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     }
                     Err(err) => return Report::failure(format!("rust release build: {err}")),
                 }
-                let want_portals = args.with_portals
-                    || want_tier(&args.only, &["portals", "admin", "merchant", "checkout"]);
-                let want_uat = args.with_uat
-                    || loaded.config.uat_studio.enabled
-                    || want_tier(&args.only, &["uat-studio"]);
                 if want_portals || want_uat {
                     let portal_dirs = if want_portals {
                         &[
@@ -448,6 +563,30 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 "skipped/resumed"
             }
         ));
+        stage_done!("build");
+    }
+
+    // A resumed/`--skip-build` run must still publish portals that were built earlier: the
+    // dist directories and hashes are on disk, so treat them as built instead of silently
+    // leaving the previous release online.
+    if want_portals && !built_portals && !args.dry_run {
+        if let Some(repo) = repo_root.as_ref() {
+            let dists_ready = [
+                "admin-front",
+                "merchant-front",
+                "checkout-front",
+                "fake-rails-front",
+            ]
+            .iter()
+            .all(|dir| repo.join(dir).join("dist").is_dir());
+            if dists_ready {
+                built_portals = true;
+            } else if !args.skip_build {
+                return Report::failure(
+                    "portal sources are enabled but no dist/ bundles were produced; remove --skip-build or run `bun run build` in each *-front directory",
+                );
+            }
+        }
     }
 
     let resolved_bin_dir = bin_dir.unwrap_or_else(|| {
@@ -500,11 +639,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             }),
         );
         if r.exit != EXIT_OK {
-            return Report {
-                exit: r.exit,
-                stdout: log_lines,
-                stderr: r.stderr,
-            };
+            return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "pki");
     }
@@ -512,6 +647,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         "[5/16] internal PKI ready at {}",
         pki_dir.display()
     ));
+    stage_done!("internal PKI");
 
     // -------------------------------------------------------------------------
     // Stage 6 (local package preparation): Release Package + Rendered Manifest/Portals
@@ -525,6 +661,19 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     let commit = std::env::var("GIT_COMMIT")
         .ok()
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            repo_root.as_ref().and_then(|repo| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .args(["rev-parse", "--short=8", "HEAD"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+        })
         .unwrap_or_else(|| "local".to_owned());
     let release_id = format!("{version}-{commit}");
     let releases_out = loaded.state_root.join("releases").join(&release_id);
@@ -556,6 +705,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             Ok(built) => {
                 cp.archive_path = Some(built.archive.display().to_string());
                 cp.manifest_path = Some(built.manifest_path.display().to_string());
+                cp.sbom_path = Some(built.sbom_path.display().to_string());
                 cp.release_dir = Some(remote_release_root.clone());
                 let _ = mark_done(&mut cp, &cp_path, "release");
             }
@@ -563,6 +713,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         }
     }
     log_lines.push(format!("[6/16] release artifact prepared ({release_id})"));
+    stage_done!("release package");
 
     if args.dry_run {
         log_lines
@@ -590,7 +741,6 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         let cfg_ref = &loaded.config;
         let telemetry_ref = &preflight.telemetry;
         let kh_ref = &known_hosts;
-        let spw_ref = &sudo_password;
         let force_fresh = args.force_fresh;
         let is_fresh_mode = storage_mode_str == "fresh";
         let release_id_ref = &release_id;
@@ -598,7 +748,13 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
 
         if let Err(err) = run_parallel_hosts(&selected_hosts, max_parallel, |host| {
             let mut local_kh = kh_ref.clone();
-            let mut runner = connect_host(host, &mut local_kh, spw_ref.clone(), effective_policy)?;
+            let mut runner = connect_host(
+                host,
+                &mut local_kh,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            )?;
             let distro = telemetry_ref
                 .get(&host.name)
                 .map_or("debian", |t| t.distro.as_str());
@@ -631,26 +787,31 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
 
             if is_fresh_mode {
                 let probe_script = fresh_emptiness_probe_script(cfg_ref);
-                if let Ok(out) = runner.run_privileged(&probe_script, Duration::from_secs(30)) {
+                let need_wipe = if let Ok(out) =
+                    runner.run_privileged(&probe_script, Duration::from_secs(30))
+                {
                     let report = parse_fresh_emptiness_probe(
                         &host.name,
                         &String::from_utf8_lossy(&out.stdout),
                     );
-                    if report.has_existing_data() {
-                        if !force_fresh {
-                            let _ = runner.close();
-                            return Err(format!(
-                                "fresh deploy refused on {} with existing data ({}); re-run with --force-fresh to back up and reset",
-                                host.name,
-                                report.summary()
-                            ));
-                        }
-                        let wipe_script =
-                            pre_wipe_backup_and_reset_script(cfg_ref, host, util::now_unix());
-                        runner
-                            .run_privileged_checked(&wipe_script, Duration::from_secs(300))
-                            .map_err(|e| format!("pre-wipe reset on {}: {e}", host.name))?;
+                    if report.has_existing_data() && !force_fresh {
+                        let _ = runner.close();
+                        return Err(format!(
+                            "fresh deploy refused on {} with existing data ({}); re-run with --force-fresh to back up and reset",
+                            host.name,
+                            report.summary()
+                        ));
                     }
+                    report.has_existing_data() || force_fresh
+                } else {
+                    force_fresh
+                };
+                if need_wipe {
+                    let wipe_script =
+                        pre_wipe_backup_and_reset_script(cfg_ref, host, util::now_unix());
+                    runner
+                        .run_privileged_checked(&wipe_script, Duration::from_secs(3600))
+                        .map_err(|e| format!("pre-wipe reset on {}: {e}", host.name))?;
                 }
             }
 
@@ -711,15 +872,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             }),
         );
         if r.exit != EXIT_OK {
-            return Report {
-                exit: r.exit,
-                stdout: log_lines,
-                stderr: r.stderr,
-            };
+            return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "firewall");
     }
     log_lines.push("[7/16] host bootstrap, sysctl & nftables firewall stage checked".to_owned());
+    stage_done!("bootstrap & pre-wipe");
 
     // -------------------------------------------------------------------------
     // Stage 8: Storage Provisioners (`--target all`, resolved fresh/update mode)
@@ -730,7 +888,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     ) && !should_skip(&cp, effective_resume, "storage")
     {
         let target = if want_tier(&args.only, &["storage"]) || args.only.is_empty() {
-            "all"
+            // Data tiers only: the object-storage/backup daemons run release binaries and are
+            // provisioned after the upload stage; Nginx has its own stage.
+            "storage-tiers"
         } else if args.only.iter().any(|o| o == "postgres") {
             "postgres"
         } else if args.only.iter().any(|o| o == "pgbouncer") {
@@ -751,20 +911,385 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             }),
         );
         if r.exit != EXIT_OK {
-            return Report {
-                exit: r.exit,
-                stdout: log_lines,
-                stderr: r.stderr,
-            };
+            return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "storage");
     }
     log_lines.push(format!(
         "[8/16] storage tier stage checked (mode={storage_mode_str})"
     ));
+    stage_done!("storage provisioning");
 
     // -------------------------------------------------------------------------
-    // Stage 9: Auxiliary Services (MinIO, Object Storage, Backup Daemon, Observability)
+    // Stage 10: Parallel Streaming Binaries, Portal `dist/` Bundles & UAT Studio Upload
+    // -------------------------------------------------------------------------
+    if !should_skip(&cp, effective_resume, "upload") {
+        let mut portal_archives: BTreeMap<String, PathBuf> = BTreeMap::new();
+        if let Some(repo) = repo_root.as_ref() {
+            if built_portals {
+                for (short, dir_name, kind) in [
+                    (
+                        "admin",
+                        "admin-front",
+                        pg_deploy_plan::portal::PortalKind::Admin,
+                    ),
+                    (
+                        "merchant",
+                        "merchant-front",
+                        pg_deploy_plan::portal::PortalKind::Merchant,
+                    ),
+                    (
+                        "checkout",
+                        "checkout-front",
+                        pg_deploy_plan::portal::PortalKind::Checkout,
+                    ),
+                    (
+                        "fake-rails",
+                        "fake-rails-front",
+                        pg_deploy_plan::portal::PortalKind::FakeRails,
+                    ),
+                ] {
+                    let rt_cfg = loaded
+                        .state_root
+                        .join(format!("portal-{short}-runtime-config.js"));
+                    let js = pg_deploy_plan::portal::render_runtime_config_js(&loaded.config, kind);
+                    let rt_opt = util::write_atomic(&rt_cfg, js.as_bytes(), 0o644)
+                        .ok()
+                        .map(|()| rt_cfg);
+                    let tar_out = loaded.state_root.join(format!("portal-{short}.tar.zst"));
+                    if let Ok(true) =
+                        package_portal_dist_tarball(repo, dir_name, rt_opt.as_deref(), &tar_out)
+                    {
+                        portal_archives.insert(short.to_owned(), tar_out);
+                    }
+                }
+            }
+        }
+
+        let mut rs_services_by_host: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for s in &plan_data.services {
+            if s.impl_ == ImplKind::Rs && service_matches_only(&args.only, &s.name) {
+                if let Some(bin) = pg_deploy_plan::systemd::binary_for(&s.name) {
+                    rs_services_by_host
+                        .entry(s.host.clone())
+                        .or_default()
+                        .push(bin.to_owned());
+                }
+            }
+        }
+
+        let kh_ref = &known_hosts;
+        let cfg_ref = &loaded.config;
+        let bins_map = &rs_services_by_host;
+        let portal_map = &portal_archives;
+        let rbin = &resolved_bin_dir;
+        let rel_root = &remote_release_root;
+        let rel_id_str = &release_id;
+        let keep_portal_releases = loaded.config.deployment.keep_releases.max(1);
+        let multi_portal_hosts: BTreeMap<&str, bool> = [
+            ("admin", cfg_ref.hosts_with_role(Role::Admin).len() > 1),
+            (
+                "merchant",
+                cfg_ref.hosts_with_role(Role::Merchant).len() > 1,
+            ),
+            (
+                "checkout",
+                cfg_ref.hosts_with_role(Role::Checkout).len() > 1,
+            ),
+            ("fake-rails", false),
+        ]
+        .into_iter()
+        .collect();
+        // The signed release archive (`bin/`, `share/db` migrations + SQL assets, rendered
+        // units, SBOM) is the unit of delivery; per-binary streaming is only a fallback.
+        let release_archive: Option<PathBuf> = cp
+            .archive_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_file());
+        let archive_ref = &release_archive;
+        // Content-addressed release reuse: a re-run with the same manifest (same release id and
+        // archive bytes) does not re-upload 45+ MB over a slow link. The marker is written only
+        // after a successful extraction.
+        let archive_sha = release_archive
+            .as_ref()
+            .and_then(|path| util::sha256_file(path).ok());
+        let archive_sha_ref = &archive_sha;
+        // The extracted manifest identifies the release as strongly as the archive bytes. Older
+        // releases (extracted before the `.archive.sha256` marker existed) can therefore be reused
+        // without re-uploading the archive.
+        let manifest_sha = cp
+            .manifest_path
+            .as_deref()
+            .and_then(|path| util::sha256_file(Path::new(path)).ok());
+        let manifest_sha_ref = &manifest_sha;
+        let local_manifest = cp
+            .manifest_path
+            .as_deref()
+            .and_then(|path| load_manifest(Path::new(path)).ok());
+        let local_manifest_ref = &local_manifest;
+        let local_manifest_path = cp.manifest_path.clone().map(PathBuf::from);
+        let local_manifest_path_ref = &local_manifest_path;
+        let local_sbom_path = cp
+            .sbom_path
+            .clone()
+            .map(PathBuf::from)
+            .filter(|path| path.is_file());
+        let local_sbom_path_ref = &local_sbom_path;
+
+        if let Err(err) = run_parallel_hosts(&selected_hosts, max_parallel, |host| {
+            let bins = bins_map.get(&host.name).map(Vec::as_slice).unwrap_or(&[]);
+            let has_portal_role = host.roles.iter().any(|r| {
+                matches!(
+                    r,
+                    Role::Admin | Role::Merchant | Role::Checkout | Role::FakeRails
+                )
+            });
+            if bins.is_empty() && !(built_portals && has_portal_role) && !built_uat {
+                return Ok(());
+            }
+            let mut local_kh = kh_ref.clone();
+            let mut runner = connect_host(
+                host,
+                &mut local_kh,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            )?;
+            let prep_script = format!(
+                "install -d -m 0755 {} {}/bin {}/portals",
+                shell_quote(rel_root),
+                shell_quote(rel_root),
+                shell_quote(rel_root)
+            );
+            runner
+                .run_privileged_checked(&prep_script, Duration::from_secs(30))
+                .map_err(|e| format!("prepare release dir on {}: {e}", host.name))?;
+
+            let mut unique_bins: BTreeSet<&str> = bins.iter().map(String::as_str).collect();
+            if host.roles.contains(&Role::PgPrimary) && rbin.join("core-rs").is_file() {
+                unique_bins.insert("core-rs");
+            }
+            // The standalone WAL helper is verified by the backup provisioner
+            // (`/opt/pg/current/bin/wal-fetch`) on backup and PostgreSQL hosts.
+            if (host.roles.contains(&Role::Backup) || host.roles.contains(&Role::PgPrimary))
+                && rbin.join("wal-fetch").is_file()
+            {
+                unique_bins.insert("wal-fetch");
+            }
+            let needs_release = !unique_bins.is_empty();
+            let archive_present =
+                if let (true, Some(sha)) = (needs_release, archive_sha_ref.as_ref()) {
+                    runner
+                        .run_privileged(
+                            &format!(
+                                "cat {}/.archive.sha256 2>/dev/null || true",
+                                shell_quote(rel_root)
+                            ),
+                            Duration::from_secs(15),
+                        )
+                        .ok()
+                        .map(|out| String::from_utf8_lossy(&out.stdout).trim() == sha)
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+            let manifest_present = if needs_release && !archive_present {
+                if let Some(sha) = manifest_sha_ref.as_ref() {
+                    runner
+                        .run_privileged(
+                            &format!(
+                                "sha256sum {}/manifest.json 2>/dev/null | awk '{{print $1}}'",
+                                shell_quote(rel_root)
+                            ),
+                            Duration::from_secs(15),
+                        )
+                        .ok()
+                        .map(|out| String::from_utf8_lossy(&out.stdout).trim() == sha)
+                        .unwrap_or(false)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if archive_present || manifest_present {
+                unique_bins.clear();
+            }
+            let adopted = if needs_release && !archive_present && !manifest_present {
+                adopt_existing_release(
+                    &mut runner,
+                    rel_root,
+                    local_manifest_ref.as_ref(),
+                    local_manifest_path_ref.as_deref(),
+                    local_sbom_path_ref.as_deref(),
+                )
+            } else {
+                false
+            };
+            if adopted {
+                unique_bins.clear();
+            }
+            if let (true, Some(archive)) = (
+                needs_release && !archive_present && !manifest_present && !adopted,
+                archive_ref.as_ref(),
+            ) {
+                let remote_tar = format!("{rel_root}.tar.zst");
+                runner
+                    .upload_file_streamed(archive, &remote_tar, 0o600, 1024 * 1024)
+                    .map_err(|e| format!("stream release archive -> {}: {e}", host.name))?;
+                let marker_script = match archive_sha_ref.as_deref() {
+                    Some(sha) => format!(
+                        "\nprintf '%s\\n' {} > {}/.archive.sha256",
+                        shell_quote(sha),
+                        shell_quote(rel_root)
+                    ),
+                    None => String::new(),
+                };
+                runner
+                    .run_privileged_checked(
+                        &format!(
+                            "set -e\ntar --zstd -xf {tar} -C {dir}\nrm -f {tar}\nchown -R root:root {dir}\nchmod -R go-w {dir}{marker}",
+                            tar = shell_quote(&remote_tar),
+                            dir = shell_quote(rel_root),
+                            marker = marker_script,
+                        ),
+                        Duration::from_secs(300),
+                    )
+                    .map_err(|e| format!("unpack release archive on {}: {e}", host.name))?;
+                unique_bins.clear();
+            }
+            for bin in unique_bins {
+                let local_bin = rbin.join(bin);
+                if !local_bin.is_file() {
+                    continue;
+                }
+                let remote_bin = format!("{rel_root}/bin/{bin}");
+                runner
+                    .upload_file_streamed(&local_bin, &remote_bin, 0o755, 1024 * 1024)
+                    .map_err(|e| format!("stream {bin} -> {}: {e}", host.name))?;
+            }
+            // Daemons provisioned right after this stage (object storage, backup) and `wal-fetch` on
+            // dedicated DB primary hosts run from `/opt/pg/current/bin`.
+            if needs_release {
+                runner
+                    .run_privileged_checked(
+                        &format!("ln -sfn {} /opt/pg/current", shell_quote(rel_root)),
+                        Duration::from_secs(30),
+                    )
+                    .map_err(|e| format!("switch /opt/pg/current on {}: {e}", host.name))?;
+            }
+
+            if built_portals && has_portal_role {
+                let portal_remote_dirs = [
+                    (
+                        "admin",
+                        Role::Admin,
+                        cfg_ref.services.edges.admin.remote_dir.as_str(),
+                    ),
+                    (
+                        "merchant",
+                        Role::Merchant,
+                        cfg_ref.services.edges.merchant.remote_dir.as_str(),
+                    ),
+                    (
+                        "checkout",
+                        Role::Checkout,
+                        cfg_ref.services.edges.checkout.remote_dir.as_str(),
+                    ),
+                    (
+                        "fake-rails",
+                        Role::FakeRails,
+                        cfg_ref.services.fake_rails.remote_dir.as_str(),
+                    ),
+                ];
+                for (short, role, raw_remote_dir) in portal_remote_dirs {
+                    if !host.has_role(role) {
+                        continue;
+                    }
+                    let remote_dir = raw_remote_dir.trim_end_matches('/');
+                    let multi = multi_portal_hosts.get(short).copied().unwrap_or(false);
+                    let current_link = if multi {
+                        format!("{remote_dir}/current-{}", pg_deploy_plan::slug(&host.name))
+                    } else {
+                        format!("{remote_dir}/current")
+                    };
+                    let release_dir = format!("{remote_dir}/releases/{rel_id_str}");
+                    let unpack_dir = format!("{release_dir}/{short}-front/dist");
+                    if let Some(local_tar) = portal_map.get(short) {
+                        let local_sha = util::sha256_file(local_tar).ok();
+                        let marker = format!("{release_dir}/.portal.sha256");
+                        let already_deployed = local_sha
+                            .as_deref()
+                            .map(|sha| {
+                                runner
+                                    .run_privileged(
+                                        &format!(
+                                            "cat {} 2>/dev/null || true",
+                                            shell_quote(&marker)
+                                        ),
+                                        Duration::from_secs(15),
+                                    )
+                                    .ok()
+                                    .map(|out| String::from_utf8_lossy(&out.stdout).trim() == sha)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        let mut script = String::from("set -e\n");
+                        if !already_deployed {
+                            let remote_tar = format!("{rel_root}/portals/{short}.tar.zst");
+                            runner
+                                .upload_file_streamed(local_tar, &remote_tar, 0o644, 1024 * 1024)
+                                .map_err(|e| {
+                                    format!("stream portal {short} -> {}: {e}", host.name)
+                                })?;
+                            script.push_str(&format!(
+                                "rm -rf {unpack}\n\
+                                 install -d -m 0755 {unpack}\n\
+                                 tar --zstd -xf {tar} -C {unpack}\n\
+                                 rm -f {tar}\n",
+                                unpack = shell_quote(&unpack_dir),
+                                tar = shell_quote(&remote_tar),
+                            ));
+                            if let Some(sha) = local_sha.as_deref() {
+                                script.push_str(&format!(
+                                    "printf '%s\\n' {} > {}\n",
+                                    shell_quote(sha),
+                                    shell_quote(&marker)
+                                ));
+                            }
+                        }
+                        script.push_str(&format!(
+                            "if [ -d {cur} ] && [ ! -L {cur} ]; then rm -rf {cur}; fi\n\
+                             ln -sfn {rel_dir} {cur}\n\
+                             ls -1dt {remote_dir}/releases/*/ 2>/dev/null | tail -n +{prune_from} | xargs -r rm -rf\n",
+                            cur = shell_quote(&current_link),
+                            rel_dir = shell_quote(&release_dir),
+                            remote_dir = shell_quote(remote_dir),
+                            prune_from = keep_portal_releases.saturating_add(1),
+                        ));
+                        runner
+                            .run_privileged_checked(&script, Duration::from_secs(120))
+                            .map_err(|e| format!("unpack portal {short} on {}: {e}", host.name))?;
+                    }
+                }
+            }
+
+            let _ = runner.close();
+            Ok(())
+        }) {
+            return Report::failure(err);
+        }
+        let _ = mark_done(&mut cp, &cp_path, "upload");
+    }
+    log_lines.push(format!(
+        "[10/16] streamed binaries & portal bundles in parallel to {} host(s)",
+        selected_hosts.len()
+    ));
+    stage_done!("release & portal upload");
+
+    // -------------------------------------------------------------------------
+    // Stage 9 (after the upload): Auxiliary Services (MinIO, Object Storage, Backup Daemon, Observability)
     // -------------------------------------------------------------------------
     if want_tier(
         &args.only,
@@ -814,227 +1339,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 }),
             );
             if r.exit != EXIT_OK {
-                return Report {
-                    exit: r.exit,
-                    stdout: log_lines,
-                    stderr: r.stderr,
-                };
+                return fail_with_subreport(log_lines, r);
             }
         }
         let _ = mark_done(&mut cp, &cp_path, "auxiliary");
     }
     log_lines.push("[9/16] auxiliary tiers converged".to_owned());
+    stage_done!("auxiliary services");
 
     // -------------------------------------------------------------------------
-    // Stage 10: Parallel Streaming Binaries, Portal `dist/` Bundles & UAT Studio Upload
-    // -------------------------------------------------------------------------
-    if !should_skip(&cp, effective_resume, "upload") {
-        let mut portal_archives: BTreeMap<String, PathBuf> = BTreeMap::new();
-        if let Some(repo) = repo_root.as_ref() {
-            if built_portals {
-                for (short, dir_name) in [
-                    ("admin", "admin-front"),
-                    ("merchant", "merchant-front"),
-                    ("checkout", "checkout-front"),
-                    ("fake-rails", "fake-rails-front"),
-                ] {
-                    let rt_cfg = releases_out
-                        .join("rendered/portals")
-                        .join(short)
-                        .join("runtime-config.js");
-                    let tar_out = loaded.state_root.join(format!("portal-{short}.tar.zst"));
-                    if let Ok(true) = package_portal_dist_tarball(
-                        repo,
-                        dir_name,
-                        rt_cfg.is_file().then_some(rt_cfg.as_path()),
-                        &tar_out,
-                    ) {
-                        portal_archives.insert(short.to_owned(), tar_out);
-                    }
-                }
-            }
-        }
-
-        let mut rs_services_by_host: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for s in &plan_data.services {
-            if s.impl_ == ImplKind::Rs && service_matches_only(&args.only, &s.name) {
-                if let Some(bin) = pg_deploy_plan::systemd::binary_for(&s.name) {
-                    rs_services_by_host
-                        .entry(s.host.clone())
-                        .or_default()
-                        .push(bin.to_owned());
-                }
-            }
-        }
-
-        let kh_ref = &known_hosts;
-        let spw_ref = &sudo_password;
-        let bins_map = &rs_services_by_host;
-        let portal_map = &portal_archives;
-        let rbin = &resolved_bin_dir;
-        let rel_root = &remote_release_root;
-        let rel_out = &releases_out;
-        let rel_id_str = &release_id;
-        let cfg_ref = &loaded.config;
-
-        if let Err(err) = run_parallel_hosts(&selected_hosts, max_parallel, |host| {
-            let bins = bins_map.get(&host.name).map(Vec::as_slice).unwrap_or(&[]);
-            let has_portal_role = host.roles.iter().any(|r| {
-                matches!(
-                    r,
-                    Role::Admin | Role::Merchant | Role::Checkout | Role::FakeRails
-                )
-            });
-            if bins.is_empty() && !(built_portals && has_portal_role) && !built_uat {
-                return Ok(());
-            }
-            let mut local_kh = kh_ref.clone();
-            let mut runner = connect_host(host, &mut local_kh, spw_ref.clone(), effective_policy)?;
-            let prep_script = format!(
-                "install -d -m 0755 {} {}/bin {}/portals",
-                shell_quote(rel_root),
-                shell_quote(rel_root),
-                shell_quote(rel_root)
-            );
-            runner
-                .run_privileged_checked(&prep_script, Duration::from_secs(30))
-                .map_err(|e| format!("prepare release dir on {}: {e}", host.name))?;
-
-            let mut unique_bins: BTreeSet<&str> = bins.iter().map(String::as_str).collect();
-            if host.roles.contains(&Role::PgPrimary) && rbin.join("core-rs").is_file() {
-                unique_bins.insert("core-rs");
-            }
-            for bin in unique_bins {
-                let local_bin = rbin.join(bin);
-                if !local_bin.is_file() {
-                    continue;
-                }
-                let remote_bin = format!("{rel_root}/bin/{bin}");
-                runner
-                    .upload_file_streamed(&local_bin, &remote_bin, 0o755, 8 * 1024 * 1024)
-                    .map_err(|e| format!("stream {bin} -> {}: {e}", host.name))?;
-            }
-
-            if built_portals && has_portal_role {
-                for (short, role) in [
-                    ("admin", Role::Admin),
-                    ("merchant", Role::Merchant),
-                    ("checkout", Role::Checkout),
-                    ("fake-rails", Role::FakeRails),
-                ] {
-                    if !host.has_role(role) {
-                        continue;
-                    }
-                    if let Some(local_tar) = portal_map.get(short) {
-                        let remote_tar = format!("{rel_root}/portals/{short}.tar.zst");
-                        let unpack_dir =
-                            format!("/var/www/pg-{short}/releases/{rel_id_str}/{short}-front/dist");
-                        let current_link = format!("/var/www/pg-{short}/current");
-                        runner
-                            .upload_file_streamed(local_tar, &remote_tar, 0o644, 4 * 1024 * 1024)
-                            .map_err(|e| format!("stream portal {short} -> {}: {e}", host.name))?;
-                        let extract = format!(
-                            "set -e\n\
-                             install -d -m 0755 {} /var/www/{short}\n\
-                             tar --zstd -xf {} -C {}\n\
-                             ln -sfn {} {}\n\
-                             ln -sfn {}/runtime-config.js /var/www/{short}/runtime-config.js\n",
-                            shell_quote(&unpack_dir),
-                            shell_quote(&remote_tar),
-                            shell_quote(&unpack_dir),
-                            shell_quote(&unpack_dir),
-                            shell_quote(&current_link),
-                            shell_quote(&unpack_dir),
-                        );
-                        runner
-                            .run_privileged_checked(&extract, Duration::from_secs(60))
-                            .map_err(|e| format!("unpack portal {short} on {}: {e}", host.name))?;
-                    } else {
-                        let rt_cfg = rel_out
-                            .join("rendered/portals")
-                            .join(short)
-                            .join("runtime-config.js");
-                        if rt_cfg.is_file() {
-                            let remote_rt = format!("/var/www/{short}/runtime-config.js");
-                            let _ = runner.run_privileged(
-                                &format!("install -d -m 0755 /var/www/{short}"),
-                                Duration::from_secs(15),
-                            );
-                            let _ = runner.upload_file_streamed(
-                                &rt_cfg,
-                                &remote_rt,
-                                0o644,
-                                4 * 1024 * 1024,
-                            );
-                        }
-                    }
-                }
-            }
-
-            if let Some(uat_unit) = uat_studio_unit(cfg_ref) {
-                if cfg_ref.uat_studio.host.as_deref() == Some(host.name.as_str())
-                    || host.has_role(Role::Core)
-                {
-                    let _ = runner.upload(
-                        "/etc/systemd/system/pg-uat-studio.service",
-                        0o644,
-                        uat_unit.as_bytes(),
-                    );
-                    let _ = runner.run_privileged(
-                        "id -u pguat >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin pguat",
-                        Duration::from_secs(15),
-                    );
-                }
-            }
-            let _ = runner.close();
-            Ok(())
-        }) {
-            return Report::failure(err);
-        }
-        let _ = mark_done(&mut cp, &cp_path, "upload");
-    }
-    log_lines.push(format!(
-        "[10/16] streamed binaries & portal bundles in parallel to {} host(s)",
-        selected_hosts.len()
-    ));
-
-    // -------------------------------------------------------------------------
-    // Stage 11: Service Accounts, Non-Secret `config.env`, Systemd Units & `LoadCredential`
-    // -------------------------------------------------------------------------
-    if !should_skip(&cp, effective_resume, "services") {
-        for svc in plan_data.services.iter().filter(|s| {
-            s.impl_ == ImplKind::Rs
-                && host_selected(&args.nodes, &s.host)
-                && service_matches_only(&args.only, &s.name)
-        }) {
-            let r = crate::commands_ops::run_service(
-                &sub_cli,
-                &ServiceCommand::Install(ServiceInstallArgs {
-                    file: Some(effective_config_path.clone()),
-                    name: svc.name.clone(),
-                    execute: true,
-                    known_hosts: Some(known_hosts_path.clone()),
-                    state_dir: Some(loaded.state_root.clone()),
-                    sudo_password_env: args.sudo_password_env.clone(),
-                    secrets: effective_secrets_path.clone(),
-                }),
-            );
-            if r.exit != EXIT_OK {
-                return Report {
-                    exit: r.exit,
-                    stdout: log_lines,
-                    stderr: r.stderr,
-                };
-            }
-        }
-        let _ = mark_done(&mut cp, &cp_path, "services");
-    }
-    log_lines.push(
-        "[11/16] service accounts, config.env, systemd units & credentials installed".to_owned(),
-    );
-
-    // -------------------------------------------------------------------------
-    // Stage 12: Pre-Migration Safety Backup & Multi-DB `core-rs migrate deploy`
+    // Stage 12 (before service install: core refuses to start on an unmigrated schema):
+    // Pre-Migration Safety Backup & Multi-DB `core-rs migrate deploy`
     // -------------------------------------------------------------------------
     if want_tier(&args.only, &["core", "storage", "migrate"])
         && !should_skip(&cp, effective_resume, "migrate")
@@ -1048,57 +1363,149 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             let mut runner = match connect_host(
                 core_host,
                 &mut known_hosts,
-                sudo_password.clone(),
+                Some(secrets_ref),
+                sudo_env_ref,
                 effective_policy,
             ) {
                 Ok(r) => r,
                 Err(err) => return Report::failure(err),
             };
-            // Pre-migration safety backup trigger when updating with backup-daemon enabled.
+            // Pre-migration safety backup trigger on the backup host when updating.
             if storage_mode_str == "update" && loaded.config.services.backup.enabled {
-                let b_port = loaded.config.services.backup.port;
-                let backup_trigger = format!(
-                    "if [ -f /etc/pg/credentials/pg-core-back/internal-ca.crt ]; then \
-                       curl -fsS --max-time 60 --cacert /etc/pg/credentials/pg-core-back/internal-ca.crt \
-                       -X POST -H 'Idempotency-Key: pre-migrate-{}' https://127.0.0.1:{b_port}/v1/backups/trigger >/dev/null 2>&1 || true; \
-                     fi",
-                    util::now_unix()
-                );
-                let _ = runner.run_privileged(&backup_trigger, Duration::from_secs(70));
+                if let Some(backup_host) = loaded
+                    .config
+                    .hosts
+                    .iter()
+                    .find(|h| h.roles.contains(&Role::Backup))
+                {
+                    let b_port = loaded.config.services.backup.port;
+                    let backup_trigger = format!(
+                        "if [ -f /etc/pg/credentials/pg-backup-daemon/internal-ca.crt ]; then \
+                           CA=/etc/pg/credentials/pg-backup-daemon/internal-ca.crt; \
+                           CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
+                           KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
+                           if [ -f \"$CERT\" ] && [ -f \"$KEY\" ]; then \
+                             curl -fsS --max-time 60 --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \
+                             -X POST -H 'Idempotency-Key: pre-migrate-{}' https://127.0.0.1:{b_port}/v1/backups/trigger >/dev/null 2>&1 || true; \
+                           fi; \
+                         fi",
+                        util::now_unix()
+                    );
+                    if backup_host.name == core_host.name {
+                        let _ = runner.run_privileged(&backup_trigger, Duration::from_secs(70));
+                    } else if let Ok(mut b_runner) = connect_host(
+                        backup_host,
+                        &mut known_hosts,
+                        Some(secrets_ref),
+                        sudo_env_ref,
+                        effective_policy,
+                    ) {
+                        let _ = b_runner.run_privileged(&backup_trigger, Duration::from_secs(70));
+                        let _ = b_runner.close();
+                    }
+                }
             }
-            let audit_cmd = if !loaded.config.audit_database.name.trim().is_empty() {
-                format!(
-                    "; if [ -n \"${{AUDIT_DATABASE_URL:-}}\" ]; then {}/bin/core-rs migrate audit deploy; fi",
-                    shell_quote(&remote_release_root)
-                )
-            } else {
-                String::new()
+            // Ensure `/etc/pg/credentials/pg-client/` exists on `core_host` even when DB/PgBouncer
+            // run on a separate host or PgBouncer is disabled.
+            if loaded.config.database.tls {
+                let role_creds = crate::commands_provision::db_role_client_credentials(
+                    &loaded.config,
+                    &loaded.config.tls.pki_dir,
+                );
+                if !role_creds.is_empty() {
+                    let _ = runner.run_privileged(
+                        &format!(
+                            "install -d -m 0750 {}",
+                            shell_quote(crate::db_urls::DB_ROLE_CLIENT_DIR)
+                        ),
+                        Duration::from_secs(15),
+                    );
+                    for cred in role_creds {
+                        runner
+                            .upload(&cred.path, cred.mode, &cred.data)
+                            .map_err(|e| format!("upload {} -> {}: {e}", cred.path, core_host.name))
+                            .unwrap_or_else(|e| {
+                                log_lines.push(format!("  WARNING {e}"));
+                            });
+                    }
+                }
+            }
+            // Owner-role connection strings and seed inputs go to the remote shell on stdin
+            // (never argv, never a file): see `db_urls::STDIN_ENV_PRELUDE`.
+            let secret_map = match effective_secrets_path
+                .as_deref()
+                .map(crate::secrets::load_secret_map_at)
+                .transpose()
+            {
+                Ok(map) => map.unwrap_or_default(),
+                Err(err) => return Report::failure(format!("load secrets for migrations: {err}")),
             };
-            let log_cmd = if !loaded.config.log_database.name.trim().is_empty() {
-                format!(
-                    "; if [ -n \"${{LOG_DATABASE_URL:-}}\" ]; then {}/bin/core-rs migrate log deploy; fi",
-                    shell_quote(&remote_release_root)
-                )
-            } else {
-                String::new()
+            // The non-secret service environment (execution plane, currency, KYB, SMTP, seed
+            // profile, ...) is rendered fresh here: never source stale `/etc/pg/*/config.env`
+            // from disk because systemd `%d/` placeholders would leak into CLI tools.
+            let service_env = |prefix: &str| -> Vec<(String, String)> {
+                plan_data
+                    .services
+                    .iter()
+                    .find(|svc| svc.name.starts_with(prefix) && svc.host == core_host.name)
+                    .map(|svc| {
+                        pg_deploy_plan::service_env::render_service_env_map(
+                            &loaded.config,
+                            &plan_data,
+                            svc,
+                            &resource_plan,
+                            pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
+                            &release_id,
+                            &commit,
+                        )
+                        .into_iter()
+                        .filter(|(_, value)| !value.contains("%d/") && !value.contains('\n'))
+                        .collect()
+                    })
+                    .unwrap_or_default()
             };
-            let sandbox_cmd = if loaded.config.sandbox.enabled {
-                format!(
-                    "; if [ -f /etc/pg/pg-core-sandbox/config.env ]; then (set -a; . /etc/pg/pg-core-sandbox/config.env; set +a; {}/bin/core-rs migrate deploy && {}/bin/core-rs seed base); fi",
-                    shell_quote(&remote_release_root),
-                    shell_quote(&remote_release_root),
-                )
-            } else {
-                String::new()
+            let live_env = match crate::db_urls::migration_env(
+                &loaded.config,
+                &core_host.name,
+                false,
+                &secret_map,
+            ) {
+                Ok(env) => {
+                    let mut all = service_env("pg-core-back");
+                    all.extend(env);
+                    all
+                }
+                Err(err) => return Report::failure(format!("migration environment: {err}")),
             };
-            let script = format!(
-                "set -e; set -a; [ -f /etc/pg/pg-core-back/config.env ] && . /etc/pg/pg-core-back/config.env; set +a; \
-                 ln -sfn {} /opt/pg/current; \
-                 {}/bin/core-rs migrate deploy{audit_cmd}{log_cmd}{sandbox_cmd}",
-                shell_quote(&remote_release_root),
-                shell_quote(&remote_release_root),
-            );
-            let out = match runner.run_privileged(&script, Duration::from_secs(300)) {
+            let release_q = shell_quote(&remote_release_root);
+            let bin = format!("{release_q}/bin/core-rs");
+            let run_remote = |runner: &mut crate::ssh::RemoteRunner,
+                              env: &[(String, String)],
+                              body: &str,
+                              timeout: Duration|
+             -> Result<crate::ssh::CommandOutput, String> {
+                let stdin = crate::db_urls::stdin_env_block(env)?;
+                let script = format!(
+                    "set -eu\n\
+                     unset MTLS_CA_CERT_PATH MTLS_SERVER_CERT_PATH MTLS_SERVER_KEY_PATH MTLS_CRL_PATH \
+                     OBJECT_STORAGE_TLS_CA_PATH OBJECT_STORAGE_TLS_CLIENT_CERT_PATH OBJECT_STORAGE_TLS_CLIENT_KEY_PATH\n\
+                     {prelude}{body}\n",
+                    prelude = crate::db_urls::STDIN_ENV_PRELUDE,
+                );
+                runner
+                    .run_privileged_with_stdin(&script, timeout, &stdin)
+                    .map_err(|err| err.to_string())
+            };
+
+            let mut migrate =
+                format!("ln -sfn {release_q} /opt/pg/current\n{bin} migrate deploy\n");
+            if live_env.iter().any(|(key, _)| key == "AUDIT_DATABASE_URL") {
+                migrate.push_str(&format!("{bin} migrate audit deploy\n"));
+            }
+            if live_env.iter().any(|(key, _)| key == "LOG_DATABASE_URL") {
+                migrate.push_str(&format!("{bin} migrate log deploy\n"));
+            }
+            let out = match run_remote(&mut runner, &live_env, &migrate, Duration::from_secs(900)) {
                 Ok(out) => out,
                 Err(err) => return Report::failure(format!("migrate deploy: {err}")),
             };
@@ -1110,57 +1517,166 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     core_host.name
                 ));
             }
+            if loaded.config.sandbox.enabled {
+                let sandbox_env = match crate::db_urls::migration_env(
+                    &loaded.config,
+                    &core_host.name,
+                    true,
+                    &secret_map,
+                ) {
+                    Ok(env) => {
+                        let mut all = service_env("pg-core-sandbox");
+                        all.extend(env);
+                        all
+                    }
+                    Err(err) => {
+                        return Report::failure(format!("sandbox migration environment: {err}"))
+                    }
+                };
+                let out = match run_remote(
+                    &mut runner,
+                    &sandbox_env,
+                    &format!("{bin} migrate deploy\n{bin} seed base\n"),
+                    Duration::from_secs(900),
+                ) {
+                    Ok(out) => out,
+                    Err(err) => return Report::failure(format!("sandbox migrate: {err}")),
+                };
+                if !out.success() {
+                    let _ = runner.close();
+                    return Report::failure(format!(
+                        "sandbox migrate/seed failed on {}: {}",
+                        core_host.name,
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+            }
 
-            // Stage 13 (co-located idempotent data bootstrapping on primary core host):
-            let mut bootstrap_cmds = Vec::new();
+            // Stage 13 (co-located idempotent data bootstrapping on the primary core host).
+            // Each command is reported on failure; the required ones stop the deploy.
+            let secret = |reference: Option<&String>| -> Option<String> {
+                reference.and_then(|value| crate::db_urls::SecretLookup::value(&secret_map, value))
+            };
+            let mut seed_env = live_env.clone();
+            if let Some(kms) = secret(loaded.config.services.core.kms_master_key.as_ref()) {
+                seed_env.push(("KMS_MASTER_KEY".to_owned(), kms));
+            }
+            if loaded.config.services.fake_rails.enabled {
+                let fr = &loaded.config.services.fake_rails;
+                if !fr.public_base_url.trim().is_empty() {
+                    seed_env.push((
+                        "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
+                        fr.public_base_url.clone(),
+                    ));
+                }
+                if !fr.allowed_hosts.is_empty() {
+                    seed_env.push((
+                        "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
+                        fr.allowed_hosts.join(","),
+                    ));
+                }
+                if fr.allow_in_production {
+                    seed_env.push((
+                        "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
+                        "true".to_owned(),
+                    ));
+                }
+                if loaded.config.services.core.is_test_server
+                    && loaded.config.deployment.environment != Environment::Production
+                {
+                    seed_env.push((
+                        "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE".to_owned(),
+                        "true".to_owned(),
+                    ));
+                }
+                if let Some(token) = secret(fr.seeder_token.as_ref()) {
+                    seed_env.push(("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token));
+                }
+            }
+            let mut bootstrap: Vec<(&str, String, bool)> = Vec::new();
             if storage_mode_str == "fresh" || loaded.config.seed.run_base {
-                bootstrap_cmds.push(format!(
-                    "{}/bin/core-rs seed base || true",
-                    shell_quote(&remote_release_root)
-                ));
+                bootstrap.push(("seed base", format!("{bin} seed base"), true));
             }
             if storage_mode_str == "fresh" && loaded.config.communication.bootstrap_enabled {
-                bootstrap_cmds.push(format!(
-                    "{}/bin/core-rs comms bootstrap || true",
-                    shell_quote(&remote_release_root)
-                ));
+                bootstrap.push(("comms bootstrap", format!("{bin} comms bootstrap"), false));
             }
-            if let Some(email) = loaded.config.admin_bootstrap.email.as_deref() {
-                bootstrap_cmds.push(format!(
-                    "{}/bin/core-rs admin create --email {} || true",
-                    shell_quote(&remote_release_root),
-                    shell_quote(email)
-                ));
+            let boot = &loaded.config.admin_bootstrap;
+            if let Some(email) = boot.email.as_deref() {
+                if let Some(password) = secret(boot.password.as_ref()) {
+                    seed_env.push(("ADMIN_PASSWORD".to_owned(), password));
+                    bootstrap.push((
+                        "admin create",
+                        format!("{bin} admin create --email {}", shell_quote(email)),
+                        true,
+                    ));
+                } else {
+                    log_lines.push(format!(
+                        "  admin bootstrap skipped: admin_bootstrap.password is not in the store ({email})"
+                    ));
+                }
             }
-            if loaded.config.admin_bootstrap.create_dev_users
+            if boot.create_dev_users
                 && loaded.config.deployment.environment != Environment::Production
             {
-                bootstrap_cmds.push(format!(
-                    "{}/bin/core-rs admin dev-users || true",
-                    shell_quote(&remote_release_root)
-                ));
+                match secret(boot.dev_password.as_ref()) {
+                    Some(password) => {
+                        seed_env.push(("DEV_PASSWORD".to_owned(), password));
+                        for (key, value) in [
+                            ("DEV_ADMIN_EMAIL", boot.dev_admin_email.clone()),
+                            ("DEV_CHECKER_EMAIL", boot.dev_checker_email.clone()),
+                            ("DEV_MERCHANT_EMAIL", boot.dev_merchant_email.clone()),
+                            (
+                                "DEV_EXTRA_ADMIN_EMAILS",
+                                (!boot.dev_extra_admins.is_empty())
+                                    .then(|| boot.dev_extra_admins.join(",")),
+                            ),
+                        ] {
+                            if let Some(value) = value {
+                                seed_env.push((key.to_owned(), value));
+                            }
+                        }
+                        bootstrap.push((
+                            "admin dev-users",
+                            format!("{bin} admin dev-users --allow-production"),
+                            true,
+                        ));
+                    }
+                    None => {
+                        return Report::failure(
+                            "admin_bootstrap.create_dev_users needs admin_bootstrap.dev_password in the secret store",
+                        )
+                    }
+                }
             }
             if loaded.config.services.fake_rails.enabled && loaded.config.seed.fake_rails_blueprints
             {
-                bootstrap_cmds.push(format!(
-                    "{}/bin/core-rs seed fake-rails || true",
-                    shell_quote(&remote_release_root)
-                ));
+                bootstrap.push(("seed fake-rails", format!("{bin} seed fake-rails"), false));
             }
-            if loaded.config.deployment.environment != Environment::Production
-                && loaded.config.seed.run_synthetic
-            {
-                bootstrap_cmds.push(format!(
-                    "{}/bin/core-rs seed synthetic || true",
-                    shell_quote(&remote_release_root)
-                ));
-            }
-            if !bootstrap_cmds.is_empty() {
-                let bs_script = format!(
-                    "set -a; [ -f /etc/pg/pg-core-back/config.env ] && . /etc/pg/pg-core-back/config.env; set +a; {}",
-                    bootstrap_cmds.join("; ")
-                );
-                let _ = runner.run_privileged(&bs_script, Duration::from_secs(120));
+            for (label, command, required) in &bootstrap {
+                match run_remote(&mut runner, &seed_env, command, Duration::from_secs(3600)) {
+                    Ok(out) if out.success() => log_lines.push(format!("  {label}: ok")),
+                    Ok(out) => {
+                        let detail = String::from_utf8_lossy(&out.stderr);
+                        let detail = detail.lines().rev().take(5).collect::<Vec<_>>();
+                        let message = format!(
+                            "{label} failed (status {}): {}",
+                            out.status,
+                            detail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                        );
+                        if *required {
+                            let _ = runner.close();
+                            return Report::failure(message);
+                        }
+                        log_lines.push(format!("  WARNING {message}"));
+                    }
+                    Err(err) => {
+                        if *required {
+                            let _ = runner.close();
+                            return Report::failure(format!("{label}: {err}"));
+                        }
+                        log_lines.push(format!("  WARNING {label}: {err}"));
+                    }
+                }
             }
             if loaded.config.sandbox.enabled && loaded.config.sandbox.auto_sync_on_deploy {
                 if let (Ok(live_url), Ok(sandbox_url)) = (
@@ -1199,19 +1715,294 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         let _ = mark_done(&mut cp, &cp_path, "migrate");
     }
     log_lines.push("[12/16] database migrations & idempotent data bootstrap applied".to_owned());
+    stage_done!("migrations & base seed");
+
+    // -------------------------------------------------------------------------
+    // Stage 11: Service Accounts, Non-Secret `config.env`, Systemd Units & `LoadCredential`
+    // -------------------------------------------------------------------------
+    if !should_skip(&cp, effective_resume, "services") {
+        for svc in plan_data.services.iter().filter(|s| {
+            s.impl_ == ImplKind::Rs
+                // PostgreSQL, PgBouncer, Redis, Nginx and the daemons converged in stages 8/9/13
+                // own their units; `service install` refuses them by design.
+                && !pg_deploy_plan::systemd::is_provisioner_managed(&s.name)
+                // Stage 9 provisioners own these units (credentials, env file, hardening).
+                && !s.name.starts_with("pg-backup-daemon")
+                && !s.name.starts_with("pg-object-storage-daemon")
+                && host_selected(&args.nodes, &s.host)
+                && service_matches_only(&args.only, &s.name)
+        }) {
+            let r = crate::commands_ops::run_service(
+                &sub_cli,
+                &ServiceCommand::Install(ServiceInstallArgs {
+                    file: Some(effective_config_path.clone()),
+                    name: svc.name.clone(),
+                    execute: true,
+                    known_hosts: Some(known_hosts_path.clone()),
+                    state_dir: Some(loaded.state_root.clone()),
+                    sudo_password_env: args.sudo_password_env.clone(),
+                    secrets: effective_secrets_path.clone(),
+                }),
+            );
+            if r.exit != EXIT_OK {
+                return Report {
+                    exit: r.exit,
+                    stdout: log_lines,
+                    stderr: r.stderr,
+                };
+            }
+        }
+        let _ = mark_done(&mut cp, &cp_path, "services");
+    }
+    log_lines.push(
+        "[11/16] service accounts, config.env, systemd units & credentials installed".to_owned(),
+    );
+    stage_done!("service install");
+
+    // -------------------------------------------------------------------------
+    // Stage 12b: Synthetic History Seeding (requires live Fake Rails handshake)
+    // -------------------------------------------------------------------------
+    if loaded.config.deployment.environment != Environment::Production
+        && loaded.config.seed.run_synthetic
+        && want_tier(&args.only, &["core", "storage", "migrate", "seed"])
+        && !should_skip(&cp, effective_resume, "seed-synthetic")
+    {
+        if let Some(core_host) = loaded
+            .config
+            .hosts
+            .iter()
+            .find(|h| h.roles.contains(&Role::Core) && host_selected(&args.nodes, &h.name))
+        {
+            let secret_map = match effective_secrets_path
+                .as_deref()
+                .map(crate::secrets::load_secret_map_at)
+                .transpose()
+            {
+                Ok(map) => map.unwrap_or_default(),
+                Err(err) => {
+                    return Report::failure(format!("load secrets for synthetic seed: {err}"))
+                }
+            };
+            let mut synth_env = match crate::db_urls::migration_env(
+                &loaded.config,
+                &core_host.name,
+                false,
+                &secret_map,
+            ) {
+                Ok(env) => {
+                    let mut all: Vec<(String, String)> = plan_data
+                        .services
+                        .iter()
+                        .find(|svc| {
+                            svc.name.starts_with("pg-core-back") && svc.host == core_host.name
+                        })
+                        .map(|svc| {
+                            pg_deploy_plan::service_env::render_service_env_map(
+                                &loaded.config,
+                                &plan_data,
+                                svc,
+                                &resource_plan,
+                                pg_deploy_plan::service_env::EnvTargetMode::RemoteSystemd,
+                                &release_id,
+                                &commit,
+                            )
+                            .into_iter()
+                            .filter(|(_, value)| !value.contains("%d/") && !value.contains('\n'))
+                            .collect()
+                        })
+                        .unwrap_or_default();
+                    all.extend(env);
+                    all
+                }
+                Err(err) => return Report::failure(format!("synthetic seed env: {err}")),
+            };
+            if let Some(kms) = loaded
+                .config
+                .services
+                .core
+                .kms_master_key
+                .as_ref()
+                .and_then(|r| crate::db_urls::SecretLookup::value(&secret_map, r))
+            {
+                synth_env.push(("KMS_MASTER_KEY".to_owned(), kms));
+            }
+            // The synthetic seeder encrypts KYB/evidence rows through the shared object-storage
+            // SDK and therefore needs the KEK exactly like the core service. The service env map
+            // intentionally drops `%d/` credential paths, so resolve the secret explicitly.
+            if let Some(kek) = loaded
+                .config
+                .object_storage
+                .kek
+                .as_ref()
+                .and_then(|r| crate::db_urls::SecretLookup::value(&secret_map, r))
+            {
+                synth_env.push(("OBJECT_STORAGE_KEK_KEYRING".to_owned(), kek));
+            }
+            // The service env deliberately drops `%d/` credential paths; point the seeder at the
+            // root-owned files `service install` placed for the core unit so it can reach the
+            // mTLS object-storage daemon exactly like the running service.
+            if loaded.config.services.object_storage.enabled
+                && !loaded.config.object_storage.allow_insecure_http
+            {
+                let creds = "/etc/pg/credentials/pg-core-back";
+                synth_env.push((
+                    "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
+                    format!("{creds}/ca-chain.crt"),
+                ));
+                synth_env.push((
+                    "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
+                    format!("{creds}/object-storage-client.crt"),
+                ));
+                synth_env.push((
+                    "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
+                    format!("{creds}/object-storage-client.key"),
+                ));
+            }
+            if loaded.config.services.fake_rails.enabled {
+                let fr = &loaded.config.services.fake_rails;
+                if !fr.public_base_url.trim().is_empty() {
+                    synth_env.push((
+                        "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
+                        fr.public_base_url.clone(),
+                    ));
+                }
+                if !fr.allowed_hosts.is_empty() {
+                    synth_env.push((
+                        "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
+                        fr.allowed_hosts.join(","),
+                    ));
+                }
+                if fr.allow_in_production {
+                    synth_env.push((
+                        "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
+                        "true".to_owned(),
+                    ));
+                }
+                if let Some(token) = fr
+                    .seeder_token
+                    .as_ref()
+                    .and_then(|r| crate::db_urls::SecretLookup::value(&secret_map, r))
+                {
+                    synth_env.push(("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token));
+                }
+            }
+            let mut runner = match connect_host(
+                core_host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(r) => r,
+                Err(err) => return Report::failure(err),
+            };
+            let release_q = shell_quote(&remote_release_root);
+            let bin = format!("{release_q}/bin/core-rs");
+            let seed = &loaded.config.seed;
+            let mut command = format!(
+                "{bin} seed synthetic --profile {}",
+                shell_quote(seed.profile.as_str())
+            );
+            if !seed.key.trim().is_empty() {
+                command.push_str(&format!(" --seed-key {}", shell_quote(seed.key.trim())));
+            }
+            if !seed.years_span.trim().is_empty() {
+                command.push_str(&format!(
+                    " --years-span {}",
+                    shell_quote(seed.years_span.trim())
+                ));
+            }
+            let effective_fr_base = if loaded.config.services.fake_rails.enabled {
+                // The synthetic seed talks to the emulator's own API, not the public browser vhost:
+                // Nginx is converged after this stage, and the backend binds loopback on a
+                // co-located host. Using the configured public base here made the seed wait for a
+                // vhost that does not exist yet.
+                let fr = &loaded.config.services.fake_rails;
+                let remote_fr = loaded
+                    .config
+                    .hosts
+                    .iter()
+                    .find(|h| h.roles.contains(&Role::FakeRails) && h.name != core_host.name);
+                if let Some(fr_host) = remote_fr {
+                    format!("http://{}:{}", fr_host.peer_address(), fr.port)
+                } else {
+                    format!("http://127.0.0.1:{}", fr.port)
+                }
+            } else {
+                String::new()
+            };
+            if !effective_fr_base.is_empty() {
+                synth_env.push((
+                    "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
+                    effective_fr_base.clone(),
+                ));
+            }
+            let wait_fr = if loaded.config.services.fake_rails.enabled
+                && !effective_fr_base.is_empty()
+            {
+                format!(
+                    "for i in $(seq 1 20); do curl -fsS --max-time 2 {}/health >/dev/null 2>&1 && break; sleep 1; done\n",
+                    shell_quote(effective_fr_base.trim_end_matches('/'))
+                )
+            } else {
+                String::new()
+            };
+            let stdin = match crate::db_urls::stdin_env_block(&synth_env) {
+                Ok(s) => s,
+                Err(err) => return Report::failure(format!("synthetic seed env: {err}")),
+            };
+            let script = format!(
+                "set -eu\n\
+                 unset MTLS_CA_CERT_PATH MTLS_SERVER_CERT_PATH MTLS_SERVER_KEY_PATH MTLS_CRL_PATH \
+                 OBJECT_STORAGE_TLS_CA_PATH OBJECT_STORAGE_TLS_CLIENT_CERT_PATH OBJECT_STORAGE_TLS_CLIENT_KEY_PATH\n\
+                 {wait_fr}{prelude}{command}\n",
+                prelude = crate::db_urls::STDIN_ENV_PRELUDE,
+            );
+            match runner.run_privileged_with_stdin(&script, Duration::from_secs(3600), &stdin) {
+                Ok(out) if out.success() => log_lines.push("  seed synthetic: ok".to_owned()),
+                Ok(out) => {
+                    let detail = String::from_utf8_lossy(&out.stderr);
+                    let detail = detail.lines().rev().take(8).collect::<Vec<_>>();
+                    let message = format!(
+                        "seed synthetic failed (status {}): {}",
+                        out.status,
+                        detail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                    );
+                    let _ = runner.close();
+                    return Report::failure(message);
+                }
+                Err(err) => {
+                    let _ = runner.close();
+                    return Report::failure(format!("seed synthetic: {err}"));
+                }
+            }
+            let _ = runner.close();
+        }
+        let _ = mark_done(&mut cp, &cp_path, "seed-synthetic");
+    }
 
     // -------------------------------------------------------------------------
     // Stage 13: Nginx Edge Vhosts & ACME HTTP-01 TLS
     // -------------------------------------------------------------------------
     if want_tier(
         &args.only,
-        &["nginx", "admin", "merchant", "checkout", "portals"],
+        &[
+            "nginx",
+            "admin",
+            "merchant",
+            "checkout",
+            "portals",
+            "fake-rails",
+        ],
     ) && !should_skip(&cp, effective_resume, "nginx")
         && loaded.config.hosts.iter().any(|h| {
             host_selected(&args.nodes, &h.name)
-                && h.roles
-                    .iter()
-                    .any(|r| matches!(r, Role::Admin | Role::Merchant | Role::Checkout))
+                && h.roles.iter().any(|r| {
+                    matches!(
+                        r,
+                        Role::Admin | Role::Merchant | Role::Checkout | Role::FakeRails
+                    )
+                })
         })
     {
         let r = crate::commands_provision::run(
@@ -1225,40 +2016,149 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             }),
         );
         if r.exit != EXIT_OK {
-            return Report {
-                exit: r.exit,
-                stdout: log_lines,
-                stderr: r.stderr,
-            };
+            return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "nginx");
     }
     log_lines.push("[13/16] nginx reverse proxies & TLS certificates converged".to_owned());
+    stage_done!("nginx & public TLS");
+
+    // -------------------------------------------------------------------------
+    // Stage 13b: UAT Studio + test mail sink + UAT tracks (non-production only)
+    // -------------------------------------------------------------------------
+    if crate::service_uat::enabled(&loaded.config)
+        && want_tier(&args.only, &["uat-studio", "uat"])
+        && !should_skip(&cp, effective_resume, "uat")
+    {
+        let Some(repo) = repo_root.as_ref() else {
+            return Report::failure("UAT Studio needs the repository checkout (--repo-root)");
+        };
+        let Some(host_name) = crate::service_uat::uat_host(&loaded.config) else {
+            return Report::failure("uat_studio.enabled but no host carries the core role");
+        };
+        if let Some(host) = loaded
+            .config
+            .hosts
+            .iter()
+            .find(|h| h.name == host_name && host_selected(&args.nodes, &h.name))
+        {
+            let bundle = match crate::service_uat::package_bundle(
+                repo,
+                &loaded.state_root.join("uat-studio.tar.zst"),
+            ) {
+                Ok(bundle) => bundle,
+                Err(err) => return Report::failure(format!("UAT bundle: {err}")),
+            };
+            let password = match loaded.config.uat_studio.basic_auth_password.as_deref() {
+                Some(reference) => {
+                    let map = match effective_secrets_path
+                        .as_deref()
+                        .map(crate::secrets::load_secret_map_at)
+                        .transpose()
+                    {
+                        Ok(map) => map.unwrap_or_default(),
+                        Err(err) => return Report::failure(format!("load secrets for UAT: {err}")),
+                    };
+                    match crate::db_urls::SecretLookup::value(&map, reference) {
+                        Some(value) => Some(value),
+                        None => {
+                            return Report::failure(format!(
+                                "uat_studio.basic_auth_password: {reference} is not in the secret store"
+                            ))
+                        }
+                    }
+                }
+                None => None,
+            };
+            let mut runner = match connect_host(
+                host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(r) => r,
+                Err(err) => return Report::failure(err),
+            };
+            match crate::service_uat::deploy(
+                &mut runner,
+                &loaded.config,
+                &bundle,
+                &release_id,
+                password.as_deref(),
+            ) {
+                Ok(lines) => log_lines.extend(lines),
+                Err(err) => {
+                    let _ = runner.close();
+                    return Report::failure(format!("UAT Studio: {err}"));
+                }
+            }
+            let _ = runner.close();
+        }
+        let _ = mark_done(&mut cp, &cp_path, "uat");
+    }
+    stage_done!("uat studio & mail sink");
 
     // -------------------------------------------------------------------------
     // Stage 14: Rolling Batch Remote `SO_REUSEPORT` Handoff, Release Pruning & State Update
     // -------------------------------------------------------------------------
     if !should_skip(&cp, effective_resume, "handoff") {
         let mut by_host: BTreeMap<String, Vec<HandoffPlan>> = BTreeMap::new();
+        let mut restart_units_by_host: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for svc in &plan_data.services {
             if svc.impl_ == ImplKind::Rs
-                && supports_handoff(&svc.name)
                 && host_selected(&args.nodes, &svc.host)
                 && service_matches_only(&args.only, &svc.name)
             {
-                let view = ServiceView {
-                    name: svc.name.clone(),
-                    host: svc.host.clone(),
-                    port: svc.port,
-                    implementation: svc.impl_,
-                    replicas: svc.replicas,
-                    systemd_unit: svc.systemd_unit.clone(),
-                };
-                match HandoffPlan::new(&view, &release_id, None, "up") {
-                    Ok(hp) => by_host.entry(svc.host.clone()).or_default().push(hp),
-                    Err(err) => {
-                        return Report::failure(format!("handoff plan {}: {err}", svc.name))
+                if supports_handoff(&svc.name) {
+                    let view = ServiceView {
+                        name: svc.name.clone(),
+                        host: svc.host.clone(),
+                        port: svc.port,
+                        implementation: svc.impl_,
+                        replicas: svc.replicas,
+                        systemd_unit: svc.systemd_unit.clone(),
+                    };
+                    let creds = pg_deploy_plan::credentials_for_config(&loaded.config, &svc.name);
+                    let user = crate::commands_ops::service_account(&loaded.config, &svc.name);
+                    let metrics_bind = pg_deploy_plan::metrics_bind_for(&loaded.config, &svc.name);
+                    let quota = if loaded.config.resources.cgroup_limits {
+                        resource_plan
+                            .hosts
+                            .get(&svc.host)
+                            .and_then(|h| h.service_quotas.iter().find(|q| q.unit_name == svc.name))
+                    } else {
+                        None
+                    };
+                    let unit_options = pg_deploy_plan::UnitOptions {
+                        user,
+                        group: user,
+                        credentials: Some(creds.as_slice()),
+                        metrics_bind: metrics_bind.as_deref(),
+                        memory_high_mb: quota.map(|q| q.memory_high_mb),
+                        memory_max_mb: quota.map(|q| q.memory_max_mb),
+                        cpu_weight: quota.map(|q| q.cpu_weight),
+                    };
+                    match HandoffPlan::new_with_options(
+                        &view,
+                        &release_id,
+                        None,
+                        "up",
+                        Some(&unit_options),
+                    ) {
+                        Ok(hp) => by_host.entry(svc.host.clone()).or_default().push(hp),
+                        Err(err) => {
+                            return Report::failure(format!("handoff plan {}: {err}", svc.name))
+                        }
                     }
+                } else if !pg_deploy_plan::systemd::is_provisioner_managed(&svc.name)
+                    && !svc.name.starts_with("pg-backup-daemon")
+                    && !svc.name.starts_with("pg-object-storage-daemon")
+                {
+                    restart_units_by_host
+                        .entry(svc.host.clone())
+                        .or_default()
+                        .push(pg_deploy_plan::systemd::unit_name(&svc.systemd_unit));
                 }
             }
         }
@@ -1268,19 +2168,35 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 .max(1),
         );
         let kh_ref = &known_hosts;
-        let spw_ref = &sudo_password;
         let plans_map = &by_host;
+        let restarts_map = &restart_units_by_host;
         let keep = loaded.config.deployment.keep_releases.max(1);
         let cfg_ref = &loaded.config;
         let rel_id_ref = &release_id;
 
         if let Err(err) = run_parallel_hosts(&selected_hosts, batch_size, |host| {
             let mut local_kh = kh_ref.clone();
-            let mut runner = connect_host(host, &mut local_kh, spw_ref.clone(), effective_policy)?;
+            let mut runner = connect_host(
+                host,
+                &mut local_kh,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            )?;
             if let Some(plans) = plans_map.get(&host.name) {
                 for hp in plans {
                     execute_remote_handoff(&mut runner, hp, "/opt/pg/releases", "/opt/pg/services")
                         .map_err(|err| format!("handoff {}@{}: {err}", hp.service, host.name))?;
+                }
+            }
+            if let Some(units) = restarts_map.get(&host.name) {
+                for unit in units {
+                    runner
+                        .run_privileged_checked(
+                            &format!("systemctl restart {}", shell_quote(unit)),
+                            Duration::from_secs(60),
+                        )
+                        .map_err(|err| format!("restart {unit}@{}: {err}", host.name))?;
                 }
             }
             let prune_script =
@@ -1340,6 +2256,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         "[14/16] zero-downtime SO_REUSEPORT rolling handoff complete & old releases pruned"
             .to_owned(),
     );
+    stage_done!("rolling handoff");
 
     // -------------------------------------------------------------------------
     // Stage 15: Cross-Host Health & mTLS Verification
@@ -1349,11 +2266,12 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             .into_iter()
             .filter(|c| host_selected(&args.nodes, &c.host))
             .collect();
-        let verify_report = match crate::commands_verify::verify_fleet(
+        let verify_report = match crate::commands_verify::verify_fleet_with_secrets(
             &loaded.config,
             &plan_data,
             &checks,
             &mut known_hosts,
+            Some(&loaded.secrets),
             &args.sudo_password_env,
             true,
         ) {
@@ -1384,12 +2302,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     } else {
         log_lines.push("[15/16] fleet verify skipped (--skip-verify)".to_owned());
     }
+    stage_done!("fleet verify");
 
     // -------------------------------------------------------------------------
     // Stage 16: Post-Deploy Live Watch Window + Auto-Rollback Gate (Exit 4/5)
     // -------------------------------------------------------------------------
     let watch_policy = WatchPolicy::from_settings(&loaded.config.deployment.watch);
-    let should_watch = !args.skip_watch && (args.watch || watch_policy.window_seconds > 0);
+    let should_watch = !args.skip_watch
+        && (args.watch
+            || (loaded.config.deployment.watch.enabled && watch_policy.window_seconds > 0));
     if should_watch {
         let watch_args = WatchArgs {
             file: Some(effective_config_path),
@@ -1409,12 +2330,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             &watch_policy,
         );
         if wr.exit != EXIT_OK {
-            log_lines.extend(wr.stdout);
-            return Report {
-                exit: wr.exit,
-                stdout: log_lines,
-                stderr: wr.stderr,
-            };
+            return fail_with_subreport(log_lines, wr);
         }
         log_lines.push(format!(
             "[16/16] watch window passed ({} min cleanly observed)",
@@ -1423,6 +2339,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     } else {
         log_lines.push("[16/16] watch window skipped".to_owned());
     }
+    stage_done!("watch window");
+    let _ = stage_mark.elapsed();
 
     let admin_domain = loaded
         .config
@@ -1450,6 +2368,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         .as_deref()
         .unwrap_or("checkout.local");
 
+    log_lines.push("stage timings (seconds):".to_owned());
+    for (stage, seconds) in &stage_timings {
+        log_lines.push(format!("  {seconds:>6}s  {stage}"));
+    }
     log_lines.push(format!(
         "DONE: deployed {} ({}) across {} host(s) in {}s | admin=https://{} merchant=https://{} checkout=https://{}",
         release_id,
@@ -1477,9 +2399,8 @@ pub fn run_status(cli: &Cli, args: &StatusArgs) -> Report {
         Ok(kh) => kh,
         Err(err) => return Report::failure(err.to_string()),
     };
-    let sudo_password = std::env::var(&args.sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
+    let secrets_ref = &loaded.secrets;
+    let sudo_env_ref = &args.sudo_password_env;
     let policy = loaded.config.deployment.known_hosts_policy;
 
     let mut host_rows = Vec::new();
@@ -1493,7 +2414,13 @@ pub fn run_status(cli: &Cli, args: &StatusArgs) -> Report {
             .filter(|s| s.host == host.name)
             .map(|s| s.systemd_unit.clone())
             .collect();
-        let mut runner = match connect_host(host, &mut known_hosts, sudo_password.clone(), policy) {
+        let mut runner = match connect_host(
+            host,
+            &mut known_hosts,
+            Some(secrets_ref),
+            sudo_env_ref,
+            policy,
+        ) {
             Ok(r) => r,
             Err(err) => {
                 host_rows.push(serde_json::json!({
@@ -1593,13 +2520,13 @@ pub fn run_logs(cli: &Cli, args: &LogsArgs) -> Report {
         Ok(kh) => kh,
         Err(err) => return Report::failure(err.to_string()),
     };
-    let sudo_password = std::env::var(&args.sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
+    let secrets_ref = &loaded.secrets;
+    let sudo_env_ref = &args.sudo_password_env;
     let mut runner = match connect_host(
         host,
         &mut known_hosts,
-        sudo_password,
+        Some(secrets_ref),
+        sudo_env_ref,
         loaded.config.deployment.known_hosts_policy,
     ) {
         Ok(r) => r,
@@ -1656,14 +2583,19 @@ pub fn run_destroy(cli: &Cli, args: &DestroyArgs) -> Report {
         Ok(kh) => kh,
         Err(err) => return Report::failure(err.to_string()),
     };
-    let sudo_password = std::env::var(&args.sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
+    let secrets_ref = &loaded.secrets;
+    let sudo_env_ref = &args.sudo_password_env;
     let policy = loaded.config.deployment.known_hosts_policy;
 
     let mut lines = Vec::new();
     for host in &loaded.config.hosts {
-        let mut runner = match connect_host(host, &mut known_hosts, sudo_password.clone(), policy) {
+        let mut runner = match connect_host(
+            host,
+            &mut known_hosts,
+            Some(secrets_ref),
+            sudo_env_ref,
+            policy,
+        ) {
             Ok(r) => r,
             Err(err) => return Report::failure(err),
         };

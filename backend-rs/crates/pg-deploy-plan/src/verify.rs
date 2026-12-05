@@ -67,8 +67,11 @@ pub fn verification_checks(plan: &Plan) -> Vec<VerificationCheck> {
         };
         let kind = check_kind_for(&service.name);
         let use_public = service.name.ends_with("-nginx") && !host.public_ip.is_empty();
-        let ip = if use_public {
+        let ip: &str = if use_public {
             &host.public_ip
+        } else if service.name.starts_with("pg-fake-rails-back") {
+            // The emulator owns a SQLite database and is proxied on loopback by its vhost.
+            "127.0.0.1"
         } else {
             &host.private_ip
         };
@@ -230,8 +233,8 @@ mod tests {
         );
         assert_eq!(
             by_name(&checks, "pg-fake-rails-back.health").url.as_deref(),
-            Some("http://10.0.0.11:4104/health"),
-            "no fake-rails host: the planner falls back to the first host"
+            Some("http://127.0.0.1:4104/health"),
+            "the emulator binds loopback behind its vhost"
         );
         assert_eq!(
             by_name(&checks, "pg-fake-rails-nginx.health")

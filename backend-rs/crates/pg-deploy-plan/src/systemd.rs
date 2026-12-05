@@ -42,9 +42,9 @@ pub const RELEASE_ROOT: &str = "/opt/pg/releases";
 /// handoff-capable service gets its own pair of links into the shared immutable release tree.
 pub const SERVICE_LINK_ROOT: &str = "/opt/pg/services";
 /// Offset from the service port to the current instance's loopback readiness port.
-pub const READINESS_PORT_OFFSET: u16 = 40_000;
+pub const READINESS_PORT_OFFSET: u16 = 20_000;
 /// Offset from the service port to the next instance's loopback readiness port.
-pub const NEXT_READINESS_PORT_OFFSET: u16 = 40_001;
+pub const NEXT_READINESS_PORT_OFFSET: u16 = 21_000;
 /// Hard cap on the graceful drain (`TimeoutStopSec` in the rendered units).
 pub const HANDOFF_DRAIN_SECONDS: u32 = 15;
 /// How long `pgctl handoff` waits for an instance to report ready.
@@ -106,6 +106,7 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         // The credential id is the environment key the service reads through `pg_config::Env`
         // (`$CREDENTIALS_DIRECTORY/<key>`); a display label such as `jwt-secret` would leave the
         // daemon with no secret and it would refuse to boot.
+        push("FAKE_RAILS_ADMIN_PASSWORD", "fake_rails_admin_password");
         push("FAKE_RAILS_JWT_SECRET", "fake_rails_jwt_secret");
         push("FAKE_RAILS_SEEDER_TOKEN", "fake_rails_seeder_token");
     } else if service_name.starts_with("pg-backup-daemon") {
@@ -229,13 +230,18 @@ pub fn supports_handoff(service_name: &str) -> bool {
     runtime_for(service_name).is_some_and(|runtime| runtime.handoff)
 }
 
-/// Loopback readiness port of the current instance (`port + 40 000`).
+/// Loopback readiness port of the current instance (`port + 20 000`, below the ephemeral range).
+///
+/// The whole readiness range must stay out of the Linux ephemeral range (32768-60999) so an
+/// outgoing connection can never occupy it, and the `@next` range must not overlap the current
+/// range: with the old adjacent offsets admin `@next` (4101 + 40001 = 44102) collided with
+/// merchant's current readiness port (4102 + 40000 = 44102) on a co-located host.
 #[must_use]
 pub fn readiness_port(port: u16) -> Option<u16> {
     port.checked_add(READINESS_PORT_OFFSET)
 }
 
-/// Loopback readiness port of the `@next` instance (`port + 40 001`).
+/// Loopback readiness port of the `@next` instance (`port + 21 000`).
 #[must_use]
 pub fn next_readiness_port(port: u16) -> Option<u16> {
     port.checked_add(NEXT_READINESS_PORT_OFFSET)
@@ -304,6 +310,16 @@ pub struct HandoffUnit {
 /// performs the release switch. Nothing here starts a process.
 #[must_use]
 pub fn render_handoff_units(service: &PlannedService) -> Vec<HandoffUnit> {
+    render_handoff_units_with_options(service, &UnitOptions::default())
+}
+
+/// Render the handoff template and drop-ins with explicit service-account, credential and cgroup
+/// options matching [`render_systemd_unit_with_options`].
+#[must_use]
+pub fn render_handoff_units_with_options(
+    service: &PlannedService,
+    options: &UnitOptions<'_>,
+) -> Vec<HandoffUnit> {
     if service.impl_ != ImplKind::Rs {
         return Vec::new();
     }
@@ -330,6 +346,34 @@ pub fn render_handoff_units(service: &PlannedService) -> Vec<HandoffUnit> {
     } else {
         "no"
     };
+    let default_credentials;
+    let credentials = match options.credentials {
+        Some(credentials) => credentials,
+        None => {
+            default_credentials = credentials_for(&service.name);
+            &default_credentials
+        }
+    };
+    let mut credential_lines = String::new();
+    for credential in credentials {
+        credential_lines.push_str(&format!(
+            "LoadCredential={}:{}\n",
+            credential.id, credential.path
+        ));
+    }
+    let environment_lines = credential_environment_lines(&service.name, credentials);
+    let user = options.user.unwrap_or(runtime.user);
+    let group = options.group.unwrap_or(user);
+    let mut cgroup_lines = String::new();
+    if let Some(high) = options.memory_high_mb {
+        cgroup_lines.push_str(&format!("MemoryHigh={high}M\n"));
+    }
+    if let Some(max) = options.memory_max_mb {
+        cgroup_lines.push_str(&format!("MemoryMax={max}M\n"));
+    }
+    if let Some(weight) = options.cpu_weight {
+        cgroup_lines.push_str(&format!("CPUWeight={weight}\n"));
+    }
 
     let template_content = format!(
         "\
@@ -347,17 +391,17 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 User={user}
-Group={user}
+Group={group}
 EnvironmentFile=/etc/pg/%p/config.env
 EnvironmentFile=-/etc/pg/%p/next.env
 Environment=PGCTL_INSTANCE=%i
 Environment=PGCTL_RELEASE_LINK={link_root}/%p/%i
 Environment=PGCTL_LISTEN_REUSE_PORT=1
-# One @next per service, even if an operator starts the unit by hand.
+{environment_lines}# One @next per service, even if an operator starts the unit by hand.
 ExecStart=/usr/bin/flock -n /run/%p-%i/handoff.lock {link_root}/%p/%i/bin/{binary} serve
 # readiness: Type=exec (READY=1); pgctl also probes /health on PGCTL_READINESS_PORT and
 # compares the reported release with `readlink -f /opt/pg/%i` before switching the current link.
-Restart=no
+{credential_lines}Restart=no
 RestartSec=0
 TimeoutStartSec={ready_timeout}
 TimeoutStopSec={drain}
@@ -369,19 +413,25 @@ ProtectHome=yes
 PrivateTmp=yes
 RuntimeDirectory=%p-%i
 StateDirectory=%p-%i
+ReadWritePaths={writable}
 ReadWritePaths=/var/lib/%p-%i
 CapabilityBoundingSet=
 SystemCallFilter=@system-service
 MemoryDenyWriteExecute={mdwe}
-# no [Install]: @next is started by pgctl only and must never be enabled at boot.
+{cgroup_lines}# no [Install]: @next is started by pgctl only and must never be enabled at boot.
 ",
         unit = unit,
         link_root = SERVICE_LINK_ROOT,
-        user = runtime.user,
+        user = user,
+        group = group,
         binary = runtime.binary,
+        writable = runtime.writable,
+        environment_lines = environment_lines,
+        credential_lines = credential_lines,
         ready_timeout = HANDOFF_READY_TIMEOUT_SECONDS,
         drain = HANDOFF_DRAIN_SECONDS,
         mdwe = mdwe,
+        cgroup_lines = cgroup_lines,
     );
 
     let next_dropin = format!(
@@ -392,10 +442,11 @@ MemoryDenyWriteExecute={mdwe}
 Environment=PGCTL_INSTANCE={instance}
 Environment=PGCTL_RELEASE_LINK={next_link}
 Environment=PGCTL_READINESS_PORT={next_ready}
+Environment=METRICS_BIND=
 Restart=no
 TimeoutStartSec={ready_timeout}
 TimeoutStopSec={drain}
-ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{next_ready}/health
+ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{next_ready}/health --retry 30 --retry-delay 1 --retry-connrefused
 # readiness endpoint: http://127.0.0.1:{next_ready}/health
 ",
         unit = unit,
@@ -418,7 +469,7 @@ Environment=PGCTL_READINESS_PORT={current_ready}
 Environment=PGCTL_LISTEN_REUSE_PORT=1
 ExecStart=
 ExecStart={current_link}/bin/{binary} serve
-ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{current_ready}/health
+ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{current_ready}/health --retry 30 --retry-delay 1 --retry-connrefused
 # readiness endpoint: http://127.0.0.1:{current_ready}/health
 ",
         unit = unit,
@@ -568,6 +619,21 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
         if has("tls-crl") {
             lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
             lines.push_str("Environment=MTLS_RELOAD_SECONDS=60\n");
+        }
+        // libpq-style defaults sqlx applies to every DATABASE_URL (verify-full + client leaf).
+        if has("db-ca") {
+            lines.push_str("Environment=PGSSLROOTCERT=%d/db-ca\n");
+        }
+        if has("db-client-cert") {
+            lines.push_str("Environment=PGSSLCERT=%d/db-client-cert\n");
+        }
+        if has("db-client-key") {
+            lines.push_str("Environment=PGSSLKEY=%d/db-client-key\n");
+        }
+        if has("tls-ca") && has("obj-client-cert") && has("obj-client-key") {
+            lines.push_str("Environment=OBJECT_STORAGE_TLS_CA_PATH=%d/tls-ca\n");
+            lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_CERT_PATH=%d/obj-client-cert\n");
+            lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_KEY_PATH=%d/obj-client-key\n");
         }
     } else if service_name.starts_with("pg-admin-back")
         || service_name.starts_with("pg-merchant-back")
@@ -753,7 +819,7 @@ mod tests {
         );
         assert!(unit.contains("Environment=PGCTL_INSTANCE=current"));
         assert!(unit.contains("Environment=PGCTL_LISTEN_REUSE_PORT=1"));
-        assert!(unit.contains("Environment=PGCTL_READINESS_PORT=44000"));
+        assert!(unit.contains("Environment=PGCTL_READINESS_PORT=24000"));
         assert!(unit.contains("EnvironmentFile=-/etc/pg/pg-core-back/current.env"));
         assert!(unit.contains("TimeoutStopSec=15"));
         assert!(unit.contains("KillSignal=SIGTERM"));
@@ -787,6 +853,10 @@ mod tests {
             .map(|credential| credential.id)
             .collect();
         assert!(
+            ids.iter().any(|id| id == "FAKE_RAILS_ADMIN_PASSWORD"),
+            "{ids:?}"
+        );
+        assert!(
             ids.iter().any(|id| id == "FAKE_RAILS_JWT_SECRET"),
             "{ids:?}"
         );
@@ -811,10 +881,10 @@ mod tests {
         );
         assert_eq!(unit_name("pg-core-back"), "pg-core-back.service");
         assert_eq!(unit_name("pg-core-back.service"), "pg-core-back.service");
-        assert_eq!(readiness_port(4000), Some(44_000));
-        assert_eq!(next_readiness_port(4000), Some(44_001));
-        assert_eq!(readiness_port(30_000), None);
-        assert_eq!(next_readiness_port(30_000), None);
+        assert_eq!(readiness_port(4000), Some(24_000));
+        assert_eq!(next_readiness_port(4000), Some(25_000));
+        assert_eq!(readiness_port(60_000), None);
+        assert_eq!(next_readiness_port(60_000), None);
     }
 
     #[test]
@@ -874,17 +944,17 @@ mod tests {
         let next = &units[1].content;
         assert!(next.contains("Environment=PGCTL_INSTANCE=next"));
         assert!(next.contains("Environment=PGCTL_RELEASE_LINK=/opt/pg/services/pg-core-back/next"));
-        assert!(next.contains("Environment=PGCTL_READINESS_PORT=44001"));
+        assert!(next.contains("Environment=PGCTL_READINESS_PORT=25000"));
         assert!(next.contains(
-            "ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:44001/health"
+            "ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:25000/health"
         ));
-        assert!(next.contains("http://127.0.0.1:44001/health"));
+        assert!(next.contains("http://127.0.0.1:25000/health"));
 
         let current = &units[2].content;
         assert!(current.contains("Environment=PGCTL_INSTANCE=current"));
         assert!(current
             .contains("Environment=PGCTL_RELEASE_LINK=/opt/pg/services/pg-core-back/current"));
-        assert!(current.contains("Environment=PGCTL_READINESS_PORT=44000"));
+        assert!(current.contains("Environment=PGCTL_READINESS_PORT=24000"));
         assert!(
             current.contains("ExecStart=/opt/pg/services/pg-core-back/current/bin/core-rs serve")
         );

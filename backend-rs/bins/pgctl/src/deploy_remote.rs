@@ -65,12 +65,6 @@ fn default_state_dir() -> PathBuf {
         .join("pgctl")
 }
 
-fn sudo_password(env_name: &str) -> Option<String> {
-    std::env::var(env_name)
-        .ok()
-        .filter(|password| !password.is_empty())
-}
-
 fn discover_repo(explicit: &Option<PathBuf>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         let path = util::expand_tilde(path);
@@ -315,9 +309,11 @@ fn build_archive(repo: &Path, args: &DeployArgs, id: &str) -> Result<PathBuf, St
     Ok(archive)
 }
 
-fn load_config(cli: &Cli, args: &DeployArgs) -> Result<PgctlConfig, Report> {
+fn load_deployment(
+    cli: &Cli,
+    args: &DeployArgs,
+) -> Result<crate::config_load::LoadedDeployment, Report> {
     crate::config_load::load_deployment_source(cli, args.file.as_deref(), None)
-        .map(|loaded| loaded.config)
         .map_err(|error| error.into_report())
 }
 
@@ -456,6 +452,8 @@ fn build_remote_source(repo: &Path, host: &str, id: &str) -> Result<PathBuf, Str
 
 fn deploy_one(
     host: &pg_deploy_config::Host,
+    policy: pg_deploy_config::KnownHostsPolicy,
+    secrets: &crate::secrets::SecretMap,
     args: &DeployArgs,
     archive: &Path,
     id: &str,
@@ -471,27 +469,25 @@ fn deploy_one(
     if crate::ssh::is_local_host(&host.address) && target.key_path.is_none() {
         target.address = format!("local://{}", host.address);
     }
-    let policy = pg_deploy_config::KnownHostsPolicy::Strict;
-    let mut runner = RemoteRunner::connect_with_policy(
-        &target,
-        &mut known,
-        policy,
-        sudo_password(&args.sudo_password_env),
-        |_, _| policy == pg_deploy_config::KnownHostsPolicy::Tofu,
-    )
-    .map_err(|error| Report::failure(error.to_string()))?;
+    let sudo =
+        crate::config_load::resolve_sudo_password(host, Some(secrets), &args.sudo_password_env);
+    let mut runner =
+        RemoteRunner::connect_with_policy(&target, &mut known, policy, sudo, |_, _| {
+            policy == pg_deploy_config::KnownHostsPolicy::Tofu
+        })
+        .map_err(|error| Report::failure(error.to_string()))?;
 
     let remote_archive = format!("/tmp/pg-release-{id}-{}.tar.zst", std::process::id());
     if strategy == DeployStrategy::LocalBuild {
         runner
-            .upload_file_streamed(archive, &remote_archive, 0o600, 8 * 1024 * 1024)
+            .upload_file_streamed(archive, &remote_archive, 0o600, 1024 * 1024)
             .map_err(|error| Report::failure(format!("upload {}: {error}", archive.display())))?;
     } else {
         // `remote-build`: upload the source archive cleanly with streaming chunks and compile on the host.
         let source = archive;
         let source_remote = format!("/tmp/pg-source-{id}.tar.zst");
         runner
-            .upload_file_streamed(source, &source_remote, 0o600, 8 * 1024 * 1024)
+            .upload_file_streamed(source, &source_remote, 0o600, 1024 * 1024)
             .map_err(|error| Report::failure(format!("upload source: {error}")))?;
         let build = format!(
             "set -euo pipefail\nrm -rf /opt/pg/build-src\ninstall -d -m 0750 /opt/pg/build-src\ntar --zstd -xf {source_remote} -C /opt/pg/build-src\ncd /opt/pg/build-src/backend-rs\ncargo build --release --workspace\n"
@@ -529,15 +525,16 @@ fn deploy_one(
 
 /// Run the `local-build` / `remote-build` deployment strategies.
 pub fn run(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
-    let config = match load_config(cli, args) {
-        Ok(config) => config,
+    let loaded = match load_deployment(cli, args) {
+        Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let config = &loaded.config;
     let repo = match discover_repo(&args.repo) {
         Ok(repo) => repo,
         Err(message) => return Report::failure(message),
     };
-    let hosts = remote_hosts(&config);
+    let hosts = remote_hosts(config);
     if hosts.is_empty() {
         return Report::failure("the plan has no host running a Rust service");
     }
@@ -649,7 +646,15 @@ pub fn run(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
         hosts.len()
     )];
     for host in &hosts {
-        match deploy_one(host, args, &archive, &id, strategy) {
+        match deploy_one(
+            host,
+            config.deployment.known_hosts_policy,
+            &loaded.secrets,
+            args,
+            &archive,
+            &id,
+            strategy,
+        ) {
             Ok(line) => lines.push(line),
             Err(report) => {
                 failures.push(format!("{}: {}", host.name, report.stderr.join("; ")));

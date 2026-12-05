@@ -291,3 +291,4 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for `pgctl pki` (ECDSA, intermediate CA, CRL, inventory, storage TLS plan, `LoadCredential` distribution); the OpenSSL `pkiManager` path is retired.
+- 2026-12-03 (remote single-server hardening): the topology catalogue issues per-role PostgreSQL client leaves `db-role-<role>` (CN = owner/app/worker/audit/log role) for managed databases; PgBouncer leaves are server+client (it presents `server_tls_cert_file` to PostgreSQL); `crl.pem` is a bundle of the intermediate CRL and a root-issued CRL (`root-crl.pem`, reused while the root key is offline) because PostgreSQL checks CRLs for every chain level, and `pki issue` repairs an incomplete bundle on every deploy.

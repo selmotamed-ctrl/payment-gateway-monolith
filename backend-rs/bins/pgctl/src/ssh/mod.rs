@@ -356,6 +356,17 @@ impl RemoteRunner {
         self.run_privileged_with(script, timeout, &[])
     }
 
+    /// Run a privileged script with extra bytes on stdin (after the sudo password), for values
+    /// that must never appear in argv (connection strings, passwords).
+    pub fn run_privileged_with_stdin(
+        &mut self,
+        script: &str,
+        timeout: Duration,
+        stdin: &[u8],
+    ) -> Result<CommandOutput, TransportError> {
+        self.run_privileged_with(script, timeout, stdin)
+    }
+
     fn run_privileged_with(
         &mut self,
         script: &str,
@@ -547,43 +558,81 @@ impl RemoteRunner {
         }
 
         drop(file);
-        let mut file = std::fs::File::open(local_path)
-            .map_err(|e| TransportError::io(local_path.display(), e))?;
-        let temp = format!("{remote}.pgctl-{}-tmp", std::process::id());
-        let init_script = format!(
-            "umask 077; mkdir -p -- \"$(dirname -- {remote_q})\" && install -m {mode:04o} /dev/null {temp_q}",
-            temp_q = shell_quote(&temp),
-            remote_q = shell_quote(remote),
-        );
-        self.run_privileged_checked(&init_script, Duration::from_secs(60))?;
         let chunk_size = chunk_bytes.max(64 * 1024);
         let mut chunk = vec![0u8; chunk_size];
-        loop {
-            let n = read_full_chunk(&mut file, &mut chunk)
-                .map_err(|e| TransportError::io(local_path.display(), e))?;
-            if n == 0 {
-                break;
+        let chunk_timeout = self.default_timeout.max(Duration::from_secs(900));
+        let mut last_error: Option<TransportError> = None;
+        // A slow link can time out one chunk. Uploads are idempotent (the remote SHA is verified at
+        // the end), so restart from a fresh temp file rather than appending a partially delivered
+        // chunk twice. A fresh temp per attempt keeps a still-running `cat` from interleaving.
+        for attempt in 0..3u8 {
+            let temp = format!("{remote}.pgctl-{}-{attempt}-tmp", std::process::id());
+            let init_script = format!(
+                "umask 077; mkdir -p -- \"$(dirname -- {remote_q})\" && install -m {mode:04o} /dev/null {temp_q}",
+                temp_q = shell_quote(&temp),
+                remote_q = shell_quote(remote),
+            );
+            if let Err(error) = self.run_privileged_checked(&init_script, Duration::from_secs(60)) {
+                last_error = Some(error);
+                continue;
             }
-            let append_script = format!("cat >> {}", shell_quote(&temp));
-            let output =
-                self.run_privileged_with(&append_script, self.default_timeout, &chunk[..n])?;
-            if !output.success() {
+            let mut file = std::fs::File::open(local_path)
+                .map_err(|e| TransportError::io(local_path.display(), e))?;
+            let mut failed = false;
+            loop {
+                let n = read_full_chunk(&mut file, &mut chunk)
+                    .map_err(|e| TransportError::io(local_path.display(), e))?;
+                if n == 0 {
+                    break;
+                }
+                let append_script = format!("cat >> {}", shell_quote(&temp));
+                match self.run_privileged_with(&append_script, chunk_timeout, &chunk[..n]) {
+                    Ok(output) if output.success() => {}
+                    Ok(output) => {
+                        last_error = Some(TransportError::Command {
+                            status: output.status,
+                            stderr: self
+                                .redactor
+                                .redact(String::from_utf8_lossy(&output.stderr).trim_end()),
+                        });
+                        failed = true;
+                        break;
+                    }
+                    Err(error) => {
+                        last_error = Some(error);
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
                 let _ = self.run_privileged(
                     &format!("rm -f -- {}", shell_quote(&temp)),
                     Duration::from_secs(30),
                 );
-                return Err(TransportError::Command {
-                    status: output.status,
-                    stderr: self
-                        .redactor
-                        .redact(String::from_utf8_lossy(&output.stderr).trim_end()),
-                });
+                continue;
+            }
+            let finalize = format!("mv {} {}", shell_quote(&temp), shell_quote(remote));
+            if let Err(error) = self.run_privileged_checked(&finalize, Duration::from_secs(60)) {
+                last_error = Some(error);
+                continue;
+            }
+            match self.verify_remote_sha256(remote, &expected) {
+                Ok(()) => return Ok(true),
+                Err(error) => {
+                    last_error = Some(error);
+                    let _ = self.run_privileged(
+                        &format!("rm -f -- {}", shell_quote(remote)),
+                        Duration::from_secs(30),
+                    );
+                    continue;
+                }
             }
         }
-        let finalize = format!("mv {} {}", shell_quote(&temp), shell_quote(remote));
-        self.run_privileged_checked(&finalize, Duration::from_secs(60))?;
-        self.verify_remote_sha256(remote, &expected)?;
-        Ok(true)
+        Err(last_error.unwrap_or_else(|| TransportError::Command {
+            status: -1,
+            stderr: "upload failed after retries".to_owned(),
+        }))
     }
 
     fn verify_remote_sha256(&mut self, remote: &str, expected: &str) -> Result<(), TransportError> {

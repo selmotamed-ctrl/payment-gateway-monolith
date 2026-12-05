@@ -346,7 +346,12 @@ impl ObjectStorageSettings {
     /// `/run/credentials/<unit>` — the systemd credential directory the unit reads.
     #[must_use]
     pub fn credentials_dir(&self) -> String {
-        format!("/run/credentials/{}", self.systemd_unit)
+        // systemd names the directory after the full unit name (`<unit>.service`).
+        if self.systemd_unit.ends_with(".service") {
+            format!("/run/credentials/{}", self.systemd_unit)
+        } else {
+            format!("/run/credentials/{}.service", self.systemd_unit)
+        }
     }
 
     /// URL of the health route.
@@ -1706,7 +1711,9 @@ impl HealthProbe {
             "openssl".to_owned(),
             "s_client".to_owned(),
             "-quiet".to_owned(),
-            "-no_ign_eof".to_owned(),
+            // Keep reading after the request is written: the daemon closes the stream (Connection:
+            // close) after the response; `-no_ign_eof` would quit on stdin EOF before it arrives.
+            "-ign_eof".to_owned(),
             "-verify_return_error".to_owned(),
         ];
         if host.parse::<std::net::IpAddr>().is_ok() {
@@ -1994,9 +2001,9 @@ mod tests {
             "OBJECT_STORAGE_DAEMON_BIND_HOST='10.0.0.50'",
             "OBJECT_STORAGE_DAEMON_PORT='4095'",
             "OBJECT_STORAGE_ROOT_DIR='/var/lib/pg-object-storage/vault'",
-            "OBJECT_STORAGE_DAEMON_TLS_CA_PATH='/run/credentials/pg-object-storage-daemon/tls-ca'",
-            "OBJECT_STORAGE_DAEMON_TLS_CERT_PATH='/run/credentials/pg-object-storage-daemon/tls-server-cert'",
-            "OBJECT_STORAGE_DAEMON_TLS_KEY_PATH='/run/credentials/pg-object-storage-daemon/tls-server-key'",
+            "OBJECT_STORAGE_DAEMON_TLS_CA_PATH='/run/credentials/pg-object-storage-daemon.service/tls-ca'",
+            "OBJECT_STORAGE_DAEMON_TLS_CERT_PATH='/run/credentials/pg-object-storage-daemon.service/tls-server-cert'",
+            "OBJECT_STORAGE_DAEMON_TLS_KEY_PATH='/run/credentials/pg-object-storage-daemon.service/tls-server-key'",
             "OBJECT_STORAGE_ALLOWED_CLIENT_CNS='object-storage-client,backup-client'",
             "OBJECT_STORAGE_REQUIRE_MTLS='true'",
             "OBJECT_STORAGE_KEK_CREDENTIAL='kek'",
@@ -2321,7 +2328,7 @@ mod tests {
         assert!(listener.contains("[:.]4095$"));
         let refusal = render_mtls_refusal_check(&settings);
         assert!(refusal.contains("openssl s_client"));
-        assert!(refusal.contains("/run/credentials/pg-object-storage-daemon/tls-ca"));
+        assert!(refusal.contains("/run/credentials/pg-object-storage-daemon.service/tls-ca"));
         let plaintext = render_plaintext_health_check(&settings);
         assert!(plaintext.contains("\"ok\":true"));
         assert!(plaintext.contains("/dev/tcp/10.0.0.50/4095"));

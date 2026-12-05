@@ -175,7 +175,12 @@ systemctl is-system-running >/dev/null 2>&1; SC=$?
 if [ $SC -eq 0 ] || [ $SC -eq 1 ]; then echo "SYSTEMD=1"; else echo "SYSTEMD=0"; fi
 if ldconfig -p 2>/dev/null | grep -q liburing; then echo "LIBURING=1"; else echo "LIBURING=0"; fi
 if command -v psql >/dev/null 2>&1 && psql --version 2>/dev/null | grep -q " 18"; then echo "PG18=1"; else echo "PG18=0"; fi
-PG_STATE=$(systemctl is-active postgresql 2>/dev/null || echo not-installed)
+PG_STATE=not-installed
+if command -v pg_lsclusters >/dev/null 2>&1 && pg_lsclusters -h 2>/dev/null | grep -q .; then
+  PG_STATE=$(systemctl list-units 'postgresql@*.service' --no-legend --plain 2>/dev/null | awk '$3=="active"{{found=1}} END{{print found?"active":"inactive"}}')
+elif systemctl list-unit-files postgresql.service 2>/dev/null | grep -q postgresql.service; then
+  PG_STATE=$(systemctl is-active postgresql 2>/dev/null || echo inactive)
+fi
 echo "PG_STATE=$PG_STATE"
 if [ -d "{safe_data_dir}/PG_VERSION" ] || [ -f "{safe_data_dir}/PG_VERSION" ] || [ -d /var/lib/postgresql/18/main ]; then echo "PG_DATA=1"; else echo "PG_DATA=0"; fi
 if command -v redis-server >/dev/null 2>&1 || command -v valkey-server >/dev/null 2>&1; then echo "REDIS_BIN=1"; else echo "REDIS_BIN=0"; fi
@@ -346,17 +351,19 @@ fn is_pgctl_managed_process(process: &str) -> bool {
             | "object-storage-"
             | "object-storage-daemon-rs"
             | "postgres"
+            | "patroni"
+            | "etcd"
             | "pgbouncer"
             | "redis-server"
             | "valkey-server"
             | "nginx"
+            | "minio"
+            | "clamd"
             | "prometheus"
             | "alertmanager"
             | "grafana-server"
             | "node_exporter"
             | "postgres_export"
-            | "patroni"
-            | "etcd"
     )
 }
 

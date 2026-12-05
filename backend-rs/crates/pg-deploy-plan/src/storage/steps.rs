@@ -43,7 +43,15 @@ pub(crate) fn file_step(
     secret_refs: Vec<String>,
 ) -> ProvisionStep {
     let path = path.into();
-    let check = format!("{}:{}", sha256_hex(content.as_bytes()), path);
+    let owner = owner.into();
+    let group = group.into();
+    // Ownership and mode are part of the desired state: a fixed owner (for example a daemon that
+    // must read its own config) has to re-apply the file, not just a content change.
+    let check = format!(
+        "{}:{}:{owner}:{group}:{mode:o}",
+        sha256_hex(content.as_bytes()),
+        path
+    );
     ProvisionStep {
         id: id.to_owned(),
         description: description.into(),
@@ -54,8 +62,8 @@ pub(crate) fn file_step(
         apply: StepApply::WriteFile(FileSpec {
             path,
             mode,
-            owner: owner.into(),
-            group: group.into(),
+            owner,
+            group,
             content,
             secret_refs,
         }),

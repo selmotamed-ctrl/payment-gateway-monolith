@@ -8,7 +8,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pg_deploy_config::PgctlConfig;
@@ -41,17 +41,21 @@ pub fn run(cli: &Cli, command: &FirewallCommand) -> Report {
     }
 }
 
-fn load(cli: &Cli, file: &Option<PathBuf>) -> Result<(PathBuf, PgctlConfig), Report> {
-    crate::config_load::load_deployment_source(cli, file.as_deref(), None)
-        .map(|loaded| (loaded.source_path, loaded.config))
+fn load(
+    cli: &Cli,
+    file: &Option<PathBuf>,
+    secrets: Option<&Path>,
+) -> Result<crate::config_load::LoadedDeployment, Report> {
+    crate::config_load::load_deployment_source(cli, file.as_deref(), secrets)
         .map_err(|error| error.into_report())
 }
 
 fn run_plan(cli: &Cli, args: &FirewallPlanArgs) -> Report {
-    let (_path, config) = match load(cli, &args.file) {
+    let loaded = match load(cli, &args.file, None) {
         Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let config = loaded.config;
     let plans = plan_firewall(&config);
     if let Some(out) = &args.out {
         let mut text = String::new();
@@ -91,10 +95,12 @@ fn run_plan(cli: &Cli, args: &FirewallPlanArgs) -> Report {
 }
 
 fn run_apply(cli: &Cli, args: &FirewallApplyArgs) -> Report {
-    let (path, config) = match load(cli, &args.file) {
+    let loaded = match load(cli, &args.file, args.exec.secrets.as_deref()) {
         Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let path = loaded.source_path;
+    let config = loaded.config;
     let plans = plan_firewall(&config);
     if !args.execute {
         let mut lines = vec![format!(
@@ -115,21 +121,22 @@ fn run_apply(cli: &Cli, args: &FirewallApplyArgs) -> Report {
         }
         return Report::ok(lines);
     }
-    connect_and_apply(cli, &config, &plans, &args.exec)
+    connect_and_apply(cli, &config, &loaded.secrets, &plans, &args.exec)
 }
 
 fn run_verify(cli: &Cli, args: &FirewallVerifyArgs) -> Report {
-    let (_path, config) = match load(cli, &args.file) {
+    let loaded = match load(cli, &args.file, args.exec.secrets.as_deref()) {
         Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let config = loaded.config;
     let plans = plan_firewall(&config);
     let known_path = args
         .exec
         .known_hosts
         .clone()
         .unwrap_or_else(default_known_hosts);
-    let known = match KnownHosts::load(&known_path) {
+    let mut known = match KnownHosts::load(&known_path) {
         Ok(known) => known,
         Err(error) => return Report::failure(format!("{}: {error}", known_path.display())),
     };
@@ -139,6 +146,7 @@ fn run_verify(cli: &Cli, args: &FirewallVerifyArgs) -> Report {
         .clone()
         .unwrap_or_else(default_state_dir);
     let timeout = Duration::from_secs(args.exec.timeout_seconds.max(1));
+    let policy = config.deployment.known_hosts_policy;
     let mut lines = Vec::new();
     let mut failures = 0usize;
     for plan in &plans {
@@ -149,8 +157,22 @@ fn run_verify(cli: &Cli, args: &FirewallVerifyArgs) -> Report {
             Ok(lock) => lock,
             Err(error) => return Report::failure(format!("{}: {error}", plan.host)),
         };
-        let target = SshTarget::from_host(host);
-        let mut runner = match RemoteRunner::connect(&target, &known, None, false) {
+        let mut target = SshTarget::from_host(host);
+        if crate::ssh::is_local_host(&target.address) && target.key_path.is_none() {
+            target.address = format!("local://{}", target.address);
+        }
+        let sudo_password = crate::config_load::resolve_sudo_password(
+            host,
+            Some(&loaded.secrets),
+            &args.exec.sudo_password_env,
+        );
+        let mut runner = match RemoteRunner::connect_with_policy(
+            &target,
+            &mut known,
+            policy,
+            sudo_password,
+            |_, _| policy == pg_deploy_config::KnownHostsPolicy::Tofu,
+        ) {
             Ok(runner) => runner,
             Err(error) => return Report::failure(format!("{}: {error}", plan.host)),
         };
@@ -183,19 +205,18 @@ fn run_verify(cli: &Cli, args: &FirewallVerifyArgs) -> Report {
 fn connect_and_apply(
     cli: &Cli,
     config: &PgctlConfig,
+    secrets: &crate::secrets::SecretMap,
     plans: &[FirewallPlan],
     exec: &ProvisionExecArgs,
 ) -> Report {
     let known_path = exec.known_hosts.clone().unwrap_or_else(default_known_hosts);
-    let known = match KnownHosts::load(&known_path) {
+    let mut known = match KnownHosts::load(&known_path) {
         Ok(known) => known,
         Err(error) => return Report::failure(format!("{}: {error}", known_path.display())),
     };
     let state = exec.state_dir.clone().unwrap_or_else(default_state_dir);
-    let sudo_fallback = std::env::var(&exec.sudo_password_env)
-        .ok()
-        .filter(|password| !password.is_empty());
     let timeout = Duration::from_secs(exec.timeout_seconds.max(1));
+    let policy = config.deployment.known_hosts_policy;
     let mut lines = Vec::new();
     for plan in plans {
         let Some(host) = config.hosts.iter().find(|host| host.name == plan.host) else {
@@ -205,9 +226,19 @@ fn connect_and_apply(
             Ok(lock) => lock,
             Err(error) => return Report::failure(format!("{}: {error}", plan.host)),
         };
-        let target = SshTarget::from_host(host);
-        let mut runner = match RemoteRunner::connect(&target, &known, sudo_fallback.clone(), false)
-        {
+        let mut target = SshTarget::from_host(host);
+        if crate::ssh::is_local_host(&target.address) && target.key_path.is_none() {
+            target.address = format!("local://{}", target.address);
+        }
+        let sudo_password =
+            crate::config_load::resolve_sudo_password(host, Some(secrets), &exec.sudo_password_env);
+        let mut runner = match RemoteRunner::connect_with_policy(
+            &target,
+            &mut known,
+            policy,
+            sudo_password,
+            |_, _| policy == pg_deploy_config::KnownHostsPolicy::Tofu,
+        ) {
             Ok(runner) => runner,
             Err(error) => return Report::failure(format!("{}: {error}", plan.host)),
         };
@@ -239,10 +270,7 @@ fn connect_and_apply(
                 return Report {
                     exit: EXIT_FAILURE,
                     stdout: lines,
-                    stderr: vec![format!(
-                        "{} failed; the previous ruleset was restored",
-                        plan.host
-                    )],
+                    stderr: vec![format!("{}: {message}", plan.host)],
                 };
             }
         }

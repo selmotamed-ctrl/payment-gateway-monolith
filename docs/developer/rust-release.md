@@ -58,7 +58,7 @@ Given tag `v2026.11.30` on commit `abc1234def56` (`release_id = 2026.11.30-abc12
 
 | File | Description |
 | :--- | :--- |
-| `pg-release-<release_id>.tar.zst` | Deterministic archive: `bin/core-rs`, `bin/admin-edge`, `bin/merchant-edge`, `bin/checkout-edge`, `bin/fake-rails-rs`, `bin/backup-daemon-rs`, `bin/object-storage-daemon-rs`, `bin/pgctl`, `bin/wal-fetch`, `manifest.json`, `sbom.json`. |
+| `pg-release-<release_id>.tar.zst` | Deterministic archive: `bin/core-rs`, `bin/admin-edge`, `bin/merchant-edge`, `bin/checkout-edge`, `bin/fake-rails-rs`, `bin/backup-daemon-rs`, `bin/object-storage-daemon-rs`, `bin/wal-fetch`, `manifest.json`, `sbom.json`. `pgctl` is the control-plane CLI and is built on the operator host, not shipped in the service release. |
 | `pg-release-<release_id>.tar.zst.sha256` | Single-line SHA-256 sidecar written by `pgctl release build` (consumed by `pgctl deploy`). |
 | `pg-release-<release_id>.tar.zst.minisig` | minisign signature of the archive. |
 | `manifest.json` | Version, commit, target, schema bounds, and SHA-256/size/mode of every file in the archive. The current workspace schema is **v48** (`pg_db::REQUIRED_SCHEMA_VERSION`); a deploy refuses a database outside `[schema_min, schema_max]`. |
@@ -120,7 +120,7 @@ scripts/release/verify.sh \
 ```
 
 The script checks `SHA256SUMS`, the `<archive>.sha256` sidecar, the archive name against
-`manifest.json`, the nine binaries plus `manifest.json`/`sbom.json` inside the archive, equality of
+`manifest.json`, the eight deployable binaries plus `manifest.json`/`sbom.json` inside the archive, equality of
 the inner and outer manifest, and the archive and `SHA256SUMS` minisign signatures. It never reads a
 secret.
 
@@ -172,7 +172,7 @@ stops before any binary is built or uploaded.
 | `tag '<x>' does not exist in this checkout` | The manual dispatch input is not a tag, or the tag was not fetched. Push the tag and retry. |
 | `a GitHub release for <tag> already exists` | The tag was already published. Do not move the tag; delete the release only when you intentionally want to rebuild the same tag, or create a new tag. |
 | `the decoded value is not a minisign ... key` | The secret is neither the raw key file nor base64 of it. Re-create it with `base64 -w0 minisign.key`. |
-| `archive is missing bin/<name>` | The release build did not produce all nine binaries. Check `cargo build --release --workspace --locked`. |
+| `archive is missing bin/<name>` | The release build did not produce all eight deployable binaries. Check `cargo build --release --workspace --locked`. |
 | `archive name ... does not match the manifest` | `manifest.json` and the archive come from different builds; download the complete asset set again. |
 
 ## Not covered

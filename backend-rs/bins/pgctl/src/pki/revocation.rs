@@ -345,10 +345,84 @@ pub fn regenerate_crl(paths: &PkiPaths, list: &RevocationList, now: i64) -> Resu
     let crl = params
         .signed_by(&issuer)
         .context("cannot sign the certificate revocation list")?;
-    let pem = crl.pem().context("cannot encode the CRL as PEM")?;
+    let mut pem = crl.pem().context("cannot encode the CRL as PEM")?;
+    // PostgreSQL (and any OpenSSL verifier with CRL_CHECK_ALL) requires a CRL for *every* CA in
+    // the chain: without a root-issued CRL the intermediate fails with "unable to get certificate
+    // CRL". The intermediate CRL stays first (the helpers below read the first block).
+    if let Some(root_crl) = root_crl_pem(paths, now)? {
+        if !pem.ends_with('\n') {
+            pem.push('\n');
+        }
+        pem.push_str(&root_crl);
+    }
     util::write_atomic(&paths.crl(), pem.as_bytes(), 0o644)
         .with_context(|| format!("cannot write {}", paths.crl().display()))?;
     Ok(())
+}
+
+/// Root-issued CRL lifetime: it only ever lists a revoked intermediate, and the root key may be
+/// kept offline, so it is signed for the intermediate's default lifetime.
+pub const ROOT_CRL_DAYS: u16 = 1095;
+
+/// Sign (or reuse a still-valid) root CRL when the root key is on this workstation.
+///
+/// Returns `None` when the root key is offline; the previously published `root-crl.pem` is then
+/// reused while it is valid, so a deployment keeps working between key ceremonies.
+fn root_crl_pem(paths: &PkiPaths, now: i64) -> Result<Option<String>> {
+    let path = paths.dir().join(ROOT_CRL_FILE);
+    if paths.root_key().is_file() {
+        let root_pem = std::fs::read_to_string(paths.root_cert())
+            .with_context(|| format!("cannot read {}", paths.root_cert().display()))?;
+        let root_key_pem = std::fs::read_to_string(paths.root_key())
+            .with_context(|| format!("cannot read {}", paths.root_key().display()))?;
+        let key = KeyPair::from_pem(&root_key_pem).context("the root CA key cannot be loaded")?;
+        let issuer = Issuer::from_ca_cert_pem(&root_pem, key)
+            .context("the root CA certificate cannot sign the CRL")?;
+        let (this_year, this_month, this_day) = ymd_from_unix(now.saturating_sub(DAY_SECONDS));
+        let (next_year, next_month, next_day) =
+            ymd_from_unix(now.saturating_add(i64::from(ROOT_CRL_DAYS) * DAY_SECONDS));
+        let params = CertificateRevocationListParams {
+            this_update: rcgen::date_time_ymd(this_year, this_month, this_day),
+            next_update: rcgen::date_time_ymd(next_year, next_month, next_day),
+            crl_number: SerialNumber::from(u64::try_from(now.max(1)).unwrap_or(1)),
+            issuing_distribution_point: None,
+            revoked_certs: Vec::new(),
+            key_identifier_method: KeyIdMethod::Sha256,
+        };
+        let pem = params
+            .signed_by(&issuer)
+            .context("cannot sign the root certificate revocation list")?
+            .pem()
+            .context("cannot encode the root CRL as PEM")?;
+        util::write_atomic(&path, pem.as_bytes(), 0o644)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        return Ok(Some(pem));
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(pem) if !pem_crl_expired(pem.as_bytes(), now) => Ok(Some(pem)),
+        _ => Ok(None),
+    }
+}
+
+/// File holding the last root-issued CRL (reused while the root key is offline).
+pub const ROOT_CRL_FILE: &str = "root-crl.pem";
+
+fn pem_crl_expired(data: &[u8], now: i64) -> bool {
+    let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(data) else {
+        return true;
+    };
+    let Ok((_, crl)) = x509_parser::parse_x509_crl(&pem.contents) else {
+        return true;
+    };
+    crl.next_update()
+        .is_none_or(|next_update| next_update.timestamp() < now)
+}
+
+/// Number of CRL blocks in a PEM bundle.
+fn crl_block_count(data: &[u8]) -> usize {
+    String::from_utf8_lossy(data)
+        .matches("-----BEGIN X509 CRL-----")
+        .count()
 }
 
 /// Verify that `crl.pem` was signed by the given issuer certificate.
@@ -387,6 +461,10 @@ pub fn crl_is_expired(paths: &PkiPaths, now: i64) -> Result<bool> {
         return Ok(true);
     }
     let data = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    // A bundle published before the root CRL existed is incomplete when the root key can sign one.
+    if paths.root_key().is_file() && crl_block_count(&data) < 2 {
+        return Ok(true);
+    }
     let pem = x509_parser::pem::parse_x509_pem(&data)
         .map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?
         .1;

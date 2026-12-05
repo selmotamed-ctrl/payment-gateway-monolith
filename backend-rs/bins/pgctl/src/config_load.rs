@@ -278,8 +278,16 @@ fn load_from_env(
         }
     }
 
-    let compiled = compile_env(&raw_env);
+    let mut compiled = compile_env(&raw_env);
     let final_state_root = state_dir_for(env_path, &compiled.config.deployment.name);
+    let explicit_pki_dir = raw_env
+        .get("TLS_PKI_DIR")
+        .is_some_and(|v| !v.trim().is_empty());
+    if !explicit_pki_dir {
+        compiled.config.tls.pki_dir = default_env_pki_dir(env_path, &final_state_root)
+            .display()
+            .to_string();
+    }
 
     let mut secret_map: SecretMap = SecretMap::new();
     for (k, v) in &compiled.secrets {
@@ -306,6 +314,45 @@ fn load_from_env(
     Ok(loaded)
 }
 
+/// Resolve an operator sudo password for `host`: first from `host.sudo_password` (`secret:<name>`
+/// in `secrets`), then from the process environment variable `sudo_password_env`.
+#[must_use]
+pub fn resolve_sudo_password(
+    host: &pg_deploy_config::Host,
+    secrets: Option<&SecretMap>,
+    sudo_password_env: &str,
+) -> Option<String> {
+    if let (Some(ref_val), Some(map)) = (&host.sudo_password, secrets) {
+        let key = ref_val.strip_prefix("secret:").unwrap_or(ref_val);
+        if let Some(found) = map.get(&key.to_ascii_uppercase()).or_else(|| map.get(key)) {
+            if !found.trim().is_empty() {
+                return Some(found.clone());
+            }
+        }
+    }
+    std::env::var(sudo_password_env)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+fn default_env_pki_dir(env_path: &Path, state_root: &Path) -> PathBuf {
+    let env_dir = env_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let sibling_pki = env_dir.join("pki");
+    if sibling_pki.is_dir() {
+        return sibling_pki;
+    }
+    let system_pki = Path::new("/etc/pg/pki");
+    if system_pki.join("internal-ca.crt").is_file()
+        && nix::unistd::access(system_pki, nix::unistd::AccessFlags::W_OK).is_ok()
+    {
+        return system_pki.to_path_buf();
+    }
+    state_root.join("pki")
+}
+
 fn load_from_toml(
     toml_path: &Path,
     explicit_secrets: Option<&Path>,
@@ -317,22 +364,30 @@ fn load_from_toml(
         parse_storage_document(&text).map_err(|e| LoadError::InvalidSource(e.to_string()))?;
     let state_root = state_dir_for(toml_path, &parsed.config.deployment.name);
 
+    let parent_dir = toml_path.parent().unwrap_or_else(|| Path::new("."));
+    let sibling_age = parent_dir.join("secrets.age");
+    let sibling_env = parent_dir.join("secrets.env");
     let secret_map = if let Some(path) = explicit_secrets {
         secrets::load_secret_map_at(path).map_err(LoadError::SecretsPrecondition)?
     } else if let Some(age_rel) = &parsed.config.secrets.age_file {
         let age_path = if Path::new(age_rel).is_absolute() {
             PathBuf::from(age_rel)
         } else {
-            toml_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(age_rel)
+            parent_dir.join(age_rel)
         };
         if age_path.exists() {
             secrets::load_secret_map_at(&age_path).unwrap_or_default()
+        } else if sibling_age.exists() {
+            secrets::load_secret_map_at(&sibling_age).unwrap_or_default()
+        } else if sibling_env.exists() {
+            secrets::load_secret_map_at(&sibling_env).unwrap_or_default()
         } else {
             secrets::load_secret_map().unwrap_or_default()
         }
+    } else if sibling_age.exists() {
+        secrets::load_secret_map_at(&sibling_age).unwrap_or_default()
+    } else if sibling_env.exists() {
+        secrets::load_secret_map_at(&sibling_env).unwrap_or_default()
     } else {
         secrets::load_secret_map().unwrap_or_default()
     };
@@ -475,6 +530,33 @@ CHECKOUT_SSL_MODE=self_signed
         assert_eq!(
             loaded2.secrets.get("PG_DB_PASSWORD").map(String::as_str),
             Some(pg_pw1.as_str())
+        );
+    }
+
+    #[test]
+    fn env_source_uses_sibling_or_state_pki_dir_when_unset() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let env_path = tmp.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            "DEPLOY_NAME=pki-box\nDEPLOY_ENV=development\nDEPLOY_TARGET_HOST=127.0.0.1\nAUTO_GENERATE_MISSING_SECRETS=true\n",
+        )
+        .expect("write env");
+        let cli = Cli::try_parse_from(["pgctl", "--env", env_path.to_str().unwrap(), "plan"])
+            .expect("cli parse");
+
+        let loaded_state = load_deployment_source(&cli, None, None).expect("load without pki");
+        assert_eq!(
+            PathBuf::from(&loaded_state.config.tls.pki_dir),
+            loaded_state.state_root.join("pki")
+        );
+
+        let sibling_pki = tmp.path().join("pki");
+        std::fs::create_dir_all(&sibling_pki).expect("create sibling pki");
+        let loaded_sibling = load_deployment_source(&cli, None, None).expect("load with sibling");
+        assert_eq!(
+            PathBuf::from(&loaded_sibling.config.tls.pki_dir),
+            sibling_pki
         );
     }
 }

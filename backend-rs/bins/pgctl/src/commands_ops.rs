@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use pg_deploy_config::{Host, ImplKind, PgctlConfig};
 use pg_deploy_plan::storage::{
     codes, db_nodes, patroni, plan_storage, HaMode, PatroniAction, ProvisionMode, ProvisionTarget,
-    StorageConfigFile, StorageSettings, Topology,
+    StorageSettings, Topology,
 };
 use pg_deploy_plan::{
     is_provisioner_managed, plan, route_table_json, workers_json, writable_path, PlannedService,
@@ -506,10 +506,16 @@ fn state_dir(explicit: &Option<PathBuf>) -> PathBuf {
     })
 }
 
-fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report> {
+fn load_deployment(
+    cli: &Cli,
+    file: &Option<PathBuf>,
+) -> Result<crate::config_load::LoadedDeployment, Report> {
     crate::config_load::load_deployment_source(cli, file.as_deref(), None)
-        .map(|loaded| loaded.config)
         .map_err(|error| error.into_report())
+}
+
+fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report> {
+    load_deployment(cli, file).map(|loaded| loaded.config)
 }
 
 fn find_host<'a>(config: &'a PgctlConfig, name: &str) -> Result<&'a Host, Report> {
@@ -526,14 +532,9 @@ fn find_host<'a>(config: &'a PgctlConfig, name: &str) -> Result<&'a Host, Report
         })
 }
 
-fn sudo_password(env_name: &str) -> Option<String> {
-    std::env::var(env_name)
-        .ok()
-        .filter(|password| !password.is_empty())
-}
-
 fn connect(
     config: &PgctlConfig,
+    secrets: Option<&crate::secrets::SecretMap>,
     host_name: &str,
     known_hosts: &Path,
     state: &Path,
@@ -543,10 +544,18 @@ fn connect(
     let host = find_host(config, host_name)?.clone();
     let lock =
         HostLock::acquire(state, host_name).map_err(|error| Report::failure(error.to_string()))?;
-    let known =
+    let mut known =
         KnownHosts::load(known_hosts).map_err(|error| Report::failure(error.to_string()))?;
-    let target = SshTarget::from_host(&host);
-    let runner = RemoteRunner::connect(&target, &known, sudo_password(sudo_env), allow_unpinned)
+    let mut target = SshTarget::from_host(&host);
+    if crate::ssh::is_local_host(&target.address) && target.key_path.is_none() {
+        target.address = format!("local://{}", target.address);
+    }
+    let policy = config.deployment.known_hosts_policy;
+    let sudo_password = crate::config_load::resolve_sudo_password(&host, secrets, sudo_env);
+    let runner =
+        RemoteRunner::connect_with_policy(&target, &mut known, policy, sudo_password, |_, _| {
+            allow_unpinned || policy == pg_deploy_config::KnownHostsPolicy::Tofu
+        })
         .map_err(|error| Report::failure(error.to_string()))?;
     Ok((runner, lock, host))
 }
@@ -742,14 +751,11 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
         },
     );
     let s3 = pg_deploy_plan::backup_daemon::s3_credentials_enabled(&config);
-    // Only the backup daemon owns its state directory today: `pgctl` creates its account in the
-    // install steps. Other services keep the historical root-owned directory (the release path
-    // creates their accounts).
-    let state_user = if is_backup_daemon(&args.name) {
-        user
-    } else {
-        None
-    };
+    // Every Rust service that declares a writable state directory owns it: Fake Rails writes its
+    // SQLite database there, core uses it for runtime state, and the daemons own their folders.
+    // Passing the account here also makes `install -d -o <user>` repair a directory left
+    // root-owned by an older release.
+    let state_user = user;
     let steps = install_steps_for_service(
         service,
         &unit,
@@ -788,6 +794,7 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
     let state = state_dir(&args.state_dir);
     let (mut runner, _lock, _host) = match connect(
         &config,
+        Some(&loaded.secrets),
         &host,
         &known,
         &state,
@@ -798,6 +805,29 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
         Err(report) => return report,
     };
     let result = apply(&mut runner, &steps);
+    let result = match result {
+        Ok(outputs) => Ok(outputs),
+        Err(report) => {
+            // Surface why a unit did not become active instead of only "is-active failed".
+            let diag = format!(
+                "systemctl status {} --no-pager -l 2>&1 | tail -n 30; \
+                 journalctl -u {} -n 40 --no-pager 2>&1 | tail -n 40",
+                service.systemd_unit, service.systemd_unit
+            );
+            let mut report = report;
+            if let Ok(out) = runner.run_privileged(&diag, std::time::Duration::from_secs(30)) {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                    report.stderr.push(format!("  {line}"));
+                }
+            }
+            Err(report)
+        }
+    };
     let _ = runner.close();
     match result {
         Ok(outputs) => {
@@ -831,12 +861,6 @@ fn precondition(message: impl Into<String>) -> Report {
         stdout: Vec::new(),
         stderr: vec![message.into()],
     }
-}
-
-fn load_storage_config(cli: &Cli, file: &Option<PathBuf>) -> Result<StorageConfigFile, Report> {
-    crate::config_load::load_deployment_source(cli, file.as_deref(), None)
-        .map(|loaded| loaded.storage_file())
-        .map_err(|error| error.into_report())
 }
 
 /// Findings that block a Patroni switchover/failover.
@@ -888,10 +912,11 @@ pub fn run_db(cli: &Cli, command: &DbCommand) -> Report {
 }
 
 fn run_db_action(cli: &Cli, args: &DbActionArgs, action: PatroniAction) -> Report {
-    let loaded = match load_storage_config(cli, &args.file) {
-        Ok(loaded) => loaded,
+    let deployment = match load_deployment(cli, &args.file) {
+        Ok(deployment) => deployment,
         Err(report) => return report,
     };
+    let loaded = deployment.storage_file();
     let settings = StorageSettings::resolve(&loaded.config, &loaded.overrides);
     let topology = Topology::from_config(&loaded.config);
     if settings.postgres.ha != HaMode::Patroni {
@@ -1013,6 +1038,7 @@ fn run_db_action(cli: &Cli, args: &DbActionArgs, action: PatroniAction) -> Repor
     let state = state_dir(&args.state_dir);
     let (mut runner, _lock, _host) = match connect(
         &loaded.config,
+        Some(&deployment.secrets),
         &run_on.id,
         &known,
         &state,
@@ -1179,10 +1205,11 @@ fn run_workers_handover(cli: &Cli, args: &WorkersHandoverArgs) -> Report {
 /// `pgctl push`.
 #[must_use]
 pub fn run_push(cli: &Cli, args: &PushArgs) -> Report {
-    let config = match load_config(cli, &args.file) {
-        Ok(config) => config,
+    let loaded = match load_deployment(cli, &args.file) {
+        Ok(loaded) => loaded,
         Err(report) => return report,
     };
+    let config = loaded.config;
     let source_dir = args
         .source_dir
         .clone()
@@ -1223,6 +1250,7 @@ pub fn run_push(cli: &Cli, args: &PushArgs) -> Report {
     for host in &hosts {
         let (mut runner, _lock, _host) = match connect(
             &config,
+            Some(&loaded.secrets),
             &host.host,
             &known,
             &state,

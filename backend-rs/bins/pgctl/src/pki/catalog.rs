@@ -355,6 +355,44 @@ fn push_spec(specs: &mut Vec<CertificateSpec>, mut spec: CertificateSpec) {
     }
 }
 
+/// Catalogue name of the client leaf for one database role (`db-role-<role>`).
+#[must_use]
+pub fn db_role_leaf_name(role: &str) -> String {
+    format!(
+        "db-role-{}",
+        role.trim().to_ascii_lowercase().replace('_', "-")
+    )
+}
+
+/// Database login roles that connect with a client certificate (CN = role), deduplicated.
+///
+/// Only a managed database gets them: an external cluster owns its own client PKI.
+#[must_use]
+pub fn db_client_roles(config: &PgctlConfig) -> Vec<String> {
+    let mut roles: Vec<String> = Vec::new();
+    if !config.database.is_managed() {
+        return roles;
+    }
+    let mut add = |role: &str| {
+        let role = role.trim();
+        if !role.is_empty() && !roles.iter().any(|existing| existing == role) {
+            roles.push(role.to_owned());
+        }
+    };
+    add(&config.database.owner_role);
+    add(&config.database.app_role);
+    if config.database.worker_password.is_some() {
+        add(&config.database.worker_role);
+    }
+    if !config.audit_database.name.trim().is_empty() {
+        add(&config.audit_database.user);
+    }
+    if !config.log_database.name.trim().is_empty() {
+        add(&config.log_database.user);
+    }
+    roles
+}
+
 /// Build the production leaf catalogue from the configured topology.
 ///
 /// Missing optional components are simply absent (no fake-rails, backup or object-storage role);
@@ -461,6 +499,16 @@ pub fn topology_specs(config: &PgctlConfig, leaf_days: u16) -> Vec<CertificateSp
         push_spec(
             &mut specs,
             CertificateSpec::new(*name, *cn, *kind, leaf_days).with_roles(roles),
+        );
+    }
+
+    // Per-role PostgreSQL client leaves (CN = role): `pg_hba.conf` uses `clientcert=verify-full`
+    // for the owner role, which compares the certificate CN with the database user.
+    for role in db_client_roles(config) {
+        push_spec(
+            &mut specs,
+            CertificateSpec::new(db_role_leaf_name(&role), &role, CertKind::Client, leaf_days)
+                .with_roles(&["db-client", "client"]),
         );
     }
 
@@ -574,7 +622,7 @@ fn storage_server_spec(
     let mut spec = CertificateSpec::new(
         format!("{prefix}-{object}"),
         host.name.clone(),
-        CertKind::Server,
+        storage_kind(prefix),
         leaf_days,
     )
     .with_roles(roles);
@@ -607,11 +655,23 @@ fn external_storage_spec(
     } else {
         (format!("{prefix}-{object}"), value.to_owned())
     };
-    let mut spec = CertificateSpec::new(name, cn, CertKind::Server, leaf_days).with_roles(roles);
+    let mut spec =
+        CertificateSpec::new(name, cn, storage_kind(prefix), leaf_days).with_roles(roles);
     spec.ip_sans = vec!["127.0.0.1".to_owned(), "::1".to_owned()];
     spec.dns_sans = vec!["localhost".to_owned()];
     spec = spec.with_host_san(value);
     spec
+}
+
+/// PgBouncer presents its leaf twice: as the server to applications and, through
+/// `server_tls_cert_file`, as the *client* to PostgreSQL (`clientcert=verify-ca`), so it needs both
+/// EKUs. PostgreSQL and Redis leaves stay server-only.
+fn storage_kind(prefix: &str) -> CertKind {
+    if prefix == "pgbouncer" {
+        CertKind::ServerClient
+    } else {
+        CertKind::Server
+    }
 }
 
 /// The local development / CI bundle written by `pgctl pki dev`.

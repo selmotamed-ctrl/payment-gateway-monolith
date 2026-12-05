@@ -201,7 +201,7 @@ pub fn evaluate_preflight(
             }
 
             let script = probe_script(&ports, pg_data_dir);
-            let stdout = match runner.run_checked(&script, Duration::from_secs(30)) {
+            let stdout = match runner.run_privileged_checked(&script, Duration::from_secs(30)) {
                 Ok(s) => s,
                 Err(e) => {
                     findings.push(PreflightFinding {
@@ -221,7 +221,8 @@ pub fn evaluate_preflight(
             if stop_unmanaged && !tel.unmanaged_conflicts.is_empty() {
                 remediate_unmanaged(&loaded.config, host, &mut runner, &tel, &mut findings);
                 // Re-probe listeners cleanly once after remediation
-                if let Ok(re_out) = runner.run_checked(&script, Duration::from_secs(30)) {
+                if let Ok(re_out) = runner.run_privileged_checked(&script, Duration::from_secs(30))
+                {
                     tel = parse_telemetry(&host.name, &re_out);
                 }
             }

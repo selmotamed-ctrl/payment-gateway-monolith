@@ -234,9 +234,15 @@ pub fn postgres_bootstrap_sql(
              ALTER ROLE pgw_core_rt NOLOGIN BYPASSRLS;\n\
              ALTER ROLE pgw_merchant_rt NOLOGIN NOBYPASSRLS;\n\
              ALTER ROLE pgw_worker_rt NOLOGIN BYPASSRLS;\n\
-             ALTER ROLE pgw_report_ro NOLOGIN NOBYPASSRLS;\n",
+             ALTER ROLE pgw_report_ro NOLOGIN NOBYPASSRLS;\n\
+             -- PostgreSQL 16+: granting a role needs ADMIN OPTION on it. The owner runs the\n\
+             -- migrations that manage these memberships, so it administers the groups without\n\
+             -- inheriting or assuming them (INHERIT FALSE, SET FALSE).\n\
+             GRANT {app_group}, pgw_core_rt, pgw_merchant_rt, pgw_worker_rt, pgw_report_ro TO {owner} WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;\n",
             sql_ident(&roles.app_group),
-            sql_literal(&roles.app_group)
+            sql_literal(&roles.app_group),
+            app_group = sql_ident(&roles.app_group),
+            owner = sql_ident(&roles.owner),
         ));
         sql.push_str(&create_login_role_sql(&roles.app, &name));
         sql.push_str(&format!(
@@ -302,7 +308,7 @@ pub fn postgres_bootstrap_sql(
 
 fn create_login_role_sql(role: &str, password_variable: &str) -> String {
     format!(
-        "SELECT format('CREATE ROLE %I LOGIN', {}) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})\\gexec\nALTER ROLE {} WITH LOGIN PASSWORD :'{password_variable}';\n",
+        "SELECT format('CREATE ROLE %I LOGIN', {}) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})\\gexec\nALTER ROLE {} WITH LOGIN PASSWORD :'{password_variable}_scram';\n",
         sql_literal(role),
         sql_literal(role),
         sql_ident(role)
@@ -474,8 +480,9 @@ pub fn pgbouncer_ini(
 /// though the migration grants them; adding one would create a password entry no service needs.
 #[must_use]
 pub fn pgbouncer_userlist(settings: &PostgresSettings) -> (String, Vec<String>) {
-    let mut lines =
-        vec!["# managed by pgctl: SCRAM-SHA-256 verifiers, resolved at apply time".to_owned()];
+    // No header comment: PgBouncer's auth_file parser only accepts `"user" "secret"` lines and
+    // rejects the whole file ("broken auth file") on anything else.
+    let mut lines: Vec<String> = Vec::new();
     let mut secrets = Vec::new();
     if let Some(name) = secret_name(&settings.owner_password) {
         lines.push(format!(
@@ -505,7 +512,7 @@ pub fn pgbouncer_userlist(settings: &PostgresSettings) -> (String, Vec<String>) 
 #[must_use]
 pub fn pgbouncer_unit() -> String {
     format!(
-        "{}[Unit]\nDescription=PgBouncer connection pooler (pgctl-managed)\nDocumentation=man:pgbouncer(1)\nAfter=network-online.target postgresql.service\nWants=network-online.target\n\n[Service]\nType=notify\nUser=postgres\nGroup=postgres\nExecStart=/usr/bin/env pgbouncer /etc/pgbouncer/pgbouncer.ini\nExecReload=/bin/kill -HUP $MAINPID\nKillSignal=SIGINT\nTimeoutStopSec=45s\nRestart=on-failure\nRestartSec=2\nLimitNOFILE=65536\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=/var/log/pgbouncer /var/run/postgresql\n\n[Install]\nWantedBy=multi-user.target\n",
+        "{}[Unit]\nDescription=PgBouncer connection pooler (pgctl-managed)\nDocumentation=man:pgbouncer(1)\nAfter=network-online.target postgresql.service\nWants=network-online.target\n\n[Service]\nType=notify\nUser=postgres\nGroup=postgres\nExecStart=/usr/bin/env pgbouncer /etc/pgbouncer/pgbouncer.ini\nExecReload=/bin/kill -HUP $MAINPID\nKillSignal=SIGINT\nTimeoutStopSec=45s\nRestart=on-failure\nRestartSec=2\nLimitNOFILE=65536\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nLogsDirectory=pgbouncer\nReadWritePaths=-/var/run/postgresql\n\n[Install]\nWantedBy=multi-user.target\n",
         managed_header("pgbouncer")
     )
 }
@@ -518,6 +525,7 @@ pgbouncer_owner=\"$(systemctl show -p User --value pgbouncer 2>/dev/null || true
 [ -n \"$pgbouncer_owner\" ] || pgbouncer_owner=postgres
 id \"$pgbouncer_owner\" >/dev/null 2>&1 || pgbouncer_owner=postgres
 install -d -m 0750 /etc/pgbouncer
+chgrp \"$(id -gn \"$pgbouncer_owner\")\" /etc/pgbouncer
 chown \"$pgbouncer_owner:\" /etc/pgbouncer/pgbouncer.ini /etc/pgbouncer/userlist.txt
 chmod 0640 /etc/pgbouncer/pgbouncer.ini
 chmod 0600 /etc/pgbouncer/userlist.txt
@@ -542,6 +550,7 @@ pub fn pgbouncer_apply_script(
     format!(
         "set -u
 if ! systemctl is-active --quiet pgbouncer; then
+  systemctl reset-failed pgbouncer >/dev/null 2>&1 || true
   systemctl enable pgbouncer >/dev/null 2>&1 || true
   systemctl start pgbouncer
   echo __PG_APPLY__=started
@@ -551,7 +560,13 @@ elif [ {force} = 1 ] || [ {upstream} = 1 ] || [ {changed} = 1 ]; then
 else
   echo __PG_APPLY__=unchanged
 fi
-for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p {port} >/dev/null 2>&1 && exit 0; sleep 1; done
+# `client_tls_sslmode = verify-full` rejects a certificate-less pg_isready (TLS handshake error),
+# so readiness is the listener accepting TCP; the pooler login step proves authentication.
+for i in $(seq 1 30); do
+  pg_isready -h 127.0.0.1 -p {port} >/dev/null 2>&1 && exit 0
+  timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}' >/dev/null 2>&1 && exit 0
+  sleep 1
+done
 echo 'PgBouncer did not become ready within 30s' >&2; exit 1"
     )
 }
@@ -576,7 +591,7 @@ if [ -s {client_dir}/{user}.crt ] && [ -s {client_dir}/{user}.key ]; then
   ssl_env=\"PGSSLMODE=verify-ca PGSSLROOTCERT=/etc/pgbouncer/tls/ca.crt PGSSLCERT={client_dir}/{user}.crt PGSSLKEY={client_dir}/{user}.key\"
 fi
 for i in $(seq 1 45); do
-  if env PGPASSFILE=\"$d/pgpass\" $ssl_env psql --no-password -h 127.0.0.1 -p {port} -U {user} -d {database} -tAc 'SELECT 1' >/dev/null 2>\"$d/err\"; then exit 0; fi
+  if env PGPASSFILE=\"$d/pgpass\" PGCONNECT_TIMEOUT=5 $ssl_env timeout 20 psql --no-password -h 127.0.0.1 -p {port} -U {user} -d {database} -tAc 'SELECT 1' >/dev/null 2>\"$d/err\"; then exit 0; fi
   sleep 1
 done
 echo 'PgBouncer did not accept a login within 45s (client certificate required by client_tls_sslmode=verify-full; issue it with pgctl pki, D4-T02):' >&2
@@ -625,10 +640,8 @@ pub fn redis_conf(
 /// Redis ACL file with three least-privilege users.
 #[must_use]
 pub fn redis_acl(settings: &RedisSettings) -> (String, Vec<String>) {
-    let mut lines = vec![
-        "# managed by pgctl: ACL users, passwords resolved at apply time".to_owned(),
-        "user default off".to_owned(),
-    ];
+    // No header comment: Redis aborts startup on any aclfile line that is not a `user` rule.
+    let mut lines = vec!["user default off".to_owned()];
     let mut secrets = Vec::new();
     let user = |name: &str,
                 reference: &Option<String>,
@@ -714,6 +727,8 @@ pub fn redis_apply_script(
 unit=\"$({detect})\"
 {hint_line}systemctl daemon-reload
 if ! systemctl is-active --quiet \"$unit\"; then
+  # A previous bad config can leave the unit in the start-limit `failed` state.
+  systemctl reset-failed \"$unit\" >/dev/null 2>&1 || true
   systemctl enable \"$unit\" >/dev/null 2>&1 || true
   systemctl start \"$unit\"
   echo __PG_APPLY__=started
@@ -1274,8 +1289,10 @@ mod tests {
     fn bootstrap_sql_has_no_password_literals() {
         let (sql, secrets) =
             postgres_bootstrap_sql(&pg(), &[("replica_1".to_owned(), "db-2".to_owned())]);
-        assert!(sql.contains("PASSWORD :'pg_db_password'"));
-        assert!(sql.contains("PASSWORD :'pg_app_password'"));
+        // Login roles store the deterministic SCRAM verifier shared with the PgBouncer userlist;
+        // the replication role (never pooled) keeps the plaintext variable.
+        assert!(sql.contains("PASSWORD :'pg_db_password_scram'"));
+        assert!(sql.contains("PASSWORD :'pg_app_password_scram'"));
         assert!(sql.contains("PASSWORD :'pg_replication_password'"));
         assert!(!sql.contains("secret:"));
         assert!(sql.contains("CREATE DATABASE"));

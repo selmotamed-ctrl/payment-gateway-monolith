@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use pg_deploy_config::{ImplKind, PgctlConfig};
-use pg_deploy_plan::systemd::render_handoff_units;
+use pg_deploy_plan::systemd::render_handoff_units_with_options;
 use pg_deploy_plan::{
     is_provisioner_managed, plan, render_systemd_unit_with_options, route_table_json, workers_json,
     UnitOptions, WorkerTarget,
@@ -18,6 +18,11 @@ use crate::release::ReleaseError;
 use crate::util;
 
 /// Binaries shipped in every release (chapter 7 §10).
+///
+/// `pgctl` is deliberately **not** shipped: it is the control-plane CLI that runs on the operator
+/// host, never a service process on a target. Keeping it out of the release keeps the archive
+/// identity stable when only the deploy engine changes, so a slow link does not re-upload the
+/// whole release for a control-CLI fix.
 pub const RELEASE_BINARIES: &[&str] = &[
     "core-rs",
     "admin-edge",
@@ -26,7 +31,6 @@ pub const RELEASE_BINARIES: &[&str] = &[
     "fake-rails-rs",
     "backup-daemon-rs",
     "object-storage-daemon-rs",
-    "pgctl",
     "wal-fetch",
 ];
 
@@ -60,6 +64,9 @@ pub struct BuildOutput {
     pub manifest: Manifest,
     /// Manifest copied next to the archive.
     pub manifest_path: PathBuf,
+    /// SBOM copied next to the archive (needed when a release tree is assembled without the
+    /// archive on a slow link).
+    pub sbom_path: PathBuf,
     /// Archive SHA-256.
     pub checksum: String,
     /// `<archive>.sha256` path.
@@ -160,6 +167,11 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
     let manifest_path = options.out_dir.join("manifest.json");
     std::fs::write(&manifest_path, manifest_text.as_bytes())
         .map_err(|error| ReleaseError::io(manifest_path.display(), error))?;
+    // Keep the SBOM beside the manifest too: a slow link may assemble the release tree from
+    // already-present files and only upload the manifest + SBOM, without the archive.
+    let public_sbom_path = options.out_dir.join("sbom.json");
+    util::write_atomic(&public_sbom_path, sbom_text.as_bytes(), 0o644)
+        .map_err(|error| ReleaseError::io(public_sbom_path.display(), error))?;
     let checksum =
         util::sha256_file(&archive).map_err(|error| ReleaseError::io(archive.display(), error))?;
     let checksum_path = PathBuf::from(format!("{}.sha256", archive.display()));
@@ -177,6 +189,7 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
         archive,
         manifest,
         manifest_path,
+        sbom_path: public_sbom_path,
         checksum,
         checksum_path,
         deploy_plan_path,
@@ -243,20 +256,18 @@ fn render_configuration(
         let credentials = pg_deploy_plan::credentials_for_config(config, &service.name);
         let user = crate::commands_ops::service_account(config, &service.name);
         let metrics_bind = pg_deploy_plan::metrics_bind_for(config, &service.name);
-        let unit = render_systemd_unit_with_options(
-            service,
-            &UnitOptions {
-                user,
-                group: user,
-                credentials: Some(credentials.as_slice()),
-                metrics_bind: metrics_bind.as_deref(),
-                ..UnitOptions::default()
-            },
-        );
+        let unit_options = UnitOptions {
+            user,
+            group: user,
+            credentials: Some(credentials.as_slice()),
+            metrics_bind: metrics_bind.as_deref(),
+            ..UnitOptions::default()
+        };
+        let unit = render_systemd_unit_with_options(service, &unit_options);
         let path = units.join(format!("{}.service", service.systemd_unit));
         util::write_atomic(&path, unit.as_bytes(), 0o644)
             .map_err(|error| ReleaseError::io(path.display(), error))?;
-        for handoff in render_handoff_units(service) {
+        for handoff in render_handoff_units_with_options(service, &unit_options) {
             let path = units.join(handoff.path.as_str());
             util::write_atomic(&path, handoff.content.as_bytes(), 0o644)
                 .map_err(|error| ReleaseError::io(path.display(), error))?;

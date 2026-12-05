@@ -138,11 +138,31 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                     let port = planned_port(&desired, &host.name, "pg-admin-back")
                         .unwrap_or(config.services.edges.admin.port);
                     push(port, local.clone(), "admin-back from local nginx");
-                    push(
-                        config.services.edges.admin.nginx_port,
-                        management.clone(),
-                        "admin portal from the LAN allowlist",
-                    );
+                    let admin = &config.services.edges.admin;
+                    if admin.is_public() {
+                        push(
+                            admin.nginx_port,
+                            Vec::new(),
+                            "PUBLIC admin portal (expose_public)",
+                        );
+                        if admin.ssl {
+                            push(
+                                80,
+                                Vec::new(),
+                                "public HTTP (admin redirect / ACME HTTP-01)",
+                            );
+                        }
+                        warnings.push(format!(
+                            "{}: admin portal port {} is open to any source (expose_public)",
+                            host.name, admin.nginx_port
+                        ));
+                    } else {
+                        push(
+                            admin.nginx_port,
+                            management.clone(),
+                            "admin portal from the LAN allowlist",
+                        );
+                    }
                 }
                 Role::Merchant => {
                     let port = planned_port(&desired, &host.name, "pg-merchant-back")

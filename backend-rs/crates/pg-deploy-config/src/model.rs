@@ -704,6 +704,27 @@ pub struct AdminEdge {
     pub show_snapshot_export_checklist: bool,
     /// Show the contextual help panels (`ADMIN_SHOW_HELP_PANELS`).
     pub show_help_panels: bool,
+    /// Expose the admin portal publicly on `public_host` (`ADMIN_EXPOSE_PUBLIC`).
+    ///
+    /// The vhost then drops the LAN allowlist, adds the HTTP redirect/ACME listener and uses the
+    /// public certificate. Outside `development`/`test` this also requires
+    /// [`Self::acknowledge_public_risk`] (`ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`).
+    pub expose_public: bool,
+    /// Operator acknowledgement that a publicly reachable admin portal widens the attack surface
+    /// of the back office (`ADMIN_ACKNOWLEDGE_PUBLIC_RISK`).
+    pub acknowledge_public_risk: bool,
+}
+
+impl AdminEdge {
+    /// True when the admin vhost is published on `public_host` instead of the LAN listener.
+    #[must_use]
+    pub fn is_public(&self) -> bool {
+        self.expose_public
+            && self
+                .public_host
+                .as_deref()
+                .is_some_and(|host| !host.trim().is_empty())
+    }
 }
 
 impl Default for AdminEdge {
@@ -719,6 +740,8 @@ impl Default for AdminEdge {
             show_checklists: None,
             show_snapshot_export_checklist: true,
             show_help_panels: true,
+            expose_public: false,
+            acknowledge_public_risk: false,
         }
     }
 }

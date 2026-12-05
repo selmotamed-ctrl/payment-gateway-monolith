@@ -82,6 +82,17 @@ pub fn render_service_env_map(
     env.insert("APP_RELEASE".to_owned(), release.to_owned());
     env.insert("APP_COMMIT".to_owned(), commit.to_owned());
 
+    // Bind addresses must match the Nginx upstreams:
+    // - the admin BFF defaults to loopback, while its vhost proxies to the host address;
+    // - Fake Rails keeps its SQLite state and is proxied on loopback by `pg-fake-rails-nginx`;
+    // - merchant/checkout default to 0.0.0.0 and are proxied on the host address.
+    if service.name.starts_with("pg-admin-back") {
+        env.insert("ADMIN_BIND_HOST".to_owned(), host_addr.to_owned());
+    }
+    if service.name.starts_with("pg-fake-rails-back") {
+        env.insert("HOST".to_owned(), "127.0.0.1".to_owned());
+    }
+
     if service.impl_ == ImplKind::Rs {
         if let Some(bind) = crate::metrics::metrics_bind_for(config, &service.name) {
             env.insert("METRICS_BIND".to_owned(), bind);
@@ -202,6 +213,14 @@ pub fn render_service_env_map(
         }
         if config.services.fake_rails.enabled && !sandbox {
             env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
+            if !config.is_production()
+                && (core.is_test_server || config.services.fake_rails.allow_in_production)
+            {
+                env.insert(
+                    "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE".to_owned(),
+                    "true".to_owned(),
+                );
+            }
             if let Some(fr) = plan
                 .services
                 .iter()
@@ -232,20 +251,13 @@ pub fn render_service_env_map(
             {
                 env.insert("OBJECT_STORAGE_DAEMON_URL".to_owned(), obj);
             }
-            if mode == EnvTargetMode::RemoteSystemd {
+            if config.object_storage.allow_insecure_http {
                 env.insert(
-                    "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
-                    "%d/tls-ca".to_owned(),
-                );
-                env.insert(
-                    "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
-                    "%d/tls-client-cert".to_owned(),
-                );
-                env.insert(
-                    "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH".to_owned(),
-                    "%d/tls-client-key".to_owned(),
+                    "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
+                    "true".to_owned(),
                 );
             }
+            let _ = mode;
         }
         if !config.communication.email_enabled
             && config.mail_sink.enabled
@@ -275,13 +287,35 @@ pub fn render_service_env_map(
             "EDGE_WORKERS".to_owned(),
             resources.pool_and_workers.edge_workers.to_string(),
         );
+        // The admin edge has its own LAN guard. It must agree with the vhost policy:
+        // - LAN-only: use the configured deploy LAN allowlist (never a wider default);
+        // - explicitly public: the vhost has no allowlist, so the edge must accept the public
+        //   client address (IPv4 and IPv6); the acknowledged risk is validated at config load.
+        if name.starts_with("pg-admin-back") {
+            let admin = &config.services.edges.admin;
+            let admin_lan = if admin.expose_public {
+                "0.0.0.0/0,::/0".to_owned()
+            } else {
+                config.network.lan_allowlist.join(",")
+            };
+            if !admin_lan.is_empty() {
+                env.insert("ADMIN_LAN_CIDRS".to_owned(), admin_lan);
+            }
+        }
         let upstream_urls = core_upstream_urls(config, plan, false);
         if !upstream_urls.is_empty() {
+            // Edges also read the single-URL fallback (checkout-edge requires it).
+            if let Some(first) = upstream_urls.split(',').next() {
+                env.insert("CORE_BACK_URL".to_owned(), first.trim().to_owned());
+            }
             env.insert("CORE_BACK_URLS".to_owned(), upstream_urls);
         }
         if name.starts_with("pg-merchant-back") || name.starts_with("pg-checkout-back") {
             let sandbox_urls = core_upstream_urls(config, plan, true);
             if !sandbox_urls.is_empty() {
+                if let Some(first) = sandbox_urls.split(',').next() {
+                    env.insert("SANDBOX_CORE_BACK_URL".to_owned(), first.trim().to_owned());
+                }
                 env.insert("SANDBOX_CORE_BACK_URLS".to_owned(), sandbox_urls);
             }
         }
@@ -309,6 +343,23 @@ pub fn render_service_env_map(
             );
         }
     } else if name.starts_with("pg-fake-rails-back") {
+        env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
+        env.insert(
+            "FAKE_RAILS_DATA_DIR".to_owned(),
+            "/var/lib/pg-fake-rails".to_owned(),
+        );
+        env.insert(
+            "FAKE_RAILS_ADMIN_USER".to_owned(),
+            config
+                .services
+                .fake_rails
+                .admin_user
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("tester_admin")
+                .to_owned(),
+        );
         env.insert(
             "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
             config.services.fake_rails.public_base_url.clone(),
@@ -317,6 +368,35 @@ pub fn render_service_env_map(
             "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
             bool_str(config.services.fake_rails.allow_in_production).to_owned(),
         );
+        if !config.services.fake_rails.allowed_cidrs.is_empty() {
+            env.insert(
+                "FAKE_RAILS_ALLOWED_CIDRS".to_owned(),
+                config.services.fake_rails.allowed_cidrs.join(","),
+            );
+        }
+        if !config.network.trusted_proxies.is_empty() {
+            env.insert(
+                "FAKE_RAILS_TRUST_PROXY".to_owned(),
+                config.network.trusted_proxies.join(","),
+            );
+        }
+        if let Some(checkout_svc) = plan
+            .services
+            .iter()
+            .find(|s| s.name.starts_with("pg-checkout-back"))
+        {
+            let inbound_host = if checkout_svc.host == service.host {
+                "127.0.0.1".to_owned()
+            } else if let Some(h) = plan.host(&checkout_svc.host) {
+                peer_ip(h).to_owned()
+            } else {
+                "127.0.0.1".to_owned()
+            };
+            env.insert(
+                "CORE_INBOUND_BASE_URL".to_owned(),
+                format!("http://{inbound_host}:{}/api/v1/inbound", checkout_svc.port),
+            );
+        }
     } else if name.starts_with("pg-object-storage-daemon") {
         env.insert(
             "OBJECT_STORAGE_ROOT_DIR".to_owned(),
@@ -334,17 +414,6 @@ pub fn render_service_env_map(
             "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
             bool_str(config.object_storage.allow_insecure_http).to_owned(),
         );
-        if mode == EnvTargetMode::RemoteSystemd {
-            env.insert("MTLS_CA_CERT_PATH".to_owned(), "%d/tls-ca".to_owned());
-            env.insert(
-                "MTLS_SERVER_CERT_PATH".to_owned(),
-                "%d/tls-server-cert".to_owned(),
-            );
-            env.insert(
-                "MTLS_SERVER_KEY_PATH".to_owned(),
-                "%d/tls-server-key".to_owned(),
-            );
-        }
     } else if name.starts_with("pg-backup-daemon") {
         env.insert(
             "BACKUP_ENGINE_MODE".to_owned(),
@@ -359,17 +428,6 @@ pub fn render_service_env_map(
             config.backup.catalog_path.clone(),
         );
         env.insert("BACKUP_DAEMON_BIND_HOST".to_owned(), host_addr.to_owned());
-        if mode == EnvTargetMode::RemoteSystemd {
-            env.insert("MTLS_CA_CERT_PATH".to_owned(), "%d/tls-ca".to_owned());
-            env.insert(
-                "MTLS_SERVER_CERT_PATH".to_owned(),
-                "%d/tls-server-cert".to_owned(),
-            );
-            env.insert(
-                "MTLS_SERVER_KEY_PATH".to_owned(),
-                "%d/tls-server-key".to_owned(),
-            );
-        }
     }
 
     env
@@ -487,5 +545,98 @@ mod tests {
         assert!(text.contains("SQLX_MAX_CONNECTIONS="));
         assert!(!text.contains("KMS_MASTER_KEY="));
         assert!(!text.contains("secret:"));
+    }
+
+    #[test]
+    fn admin_edge_lan_guard_matches_public_exposure() {
+        let mut cfg = PgctlConfig::default();
+        cfg.network.lan_allowlist = vec!["10.0.0.0/8".to_owned()];
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "admin-1".to_owned(),
+            address: "10.0.0.30".to_owned(),
+            private_ip: "10.0.0.30".to_owned(),
+            roles: vec![Role::Admin],
+            ..pg_deploy_config::Host::default()
+        }];
+        let render = |cfg: &PgctlConfig| {
+            let p = plan(cfg);
+            let r = ResourcePlan::compute(cfg, &BTreeMap::new());
+            let svc = p.service("pg-admin-back").expect("admin");
+            render_service_env_map(
+                cfg,
+                &p,
+                svc,
+                &r,
+                EnvTargetMode::RemoteSystemd,
+                "0.1.0",
+                "deadbeef",
+            )
+        };
+        let lan_env = render(&cfg);
+        assert_eq!(
+            lan_env.get("ADMIN_LAN_CIDRS").map(String::as_str),
+            Some("10.0.0.0/8")
+        );
+
+        cfg.services.edges.admin.expose_public = true;
+        cfg.services.edges.admin.acknowledge_public_risk = true;
+        let public_env = render(&cfg);
+        assert_eq!(
+            public_env.get("ADMIN_LAN_CIDRS").map(String::as_str),
+            Some("0.0.0.0/0,::/0"),
+            "an explicitly public admin vhost must not be blocked by the edge LAN guard"
+        );
+    }
+
+    #[test]
+    fn fake_rails_env_sets_data_dir_admin_user_and_peer_inbound_url() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Staging);
+        cfg.services.fake_rails.enabled = true;
+        cfg.services.fake_rails.allow_in_production = true;
+        cfg.services.fake_rails.admin_user = Some("tester_admin".to_owned());
+        cfg.hosts = vec![
+            pg_deploy_config::Host {
+                name: "edge-1".to_owned(),
+                address: "10.0.0.10".to_owned(),
+                private_ip: "10.0.0.10".to_owned(),
+                roles: vec![Role::Core, Role::PgPrimary, Role::Checkout],
+                ..pg_deploy_config::Host::default()
+            },
+            pg_deploy_config::Host {
+                name: "rails-1".to_owned(),
+                address: "10.0.0.20".to_owned(),
+                private_ip: "10.0.0.20".to_owned(),
+                roles: vec![Role::FakeRails],
+                ..pg_deploy_config::Host::default()
+            },
+        ];
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-fake-rails-back").expect("fake rails");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_ENABLED").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_DATA_DIR").map(String::as_str),
+            Some("/var/lib/pg-fake-rails")
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_ADMIN_USER").map(String::as_str),
+            Some("tester_admin")
+        );
+        assert_eq!(
+            env.get("CORE_INBOUND_BASE_URL").map(String::as_str),
+            Some("http://10.0.0.10:4103/api/v1/inbound")
+        );
     }
 }

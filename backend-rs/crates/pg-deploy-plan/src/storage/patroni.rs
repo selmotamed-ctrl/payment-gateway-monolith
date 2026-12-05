@@ -610,7 +610,7 @@ fn node_steps(
             StepKind::TlsMaterial,
             true,
             tls_material_script(settings),
-            RestartPolicy::None,
+            RestartPolicy::Reload,
             Vec::new(),
         ));
     }
@@ -1229,6 +1229,8 @@ pub fn post_bootstrap_script(postgres: &PostgresSettings, port: u16) -> (String,
     ));
     for name in &secrets {
         text.push_str(&format!("\\set {name} '{}'\n", secret_placeholder(name)));
+        // Login roles store the deterministic SCRAM verifier shared with the PgBouncer userlist.
+        text.push_str(&format!("\\set {name}_scram '{{{{scram:{name}}}}}'\n"));
     }
     text.push_str(&sql);
     text.push_str("PGCTL_SQL\n");

@@ -3,7 +3,7 @@ id: edge.admin
 title: Admin Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-03
+last_verified: 2026-12-05
 verified_against: system-finalization-f1-f5
 code:
   - backend-rs/bins/admin-edge/src/**
@@ -72,7 +72,7 @@ The admin surface is intentionally broad: users, join requests and KYB, merchant
 | Security headers / CORS | nosniff, no-referrer, frame denial, CORP, no-store by default; CORS only for an allowed exact origin. |
 | Request id / access log | See 3.1; no bodies, cookies, credentials or PAN/CVV are logged. |
 | Health | `GET`/`HEAD` only (a trailing slash is accepted). |
-| LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. |
+| LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. `pg-deploy-plan` renders `ADMIN_LAN_CIDRS` from the deployment `LAN_ALLOWED_CIDRS`; when `expose_public=true` and the risk is acknowledged it renders `0.0.0.0/0,::/0` so the public vhost and the edge agree. |
 | Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require `x-pg-csrf: 1`; login/MFA are exempt. |
 | Limiters | Admin protected 600/60 s; auth 10/15 min; per-account failed-login buckets (account+address, 5× account ceiling); search 120/min per (address, subject); academy 60/min per user; uploads 20/window; backup jobs 6/10 min. |
 | Session shape | `require_session` rejects anything that is not a live core-shaped HS256 session (`typ`, `iss`, admin audience, `exp`, optional `nbf`, 43-character signature shape) with `401 AUTH_INVALID`. Signatures are not verified. |
@@ -145,7 +145,7 @@ Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`
 
 ## 4. Contracts and invariants
 
-- The admin API is reachable only from `ADMIN_LAN_CIDRS`; the deploy plan aligns the firewall with `LAN_ALLOWED_CIDRS`.
+- The admin API is reachable only from `ADMIN_LAN_CIDRS`; the deploy plan aligns the firewall with `LAN_ALLOWED_CIDRS` and renders the edge allowlist from the same policy (public exposure = all addresses, LAN-only = the configured CIDRs).
 - Every forwarded path stays under the admin edge's channel prefixes; core re-checks `CN=admin-back`.
 - The edge never accepts a core path from the request; route modules construct it.
 - The edge never performs money arithmetic; amounts/currencies are validated and forwarded for core to re-check.
@@ -169,7 +169,7 @@ Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`
 | `CORE_TOTAL_DEADLINE_MS` | `300000` | Whole-call deadline. |
 | `CORE_MAX_RESPONSE_BYTES` | `67108864` | Buffered response cap. |
 | `TRUSTED_PROXY_CIDRS` | loopback | Trusted forwarded-IP peers. |
-| `ADMIN_LAN_CIDRS` | loopback + RFC1918 | Allowed admin clients (at least one CIDR). |
+| `ADMIN_LAN_CIDRS` | loopback + RFC1918 | Allowed admin clients (at least one CIDR). Rendered from `LAN_ALLOWED_CIDRS`; `0.0.0.0/0,::/0` when `ADMIN_EXPOSE_PUBLIC=true` + `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true`. |
 | `ADMIN_AUTHORITY_HINTS` | empty | Optional restriction list. |
 | `CORS_ALLOWED_ORIGINS` | empty | Exact origin allow-list; no credentials. |
 | `MAX_JSON_BODY_BYTES` | `4194304` | JSON limit (1 KiB–20 MiB). |
@@ -188,7 +188,7 @@ Request bodies over 4 MiB are refused except `^/api/v1/admin/(sandbox/mirror/)?r
 
 ### Deployment
 
-The deployment path (`pgctl local up`/service install) writes `PORT`, `ADMIN_BIND_HOST=127.0.0.1`, `ADMIN_LAN_CIDRS`, core/sandbox URLs, mTLS paths and the edge credential set. `pg-deploy-plan` renders the Nginx vhost and systemd unit; the admin vhost is LAN-restricted and no edge unit receives `DATABASE_URL` or `KMS_MASTER_KEY`.
+The deployment path (`pgctl local up`/service install) writes `PORT`, `ADMIN_BIND_HOST` (the host address in a remote `.env` deployment), `ADMIN_LAN_CIDRS`, core/sandbox URLs, mTLS paths and the edge credential set. The LAN allowlist is derived from `LAN_ALLOWED_CIDRS`, or `0.0.0.0/0,::/0` when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true`. `pg-deploy-plan` renders the Nginx vhost and systemd unit; a LAN-only admin vhost keeps its CIDR restriction, while an explicitly public admin vhost has no CIDR allowlist and the edge guard uses the matching all-addresses rule. No edge unit receives `DATABASE_URL` or `KMS_MASTER_KEY`.
 
 ## 6. Operational usage
 
@@ -287,3 +287,4 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 - 2026-11-03: initial canonical part (TypeScript `admin-back`).
 - 2026-12-02: rewritten for `admin-edge` (Rust/ntex): 433-route table, strict Rust schemas/contract, shared `pg-upstream` client, sandbox/Evolution/report/storage forwards, real Rust tests, and the admin-channel settlement-fetch route.
+- 2026-12-05: fixed public admin access. The edge LAN guard defaulted to loopback/RFC1918 even when the public vhost had no allowlist, so a public login got `403 ADMIN_LAN_ONLY`. `pg-deploy-plan` now renders `ADMIN_LAN_CIDRS` from `LAN_ALLOWED_CIDRS`, and `0.0.0.0/0,::/0` for an explicitly acknowledged public admin deployment. Verified by a public `POST /api/v1/admin/auth/login` for `salem@pg.dev` returning 200.

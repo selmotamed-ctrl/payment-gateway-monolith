@@ -252,3 +252,4 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust nftables engine (`pgctl firewall`); UFW and the OS-aware installer are retired.
+- 2026-12-03: an admin portal with `services.edges.admin.expose_public` opens `nginx_port` (and 80 for the redirect/ACME listener) to any source and reports a warning; otherwise it stays restricted to the LAN allowlist.

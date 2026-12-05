@@ -101,6 +101,19 @@ fn execute(
         effective_exec.secrets = Some(loaded.state_root.join("secrets.env"));
     }
 
+    // `storage-tiers`: the data tiers only (PostgreSQL, PgBouncer, audit/log, Redis, ClamAV,
+    // MinIO). `pgctl up` provisions these before the release binaries exist; the object-storage
+    // and backup daemons (which run release binaries) and Nginx follow in later stages.
+    if target.eq_ignore_ascii_case("storage-tiers") && allow_all_execute && execute {
+        return apply_all_filtered(
+            cli,
+            &loaded.config,
+            &effective_path,
+            mode,
+            &effective_exec,
+            true,
+        );
+    }
     if target.eq_ignore_ascii_case("all") {
         if allow_all_execute && execute {
             return apply_all(cli, &loaded.config, &effective_path, mode, &effective_exec);
@@ -191,7 +204,7 @@ fn execute(
         stderr.push(format!("wrote {}", out.display()));
     }
     if execute {
-        let bindings = build_storage_tls_bindings(&loaded.config, target);
+        let bindings = build_storage_tls_bindings(&loaded.config, Some(&plan), target);
         return execute_plan_with_bindings(
             &plan,
             &loaded.config,
@@ -698,6 +711,17 @@ pub(crate) fn apply_all(
     mode: &str,
     exec: &ProvisionExecArgs,
 ) -> Report {
+    apply_all_filtered(cli, config, compiled_toml, mode, exec, false)
+}
+
+pub(crate) fn apply_all_filtered(
+    cli: &Cli,
+    config: &PgctlConfig,
+    compiled_toml: &Path,
+    mode: &str,
+    exec: &ProvisionExecArgs,
+    storage_only: bool,
+) -> Report {
     let mut order = Vec::new();
     if config.database.is_managed() {
         order.push("postgres");
@@ -719,17 +743,19 @@ pub(crate) fn apply_all(
     if config.backup_active() && config.backup.s3_mode == pg_deploy_config::S3Mode::ManagedMinio {
         order.push("minio");
     }
-    if config.services.object_storage.enabled {
-        order.push("object-storage");
-    }
-    if config.backup_active() {
-        order.push("backup-daemon");
-    }
-    if config.services.edges.enabled {
-        order.push("nginx");
-    }
-    if config.observability.enabled {
-        order.push("observability");
+    if !storage_only {
+        if config.services.object_storage.enabled {
+            order.push("object-storage");
+        }
+        if config.backup_active() {
+            order.push("backup-daemon");
+        }
+        if config.services.edges.enabled {
+            order.push("nginx");
+        }
+        if config.observability.enabled {
+            order.push("observability");
+        }
     }
 
     let mut stdout = Vec::new();
@@ -767,6 +793,7 @@ pub(crate) fn apply_all(
 /// `verify-tls-material` succeeds on fresh machines without shipping CA private keys.
 pub(crate) fn build_storage_tls_bindings(
     config: &PgctlConfig,
+    plan: Option<&ProvisionPlan>,
     target: ProvisionTarget,
 ) -> BTreeMap<String, Vec<CredentialBinding>> {
     let mut out: BTreeMap<String, Vec<CredentialBinding>> = BTreeMap::new();
@@ -784,24 +811,65 @@ pub(crate) fn build_storage_tls_bindings(
     };
 
     for ep in endpoints.iter().filter(|e| e.managed) {
-        let mut creds = Vec::new();
         let pairs = [
-            ("tls-ca", &ep.ca_file, "ca_file", 0o644u32),
+            // Client leaves are signed by the intermediate and do not send it, so the server's
+            // `ssl_ca_file`/`client_tls_ca_file` must hold the full chain (root + intermediate).
+            ("tls-ca", &ep.ca_chain_file, "ca_file", 0o644u32),
             ("tls-server-cert", &ep.server_cert, "server_cert", 0o644u32),
             ("tls-server-key", &ep.server_key, "server_key", 0o600u32),
             ("tls-crl", &ep.crl_file, "crl_file", 0o644u32),
         ];
-        for (id, local_path, install_key, mode) in pairs {
-            let Some(remote_path) = ep.install.get(install_key) else {
-                continue;
-            };
-            if let Ok(bytes) = std::fs::read(crate::util::expand_tilde(Path::new(local_path))) {
-                creds.push(ResolvedCredential {
-                    id: id.to_owned(),
-                    path: remote_path.clone(),
-                    mode,
-                    data: bytes,
-                });
+        // When `plan` specifies concrete PostgreSQL cluster directories (e.g. `main`, `audit`,
+        // `log`, `replica_*`), upload TLS material to every planned cluster directory on that host.
+        let mut target_dirs: Vec<Option<String>> = if matches!(
+            target,
+            ProvisionTarget::Postgres | ProvisionTarget::AuditLog
+        ) {
+            plan.map(|p| {
+                p.hosts
+                    .iter()
+                    .filter(|h| h.id == ep.host)
+                    .filter_map(|h| {
+                        h.cluster
+                            .as_deref()
+                            .map(|c| format!("/etc/postgresql/18/{c}/tls"))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(Some)
+            .collect()
+        } else {
+            Vec::new()
+        };
+        if target_dirs.is_empty() {
+            target_dirs.push(None);
+        }
+        let mut creds = Vec::new();
+        for dir_override in &target_dirs {
+            for (id, local_path, install_key, mode) in pairs {
+                let Some(default_remote) = ep.install.get(install_key) else {
+                    continue;
+                };
+                let remote_path = match dir_override {
+                    Some(dir) => {
+                        let base = Path::new(default_remote)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(install_key);
+                        format!("{dir}/{base}")
+                    }
+                    None => default_remote.clone(),
+                };
+                if let Ok(bytes) = std::fs::read(crate::util::expand_tilde(Path::new(local_path))) {
+                    creds.push(ResolvedCredential {
+                        id: id.to_owned(),
+                        path: remote_path,
+                        mode,
+                        data: bytes,
+                    });
+                }
             }
         }
         if !creds.is_empty() {
@@ -809,8 +877,63 @@ pub(crate) fn build_storage_tls_bindings(
                 .or_default()
                 .push(CredentialBinding::new(&["verify-tls-material"], creds));
         }
+        // The pooler login checks authenticate as the owner/app roles; `client_tls_sslmode =
+        // verify-full` and the owner's `clientcert=verify-full` need the role leaf (CN = role).
+        if target == ProvisionTarget::Pgbouncer {
+            let role_creds = db_role_client_credentials(config, &tls_plan.dir);
+            if !role_creds.is_empty() {
+                out.entry(ep.host.clone())
+                    .or_default()
+                    .push(CredentialBinding::new(
+                        &[
+                            "verify-owner-login",
+                            "verify-session-alias",
+                            "verify-app-login",
+                        ],
+                        role_creds,
+                    ));
+            }
+        }
     }
     out
+}
+
+/// Remote directory of the per-role PostgreSQL client leaves used by provisioning checks.
+pub(crate) const DB_ROLE_CLIENT_DIR: &str = crate::db_urls::DB_ROLE_CLIENT_DIR;
+
+/// `<role>.crt` / `<role>.key` (root-only) for every database client role, read from the PKI dir.
+pub(crate) fn db_role_client_credentials(
+    config: &PgctlConfig,
+    pki_dir: &str,
+) -> Vec<ResolvedCredential> {
+    let paths = crate::pki::issue::PkiPaths::new(crate::util::expand_tilde(Path::new(pki_dir)));
+    let mut creds = Vec::new();
+    // The CA chain lets migrations/seeding (owner role, run as root) verify the server.
+    if let Ok(data) = std::fs::read(paths.chain()) {
+        creds.push(ResolvedCredential {
+            id: "ca-chain.crt".to_owned(),
+            path: format!("{DB_ROLE_CLIENT_DIR}/ca-chain.crt"),
+            mode: 0o644,
+            data,
+        });
+    }
+    for role in crate::pki::catalog::db_client_roles(config) {
+        let leaf = crate::pki::catalog::db_role_leaf_name(&role);
+        for (ext, source, mode) in [
+            ("crt", paths.cert_path(&leaf), 0o644u32),
+            ("key", paths.key_path(&leaf), 0o600u32),
+        ] {
+            if let Ok(data) = std::fs::read(&source) {
+                creds.push(ResolvedCredential {
+                    id: format!("{role}.{ext}"),
+                    path: format!("{DB_ROLE_CLIENT_DIR}/{role}.{ext}"),
+                    mode,
+                    data,
+                });
+            }
+        }
+    }
+    creds
 }
 
 fn reports_json(reports: &[HostReport]) -> String {

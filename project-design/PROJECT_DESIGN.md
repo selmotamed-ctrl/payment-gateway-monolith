@@ -7174,7 +7174,7 @@ Coverage:
 
 <a id="edgeadmin"></a>
 
-> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-03 · **Verified against:** `system-finalization-f1-f5`
+> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-05 · **Verified against:** `system-finalization-f1-f5`
 
 # Admin Edge BFF
 
@@ -7221,7 +7221,7 @@ The admin surface is intentionally broad: users, join requests and KYB, merchant
 | Security headers / CORS | nosniff, no-referrer, frame denial, CORP, no-store by default; CORS only for an allowed exact origin. |
 | Request id / access log | See 3.1; no bodies, cookies, credentials or PAN/CVV are logged. |
 | Health | `GET`/`HEAD` only (a trailing slash is accepted). |
-| LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. |
+| LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. `pg-deploy-plan` renders `ADMIN_LAN_CIDRS` from the deployment `LAN_ALLOWED_CIDRS`; when `expose_public=true` and the risk is acknowledged it renders `0.0.0.0/0,::/0` so the public vhost and the edge agree. |
 | Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require `x-pg-csrf: 1`; login/MFA are exempt. |
 | Limiters | Admin protected 600/60 s; auth 10/15 min; per-account failed-login buckets (account+address, 5× account ceiling); search 120/min per (address, subject); academy 60/min per user; uploads 20/window; backup jobs 6/10 min. |
 | Session shape | `require_session` rejects anything that is not a live core-shaped HS256 session (`typ`, `iss`, admin audience, `exp`, optional `nbf`, 43-character signature shape) with `401 AUTH_INVALID`. Signatures are not verified. |
@@ -7294,7 +7294,7 @@ Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`
 
 ## 4. Contracts and invariants
 
-- The admin API is reachable only from `ADMIN_LAN_CIDRS`; the deploy plan aligns the firewall with `LAN_ALLOWED_CIDRS`.
+- The admin API is reachable only from `ADMIN_LAN_CIDRS`; the deploy plan aligns the firewall with `LAN_ALLOWED_CIDRS` and renders the edge allowlist from the same policy (public exposure = all addresses, LAN-only = the configured CIDRs).
 - Every forwarded path stays under the admin edge's channel prefixes; core re-checks `CN=admin-back`.
 - The edge never accepts a core path from the request; route modules construct it.
 - The edge never performs money arithmetic; amounts/currencies are validated and forwarded for core to re-check.
@@ -7318,7 +7318,7 @@ Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`
 | `CORE_TOTAL_DEADLINE_MS` | `300000` | Whole-call deadline. |
 | `CORE_MAX_RESPONSE_BYTES` | `67108864` | Buffered response cap. |
 | `TRUSTED_PROXY_CIDRS` | loopback | Trusted forwarded-IP peers. |
-| `ADMIN_LAN_CIDRS` | loopback + RFC1918 | Allowed admin clients (at least one CIDR). |
+| `ADMIN_LAN_CIDRS` | loopback + RFC1918 | Allowed admin clients (at least one CIDR). Rendered from `LAN_ALLOWED_CIDRS`; `0.0.0.0/0,::/0` when `ADMIN_EXPOSE_PUBLIC=true` + `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true`. |
 | `ADMIN_AUTHORITY_HINTS` | empty | Optional restriction list. |
 | `CORS_ALLOWED_ORIGINS` | empty | Exact origin allow-list; no credentials. |
 | `MAX_JSON_BODY_BYTES` | `4194304` | JSON limit (1 KiB–20 MiB). |
@@ -7337,7 +7337,7 @@ Request bodies over 4 MiB are refused except `^/api/v1/admin/(sandbox/mirror/)?r
 
 ### Deployment
 
-The deployment path (`pgctl local up`/service install) writes `PORT`, `ADMIN_BIND_HOST=127.0.0.1`, `ADMIN_LAN_CIDRS`, core/sandbox URLs, mTLS paths and the edge credential set. `pg-deploy-plan` renders the Nginx vhost and systemd unit; the admin vhost is LAN-restricted and no edge unit receives `DATABASE_URL` or `KMS_MASTER_KEY`.
+The deployment path (`pgctl local up`/service install) writes `PORT`, `ADMIN_BIND_HOST` (the host address in a remote `.env` deployment), `ADMIN_LAN_CIDRS`, core/sandbox URLs, mTLS paths and the edge credential set. The LAN allowlist is derived from `LAN_ALLOWED_CIDRS`, or `0.0.0.0/0,::/0` when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true`. `pg-deploy-plan` renders the Nginx vhost and systemd unit; a LAN-only admin vhost keeps its CIDR restriction, while an explicitly public admin vhost has no CIDR allowlist and the edge guard uses the matching all-addresses rule. No edge unit receives `DATABASE_URL` or `KMS_MASTER_KEY`.
 
 ## 6. Operational usage
 
@@ -7436,6 +7436,7 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 
 - 2026-11-03: initial canonical part (TypeScript `admin-back`).
 - 2026-12-02: rewritten for `admin-edge` (Rust/ntex): 433-route table, strict Rust schemas/contract, shared `pg-upstream` client, sandbox/Evolution/report/storage forwards, real Rust tests, and the admin-channel settlement-fetch route.
+- 2026-12-05: fixed public admin access. The edge LAN guard defaulted to loopback/RFC1918 even when the public vhost had no allowlist, so a public login got `403 ADMIN_LAN_ONLY`. `pg-deploy-plan` now renders `ADMIN_LAN_CIDRS` from `LAN_ALLOWED_CIDRS`, and `0.0.0.0/0,::/0` for an explicitly acknowledged public admin deployment. Verified by a public `POST /api/v1/admin/auth/login` for `salem@pg.dev` returning 200.
 
 ---
 
@@ -11421,7 +11422,7 @@ cargo run -p pgctl -- provision plan --file pgctl.toml --target nginx
 
 <a id="deploytopology"></a>
 
-> **Part ID:** `deploy.topology` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.topology` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Deploy Topology and Configuration
 
@@ -11491,7 +11492,7 @@ A host that terminates public vhosts should set `public_ip`; the verification pl
 
 **Core** (`[services.core]`). `port` 4000 and `sandbox_port` 4005 (a Rust coexistence listener used only by historical `impl = "both"` documents is 4010/4015). `impl` defaults to `rs`; `ts`/`both` are parsed only so historical documents load. The KMS master key, the optional 64-hex key material, the optional explicit `kms_keys_json` key ring, the Ed25519 session seed and the refresh/Vault v2 switches are all `secret:` references. `kms_keys_json` and `session_signing_ed25519_seed` are delivered as systemd `LoadCredential` files (`KMS_KEYS_JSON`, `SESSION_SIGNING_ED25519_SEED`) beside `KMS_MASTER_KEY`; the core reads `$CREDENTIALS_DIRECTORY/<id>` first. `storage_shard_count` is the initial GL shard width (1..256, default 16). `kyb_scanner_mode` is `eicar` (default), `disabled` or `clamd`. In `clamd` mode, `kyb_clamd_address` must point at a reachable daemon; the storage provisioner does not infer a managed ClamAV from this field, so a loopback scanner is planned explicitly with `[storage.clamav] mode = "managed"`.
 
-**Edges** (`[services.edges]`). Admin is LAN-only by default: backend 4101 and Nginx 8443 with `ssl = true`. Merchant and checkout default to backends 4102/4103, public HTTP 80 and HTTPS 443, LAN 8081/8082. `public_host` is a TLS identity and must be in `certbot_domains`; `domain` is the Nginx `server_name` (admin LAN only). `show_checklists` is the master UI flag and falls back to `show_snapshot_export_checklist`; `show_help_panels` is independent. Checkout carries `pay_rate_limit_max` (default 120).
+**Edges** (`[services.edges]`). Admin is LAN-only by default: backend 4101 and Nginx 8443 with `ssl = true`. A deployment may publish the admin portal with `expose_public = true` and a `public_host` (`ADMIN_EXPOSE_PUBLIC`, `ADMIN_PUBLIC_HOST`): the vhost then drops the LAN allowlist, adds the HTTP→HTTPS redirect + ACME listener on 80, listens dual-stack on `nginx_port` (443 to share the public listener) and the firewall opens it to any source. Outside `development`/`test` this also requires `acknowledge_public_risk = true` (`ADMIN_ACKNOWLEDGE_PUBLIC_RISK`, error `ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`); every exposure is reported as the warning `ADMIN_PUBLIC_EXPOSURE`, and `expose_public` without a `public_host` is `ADMIN_PUBLIC_HOST_REQUIRED`. The importer adds `ADMIN_PUBLIC_HOST` to `tls.certbot_domains` when exposure is on. Merchant and checkout default to backends 4102/4103, public HTTP 80 and HTTPS 443, LAN 8081/8082. `public_host` is a TLS identity and must be in `certbot_domains`; `domain` is the Nginx `server_name` (admin LAN only). `show_checklists` is the master UI flag and falls back to `show_snapshot_export_checklist`; `show_help_panels` is independent. Checkout carries `pay_rate_limit_max` (default 120).
 
 **Fake Rails**. Disabled by default. It needs `allow_in_production = true` to run in production, and its JWT secret, seeder token and control token are secret references. `public_base_url` is the URL the core uses, `public_host`/`ssl` configure the tester vhost, and `allowed_cidrs`/`allowed_hosts` are enforced by the vhost and the application.
 
@@ -11524,6 +11525,10 @@ Schema 48 (59 migrations) is applied by `core-rs migrate deploy`; the deploy eng
 
 **Sandbox** (`[sandbox]`). `enabled`, `db_name` (must differ from `[database].name`), optional `host` (default: first core host) and `remote_dir` (must differ from the core's). Sandbox requires Fake Rails (`SANDBOX_REQUIRES_FAKE_RAILS`).
 
+**Admin bootstrap and seeded users** (`[admin_bootstrap]`). `email`/`password`/`full_name` create the initial administrator; `create_dev_users` (refused in production) runs `core-rs admin dev-users` with `dev_password` (a required `secret:` reference, `DEV_PASSWORD`), optional `dev_admin_email`/`dev_checker_email`/`dev_merchant_email` (`DEV_*_EMAIL`) and `dev_extra_admins` (`DEV_EXTRA_ADMIN_EMAILS`, comma list): additional named superuser admins (GATEWAY_ADMIN, all authorities, maker + checker, MFA off) for a test team.
+
+**UAT Studio and mail sink** (`[uat_studio]`, `[mail_sink]`, non-production only). `enabled`, `host` (default first core host), `port` (5299, loopback), `nginx_port` (443), `domain`, `ssl`, `allowed_cidrs`, `basic_auth_user` + `basic_auth_password` (`secret:` reference; required when `domain` is a public FQDN because UAT Studio has no login and its data lab runs actions) and `tracks` (UAT runs created idempotently per tester name). Env keys: `UAT_STUDIO_*` incl. `UAT_STUDIO_BASIC_AUTH_USER`, `UAT_STUDIO_BASIC_AUTH_PASSWORD`, `UAT_STUDIO_TRACKS`; `LOCAL_MAIL_SINK_ENABLED` runs the loopback SMTP sink whose inbox is published under `/mail/` of the UAT vhost.
+
 **Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `fake_rails_blueprints`, `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`).
 
 ### 3.6 Secrets
@@ -11546,6 +11551,7 @@ Validation runs on the parsed document (`validate(&config)`) and returns `Config
 - TLS/network: `INVALID_DOMAIN`, `CERT_SAN_MISMATCH`, `INVALID_CIDR`, `INVALID_CORS_ORIGIN`, `CORE_BACK_URL_INVALID`;
 - sandbox: `SANDBOX_DB_NAME_CONFLICT`, `SANDBOX_REQUIRES_FAKE_RAILS`;
 - backup/observability: `BACKUP_S3_INCOMPLETE`, `BACKUP_RETENTION_INVALID`, `BACKUP_SETTING_INVALID`, `OBSERVABILITY_*`;
+- admin exposure: `ADMIN_PUBLIC_EXPOSURE` (warning), `ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`, `ADMIN_PUBLIC_HOST_REQUIRED`;
 - values/secrets: `PAN_RAIL_GUARD`, `SECRET_REFERENCE_INVALID`, `WEAK_SECRET`, `SECRET_EXTRACTED`, `INVALID_NODE_LIST`, `UNMAPPED`, `INVALID_ENV_VALUE`, `IGNORED_ENV_KEY`, `WATCH_INVALID`.
 
 Notable cross-field rules:
@@ -11699,6 +11705,8 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
 - 2026-12-03: importer plans `impl = "rs"` and keeps the first Redis node endpoint without overriding `REDIS_URL`; `port_for` ignores `hosts[].service_port` on multi-role hosts (excluding the accessory `pgbouncer` role). Verified by the one-host local test deployment (`deploy/deploy.env.local-test`).
 - 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).
+- 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth + tracks, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
+- 2026-12-04 (deploy-engine hardening): `config_load::load_from_env` resolves default PKI directories without explicit `TLS_PKI_DIR` across sibling `<env_dir>/pki`, writable existing `/etc/pg/pki`, or `<state_root>/pki`; `config_load::resolve_sudo_password` resolves secret-backed `host.sudo_password` consistently across `orchestrate`, `commands_verify`, `commands_ops`, `commands_firewall`, and `deploy_remote`; `core-rs admin dev-users` binds `DEV_USERS_ALLOW_PRODUCTION`.
 
 ---
 
@@ -12174,6 +12182,7 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for `pgctl pki` (ECDSA, intermediate CA, CRL, inventory, storage TLS plan, `LoadCredential` distribution); the OpenSSL `pkiManager` path is retired.
+- 2026-12-03 (remote single-server hardening): the topology catalogue issues per-role PostgreSQL client leaves `db-role-<role>` (CN = owner/app/worker/audit/log role) for managed databases; PgBouncer leaves are server+client (it presents `server_tls_cert_file` to PostgreSQL); `crl.pem` is a bundle of the intermediate CRL and a root-issued CRL (`root-crl.pem`, reused while the root key is offline) because PostgreSQL checks CRLs for every chain level, and `pki issue` repairs an incomplete bundle on every deploy.
 
 ---
 
@@ -12404,12 +12413,13 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust nftables engine (`pgctl firewall`); UFW and the OS-aware installer are retired.
+- 2026-12-03: an admin portal with `services.edges.admin.expose_public` opens `nginx_port` (and 80 for the redirect/ACME listener) to any source and reports a warning; otherwise it stays restricted to the LAN allowlist.
 
 ---
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Deployment Pipeline
 
@@ -12463,6 +12473,8 @@ A deployment is composed of these commands. Each prints what it will do and only
 | 18 | Rollback | `pgctl rollback [--to <release>] [--current-schema N]` | each host |
 
 `pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
+
+The `pgctl up` orchestrator wraps these commands in 16 stages. Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run writes a mandatory encrypted-format `pg_dump` of the Live database to `/var/lib/pgctl/pre-wipe-backups/` before dropping data, aborts if the dump cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) while keeping package, TLS and service-configuration markers converged. The final report includes per-stage timings.
 
 ### 3.1a Read-only preflight
 
@@ -12570,12 +12582,20 @@ A slow Redis/PostgreSQL restart is not part of this step: provisioner-managed un
 | `remote-build` | no | Uploads `backend-rs/` (excluding `target/`) and runs `cargo build --release --workspace` on the target, then installs the binaries and `share/db` and restarts the unit. The target needs the Rust toolchain. |
 | `archive` | when `--archive` is passed without a strategy | The historical staged-release path: verify the archive and manifest, record the release and, with `--execute`, run the local `SO_REUSEPORT` handoff. |
 
-The `local-build` archive is one file and is capped at 64 MiB by the SSH uploader; the default
-`--strip` keeps the nine binaries well below that. `--with-portals` builds and copies the four
-SPA bundles, `--with-uat` copies the UAT Studio source and `dist/`, and `--keep-archive` keeps
-the generated `pg-release-*.tar.zst` under `.local/pgctl/releases/`. The remote directory must
-already contain the generated `pgctl.toml`, `secrets.env`, certificates and systemd unit; the
-strategy ships artifacts, not first-run configuration.
+The `local-build` archive is one file. Uploads are chunked and content-verified, with no hard
+64 MiB ceiling. The default `--strip` keeps the eight deployable binaries well below the old cap;
+the control-plane `pgctl` binary is not part of the service release. `--with-portals` builds and
+copies the four SPA bundles, `--with-uat` copies the UAT Studio source and `dist/`, and
+`--keep-archive` keeps the generated `pg-release-*.tar.zst` under `.local/pgctl/releases/`. The
+remote directory must already contain the generated `pgctl.toml`, `secrets.env`, certificates and
+systemd unit; the strategy ships artifacts, not first-run configuration.
+
+Stage 10 of `pgctl up` is content-addressed. It first reuses a remote archive or extracted tree
+whose manifest matches. If the archive is absent but every file in the local manifest already
+exists with the same SHA-256 on the host, it adopts the tree and uploads only `manifest.json` and
+`sbom.json`; otherwise it falls back to the signed archive. Portal `dist/` bundles use the same
+per-release SHA marker. This keeps a control-CLI or single-binary change from re-uploading the
+whole release on a slow link, while every adopted file is still hash-verified.
 
 ### 3.4 Zero-downtime handoff
 
@@ -12590,7 +12610,7 @@ The handoff (`release/handoff.rs`, `pg-deploy-plan::systemd`):
 
 1. Refuses a remote host, a missing systemd, a second `@next`, or a release already current.
 2. Installs the `@next` template and drop-in, writes `next.env`, points the per-service `next` link at the new release.
-3. Starts `pg-<service>@next.service`; the unit has `ExecStartPost` probing `http://127.0.0.1:<port+40001>/health` and `pgctl` compares the reported release with the requested one.
+3. Starts `pg-<service>@next.service`; the unit has `ExecStartPost` probing `http://127.0.0.1:<port+21000>/health` and `pgctl` compares the reported release with the requested one. The current instance uses `port+20000`; both ranges are below the Linux ephemeral range and never overlap (the old `+40000/+40001` pair made admin `@next` collide with merchant current on a co-located host).
 4. Switches the per-service `current` link atomically, writes `current.env`, then starts/refreshes the main unit from the new link.
 5. Drains the old instance with `SIGTERM` (bounded by `TimeoutStopSec=15`), then stops `@next` and verifies `systemctl is-active` and the link.
 
@@ -12623,7 +12643,7 @@ There is no pre-migration `pg_dump`: the backup daemon is the PITR mechanism (`d
 | `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
 | `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
 
-Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it.
+Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
 
 ### 3.7 Sandbox sync
 
@@ -12658,7 +12678,7 @@ Each target plans, resolves secrets on the control host, uploads credentials wit
 | `max_worker_errors` | 50 |
 | `auto_rollback` | `true` |
 
-Samples carry `at_unix`, `requests`, `errors`, `p95_ms` and `worker_errors`. The decision is `healthy`, `continue` or `rollback`; a breached threshold without `auto_rollback` exits non-zero (alert), and `rollback` exits with the precondition code and prints the recommended release. The engine does not call `pgctl rollback` itself.
+Samples carry `at_unix`, `requests`, `errors`, `p95_ms` and `worker_errors`. The decision is `healthy`, `continue` or `rollback`; a breached threshold without `auto_rollback` exits non-zero (alert), and `rollback` exits with the precondition code and prints the recommended release. The engine does not call `pgctl rollback` itself. `WATCH_ENABLED=false` now skips the window entirely; `--watch` can force it for a single run.
 
 `pgctl rollback [--to <version-commit>] [--current-schema N] [--dry-run]`:
 
@@ -12813,12 +12833,17 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-03: added the verified single-host `pgctl local` test pipeline (config import, generated env, backup spool/staging and `WAL_FETCH_BIN`, communication env, systemd unit templates, portals/UAT); documented in `DEPLOYMENT_GUIDE.md`.
 - 2026-12-03: implemented the 16-stage `.env`-first `pgctl up` orchestrator (`deploy/deploy.sh`), streaming chunked uploads (`upload_file_streamed`), `pgctl preflight`, `pgctl plan --probe` (auto mode + hardware resource allocation), remote `SO_REUSEPORT` handoff & release pruning (`prune_old_releases_script`), `pgctl service install` remote `config.env` + `systemctl` + `LoadCredential`, and `schema_min`/`schema_max` manifest tracking.
 - 2026-12-03: closed remaining v3 gaps in `pgctl up`: added full CLI flags (`--only`, `--nodes`, `--rolling-batch`, `--preflight-only`, `--skip-preflight`, `--skip-verify`, `--mode`, `--fresh`, `--update`, `--i-know-what-i-am-doing`, `--rebuild`, `--rotate-certs`, `--accept-new-host-keys`, `--no-resume`, `--watch`, `--no-watch`, `--parallel`, `--yes`), `secrets.age` state encryption (`AgeStore`), `pg-deploy-plan::bootstrap` (OS package install, `/etc/sysctl.d/90-pgctl.conf`, `/var/lib/pgctl/deploy-state.json`, fresh emptiness probe & `--force-fresh` pre-wipe dump, `pg-uat-studio.service`), portal `.tar.zst` atomic rollout, multi-DB migrations (live/audit/log/sandbox) + full seed/bootstrap hooks, and `EXIT_ROLLBACK_OK` (`4`) / `EXIT_ROLLBACK_FAILED` (`5`).
+- 2026-12-03 (remote single-server hardening): stage 12 streams the owner-role environment (`db_urls::migration_env`: owner DSN to the local cluster with `verify-full` and the role leaf, audit/log DSNs, KMS key, dev-user inputs) to the remote shell over stdin — never argv or disk — and runs `migrate deploy`, `migrate audit/log deploy`, the SANDBOX migrate + base seed, then `seed base`, `comms bootstrap`, `admin create`, `admin dev-users` (incl. `dev_extra_admins`), `seed fake-rails` and `seed synthetic --profile/--seed-key/--years-span` from `[seed]`; required steps fail the deploy and optional ones are reported instead of being swallowed. Core services receive `DATABASE_URL`, `LEADER_ELECTION_DATABASE_URL`, `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL` and `REDIS_URL` as composed `LoadCredential` files plus `db-ca`/`db-client-cert`/`db-client-key` exported as `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` (`bins/pgctl/src/db_urls.rs`). New stage 13b (`service_uat.rs`) ships UAT Studio + the mail sink (pinned Bun install, hardened units, ACME certificate, basic auth, `/mail/` inbox) and creates the configured tracks idempotently.
+- 2026-12-04 (deploy-engine hardening): `deploy/deploy.sh` removes a stray token and rebuilds `pgctl` when `cargo` is present (unless `PGCTL_SKIP_BOOTSTRAP=1`); `build::build_rust_release` includes `wal-fetch` and strips binaries via sibling temp files (`ETXTBSY`-safe); Stage 6 reads git short commit via `git rev-parse --short=8 HEAD` when `GIT_COMMIT` is unset; Stage 10 renders `runtime-config.js` into `portal-{short}.tar.zst`, deploys to `{remote_dir}/releases/{rel_id}/{short}-front/dist` and links `{remote_dir}/current` (or `current-{slug}`) matching `nginx::static_root_for`; Stage 12 avoids sourcing stale `/etc/pg/*/config.env`, passes `--allow-production` to `admin dev-users` outside production, exports Fake Rails env for `seed fake-rails`, and moves `seed synthetic` to Stage 12b after Stage 11 starts `pg-fake-rails-back`; Stage 14 passes full `UnitOptions` (`credentials_for_config`, `service_account`, `metrics_bind`, cgroup quotas`) into `HandoffPlan::new_with_options`, clears `METRICS_BIND=` on `@next`, retries `ExecStartPost=curl`, and restarts non-handoff non-provisioner services (`pg-fake-rails-back`).
+- 2026-12-04 (first real `.env` fresh run fixes): portals build/deploy automatically for enabled edge roles; the pre-wipe safety dump is root-owned and mandatory (the old SQL literal was triple-quoted, silently skipping it); Fake Rails data is reset on force-fresh and its state directory is service-owned; admin/Fake Rails bind addresses match their Nginx upstreams; transient `sudo: timed out`/transport resets retry in provisioning; `WATCH_ENABLED=false` skips the window; `seed synthetic` receives `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core object-storage mTLS client paths and is fatal when requested. Handoff readiness moved to `port+20000`/`port+21000` (old adjacent offsets collided with the next service's current port), and Stage 10 restarts/clears a stale `@next` first.
+- 2026-12-04 (slow-link and redeploy optimization, verified 1134s): release archive ships eight deployable binaries and no longer includes the control-plane `pgctl`, so deploy-engine changes do not alter the archive; Stage 10 verifies an existing remote release tree against the local manifest and, when every deployed file matches, uploads only `manifest.json`/`sbom.json`; portal bundles and archives are content-addressed; uploads use 1 MiB chunks with restart-on-failure retries; force-fresh keeps package/TLS/config markers and invalidates only data-bearing PostgreSQL/audit plus the PgBouncer/Redis/object-storage/backup start/verify markers; Stage 15 uses 45 s checks and one reconnect/whole-host retry on transport failure; the final summary prints per-stage timings. Verified on the single-host test server: 19 min total, 17/17 checks, 14,880 attempts seeded.
+- 2026-12-05: **public admin edge allowlist.** `pg-deploy-plan::service_env` now renders `ADMIN_LAN_CIDRS` for `pg-admin-back` from `LAN_ALLOWED_CIDRS`; when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` it renders `0.0.0.0/0,::/0` so the public Nginx vhost (which has no CIDR allowlist) and the edge LAN guard agree. Before this, a verified public admin login still received `403 ADMIN_LAN_ONLY` from the edge default (loopback + RFC1918). An admin-only `--update` deployed the new config and a public login returned 200.
 
 ---
 
 <a id="deploystorage"></a>
 
-> **Part ID:** `deploy.storage` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.storage` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Storage Provisioners
 
@@ -13117,6 +13142,8 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust provisioners (`pg-deploy-plan` + `pgctl provision apply`); the TypeScript provisioners and self-signed storage certificates are retired, the Redis `ufw` remnant is documented as legacy.
+- 2026-12-03 (remote single-server hardening): fixes found deploying to Ubuntu 26.04 — `pg_controldata` resolved from `/usr/lib/postgresql/<major>/bin`; storage `ca.crt` installs the CA chain; login roles store a deterministic SCRAM-SHA-256 verifier (`{{scram:<name>}}` / `<name>_scram`, `bins/pgctl/src/scram.rs`) identical to the PgBouncer userlist (no comment header, owned by the pooler user) so SCRAM passes through; PgBouncer `LogsDirectory=`, TCP readiness probe and bounded login checks that run privileged with the uploaded role leaves (`/etc/pg/credentials/pg-client`). Executor: file markers include owner/group/mode; a daemon apply step's marker hashes its input steps' desired state so drift from an interrupted run is applied; TLS-material steps reload; secret-bearing scripts run from root-only files under `/run/pgctl` instead of `bash -c` argv.
+- 2026-12-04 (deploy-engine hardening): `credentials_for_config` adds `obj-client-cert` (`object-storage-client.crt`) and `obj-client-key` (`object-storage-client.key`) to `pg-core*` when object storage mTLS is enabled; `systemd::credential_environment_lines` exports `OBJECT_STORAGE_TLS_*=%d/...` in the systemd unit while `service_env::RemoteSystemd` strips literal `%d/` `MTLS_*` and `OBJECT_STORAGE_TLS_*` values from `config.env` (`EnvironmentFile=` does not expand `%d/`).
 
 ---
 
@@ -13369,7 +13396,7 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 
 <a id="deployhealth"></a>
 
-> **Part ID:** `deploy.health` · **Status:** `implemented` · **Last verified:** 2026-12-03 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.health` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Health Verification, Rollback and Recovery
 
@@ -13478,7 +13505,9 @@ A full multi-host verification is therefore a composition of `lab run` (or the m
 
 ### 3.7 Rolling and handoff gates
 
-`pgctl deploy` selects changed services from the release diff. Handoff-capable services (core, edges) start `@next`, wait for readiness, switch the link, drain the old instance and stop `@next`; a failed readiness probe aborts before the switch. Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted and verified by their own unit check.
+`pgctl deploy` selects changed services from the release diff. Handoff-capable services (core, edges) start `@next`, wait for readiness, switch the link, drain the old instance and stop `@next`; a failed readiness probe aborts before the switch. The current instance probes `port+20000`; `@next` probes `port+21000` (both below the ephemeral range and non-overlapping, so co-located services cannot steal each other's readiness port). Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted and verified by their own unit check.
+
+Fleet verification gives each check 45 s and, if the SSH transport fails (timeout/reset rather than a service error), reconnects once and retries the whole host before reporting failures. This prevents a transient network change from turning a healthy fleet into 17 false failures.
 
 The handoff is local by design (`--execute` refuses a remote host). A multi-host rollout is a sequence of `service install` + `deploy --execute` per host, with the same per-host gate.
 
@@ -13677,6 +13706,8 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - 2026-12-02: rewritten for the Rust health payloads, handoff, watch and rollback; the TypeScript `healthVerifier` and PM2 rollback caveat are retired.
 - 2026-12-03: implemented cross-host `pgctl verify`, live SSH `/metrics` polling (`pgctl watch --live`), remote `pgctl rollback --execute` with live DB schema check (`schema_min`/`schema_max`), `pgctl status`, `pgctl logs`, and guarded `pgctl destroy`.
 - 2026-12-03: updated live watch / Stage 16 `pgctl up` exit codes (`EXIT_ROLLBACK_OK = 4`, `EXIT_ROLLBACK_FAILED = 5`) and aligned status sections with cross-host verification, remote auto-rollback, and `keep_releases` pruning.
+- 2026-12-04 (deploy-engine hardening): `pgctl verify` and Stage 15 use `verify_fleet_with_secrets` (resolving secret-backed `host.sudo_password`), resolve systemd units from `Plan` (`pg-postgres-*`/`pg-audit-db`/`pg-log-db`, `pg-pgbouncer`, `pg-redis`, `*-nginx`), execute `MtlsHealth` and PostgreSQL `TcpConnect` checks privileged, and pick service-matched client certificates for `pg-backup-daemon`, `pg-object-storage-daemon`, and `pg-core*`.
+- 2026-12-04 (verification resilience): check timeout 20s -> 45s, curl probes 5s -> 10s, and one automatic reconnect + whole-host retry when the transport itself fails. Handoff readiness ports moved to `port+20000` current / `port+21000` next to stop co-located collisions.
 
 ---
 

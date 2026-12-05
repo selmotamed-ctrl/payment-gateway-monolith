@@ -143,7 +143,7 @@ fn pgbouncer_steps(
         StepKind::TlsMaterial,
         true,
         tls_material_script(PGBOUNCER_TLS_DIR, "postgres", "postgres", false),
-        RestartPolicy::None,
+        RestartPolicy::Reload,
         Vec::new(),
     ));
     steps.push(file_step(
@@ -152,8 +152,9 @@ fn pgbouncer_steps(
         StepKind::ConfigFile,
         "/etc/pgbouncer/pgbouncer.ini",
         0o640,
-        "root",
-        "root",
+        // PgBouncer runs as postgres and re-reads these on reload.
+        "postgres",
+        "postgres",
         ini,
         RestartPolicy::Reload,
         Vec::new(),
@@ -165,8 +166,9 @@ fn pgbouncer_steps(
         StepKind::ConfigFile,
         "/etc/pgbouncer/userlist.txt",
         0o600,
-        "root",
-        "root",
+        // PgBouncer runs as postgres and re-reads these on reload.
+        "postgres",
+        "postgres",
         userlist,
         RestartPolicy::Reload,
         secrets,
@@ -213,7 +215,11 @@ fn pgbouncer_steps(
     steps.push(verify_step(
         "verify-pg-isready",
         "the pooler accepts TCP connections",
-        format!("pg_isready -h 127.0.0.1 -p {}", pgbouncer.port),
+        // verify-full client TLS rejects a certificate-less pg_isready; probe the TCP listener.
+        format!(
+            "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/{}'",
+            pgbouncer.port
+        ),
         VerifyExpect::ExitZero,
     ));
     if let Some(password) = secret_name(&settings.postgres.owner_password) {
@@ -227,7 +233,8 @@ fn pgbouncer_steps(
             "verify-owner-login",
             "the owner can log in through the transaction alias",
             StepKind::Verify,
-            false,
+            // Root-only role leaves under /etc/pg/credentials/pg-client (mode 0600).
+            true,
             script,
             RestartPolicy::None,
             refs,
@@ -242,7 +249,8 @@ fn pgbouncer_steps(
             "verify-session-alias",
             "the session alias serves leader election and migrations",
             StepKind::Verify,
-            false,
+            // Root-only role leaves under /etc/pg/credentials/pg-client (mode 0600).
+            true,
             script,
             RestartPolicy::None,
             refs,
@@ -259,7 +267,8 @@ fn pgbouncer_steps(
             "verify-app-login",
             "the runtime login (pgw_app member) can log in through the transaction alias",
             StepKind::Verify,
-            false,
+            // Root-only role leaves under /etc/pg/credentials/pg-client (mode 0600).
+            true,
             script,
             RestartPolicy::None,
             refs,

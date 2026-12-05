@@ -12,7 +12,10 @@ use std::net::IpAddr;
 
 use ipnet::IpNet;
 
-use crate::model::{DatabaseMode, Host, PgctlConfig, Role, S3Mode, SmtpSecurity, TlsMode};
+use crate::model::{
+    DatabaseMode, Environment, Host, PgctlConfig, Role, S3Mode, SmtpSecurity, TlsMode,
+};
+use crate::ports;
 use crate::problem::{codes, ConfigProblem};
 
 /// The placeholder markers of `weakSecretReason` (port verbatim).
@@ -64,6 +67,8 @@ pub const SECRET_FIELDS: &[&str] = &[
     "observability.grafana.admin_password",
     "observability.postgres_exporter.data_source",
     "admin_bootstrap.password",
+    "admin_bootstrap.dev_password",
+    "uat_studio.basic_auth_password",
     "storage.patroni.superuser_password",
     "storage.patroni.restapi_password",
     "storage.redis.core_password",
@@ -586,6 +591,7 @@ pub fn validate(config: &PgctlConfig) -> Vec<ConfigProblem> {
     check_backup(config, &mut problems);
     check_sandbox_and_seed(config, &mut problems);
     check_services(config, &mut problems);
+    check_admin_exposure(config, &mut problems);
     check_observability(config, &mut problems);
     check_auxiliary_tiers(config, &mut problems);
     check_secret_references(config, &mut problems);
@@ -1233,6 +1239,67 @@ fn check_ports(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             }
         }
     }
+}
+
+/// Public admin exposure: allowed without ceremony only for `development`/`test`; any other
+/// environment needs `acknowledge_public_risk = true`, and every exposure is reported.
+fn check_admin_exposure(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let edges = &config.services.edges;
+    let admin = &edges.admin;
+    if !edges.enabled || !admin.enabled {
+        return;
+    }
+    if !admin.expose_public {
+        if admin.acknowledge_public_risk {
+            problems.push(ConfigProblem::warning(
+                codes::ADMIN_PUBLIC_EXPOSURE,
+                "services.edges.admin.acknowledge_public_risk",
+                "acknowledge_public_risk is set but expose_public is false; the admin portal stays LAN-only",
+            ));
+        }
+        return;
+    }
+    if !admin.is_public() {
+        problems.push(ConfigProblem::error(
+            codes::ADMIN_PUBLIC_HOST_REQUIRED,
+            "services.edges.admin.public_host",
+            "expose_public = true requires a public_host (the FQDN the admin vhost and certificate serve)",
+        ));
+        return;
+    }
+    let dev_only = matches!(
+        config.deployment.environment,
+        Environment::Development | Environment::Test
+    );
+    if !dev_only && !admin.acknowledge_public_risk {
+        problems.push(ConfigProblem::error(
+            codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED,
+            "services.edges.admin.acknowledge_public_risk",
+            format!(
+                "exposing the admin portal publicly in a {} deployment requires acknowledge_public_risk = true \
+                 (ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true); keep it LAN-only unless you accept the back-office attack surface",
+                config.deployment.environment.as_str()
+            ),
+        ));
+        return;
+    }
+    if admin.nginx_port == ports::ADMIN_NGINX_LAN_PORT {
+        problems.push(ConfigProblem::warning(
+            codes::ADMIN_PUBLIC_EXPOSURE,
+            "services.edges.admin.nginx_port",
+            "public admin still listens on the LAN port 8443; set nginx_port = 443 to share the public HTTPS listener",
+        ));
+    }
+    problems.push(ConfigProblem::warning(
+        codes::ADMIN_PUBLIC_EXPOSURE,
+        "services.edges.admin.expose_public",
+        format!(
+            "the admin portal is publicly reachable at https://{} ({}); the LAN allowlist is not applied, so MFA, \
+             strong passwords and server-side maker-checker are the only barriers",
+            admin.public_host.as_deref().unwrap_or_default(),
+            if dev_only { "development/test deployment" } else { "risk acknowledged" }
+        ),
+    ));
 }
 
 fn check_production_guards(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
@@ -2701,6 +2768,14 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             config.admin_bootstrap.password.as_ref(),
         ),
         (
+            "admin_bootstrap.dev_password",
+            config.admin_bootstrap.dev_password.as_ref(),
+        ),
+        (
+            "uat_studio.basic_auth_password",
+            config.uat_studio.basic_auth_password.as_ref(),
+        ),
+        (
             "storage.patroni.superuser_password",
             config.storage.patroni.superuser_password.as_ref(),
         ),
@@ -2773,6 +2848,28 @@ fn check_auxiliary_tiers(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>
             "UAT Studio cannot run in a production deployment",
         ));
     }
+    if config.uat_studio.enabled
+        && config.uat_studio.domain.as_deref().is_some_and(is_fqdn)
+        && (config.uat_studio.basic_auth_user.is_none()
+            || config.uat_studio.basic_auth_password.is_none())
+    {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_ENV_VALUE,
+            "uat_studio.basic_auth_password",
+            "a UAT Studio vhost on a public domain needs basic_auth_user and basic_auth_password: \
+             UAT Studio has no login of its own and its data lab can run actions",
+        ));
+    }
+    for (index, track) in config.uat_studio.tracks.iter().enumerate() {
+        let trimmed = track.trim();
+        if trimmed.is_empty() || trimmed.len() > 80 || trimmed.chars().any(char::is_control) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                format!("uat_studio.tracks[{index}]"),
+                "a track name must be 1-80 printable characters",
+            ));
+        }
+    }
     if config.uat_studio.enabled && config.uat_studio.nginx_port == 0 {
         problems.push(ConfigProblem::error(
             codes::INVALID_SERVICE_PORT,
@@ -2813,6 +2910,29 @@ fn check_auxiliary_tiers(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>
             "admin_bootstrap.email",
             "is required when admin_bootstrap.password is set",
         ));
+    }
+    if boot.create_dev_users && boot.dev_password.is_none() {
+        problems.push(ConfigProblem::error(
+            codes::ADMIN_BOOTSTRAP_INVALID,
+            "admin_bootstrap.dev_password",
+            "create_dev_users needs a dev_password secret reference (secret:dev_password)",
+        ));
+    }
+    for (index, email) in boot
+        .dev_admin_email
+        .iter()
+        .chain(boot.dev_checker_email.iter())
+        .chain(boot.dev_merchant_email.iter())
+        .chain(boot.dev_extra_admins.iter())
+        .enumerate()
+    {
+        if !is_email_address(email) {
+            problems.push(ConfigProblem::error(
+                codes::ADMIN_BOOTSTRAP_INVALID,
+                "admin_bootstrap.dev_extra_admins",
+                format!("entry {index} ('{email}') must be an e-mail address"),
+            ));
+        }
     }
     if config.is_production() && boot.create_dev_users {
         problems.push(ConfigProblem::error(
@@ -2881,7 +3001,7 @@ pub fn validate_secrets(
     secrets: &BTreeMap<String, String>,
 ) -> Vec<ConfigProblem> {
     let mut problems = Vec::new();
-    let refs: [(&str, Option<&String>); 24] = [
+    let refs: [(&str, Option<&String>); 26] = [
         (
             "database.owner_password",
             config.database.owner_password.as_ref(),
@@ -2963,6 +3083,14 @@ pub fn validate_secrets(
             config.admin_bootstrap.password.as_ref(),
         ),
         (
+            "admin_bootstrap.dev_password",
+            config.admin_bootstrap.dev_password.as_ref(),
+        ),
+        (
+            "uat_studio.basic_auth_password",
+            config.uat_studio.basic_auth_password.as_ref(),
+        ),
+        (
             "storage.patroni.restapi_password",
             config.storage.patroni.restapi_password.as_ref(),
         ),
@@ -3029,6 +3157,64 @@ mod tests {
         codes.sort_unstable();
         codes.dedup();
         codes
+    }
+
+    #[test]
+    fn public_admin_needs_acknowledgement_outside_development_and_test() {
+        let mut config = base();
+        config.services.edges.admin.public_host = Some("admin.example.ly".to_owned());
+        config
+            .tls
+            .certbot_domains
+            .push("admin.example.ly".to_owned());
+        config.services.edges.admin.nginx_port = 443;
+        config.services.edges.admin.expose_public = true;
+
+        // Development: allowed without the acknowledgement, but always reported.
+        assert!(codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE));
+        assert!(!codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED));
+
+        // Staging and production: refused until the risk is acknowledged.
+        for environment in [Environment::Staging, Environment::Production] {
+            config.deployment.environment = environment;
+            config.services.edges.admin.acknowledge_public_risk = false;
+            assert!(codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED));
+            config.services.edges.admin.acknowledge_public_risk = true;
+            assert!(!codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED));
+            assert!(codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE));
+        }
+
+        // Exposure without a public host is an error.
+        config.services.edges.admin.public_host = None;
+        assert!(codes(&config).contains(&codes::ADMIN_PUBLIC_HOST_REQUIRED));
+    }
+
+    #[test]
+    fn dev_users_need_a_password_reference_and_valid_emails() {
+        let mut config = base();
+        config.admin_bootstrap.create_dev_users = true;
+        assert!(codes(&config).contains(&codes::ADMIN_BOOTSTRAP_INVALID));
+        config.admin_bootstrap.dev_password = Some("secret:dev_password".to_owned());
+        assert!(!codes(&config).contains(&codes::ADMIN_BOOTSTRAP_INVALID));
+        config.admin_bootstrap.dev_extra_admins = vec!["not-an-email".to_owned()];
+        assert!(codes(&config).contains(&codes::ADMIN_BOOTSTRAP_INVALID));
+        config.admin_bootstrap.dev_extra_admins = vec!["ok@pg.dev".to_owned()];
+        config.admin_bootstrap.dev_password = Some("plaintext".to_owned());
+        assert!(codes(&config).contains(&codes::SECRET_REFERENCE_INVALID));
+    }
+
+    #[test]
+    fn public_uat_studio_requires_basic_auth() {
+        let mut config = base();
+        config.uat_studio.enabled = true;
+        config.uat_studio.domain = Some("uat.example.ly".to_owned());
+        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
+        config.uat_studio.basic_auth_user = Some("uat".to_owned());
+        config.uat_studio.basic_auth_password = Some("secret:uat_password".to_owned());
+        config.uat_studio.tracks = vec!["salem".to_owned()];
+        assert!(!codes(&config).contains(&codes::INVALID_ENV_VALUE));
+        config.uat_studio.tracks = vec!["  ".to_owned()];
+        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
     }
 
     #[test]

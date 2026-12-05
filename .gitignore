@@ -1,5 +1,6 @@
 **/*.ignore.*
 
+deploy/*/
 **/test-results
 **/node_modules
 **/dist

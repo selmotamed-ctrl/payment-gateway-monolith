@@ -249,6 +249,12 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("GATEWAY_TIMEZONE", "services.core.gateway_timezone"),
     ("IS_TEST_SERVER", "services.core.is_test_server"),
     ("ADMIN_SSL", "services.edges.admin.ssl"),
+    ("ADMIN_PUBLIC_HOST", "services.edges.admin.public_host"),
+    ("ADMIN_EXPOSE_PUBLIC", "services.edges.admin.expose_public"),
+    (
+        "ADMIN_ACKNOWLEDGE_PUBLIC_RISK",
+        "services.edges.admin.acknowledge_public_risk",
+    ),
     ("ADMIN_REMOTE_DIR", "services.edges.admin.remote_dir"),
     (
         "ADMIN_SHOW_CHECKLISTS",
@@ -585,6 +591,17 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("ADMIN_BOOTSTRAP_PASSWORD", "admin_bootstrap.password"),
     ("ADMIN_BOOTSTRAP_FULL_NAME", "admin_bootstrap.full_name"),
     ("ADMIN_CREATE_DEV_USERS", "admin_bootstrap.create_dev_users"),
+    ("DEV_PASSWORD", "admin_bootstrap.dev_password"),
+    ("DEV_ADMIN_EMAIL", "admin_bootstrap.dev_admin_email"),
+    ("DEV_CHECKER_EMAIL", "admin_bootstrap.dev_checker_email"),
+    ("DEV_MERCHANT_EMAIL", "admin_bootstrap.dev_merchant_email"),
+    ("DEV_EXTRA_ADMIN_EMAILS", "admin_bootstrap.dev_extra_admins"),
+    ("UAT_STUDIO_BASIC_AUTH_USER", "uat_studio.basic_auth_user"),
+    (
+        "UAT_STUDIO_BASIC_AUTH_PASSWORD",
+        "uat_studio.basic_auth_password",
+    ),
+    ("UAT_STUDIO_TRACKS", "uat_studio.tracks"),
     ("UAT_STUDIO_ENABLED", "uat_studio.enabled"),
     ("UAT_STUDIO_PORT", "uat_studio.port"),
     ("UAT_STUDIO_NGINX_PORT", "uat_studio.nginx_port"),
@@ -2386,6 +2403,30 @@ fn import_services(
     if let Some(value) = take_bool(reader, "ADMIN_SSL", problems) {
         config.services.edges.admin.ssl = value;
     }
+    if let Some(value) = take_bool(reader, "ADMIN_EXPOSE_PUBLIC", problems) {
+        config.services.edges.admin.expose_public = value;
+    }
+    if let Some(value) = take_bool(reader, "ADMIN_ACKNOWLEDGE_PUBLIC_RISK", problems) {
+        config.services.edges.admin.acknowledge_public_risk = value;
+    }
+    if let Some(value) = reader.raw("ADMIN_PUBLIC_HOST") {
+        config.services.edges.admin.public_host = Some(value);
+    }
+    // A publicly exposed admin portal is a TLS identity like merchant/checkout: its host joins
+    // `tls.certbot_domains` so the certificate can be issued (`ADMIN_PUBLIC_HOST`).
+    if config.services.edges.admin.expose_public {
+        if let Some(host) = config.services.edges.admin.public_host.clone() {
+            if is_fqdn(&host)
+                && !config
+                    .tls
+                    .certbot_domains
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&host))
+            {
+                config.tls.certbot_domains.push(host);
+            }
+        }
+    }
     if let Some(value) = reader.raw("ADMIN_REMOTE_DIR") {
         config.services.edges.admin.remote_dir = value;
     }
@@ -2589,6 +2630,30 @@ fn import_auxiliary(
     }
     if let Some(value) = take_bool(reader, "ADMIN_CREATE_DEV_USERS", problems) {
         config.admin_bootstrap.create_dev_users = value;
+    }
+    if let Some(value) = take_secret(reader, "DEV_PASSWORD", extracted) {
+        config.admin_bootstrap.dev_password = Some(value);
+    }
+    if let Some(value) = reader.raw("DEV_ADMIN_EMAIL") {
+        config.admin_bootstrap.dev_admin_email = Some(value);
+    }
+    if let Some(value) = reader.raw("DEV_CHECKER_EMAIL") {
+        config.admin_bootstrap.dev_checker_email = Some(value);
+    }
+    if let Some(value) = reader.raw("DEV_MERCHANT_EMAIL") {
+        config.admin_bootstrap.dev_merchant_email = Some(value);
+    }
+    if let Some(value) = reader.raw("DEV_EXTRA_ADMIN_EMAILS") {
+        config.admin_bootstrap.dev_extra_admins = split_list(&value);
+    }
+    if let Some(value) = reader.raw("UAT_STUDIO_BASIC_AUTH_USER") {
+        config.uat_studio.basic_auth_user = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "UAT_STUDIO_BASIC_AUTH_PASSWORD", extracted) {
+        config.uat_studio.basic_auth_password = Some(value);
+    }
+    if let Some(value) = reader.raw("UAT_STUDIO_TRACKS") {
+        config.uat_studio.tracks = split_list(&value);
     }
     if let Some(value) = take_bool(reader, "UAT_STUDIO_ENABLED", problems) {
         config.uat_studio.enabled = value;
@@ -2966,7 +3031,7 @@ fn import_hosts(
                 roles,
                 private_ip: private_ip.clone(),
                 public_ip: explicit_pub.unwrap_or_default(),
-                service_port: Some(config.services.core.port),
+                service_port: None,
                 ssh_key: None,
                 sudo_password: None,
             });

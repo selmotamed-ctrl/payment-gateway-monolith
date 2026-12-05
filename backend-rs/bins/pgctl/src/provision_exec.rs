@@ -203,8 +203,15 @@ impl Secrets {
     /// Look a name up (case-insensitive). Values are never logged by this type.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.values
-            .get(&name.trim().to_ascii_lowercase())
+        let key = name.trim().to_ascii_lowercase();
+        if let Some(value) = self.values.get(&key) {
+            return Some(value.as_str());
+        }
+        // Registered cross-crate aliases (`pgw_owner_password` is the owner password stored as
+        // `PG_DB_PASSWORD`, ...): the store keeps one value per secret, not one per spelling.
+        pg_deploy_config::secrets_registry::aliases_for(&key)
+            .iter()
+            .find_map(|alias| self.values.get(&alias.to_ascii_lowercase()))
             .map(String::as_str)
     }
 
@@ -299,6 +306,9 @@ impl Actuator for RemoteActuator<'_> {
     }
 }
 
+/// Root-only directory for secret-bearing step scripts (tmpfs, removed after each run).
+pub const SECRET_SCRIPT_DIR: &str = "/run/pgctl";
+
 /// Marker path of one step on one host.
 #[must_use]
 pub fn marker_path(target: ProvisionTarget, host: &str, step: &str) -> String {
@@ -314,19 +324,34 @@ pub fn marker_path(target: ProvisionTarget, host: &str, step: &str) -> String {
 ///
 /// Fails closed: an unknown name or an unclosed placeholder is an error, so a plan can never be
 /// applied with a placeholder written to disk.
+///
+/// `{{scram:<name>}}` renders the deterministic SCRAM-SHA-256 verifier of that secret
+/// ([`crate::scram::verifier`]), the same string the role SQL stores in `pg_authid`, so PgBouncer
+/// can pass SCRAM logins through.
 pub fn resolve_placeholders(text: &str, secrets: &Secrets) -> Result<String, SecretError> {
-    const OPEN: &str = "{{secret:";
+    const SECRET: &str = "{{secret:";
+    const SCRAM: &str = "{{scram:";
     const CLOSE: &str = "}}";
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find(OPEN) {
+    loop {
+        let next_secret = rest.find(SECRET).map(|index| (index, SECRET, false));
+        let next_scram = rest.find(SCRAM).map(|index| (index, SCRAM, true));
+        let next = match (next_secret, next_scram) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (a, b) => a.or(b),
+        };
+        let Some((start, open, scram)) = next else {
+            break;
+        };
         out.push_str(&rest[..start]);
-        let after = &rest[start + OPEN.len()..];
+        let after = &rest[start + open.len()..];
         let Some(end) = after.find(CLOSE) else {
             return Err(SecretError::MalformedPlaceholder);
         };
         let name = after[..end].trim();
         match secrets.get(name) {
+            Some(value) if scram => out.push_str(&crate::scram::verifier(value, name)),
             Some(value) => out.push_str(value),
             None => return Err(SecretError::Missing(name.to_owned())),
         }
@@ -372,6 +397,59 @@ pub fn plan_secret_refs(plan: &ProvisionPlan) -> Vec<String> {
     names
 }
 
+/// Reload/restart bookkeeping shared by both executors.
+///
+/// A daemon apply step (`Service` with a restart policy: `apply-cluster`, `apply-pgbouncer`,
+/// `apply-redis`, `apply-nginx`) must run whenever one of the input steps before it (config file,
+/// TLS material, unit) has a different desired state than when the daemon was last applied, even if
+/// that input was written by an earlier, interrupted run. Its marker therefore also hashes the
+/// desired state of those inputs. Helper `Service` steps (daemon-reload, ownership) re-run whenever
+/// an input changed in this run.
+#[derive(Debug, Default)]
+pub(crate) struct ApplyInputs {
+    digest: String,
+    changed_this_run: bool,
+}
+
+pub(crate) fn is_daemon_apply(step: &ProvisionStep) -> bool {
+    step.kind == StepKind::Service && step.restart != RestartPolicy::None
+}
+
+impl ApplyInputs {
+    /// The marker value a step must match to be skipped.
+    pub(crate) fn expected(&self, step: &ProvisionStep, base: String) -> String {
+        if is_daemon_apply(step) {
+            format!(
+                "{base}:inputs={}",
+                util::sha256_bytes(self.digest.as_bytes())
+            )
+        } else {
+            base
+        }
+    }
+
+    /// Whether a `Service` helper step must run although its marker is current.
+    pub(crate) fn forced(&self, step: &ProvisionStep) -> bool {
+        self.changed_this_run && step.kind == StepKind::Service
+    }
+
+    /// Record a step after it ran (`ran = true`) or was skipped.
+    pub(crate) fn observe(&mut self, step: &ProvisionStep, expected: &str, ran: bool) {
+        if is_daemon_apply(step) {
+            self.digest.clear();
+            if ran {
+                self.changed_this_run = false;
+            }
+        } else if step.restart != RestartPolicy::None && step.kind != StepKind::Service {
+            self.digest.push_str(expected);
+            self.digest.push('\n');
+            if ran {
+                self.changed_this_run = true;
+            }
+        }
+    }
+}
+
 /// Apply one host's plan.
 pub fn apply_host(
     plan: &ProvisionPlan,
@@ -384,14 +462,18 @@ pub fn apply_host(
         host: host.id.clone(),
         ..HostReport::default()
     };
+    let mut inputs = crate::provision_exec::ApplyInputs::default();
     for step in &host.steps {
         let marker = marker_path(plan.target, &host.id, &step.id);
         let expected =
             marker_check(step, secrets).map_err(|message| failure(host, step, message))?;
+        let expected = inputs.expected(step, expected);
         let current = actuator
             .read_marker(&marker)
             .map_err(|message| failure(host, step, message))?;
-        if current.trim() == expected {
+        let forced = inputs.forced(step);
+        if current.trim() == expected && !forced {
+            inputs.observe(step, &expected, false);
             report.skipped.push(step.id.clone());
             continue;
         }
@@ -422,6 +504,7 @@ pub fn apply_host(
                 .restarts
                 .push(format!("{}: {}", step.id, restart_label(step.restart)));
         }
+        inputs.observe(step, &expected, true);
         report.changed.push(step.id.clone());
     }
     Ok(report)
@@ -451,6 +534,11 @@ pub(crate) fn marker_check(step: &ProvisionStep, secrets: &Secrets) -> Result<St
         return Ok(step.idempotency_check.clone());
     }
     let mut material = step.idempotency_check.clone();
+    // Bump when placeholder resolution or apply semantics change what lands on disk (v2: `{{scram:}}`
+    // verifiers and
+    // the `<name>_scram` psql variables; v3: dependent daemon reloads), so hosts converged by an
+    // older pgctl re-apply the step.
+    material.push_str("\0resolver=v3");
     for name in &refs {
         let value = secrets
             .get(name)
@@ -508,7 +596,21 @@ pub(crate) fn run_step(
             ensure_secrets(&script.secret_refs, secrets).map_err(|error| error.to_string())?;
             let text =
                 resolve_placeholders(&script.script, secrets).map_err(|error| error.to_string())?;
-            run_checked(actuator, &text, script.privileged, options).map(|_| ())
+            if script.secret_refs.is_empty() {
+                return run_checked(actuator, &text, script.privileged, options).map(|_| ());
+            }
+            // A resolved secret must never be an argv element (`bash -c <script>` is visible in
+            // `ps` to every local user): ship the script as a root-only file over stdin, run it
+            // and remove it. Secret-bearing scripts therefore always run privileged.
+            let path = format!(
+                "{SECRET_SCRIPT_DIR}/{}-{}.sh",
+                util::sanitize_component(&step.id),
+                &util::sha256_bytes(text.as_bytes())[..16]
+            );
+            actuator.write_file(&path, 0o700, text.as_bytes())?;
+            let quoted = shell_quote(&path);
+            let wrapper = format!("rc=0\nbash {quoted} || rc=$?\nrm -f {quoted}\nexit $rc");
+            run_checked(actuator, &wrapper, true, options).map(|_| ())
         }
         StepApply::Sql(sql) => {
             ensure_secrets(&sql.secret_refs, secrets).map_err(|error| error.to_string())?;
@@ -528,22 +630,54 @@ fn run_checked(
     privileged: bool,
     options: &ApplyOptions,
 ) -> Result<String, String> {
-    let output = actuator.exec(script, privileged, options.timeout)?;
-    if output.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout)
-            .trim_end()
-            .to_owned());
+    // Provisioning steps are idempotent (files, packages, role SQL, service actions), so a
+    // transient SSH/sudo hiccup must not abort a whole deployment. Retry only the known
+    // transient signatures, never a real command failure.
+    let mut attempt = 0u8;
+    loop {
+        match actuator.exec(script, privileged, options.timeout) {
+            Ok(output) if output.success() => {
+                return Ok(String::from_utf8_lossy(&output.stdout)
+                    .trim_end()
+                    .to_owned());
+            }
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if attempt < 2 && transient_failure(&stderr) {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                let last = stderr.lines().last().unwrap_or("").trim();
+                return if last.is_empty() {
+                    Err(format!("command failed with status {}", output.status))
+                } else {
+                    Err(format!(
+                        "command failed with status {}: {}",
+                        output.status, last
+                    ))
+                };
+            }
+            Err(message) => {
+                if attempt < 2 && transient_failure(&message) {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                return Err(message);
+            }
+        }
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let last = stderr.lines().last().unwrap_or("").trim();
-    if last.is_empty() {
-        Err(format!("command failed with status {}", output.status))
-    } else {
-        Err(format!(
-            "command failed with status {}: {}",
-            output.status, last
-        ))
-    }
+}
+
+/// Transient SSH/sudo symptoms that are safe to retry for an idempotent step.
+fn transient_failure(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("sudo: timed out")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("connection closed")
+        || lower.contains("session closed")
 }
 
 fn packages_script(debian: &[String], arch: &[String]) -> String {
@@ -667,6 +801,13 @@ fn run_sql(
         script_text.push_str(name);
         script_text.push(' ');
         script_text.push_str(&psql_literal(value));
+        script_text.push('\n');
+        // `<name>_scram`: the deterministic verifier login roles store, identical to the
+        // PgBouncer userlist entry (`{{scram:<name>}}`).
+        script_text.push_str("\\set ");
+        script_text.push_str(name);
+        script_text.push_str("_scram ");
+        script_text.push_str(&psql_literal(&crate::scram::verifier(value, name)));
         script_text.push('\n');
     }
     script_text.push_str(&sql.content);
@@ -969,7 +1110,9 @@ writer_password = "secret:log_writer_password"
             .expect("bootstrap sql uploaded");
         let text = String::from_utf8_lossy(&host_actuator.files[sql_path]);
         assert!(text.contains("\\set pg_db_password 'value-of-pg_db_password'"));
-        assert!(text.contains(":'pg_db_password'"));
+        assert!(text.contains("\\set pg_db_password_scram 'SCRAM-SHA-256$4096:"));
+        assert!(text.contains(":'pg_db_password_scram'"));
+        assert!(!text.contains("value-of-pg_db_password'\n\\set pg_db_password_scram 'value"));
         // psql is invoked with `-f <path>`: the value is never an argv element. Probe commands
         // (`SHOW ssl`, etc.) also contain `psql`, so select the bootstrap run specifically.
         let run = host_actuator
@@ -1049,6 +1192,62 @@ writer_password = "secret:log_writer_password"
     }
 
     #[test]
+    fn secret_bearing_scripts_never_reach_argv() {
+        let plan = plan(ProvisionTarget::Pgbouncer);
+        let host = &plan.hosts[0];
+        let mut host_actuator = FakeHost::default();
+        apply_host(
+            &plan,
+            host,
+            &mut host_actuator,
+            &secrets(),
+            &ApplyOptions::default(),
+        )
+        .expect("apply");
+        for (command, _) in &host_actuator.commands {
+            assert!(
+                !command.contains("value-of-"),
+                "a resolved secret reached a command line: {command}"
+            );
+        }
+        assert!(host_actuator
+            .files
+            .keys()
+            .any(|path| path.starts_with(SECRET_SCRIPT_DIR)));
+    }
+
+    #[test]
+    fn a_daemon_apply_step_reruns_when_an_input_drifted_in_an_earlier_run() {
+        let plan = plan(ProvisionTarget::Postgres);
+        let host = &plan.hosts[0];
+        let mut host_actuator = FakeHost::default();
+        let options = ApplyOptions::default();
+        apply_host(&plan, host, &mut host_actuator, &secrets(), &options).expect("first");
+        let apply = host
+            .steps
+            .iter()
+            .find(|step| is_daemon_apply(step))
+            .expect("apply step")
+            .id
+            .clone();
+
+        // An interrupted older run wrote the new config but never applied the daemon: the apply
+        // marker still carries the previous inputs digest.
+        let apply_marker = marker_path(plan.target, &host.id, &apply);
+        host_actuator
+            .markers
+            .insert(apply_marker, "sha256:older:inputs=stale".to_owned());
+        let second =
+            apply_host(&plan, host, &mut host_actuator, &secrets(), &options).expect("second");
+        assert_eq!(second.changed, vec![apply]);
+
+        // Converged: nothing runs.
+        let third =
+            apply_host(&plan, host, &mut host_actuator, &secrets(), &options).expect("third");
+        assert!(third.changed.is_empty(), "{:?}", third.changed);
+    }
+
+    #[test]
     fn a_changed_render_reruns_only_that_step() {
         let plan = plan(ProvisionTarget::Postgres);
         let host = &plan.hosts[0];
@@ -1063,8 +1262,20 @@ writer_password = "secret:log_writer_password"
             .insert(path, "sha256:stale:/etc/x".to_owned());
         let second =
             apply_host(&plan, host, &mut host_actuator, &secrets(), &options).expect("second");
-        assert_eq!(second.changed, vec!["postgresql-conf".to_owned()]);
-        assert!(second.skipped.len() + 4 >= host.steps.len());
+        // The changed config re-runs, and so does the daemon apply step that must reload it.
+        assert_eq!(
+            second.changed.first().map(String::as_str),
+            Some("postgresql-conf")
+        );
+        for id in second.changed.iter().skip(1) {
+            let step = host.steps.iter().find(|step| &step.id == id).expect("step");
+            assert_eq!(
+                step.kind,
+                StepKind::Service,
+                "{id} re-ran without a pending change"
+            );
+        }
+        assert!(second.skipped.len() + 6 >= host.steps.len());
     }
 
     #[test]

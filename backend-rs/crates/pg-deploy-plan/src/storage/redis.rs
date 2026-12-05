@@ -196,7 +196,7 @@ fn redis_steps(
             StepKind::TlsMaterial,
             true,
             redis_tls_script(),
-            RestartPolicy::None,
+            RestartPolicy::Reload,
             Vec::new(),
         ));
     }
@@ -274,6 +274,11 @@ fn redis_steps(
         RestartPolicy::None,
         Vec::new(),
     ));
+    let ping_secret = if redis.acl {
+        secret_name(&redis.core_password).unwrap_or_else(|| "redis_core_password".to_owned())
+    } else {
+        secret_name(&redis.password).unwrap_or_else(|| "redis_password".to_owned())
+    };
     steps.push(script_step(
         "apply-redis",
         format!(
@@ -282,22 +287,23 @@ fn redis_steps(
         ),
         StepKind::Service,
         true,
-        redis_apply_script(
-            "",
-            redis.port,
-            redis.tls,
-            redis.acl,
-            "core",
-            REDIS_TLS_DIR,
-            true,
-            false,
+        // The PING probe authenticates with REDISCLI_AUTH; the executor resolves the placeholder
+        // and runs secret-bearing scripts from a root-only file, never from argv.
+        format!(
+            "export REDISCLI_AUTH='{{{{secret:{ping_secret}}}}}'\n{}",
+            redis_apply_script(
+                "",
+                redis.port,
+                redis.tls,
+                redis.acl,
+                "core",
+                REDIS_TLS_DIR,
+                true,
+                false,
+            )
         ),
         RestartPolicy::RestartIfChanged,
-        if redis.acl {
-            vec!["redis_core_password".to_owned()]
-        } else {
-            secret_name(&redis.password).into_iter().collect()
-        },
+        vec![ping_secret.clone()],
     ));
     let (ping_script, ping_secrets) = redis_checked_script(redis, "core", "PING", "grep -qx PONG");
     steps.push(script_step(
@@ -375,7 +381,7 @@ fn sentinel_steps(
             StepKind::TlsMaterial,
             true,
             redis_tls_script(),
-            RestartPolicy::None,
+            RestartPolicy::Reload,
             Vec::new(),
         ),
         file_step(
@@ -435,8 +441,8 @@ fn sentinel_steps(
     ]
 }
 
-/// A `redis-cli` check that needs the ACL password: the executor sets `REDISCLI_AUTH` from the
-/// named secret, the script never carries it.
+/// A `redis-cli` check that needs the ACL password. The `{{secret:}}` placeholder is resolved by
+/// the executor, which runs secret-bearing scripts from a root-only file (never `bash -c` argv).
 fn redis_checked_script(
     redis: &RedisSettings,
     user: &str,
@@ -460,7 +466,7 @@ fn redis_checked_script(
     };
     (
         format!(
-            "set -eu\nREDISCLI_AUTH=\"${{REDISCLI_AUTH:?REDISCLI_AUTH must be set by the executor}}\"\nredis-cli {tls} {user_argument} -p {} {arguments} | {filter}",
+            "set -eu\nexport REDISCLI_AUTH='{{{{secret:{secret}}}}}'\nredis-cli {tls} {user_argument} -p {} {arguments} | {filter}",
             redis.port
         ),
         vec![secret],

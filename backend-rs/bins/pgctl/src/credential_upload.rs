@@ -47,6 +47,9 @@ pub enum CredentialSource {
     PkiFile(String),
     /// A value in the secret store under this name.
     Secret(String),
+    /// A connection string composed from `pgctl.toml` and the store (`DATABASE_URL`, ...),
+    /// keyed by the environment name ([`crate::db_urls::runtime_credentials`]).
+    Composed(String),
 }
 
 /// One credential file a plan expects on a host.
@@ -134,6 +137,7 @@ pub fn secret_name_for_file(file: &str) -> Option<&'static str> {
         "backup_encryption_key" => Some("BACKUP_ENCRYPTION_KEY_HEX"),
         "backup_s3_access_key" => Some("BACKUP_S3_ACCESS_KEY"),
         "backup_s3_secret_key" => Some("BACKUP_S3_SECRET_KEY"),
+        "fake_rails_admin_password" => Some("FAKE_RAILS_ADMIN_PASSWORD"),
         "fake_rails_jwt_secret" => Some("FAKE_RAILS_JWT_SECRET"),
         "fake_rails_seeder_token" => Some("FAKE_RAILS_SEEDER_TOKEN"),
         "fake_rails_control_token" => Some("FAKE_RAILS_CONTROL_TOKEN"),
@@ -158,7 +162,16 @@ pub fn service_specs(config: &PgctlConfig, service: &str) -> Result<Vec<Credenti
             .next()
             .unwrap_or_default()
             .to_owned();
-        let source = if is_pki_file(&file) {
+        let source = if matches!(
+            credential.id.as_str(),
+            "DATABASE_URL"
+                | "LEADER_ELECTION_DATABASE_URL"
+                | "AUDIT_DATABASE_URL"
+                | "LOG_DATABASE_URL"
+                | "REDIS_URL"
+        ) {
+            CredentialSource::Composed(credential.id.clone())
+        } else if is_pki_file(&file) {
             CredentialSource::PkiFile(file.clone())
         } else if service.starts_with("pg-backup-daemon") && file == "backup_s3_access_key" {
             CredentialSource::Secret(s3_access.clone())
@@ -214,9 +227,35 @@ pub fn resolve_specs(
     }
     let pki_dir = util::expand_tilde(Path::new(&config.tls.pki_dir));
     let mut store: Option<BTreeMap<String, String>> = None;
+    let mut composed: Option<BTreeMap<String, String>> = None;
     let mut resolved = Vec::with_capacity(specs.len());
     for spec in specs {
         let data = match &spec.source {
+            CredentialSource::Composed(key) => {
+                if composed.is_none() {
+                    if store.is_none() {
+                        store = Some(load_store(secrets_path)?);
+                    }
+                    let values = store
+                        .as_ref()
+                        .ok_or_else(|| "secret store failed to load".to_owned())?;
+                    let (service, host) = composed_target(config, &spec.path)?;
+                    composed = Some(crate::db_urls::runtime_credentials(
+                        config, &service, &host, values,
+                    )?);
+                }
+                composed
+                    .as_ref()
+                    .and_then(|values| values.get(key))
+                    .ok_or_else(|| {
+                        format!(
+                            "credential {} could not be composed from pgctl.toml",
+                            spec.id
+                        )
+                    })?
+                    .as_bytes()
+                    .to_vec()
+            }
             CredentialSource::PkiFile(file) => {
                 let path = pki_dir.join(file);
                 std::fs::read(&path).map_err(|error| {
@@ -253,6 +292,23 @@ pub fn resolve_specs(
         });
     }
     Ok(resolved)
+}
+
+/// Service name and host of a `/etc/pg/credentials/<service>/<file>` credential path.
+fn composed_target(config: &PgctlConfig, path: &str) -> Result<(String, String), String> {
+    let service = path
+        .strip_prefix("/etc/pg/credentials/")
+        .and_then(|rest| rest.split('/').next())
+        .ok_or_else(|| format!("{path}: not a service credential path"))?
+        .to_owned();
+    let plan = pg_deploy_plan::plan(config);
+    let host = plan
+        .services
+        .iter()
+        .find(|planned| planned.name == service)
+        .map(|planned| planned.host.clone())
+        .ok_or_else(|| format!("{service}: not in the plan"))?;
+    Ok((service, host))
 }
 
 /// Resolve every credential a service needs (see [`service_specs`]).
@@ -347,14 +403,18 @@ pub fn apply_host_with_credentials(
         host: host.id.clone(),
         ..HostReport::default()
     };
+    let mut inputs = crate::provision_exec::ApplyInputs::default();
     for step in &host.steps {
         let marker = marker_path(target, &host.id, &step.id);
         let expected = effective_check(step, bindings, secrets)
             .map_err(|message| failure(host, step, message))?;
+        let expected = inputs.expected(step, expected);
         let current = actuator
             .read_marker(&marker)
             .map_err(|message| failure(host, step, message))?;
-        if current.trim() == expected {
+        let forced = inputs.forced(step);
+        if current.trim() == expected && !forced {
+            inputs.observe(step, &expected, false);
             report.skipped.push(step.id.clone());
             continue;
         }
@@ -400,6 +460,7 @@ pub fn apply_host_with_credentials(
                 .restarts
                 .push(format!("{}: {}", step.id, restart_label(step.restart)));
         }
+        inputs.observe(step, &expected, true);
         report.changed.push(step.id.clone());
     }
     Ok(report)

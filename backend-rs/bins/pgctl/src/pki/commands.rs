@@ -451,6 +451,13 @@ fn run_issue(cli: &Cli, args: &PkiIssueArgs) -> Result<Report> {
         }
     }
 
+    // `pgctl up` runs `pki issue` on every deploy: repair a missing, expired or incomplete CRL
+    // bundle (e.g. one published before the root-issued CRL existed) before storage installs it.
+    if revocation::crl_is_expired(&paths, now).unwrap_or(true) {
+        revocation::regenerate_crl(&paths, &list, now)?;
+        human.push(format!("re-signed {}", paths.crl().display()));
+    }
+
     let inventory = write_inventory(&paths, &list)?;
     if let Some(config) = &config {
         let (findings, errors) = validation_lines(config);

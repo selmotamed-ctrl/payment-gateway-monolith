@@ -5,7 +5,7 @@
 #   1. every file listed in SHA256SUMS matches (the archive, its .sha256, manifest.json, the SBOM);
 #   2. manifest.json agrees with the archive name and the archive signature verifies against the
 #      supplied public key;
-#   3. the archive contains the nine binaries, manifest.json and sbom.json, and the manifest is
+#   3. the archive contains the eight deployable binaries, manifest.json and sbom.json, and the manifest is
 #      byte-identical inside and outside the archive;
 #   4. SHA256SUMS.minisig verifies too.
 #
@@ -181,7 +181,7 @@ zstd -dc "${archive}" | tar -xf - -C "${tmp}"
 entries="$(cd "${tmp}" && find . -type f | sed 's#^\./##' | LC_ALL=C sort)"
 for name in \
   core-rs admin-edge merchant-edge checkout-edge fake-rails-rs \
-  backup-daemon-rs object-storage-daemon-rs pgctl wal-fetch; do
+  backup-daemon-rs object-storage-daemon-rs wal-fetch; do
   printf '%s\n' "${entries}" | grep -qx "bin/${name}" || die "archive is missing bin/${name}"
 done
 printf '%s\n' "${entries}" | grep -qx 'manifest.json' || die "archive is missing manifest.json"

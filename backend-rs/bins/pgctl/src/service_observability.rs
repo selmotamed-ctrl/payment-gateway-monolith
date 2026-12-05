@@ -218,7 +218,7 @@ fn binary_for_role(role: &str) -> Option<&'static str> {
 fn account_and_dirs_step(roles: &BTreeSet<&str>, credentials: &[&CredentialFile]) -> ProvisionStep {
     let mut script = String::from("set -euo pipefail\n");
     script.push_str(&format!(
-        "id -u {user} >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin {user}\n",
+        "getent group {user} >/dev/null 2>&1 || groupadd --system {user}\nid -u {user} >/dev/null 2>&1 || useradd --system --gid {user} --no-create-home --shell /usr/sbin/nologin {user}\n",
         user = shell_quote(MONITOR_USER)
     ));
     script.push_str(&format!(
@@ -880,12 +880,6 @@ fn default_state_dir() -> PathBuf {
         .unwrap_or_else(|| home_dir().join(".local/state/pgctl"))
 }
 
-fn sudo_password(env_name: &str) -> Option<String> {
-    std::env::var(env_name)
-        .ok()
-        .filter(|password| !password.is_empty())
-}
-
 fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report> {
     let path = file.clone().or_else(|| cli.config.clone()).ok_or_else(|| {
         Report::usage(
@@ -1059,14 +1053,19 @@ pub fn run(
     };
 
     let known_path = exec.known_hosts.clone().unwrap_or_else(default_known_hosts);
-    let known = match KnownHosts::load(&known_path) {
+    let mut known = match KnownHosts::load(&known_path) {
         Ok(known) => known,
         Err(error) => {
             return Report::failure(format!("{}: {error}", known_path.display()));
         }
     };
     let state = exec.state_dir.clone().unwrap_or_else(default_state_dir);
-    let sudo_fallback = sudo_password(&exec.sudo_password_env);
+    let secret_map = exec
+        .secrets
+        .clone()
+        .or_else(|| std::env::var_os("PGCTL_SECRETS_FILE").map(PathBuf::from))
+        .and_then(|path| crate::secrets::load_secret_map_at(&path).ok());
+    let policy = config.deployment.known_hosts_policy;
     let options = ApplyOptions {
         dry_run: false,
         timeout: Duration::from_secs(exec.timeout_seconds.max(1)),
@@ -1096,20 +1095,30 @@ pub fn run(
                 };
             }
         };
-        let target = SshTarget::from_host(host);
-        let mut runner = match RemoteRunner::connect(&target, &known, sudo_fallback.clone(), false)
-        {
-            Ok(runner) => runner,
-            Err(error) => {
-                drop(lock);
-                stderr.push(format!("{}: {error}", host_plan.id));
-                return Report {
-                    exit: EXIT_FAILURE,
-                    stdout: vec![json],
-                    stderr,
-                };
-            }
-        };
+        let mut target = SshTarget::from_host(host);
+        if crate::ssh::is_local_host(&target.address) && target.key_path.is_none() {
+            target.address = format!("local://{}", target.address);
+        }
+        let sudo = crate::config_load::resolve_sudo_password(
+            host,
+            secret_map.as_ref(),
+            &exec.sudo_password_env,
+        );
+        let mut runner =
+            match RemoteRunner::connect_with_policy(&target, &mut known, policy, sudo, |_, _| {
+                policy == pg_deploy_config::KnownHostsPolicy::Tofu
+            }) {
+                Ok(runner) => runner,
+                Err(error) => {
+                    drop(lock);
+                    stderr.push(format!("{}: {error}", host_plan.id));
+                    return Report {
+                        exit: EXIT_FAILURE,
+                        stdout: vec![json],
+                        stderr,
+                    };
+                }
+            };
         let service_names: BTreeSet<&str> = plan
             .services
             .iter()

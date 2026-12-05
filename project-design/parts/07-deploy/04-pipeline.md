@@ -3,9 +3,11 @@ id: deploy.pipeline
 title: Deployment Pipeline
 status: implemented
 confidence: high
-last_verified: 2026-12-03
+last_verified: 2026-12-04
 verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
+  - backend-rs/bins/pgctl/src/service_uat.rs
+  - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/cli.rs
   - backend-rs/bins/pgctl/src/orchestrate.rs
   - backend-rs/bins/pgctl/src/preflight.rs
@@ -107,6 +109,8 @@ A deployment is composed of these commands. Each prints what it will do and only
 | 18 | Rollback | `pgctl rollback [--to <release>] [--current-schema N]` | each host |
 
 `pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
+
+The `pgctl up` orchestrator wraps these commands in 16 stages. Portals are built and rolled out automatically for every enabled edge/fake-rails role (no `--with-portals` required). A `fresh`/`--force-fresh` run writes a mandatory encrypted-format `pg_dump` of the Live database to `/var/lib/pgctl/pre-wipe-backups/` before dropping data, aborts if the dump cannot be written, and removes only the data-bearing provisioning markers (PostgreSQL role/database creation and the audit/log DDL/partition/verify steps) while keeping package, TLS and service-configuration markers converged. The final report includes per-stage timings.
 
 ### 3.1a Read-only preflight
 
@@ -214,12 +218,20 @@ A slow Redis/PostgreSQL restart is not part of this step: provisioner-managed un
 | `remote-build` | no | Uploads `backend-rs/` (excluding `target/`) and runs `cargo build --release --workspace` on the target, then installs the binaries and `share/db` and restarts the unit. The target needs the Rust toolchain. |
 | `archive` | when `--archive` is passed without a strategy | The historical staged-release path: verify the archive and manifest, record the release and, with `--execute`, run the local `SO_REUSEPORT` handoff. |
 
-The `local-build` archive is one file and is capped at 64 MiB by the SSH uploader; the default
-`--strip` keeps the nine binaries well below that. `--with-portals` builds and copies the four
-SPA bundles, `--with-uat` copies the UAT Studio source and `dist/`, and `--keep-archive` keeps
-the generated `pg-release-*.tar.zst` under `.local/pgctl/releases/`. The remote directory must
-already contain the generated `pgctl.toml`, `secrets.env`, certificates and systemd unit; the
-strategy ships artifacts, not first-run configuration.
+The `local-build` archive is one file. Uploads are chunked and content-verified, with no hard
+64 MiB ceiling. The default `--strip` keeps the eight deployable binaries well below the old cap;
+the control-plane `pgctl` binary is not part of the service release. `--with-portals` builds and
+copies the four SPA bundles, `--with-uat` copies the UAT Studio source and `dist/`, and
+`--keep-archive` keeps the generated `pg-release-*.tar.zst` under `.local/pgctl/releases/`. The
+remote directory must already contain the generated `pgctl.toml`, `secrets.env`, certificates and
+systemd unit; the strategy ships artifacts, not first-run configuration.
+
+Stage 10 of `pgctl up` is content-addressed. It first reuses a remote archive or extracted tree
+whose manifest matches. If the archive is absent but every file in the local manifest already
+exists with the same SHA-256 on the host, it adopts the tree and uploads only `manifest.json` and
+`sbom.json`; otherwise it falls back to the signed archive. Portal `dist/` bundles use the same
+per-release SHA marker. This keeps a control-CLI or single-binary change from re-uploading the
+whole release on a slow link, while every adopted file is still hash-verified.
 
 ### 3.4 Zero-downtime handoff
 
@@ -234,7 +246,7 @@ The handoff (`release/handoff.rs`, `pg-deploy-plan::systemd`):
 
 1. Refuses a remote host, a missing systemd, a second `@next`, or a release already current.
 2. Installs the `@next` template and drop-in, writes `next.env`, points the per-service `next` link at the new release.
-3. Starts `pg-<service>@next.service`; the unit has `ExecStartPost` probing `http://127.0.0.1:<port+40001>/health` and `pgctl` compares the reported release with the requested one.
+3. Starts `pg-<service>@next.service`; the unit has `ExecStartPost` probing `http://127.0.0.1:<port+21000>/health` and `pgctl` compares the reported release with the requested one. The current instance uses `port+20000`; both ranges are below the Linux ephemeral range and never overlap (the old `+40000/+40001` pair made admin `@next` collide with merchant current on a co-located host).
 4. Switches the per-service `current` link atomically, writes `current.env`, then starts/refreshes the main unit from the new link.
 5. Drains the old instance with `SIGTERM` (bounded by `TimeoutStopSec=15`), then stops `@next` and verifies `systemctl is-active` and the link.
 
@@ -267,7 +279,7 @@ There is no pre-migration `pg_dump`: the backup daemon is the PITR mechanism (`d
 | `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
 | `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
 
-Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it.
+Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
 
 ### 3.7 Sandbox sync
 
@@ -302,7 +314,7 @@ Each target plans, resolves secrets on the control host, uploads credentials wit
 | `max_worker_errors` | 50 |
 | `auto_rollback` | `true` |
 
-Samples carry `at_unix`, `requests`, `errors`, `p95_ms` and `worker_errors`. The decision is `healthy`, `continue` or `rollback`; a breached threshold without `auto_rollback` exits non-zero (alert), and `rollback` exits with the precondition code and prints the recommended release. The engine does not call `pgctl rollback` itself.
+Samples carry `at_unix`, `requests`, `errors`, `p95_ms` and `worker_errors`. The decision is `healthy`, `continue` or `rollback`; a breached threshold without `auto_rollback` exits non-zero (alert), and `rollback` exits with the precondition code and prints the recommended release. The engine does not call `pgctl rollback` itself. `WATCH_ENABLED=false` now skips the window entirely; `--watch` can force it for a single run.
 
 `pgctl rollback [--to <version-commit>] [--current-schema N] [--dry-run]`:
 
@@ -457,3 +469,8 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-03: added the verified single-host `pgctl local` test pipeline (config import, generated env, backup spool/staging and `WAL_FETCH_BIN`, communication env, systemd unit templates, portals/UAT); documented in `DEPLOYMENT_GUIDE.md`.
 - 2026-12-03: implemented the 16-stage `.env`-first `pgctl up` orchestrator (`deploy/deploy.sh`), streaming chunked uploads (`upload_file_streamed`), `pgctl preflight`, `pgctl plan --probe` (auto mode + hardware resource allocation), remote `SO_REUSEPORT` handoff & release pruning (`prune_old_releases_script`), `pgctl service install` remote `config.env` + `systemctl` + `LoadCredential`, and `schema_min`/`schema_max` manifest tracking.
 - 2026-12-03: closed remaining v3 gaps in `pgctl up`: added full CLI flags (`--only`, `--nodes`, `--rolling-batch`, `--preflight-only`, `--skip-preflight`, `--skip-verify`, `--mode`, `--fresh`, `--update`, `--i-know-what-i-am-doing`, `--rebuild`, `--rotate-certs`, `--accept-new-host-keys`, `--no-resume`, `--watch`, `--no-watch`, `--parallel`, `--yes`), `secrets.age` state encryption (`AgeStore`), `pg-deploy-plan::bootstrap` (OS package install, `/etc/sysctl.d/90-pgctl.conf`, `/var/lib/pgctl/deploy-state.json`, fresh emptiness probe & `--force-fresh` pre-wipe dump, `pg-uat-studio.service`), portal `.tar.zst` atomic rollout, multi-DB migrations (live/audit/log/sandbox) + full seed/bootstrap hooks, and `EXIT_ROLLBACK_OK` (`4`) / `EXIT_ROLLBACK_FAILED` (`5`).
+- 2026-12-03 (remote single-server hardening): stage 12 streams the owner-role environment (`db_urls::migration_env`: owner DSN to the local cluster with `verify-full` and the role leaf, audit/log DSNs, KMS key, dev-user inputs) to the remote shell over stdin — never argv or disk — and runs `migrate deploy`, `migrate audit/log deploy`, the SANDBOX migrate + base seed, then `seed base`, `comms bootstrap`, `admin create`, `admin dev-users` (incl. `dev_extra_admins`), `seed fake-rails` and `seed synthetic --profile/--seed-key/--years-span` from `[seed]`; required steps fail the deploy and optional ones are reported instead of being swallowed. Core services receive `DATABASE_URL`, `LEADER_ELECTION_DATABASE_URL`, `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL` and `REDIS_URL` as composed `LoadCredential` files plus `db-ca`/`db-client-cert`/`db-client-key` exported as `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` (`bins/pgctl/src/db_urls.rs`). New stage 13b (`service_uat.rs`) ships UAT Studio + the mail sink (pinned Bun install, hardened units, ACME certificate, basic auth, `/mail/` inbox) and creates the configured tracks idempotently.
+- 2026-12-04 (deploy-engine hardening): `deploy/deploy.sh` removes a stray token and rebuilds `pgctl` when `cargo` is present (unless `PGCTL_SKIP_BOOTSTRAP=1`); `build::build_rust_release` includes `wal-fetch` and strips binaries via sibling temp files (`ETXTBSY`-safe); Stage 6 reads git short commit via `git rev-parse --short=8 HEAD` when `GIT_COMMIT` is unset; Stage 10 renders `runtime-config.js` into `portal-{short}.tar.zst`, deploys to `{remote_dir}/releases/{rel_id}/{short}-front/dist` and links `{remote_dir}/current` (or `current-{slug}`) matching `nginx::static_root_for`; Stage 12 avoids sourcing stale `/etc/pg/*/config.env`, passes `--allow-production` to `admin dev-users` outside production, exports Fake Rails env for `seed fake-rails`, and moves `seed synthetic` to Stage 12b after Stage 11 starts `pg-fake-rails-back`; Stage 14 passes full `UnitOptions` (`credentials_for_config`, `service_account`, `metrics_bind`, cgroup quotas`) into `HandoffPlan::new_with_options`, clears `METRICS_BIND=` on `@next`, retries `ExecStartPost=curl`, and restarts non-handoff non-provisioner services (`pg-fake-rails-back`).
+- 2026-12-04 (first real `.env` fresh run fixes): portals build/deploy automatically for enabled edge roles; the pre-wipe safety dump is root-owned and mandatory (the old SQL literal was triple-quoted, silently skipping it); Fake Rails data is reset on force-fresh and its state directory is service-owned; admin/Fake Rails bind addresses match their Nginx upstreams; transient `sudo: timed out`/transport resets retry in provisioning; `WATCH_ENABLED=false` skips the window; `seed synthetic` receives `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core object-storage mTLS client paths and is fatal when requested. Handoff readiness moved to `port+20000`/`port+21000` (old adjacent offsets collided with the next service's current port), and Stage 10 restarts/clears a stale `@next` first.
+- 2026-12-04 (slow-link and redeploy optimization, verified 1134s): release archive ships eight deployable binaries and no longer includes the control-plane `pgctl`, so deploy-engine changes do not alter the archive; Stage 10 verifies an existing remote release tree against the local manifest and, when every deployed file matches, uploads only `manifest.json`/`sbom.json`; portal bundles and archives are content-addressed; uploads use 1 MiB chunks with restart-on-failure retries; force-fresh keeps package/TLS/config markers and invalidates only data-bearing PostgreSQL/audit plus the PgBouncer/Redis/object-storage/backup start/verify markers; Stage 15 uses 45 s checks and one reconnect/whole-host retry on transport failure; the final summary prints per-stage timings. Verified on the single-host test server: 19 min total, 17/17 checks, 14,880 attempts seeded.
+- 2026-12-05: **public admin edge allowlist.** `pg-deploy-plan::service_env` now renders `ADMIN_LAN_CIDRS` for `pg-admin-back` from `LAN_ALLOWED_CIDRS`; when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` it renders `0.0.0.0/0,::/0` so the public Nginx vhost (which has no CIDR allowlist) and the edge LAN guard agree. Before this, a verified public admin login still received `403 ADMIN_LAN_ONLY` from the edge default (loopback + RFC1918). An admin-only `--update` deployed the new config and a public login returned 200.

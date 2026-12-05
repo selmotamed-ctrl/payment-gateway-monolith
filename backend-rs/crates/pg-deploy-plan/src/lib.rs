@@ -106,6 +106,79 @@ pub fn credentials_for_config(
     }
     let mut credentials = systemd::credentials_for(service_name);
     if service_name.starts_with("pg-core") {
+        // Connection strings (composed by pgctl from the secret store) and the database client
+        // TLS material: CA chain plus the application role's leaf (CN = role).
+        let sandbox = service_name.starts_with("pg-core-sandbox");
+        // Only when the document can compose them (an app-role password or an external DSN):
+        // a document without database credentials keeps the operator-supplied environment.
+        let composable = config.database.app_password.is_some()
+            || config
+                .database
+                .url
+                .as_deref()
+                .is_some_and(|url| !url.trim().is_empty());
+        let mut connection = if composable {
+            vec![
+                ("DATABASE_URL", "database_url"),
+                (
+                    "LEADER_ELECTION_DATABASE_URL",
+                    "leader_election_database_url",
+                ),
+            ]
+        } else {
+            Vec::new()
+        };
+        if composable
+            && !sandbox
+            && !config.audit_database.name.trim().is_empty()
+            && config.audit_database.password.is_some()
+        {
+            connection.push(("AUDIT_DATABASE_URL", "audit_database_url"));
+        }
+        if composable
+            && !sandbox
+            && !config.log_database.name.trim().is_empty()
+            && config.log_database.password.is_some()
+        {
+            connection.push(("LOG_DATABASE_URL", "log_database_url"));
+        }
+        if composable && config.redis.enabled {
+            connection.push(("REDIS_URL", "redis_url"));
+        }
+        for (id, file) in connection {
+            credentials.push(Credential::new(id, service_name, file));
+        }
+        if composable && config.database.tls && config.database.is_managed() {
+            let role = config
+                .database
+                .app_role
+                .trim()
+                .to_ascii_lowercase()
+                .replace('_', "-");
+            credentials.push(Credential::new("db-ca", service_name, "ca-chain.crt"));
+            credentials.push(Credential::new(
+                "db-client-cert",
+                service_name,
+                &format!("db-role-{role}.crt"),
+            ));
+            credentials.push(Credential::new(
+                "db-client-key",
+                service_name,
+                &format!("db-role-{role}.key"),
+            ));
+        }
+        if config.services.object_storage.enabled && !config.object_storage.allow_insecure_http {
+            credentials.push(Credential::new(
+                "obj-client-cert",
+                service_name,
+                "object-storage-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "obj-client-key",
+                service_name,
+                "object-storage-client.key",
+            ));
+        }
         if config
             .services
             .core
@@ -132,6 +205,20 @@ pub fn credentials_for_config(
                 "session_signing_ed25519_seed",
             ));
         }
+    }
+    if service_name.starts_with("pg-fake-rails-back")
+        && config
+            .services
+            .fake_rails
+            .control_token
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        credentials.push(Credential::new(
+            "FAKE_RAILS_CONTROL_TOKEN",
+            service_name,
+            "fake_rails_control_token",
+        ));
     }
     credentials
 }

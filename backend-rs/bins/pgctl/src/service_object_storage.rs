@@ -102,6 +102,82 @@ impl ProbeRunner for LocalProbeRunner {
     }
 }
 
+/// Runs the health probe on the daemon host through the SSH session.
+///
+/// The probe command names control-host paths (`[tls].pki_dir`); they are uploaded to
+/// [`REMOTE_PROBE_DIR`] (root-only) and rewritten in the command. The CA file is replaced by the
+/// full chain because the daemon presents only its leaf.
+pub struct RemoteProbeRunner<'a> {
+    runner: &'a mut RemoteRunner,
+    files: Vec<(String, String, Vec<u8>)>,
+}
+
+/// Root-only tmpfs directory for remote probe material.
+pub const REMOTE_PROBE_DIR: &str = "/run/pgctl/object-storage-probe";
+
+impl<'a> RemoteProbeRunner<'a> {
+    pub fn new(runner: &'a mut RemoteRunner, probe: &HealthProbe) -> Self {
+        let mut files = Vec::new();
+        for (local, name, chain) in [
+            (probe.ca_path.as_deref(), "ca.crt", true),
+            (probe.client_cert_path.as_deref(), "client.crt", false),
+            (probe.client_key_path.as_deref(), "client.key", false),
+        ] {
+            let Some(local) = local else { continue };
+            let source = if chain {
+                let sibling = Path::new(local).with_file_name("ca-chain.crt");
+                if sibling.is_file() {
+                    sibling
+                } else {
+                    PathBuf::from(local)
+                }
+            } else {
+                PathBuf::from(local)
+            };
+            if let Ok(data) = std::fs::read(&source) {
+                files.push((local.to_owned(), format!("{REMOTE_PROBE_DIR}/{name}"), data));
+            }
+        }
+        Self { runner, files }
+    }
+
+    /// Upload the probe material (mode 0600, root).
+    pub fn prepare(&mut self) -> Result<(), String> {
+        for (_, remote, data) in &self.files {
+            self.runner
+                .upload(remote, 0o600, data)
+                .map_err(|error| format!("upload probe material: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Remove the uploaded material (best effort).
+    pub fn cleanup(&mut self) {
+        let _ = self.runner.run_privileged(
+            &format!("rm -rf {}", shell_quote(REMOTE_PROBE_DIR)),
+            Duration::from_secs(15),
+        );
+    }
+}
+
+impl ProbeRunner for RemoteProbeRunner<'_> {
+    fn run(&mut self, command: &str) -> Result<CommandOutcome, String> {
+        let mut command = command.to_owned();
+        for (local, remote, _) in &self.files {
+            command = command.replace(local.as_str(), remote);
+        }
+        let output = self
+            .runner
+            .run_privileged(&command, Duration::from_secs(60))
+            .map_err(|error| format!("remote health probe: {error}"))?;
+        Ok(CommandOutcome {
+            status: output.status,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
 /// Marker path of one step on the daemon host.
 fn marker_path(host: &str, step: &str) -> String {
     format!(
@@ -348,7 +424,7 @@ fn run_checked(
 fn ownership_script(path: &str, mode: u32, owner: &str, group: &str) -> String {
     let quoted = shell_quote(path);
     format!(
-        "set -euo pipefail\nchown {owner} {quoted}\nchmod {mode:04o} {quoted}\ntest \"$(stat -c '%a' {quoted})\" = \"{mode:04o}\"\n",
+        "set -euo pipefail\nchown {owner} {quoted}\nchmod {mode:04o} {quoted}\ntest \"$(stat -c '%a' {quoted})\" = \"{mode:o}\"\n",
         owner = shell_quote(&format!("{owner}:{group}")),
     )
 }
@@ -371,7 +447,19 @@ fn probe_health<R: ProbeRunner>(
     let outcome = runner
         .run(&probe.command())
         .map_err(HealthProbeError::Connect)?;
-    let body = health_from_outcome(&outcome)?;
+    let body = health_from_outcome(&outcome).map_err(|error| {
+        // Keep the TLS log's last lines: "no HTTP response" alone does not say why.
+        let tail: Vec<&str> = outcome.stderr.lines().rev().take(4).collect();
+        if tail.is_empty() {
+            error
+        } else {
+            HealthProbeError::Connect(format!(
+                "{error}; openssl (status {}): {}",
+                outcome.status,
+                tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+            ))
+        }
+    })?;
     Ok((body, started.elapsed().as_millis() as u64))
 }
 
@@ -391,12 +479,6 @@ fn default_state_dir() -> PathBuf {
     std::env::var_os("PGCTL_STATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local/state/pgctl"))
-}
-
-fn sudo_password(env_name: &str) -> Option<String> {
-    std::env::var(env_name)
-        .ok()
-        .filter(|password| !password.is_empty())
 }
 
 fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report> {
@@ -593,7 +675,7 @@ pub fn run(
     };
 
     let known_path = exec.known_hosts.clone().unwrap_or_else(default_known_hosts);
-    let known = match KnownHosts::load(&known_path) {
+    let mut known = match KnownHosts::load(&known_path) {
         Ok(known) => known,
         Err(error) => {
             return Report::failure(format!("{}: {error}", known_path.display()));
@@ -604,19 +686,31 @@ pub fn run(
         Ok(lock) => lock,
         Err(error) => return Report::failure(format!("{}: {error}", host_plan.id)),
     };
-    let target = SshTarget::from_host(&host);
-    let mut runner = match RemoteRunner::connect(
-        &target,
-        &known,
-        sudo_password(&exec.sudo_password_env),
-        false,
-    ) {
-        Ok(runner) => runner,
-        Err(error) => {
-            drop(lock);
-            return Report::failure(format!("{}: {error}", host_plan.id));
-        }
-    };
+    let secret_map = exec
+        .secrets
+        .clone()
+        .or_else(|| std::env::var_os("PGCTL_SECRETS_FILE").map(PathBuf::from))
+        .and_then(|path| crate::secrets::load_secret_map_at(&path).ok());
+    let mut target = SshTarget::from_host(&host);
+    if crate::ssh::is_local_host(&target.address) && target.key_path.is_none() {
+        target.address = format!("local://{}", target.address);
+    }
+    let policy = config.deployment.known_hosts_policy;
+    let sudo = crate::config_load::resolve_sudo_password(
+        &host,
+        secret_map.as_ref(),
+        &exec.sudo_password_env,
+    );
+    let mut runner =
+        match RemoteRunner::connect_with_policy(&target, &mut known, policy, sudo, |_, _| {
+            policy == pg_deploy_config::KnownHostsPolicy::Tofu
+        }) {
+            Ok(runner) => runner,
+            Err(error) => {
+                drop(lock);
+                return Report::failure(format!("{}: {error}", host_plan.id));
+            }
+        };
     let options = ApplyOptions {
         dry_run: false,
         timeout: Duration::from_secs(exec.timeout_seconds.max(1)),
@@ -624,6 +718,21 @@ pub fn run(
     let outcome = {
         let mut actuator = RemoteActuator::new(&mut runner);
         apply_steps(&plan, &host_plan, &credentials, &mut actuator, &options)
+    };
+    // The daemon listens on a private mTLS port that the host firewall does not expose to the
+    // operator machine, so the health probe runs *on the daemon host* over the SSH session, with
+    // the probe material uploaded to a root-only tmpfs directory and removed afterwards.
+    let remote_probe = match (&outcome, plan.readiness.as_ref()) {
+        (Ok(_), Some(probe)) => {
+            let mut probe_runner = RemoteProbeRunner::new(&mut runner, probe);
+            let result = probe_runner
+                .prepare()
+                .map_err(HealthProbeError::Connect)
+                .and_then(|()| probe_health(probe, &mut probe_runner));
+            probe_runner.cleanup();
+            Some(result)
+        }
+        _ => None,
     };
     let _ = runner.close();
     drop(lock);
@@ -677,8 +786,11 @@ pub fn run(
     let mut health: Option<Result<HealthBody, HealthProbeError>> = None;
     match plan.readiness.as_ref() {
         Some(probe) => {
-            let mut probe_runner = LocalProbeRunner;
-            match probe_health(probe, &mut probe_runner) {
+            let result = match remote_probe {
+                Some(result) => result,
+                None => probe_health(probe, &mut LocalProbeRunner),
+            };
+            match result {
                 Ok((body, elapsed_ms)) => {
                     lines.push(format!(
                         "  {:<6}{:<12}{} ok={} freeBytes={} latency={}ms",

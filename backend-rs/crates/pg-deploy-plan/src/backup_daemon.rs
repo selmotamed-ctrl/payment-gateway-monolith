@@ -842,7 +842,9 @@ pub fn render_service_account_script() -> String {
 #[must_use]
 pub fn render_service_account_script_for(user: &str, group: &str) -> String {
     format!(
-        "set -eu\nid -u {user} >/dev/null 2>&1 || useradd --system --home-dir {state} --create-home --shell /usr/sbin/nologin {user}\ngetent group {group} >/dev/null 2>&1 || groupadd --system {group}\n",
+        // Group first: `useradd` without `--gid` refuses when a same-named group already exists
+        // (left by an earlier install or created by the generic service-account step).
+        "set -eu\ngetent group {group} >/dev/null 2>&1 || groupadd --system {group}\nid -u {user} >/dev/null 2>&1 || useradd --system --gid {group} --home-dir {state} --create-home --shell /usr/sbin/nologin {user}\n",
         user = shell_quote(user),
         group = shell_quote(group),
         state = shell_quote(STATE_DIR),

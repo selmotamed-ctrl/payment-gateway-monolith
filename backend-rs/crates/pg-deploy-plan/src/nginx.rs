@@ -613,6 +613,9 @@ struct PublicPortalSpec<'a> {
     toml_prefix: &'static str,
 }
 
+/// HTTP redirect/ACME listener of a publicly exposed admin vhost (shared with merchant/checkout).
+const ADMIN_PUBLIC_HTTP_PORT: u16 = 80;
+
 fn plan_admin_sites(
     config: &PgctlConfig,
     desired: &Plan,
@@ -634,6 +637,7 @@ fn plan_admin_sites(
     let multi_node = target_hosts.len() > 1;
 
     for host in target_hosts {
+        let public = admin.is_public();
         // Admin is LAN-only unless an explicit `public_host` + `tls.mode = certbot` is configured.
         let tls_mode = if admin.public_host.is_some() && config.tls.mode == TlsMode::Certbot {
             TlsMode::Certbot
@@ -716,6 +720,7 @@ fn plan_admin_sites(
             upstream_name: &upstream_name,
             upstream_servers: &upstreams,
             lan_allow_cidrs,
+            public_http_port: public.then_some(ADMIN_PUBLIC_HTTP_PORT),
         });
 
         let site = build_site_record(SiteRecordInput {
@@ -723,11 +728,15 @@ fn plan_admin_sites(
             host: host.name.clone(),
             server_name,
             listen_port: admin.nginx_port,
-            http_port: admin.nginx_port,
+            http_port: if public && admin.ssl {
+                ADMIN_PUBLIC_HTTP_PORT
+            } else {
+                admin.nginx_port
+            },
             https_port: admin.nginx_port,
             ssl: admin.ssl,
             tls_mode,
-            lan_only: true,
+            lan_only: !public,
             cert_path,
             key_path,
             static_root,
@@ -1479,6 +1488,9 @@ struct AdminVhostInput<'a> {
     upstream_name: &'a str,
     upstream_servers: &'a [String],
     lan_allow_cidrs: &'a [String],
+    /// `Some(http_port)` when the admin portal is publicly exposed (`expose_public`): the vhost
+    /// gets an HTTP->HTTPS redirect + ACME listener, dual-stack listeners and no LAN allowlist.
+    public_http_port: Option<u16>,
 }
 
 /// Port of `deploy/templates/nginx.admin.lan.conf.tpl` + E-SEC-10 security headers.
@@ -1490,27 +1502,64 @@ fn render_admin_lan_vhost(input: &AdminVhostInput<'_>) -> String {
 
     write_upstream_and_rate_zone(&mut out, kind, input.upstream_name, input.upstream_servers);
 
-    let _ = writeln!(
-        out,
-        "# LAN-only admin back office (never router-forwarded; separate from public 80/443)."
-    );
+    if let Some(http_port) = input.public_http_port {
+        let _ = writeln!(
+            out,
+            "# PUBLICLY EXPOSED admin back office (services.edges.admin.expose_public; risk acknowledged or dev/test)."
+        );
+        if input.ssl {
+            let _ = writeln!(out, "server {{");
+            let _ = writeln!(out, "    listen {http_port};");
+            let _ = writeln!(out, "    listen [::]:{http_port};");
+            let _ = writeln!(out, "    server_name {};", input.server_name);
+            let _ = writeln!(out, "    server_tokens off;");
+            let _ = writeln!(out);
+            let _ = writeln!(out, "    location /.well-known/acme-challenge/ {{");
+            let _ = writeln!(out, "        root {ACME_WEBROOT_DIR};");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out);
+            let _ = writeln!(out, "    location / {{");
+            let _ = writeln!(out, "        return 308 https://$host$request_uri;");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out);
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "# LAN-only admin back office (never router-forwarded; separate from public 80/443)."
+        );
+    }
     let _ = writeln!(out, "server {{");
     if input.ssl {
         let _ = writeln!(out, "    listen {} ssl;", input.listen_port);
+        if input.public_http_port.is_some() {
+            let _ = writeln!(out, "    listen [::]:{} ssl;", input.listen_port);
+        }
         let _ = writeln!(out, "    http2 on;");
     } else {
         let _ = writeln!(out, "    listen {};", input.listen_port);
+        if input.public_http_port.is_some() {
+            let _ = writeln!(out, "    listen [::]:{};", input.listen_port);
+        }
     }
     let _ = writeln!(out, "    server_name {};", input.server_name);
     let _ = writeln!(out, "    server_tokens off;");
     let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
     let _ = writeln!(out, "    limit_req_status 429;");
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "    # Outer LAN allowlist; admin-back enforces ADMIN_LAN_CIDRS again (defence in depth)."
-    );
-    write_allow_rules(&mut out, input.lan_allow_cidrs);
+    if input.public_http_port.is_some() {
+        let _ = writeln!(
+            out,
+            "    # No LAN allowlist: public exposure was explicitly enabled for this deployment."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "    # Outer LAN allowlist; admin-back enforces ADMIN_LAN_CIDRS again (defence in depth)."
+        );
+        write_allow_rules(&mut out, input.lan_allow_cidrs);
+    }
     let _ = writeln!(out);
 
     if input.ssl {
@@ -2892,6 +2941,42 @@ mod tests {
             admin.cert_path.as_deref(),
             Some("/etc/letsencrypt/live/admin.example.ly/fullchain.pem")
         );
+    }
+
+    #[test]
+    fn exposed_admin_drops_the_lan_allowlist_and_adds_the_redirect_listener() {
+        let mut config = full_production_config();
+        config.services.edges.admin.public_host = Some("admin.example.ly".to_owned());
+        config.services.edges.admin.nginx_port = 443;
+        config
+            .tls
+            .certbot_domains
+            .push("admin.example.ly".to_owned());
+
+        // LAN-only by default: allowlist + deny, no :80 listener.
+        let lan = plan_nginx(&config, ProvisionMode::Update);
+        let lan_admin = lan.site(NginxSiteKind::AdminLan).expect("admin site");
+        assert!(lan_admin.lan_only);
+        assert!(lan_admin.rendered_config.contains("deny all;"));
+        assert!(!lan_admin.rendered_config.contains("return 308"));
+
+        config.services.edges.admin.expose_public = true;
+        config.services.edges.admin.acknowledge_public_risk = true;
+        let public = plan_nginx(&config, ProvisionMode::Update);
+        let admin = public.site(NginxSiteKind::AdminLan).expect("admin site");
+        assert!(!admin.lan_only);
+        assert_eq!(admin.http_port, 80);
+        assert!(!admin.rendered_config.contains("deny all;"));
+        assert!(admin
+            .rendered_config
+            .contains("PUBLICLY EXPOSED admin back office"));
+        assert!(admin.rendered_config.contains("listen [::]:443 ssl;"));
+        assert!(admin
+            .rendered_config
+            .contains("location /.well-known/acme-challenge/"));
+        assert!(admin
+            .rendered_config
+            .contains("return 308 https://$host$request_uri;"));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::config_load::load_deployment_source;
 use crate::ssh::transport::shell_quote;
 use crate::ssh::{is_local_host, KnownHosts, RemoteRunner, SshTarget};
 
-const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
+const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Result of verifying a single planned check on its host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -99,11 +99,12 @@ pub fn run(cli: &Cli, args: &VerifyArgs) -> crate::commands::Report {
         }
     };
 
-    let report = match verify_fleet(
+    let report = match verify_fleet_with_secrets(
         &loaded.config,
         &plan,
         &checks,
         &mut known_hosts,
+        Some(&loaded.secrets),
         &args.sudo_password_env,
         args.probe_metrics,
     ) {
@@ -147,12 +148,35 @@ pub fn run(cli: &Cli, args: &VerifyArgs) -> crate::commands::Report {
     }
 }
 
-/// Verify all checks in a plan against real (local or remote SSH) hosts.
-pub fn verify_fleet(
+/// Verify all checks in a plan against real hosts, resolving secret-backed
+/// `host.sudo_password` entries when `secrets` is provided.
+/// Connect a verification runner to one host with the deployment's pinned policy and sudo source.
+fn connect_verify_host(
+    config: &PgctlConfig,
+    host_cfg: &pg_deploy_config::Host,
+    known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
+    sudo_password_env: &str,
+) -> Result<RemoteRunner, String> {
+    let mut target = SshTarget::from_host(host_cfg);
+    if is_local_host(&target.address) && target.key_path.is_none() {
+        target.address = format!("local://{}", target.address);
+    }
+    let sudo_password =
+        crate::config_load::resolve_sudo_password(host_cfg, secrets, sudo_password_env);
+    let policy = config.deployment.known_hosts_policy;
+    RemoteRunner::connect_with_policy(&target, known_hosts, policy, sudo_password, |_, _| {
+        policy == KnownHostsPolicy::Tofu
+    })
+    .map_err(|err| format!("connect host {}: {err}", host_cfg.name))
+}
+
+pub fn verify_fleet_with_secrets(
     config: &PgctlConfig,
     plan: &Plan,
     checks: &[VerificationCheck],
     known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
     sudo_password_env: &str,
     probe_metrics: bool,
 ) -> Result<VerifyReport, String> {
@@ -161,39 +185,43 @@ pub fn verify_fleet(
         by_host.entry(check.host.clone()).or_default().push(check);
     }
 
-    let sudo_password = std::env::var(sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
-    let policy = config.deployment.known_hosts_policy;
-
     let mut outcomes = Vec::new();
     for (host_name, host_checks) in by_host {
         let Some(host_cfg) = config.hosts.iter().find(|h| h.name == host_name) else {
             continue;
         };
-        let mut target = SshTarget::from_host(host_cfg);
-        if is_local_host(&target.address) && target.key_path.is_none() {
-            target.address = format!("local://{}", target.address);
-        }
-
-        let mut runner = RemoteRunner::connect_with_policy(
-            &target,
-            known_hosts,
-            policy,
-            sudo_password.clone(),
-            |_, _| policy == KnownHostsPolicy::Tofu,
-        )
-        .map_err(|err| format!("connect host {host_name}: {err}"))?;
-
-        let host_outcomes = verify_host_with_runner(
+        let mut runner =
+            connect_verify_host(config, host_cfg, known_hosts, secrets, sudo_password_env)?;
+        let (host_outcomes, transport_failed) = verify_host_with_runner_mode(
             &mut runner,
             config,
             plan,
             &host_name,
             &host_checks,
             probe_metrics,
+            true,
         );
-        outcomes.extend(host_outcomes);
+        if transport_failed {
+            // A dropped/slow SSH session is not a service failure. Reconnect once and retry the
+            // whole host; the first partial pass is discarded.
+            let _ = runner.close();
+            std::thread::sleep(Duration::from_secs(3));
+            let mut retry =
+                connect_verify_host(config, host_cfg, known_hosts, secrets, sudo_password_env)?;
+            let (retry_outcomes, _) = verify_host_with_runner_mode(
+                &mut retry,
+                config,
+                plan,
+                &host_name,
+                &host_checks,
+                probe_metrics,
+                false,
+            );
+            let _ = retry.close();
+            outcomes.extend(retry_outcomes);
+        } else {
+            outcomes.extend(host_outcomes);
+        }
         let _ = runner.close();
     }
 
@@ -208,6 +236,7 @@ pub fn verify_fleet(
 }
 
 /// Run verification checks on an already-connected [`RemoteRunner`].
+#[cfg(test)]
 pub fn verify_host_with_runner(
     runner: &mut RemoteRunner,
     config: &PgctlConfig,
@@ -216,7 +245,30 @@ pub fn verify_host_with_runner(
     host_checks: &[&VerificationCheck],
     probe_metrics: bool,
 ) -> Vec<CheckOutcome> {
+    verify_host_with_runner_mode(
+        runner,
+        config,
+        plan,
+        host_name,
+        host_checks,
+        probe_metrics,
+        false,
+    )
+    .0
+}
+
+/// Run checks, optionally stopping at the first transport error so the caller can reconnect.
+fn verify_host_with_runner_mode(
+    runner: &mut RemoteRunner,
+    config: &PgctlConfig,
+    plan: &Plan,
+    host_name: &str,
+    host_checks: &[&VerificationCheck],
+    probe_metrics: bool,
+    fail_fast_on_transport: bool,
+) -> (Vec<CheckOutcome>, bool) {
     let mut outcomes = Vec::new();
+    let mut transport_failed = false;
     for check in host_checks {
         let script = build_check_script(config, plan, check);
         let target_label = check
@@ -224,7 +276,14 @@ pub fn verify_host_with_runner(
             .clone()
             .or_else(|| check.address.clone())
             .unwrap_or_else(|| check.service.clone());
-        let outcome = match runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT) {
+        let needs_privilege = matches!(check.kind, CheckKind::MtlsHealth)
+            || (matches!(check.kind, CheckKind::TcpConnect) && is_postgres_service(&check.service));
+        let cmd_result = if needs_privilege {
+            runner.run_privileged(&script, DEFAULT_VERIFY_TIMEOUT)
+        } else {
+            runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT)
+        };
+        let outcome = match cmd_result {
             Ok(out) if out.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 CheckOutcome {
@@ -251,15 +310,23 @@ pub fn verify_host_with_runner(
                         .unwrap_or_else(|| format!("exit {}", out.status)),
                 }
             }
-            Err(err) => CheckOutcome {
-                name: check.name.clone(),
-                service: check.service.clone(),
-                host: host_name.to_owned(),
-                kind: check.kind.as_str().to_owned(),
-                target: target_label,
-                ok: false,
-                detail: err.to_string(),
-            },
+            Err(err) => {
+                transport_failed = true;
+                let outcome = CheckOutcome {
+                    name: check.name.clone(),
+                    service: check.service.clone(),
+                    host: host_name.to_owned(),
+                    kind: check.kind.as_str().to_owned(),
+                    target: target_label,
+                    ok: false,
+                    detail: err.to_string(),
+                };
+                outcomes.push(outcome);
+                if fail_fast_on_transport {
+                    return (outcomes, true);
+                }
+                continue;
+            }
         };
         outcomes.push(outcome);
     }
@@ -273,7 +340,7 @@ pub fn verify_host_with_runner(
             if let Some(bind) = pg_deploy_plan::metrics_bind_for(config, &svc.name) {
                 let metrics_url = format!("http://{bind}/metrics");
                 let script = format!(
-                    "curl -fsS --max-time 3 {} | head -n 5",
+                    "curl -fsS --max-time 5 {} | head -n 5",
                     shell_quote(&metrics_url)
                 );
                 let outcome = match runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT) {
@@ -300,28 +367,36 @@ pub fn verify_host_with_runner(
                                 .unwrap_or_else(|| format!("exit {}", out.status)),
                         }
                     }
-                    Err(err) => CheckOutcome {
-                        name: format!("{}.metrics", svc.name),
-                        service: svc.name.clone(),
-                        host: host_name.to_owned(),
-                        kind: "metrics".to_owned(),
-                        target: metrics_url,
-                        ok: false,
-                        detail: err.to_string(),
-                    },
+                    Err(err) => {
+                        transport_failed = true;
+                        let outcome = CheckOutcome {
+                            name: format!("{}.metrics", svc.name),
+                            service: svc.name.clone(),
+                            host: host_name.to_owned(),
+                            kind: "metrics".to_owned(),
+                            target: metrics_url,
+                            ok: false,
+                            detail: err.to_string(),
+                        };
+                        outcomes.push(outcome);
+                        if fail_fast_on_transport {
+                            return (outcomes, true);
+                        }
+                        continue;
+                    }
                 };
                 outcomes.push(outcome);
             }
         }
     }
 
-    outcomes
+    (outcomes, transport_failed)
 }
 
 /// Build an idempotent shell verification script for a single check on its target host.
 #[must_use]
-pub fn build_check_script(config: &PgctlConfig, _plan: &Plan, check: &VerificationCheck) -> String {
-    let systemd_unit = systemd_unit_for(&check.service);
+pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &VerificationCheck) -> String {
+    let systemd_unit = systemd_unit_for(&check.service, plan);
     match check.kind {
         CheckKind::MtlsHealth => {
             let url = check.url.as_deref().unwrap_or("https://127.0.0.1/health");
@@ -332,27 +407,72 @@ pub fn build_check_script(config: &PgctlConfig, _plan: &Plan, check: &Verificati
                 .next()
                 .and_then(|s| s.split('/').next())
                 .unwrap_or("4000");
+            let candidates: &[(&str, &str)] = match check.service.as_str() {
+                "pg-backup-daemon" => &[
+                    (
+                        "/var/lib/pg-backup/shared/certs/backup-client.crt",
+                        "/var/lib/pg-backup/shared/certs/backup-client.key",
+                    ),
+                    (
+                        "/etc/pg/credentials/pg-backup-daemon/backup-client.crt",
+                        "/etc/pg/credentials/pg-backup-daemon/backup-client.key",
+                    ),
+                ],
+                "pg-object-storage-daemon" => &[
+                    (
+                        "/etc/pg/credentials/pg-core-back/object-storage-client.crt",
+                        "/etc/pg/credentials/pg-core-back/object-storage-client.key",
+                    ),
+                    (
+                        "/var/lib/pg-object-storage/shared/certs/object-storage-client.crt",
+                        "/var/lib/pg-object-storage/shared/certs/object-storage-client.key",
+                    ),
+                ],
+                _ => &[
+                    (
+                        "/etc/pg/credentials/pg-admin-back/admin-back-client.crt",
+                        "/etc/pg/credentials/pg-admin-back/admin-back-client.key",
+                    ),
+                    (
+                        "/etc/pg/credentials/pg-merchant-back/merchant-back-client.crt",
+                        "/etc/pg/credentials/pg-merchant-back/merchant-back-client.key",
+                    ),
+                    (
+                        "/etc/pg/credentials/pg-checkout-back/checkout-back-client.crt",
+                        "/etc/pg/credentials/pg-checkout-back/checkout-back-client.key",
+                    ),
+                ],
+            };
+            let mut probe = String::new();
+            for (idx, (cert, key)) in candidates.iter().enumerate() {
+                let branch = if idx == 0 { "if" } else { "elif" };
+                probe.push_str(&format!(
+                    "{branch} [ -f {cert} ] && [ -f {key} ]; then\n  \
+                       curl -fsS --max-time 10 --cacert \"$CA\" --cert {cert} --key {key} {url}\n",
+                    cert = shell_quote(cert),
+                    key = shell_quote(key),
+                    url = shell_quote(url),
+                ));
+            }
             format!(
                 "set -e\n\
                  systemctl is-active --quiet {unit}\n\
-                 if [ -f /etc/pg/credentials/pg-admin-back/admin-back-client.crt ] && [ -f /etc/pg/credentials/pg-admin-back/admin-back-client.key ]; then\n\
-                   curl -fsS --max-time 5 --cacert {ca} --cert /etc/pg/credentials/pg-admin-back/admin-back-client.crt --key /etc/pg/credentials/pg-admin-back/admin-back-client.key {url}\n\
-                 elif [ -f {cred_dir}/tls-server-cert ] && [ -f {cred_dir}/tls-server-key ]; then\n\
-                   ss -ltn | grep -q ':{port} ' && echo 'mtls-listener-active'\n\
-                 else\n\
-                   ss -ltn | grep -q ':{port} ' && echo 'mtls-listener-active'\n\
+                 CA={ca}\n\
+                 if [ ! -f \"$CA\" ] && [ -f /etc/pg/pki/internal-ca.crt ]; then CA=/etc/pg/pki/internal-ca.crt; fi\n\
+                 {probe}\
+                 else\n  \
+                   ss -ltn | grep -qE ':{port}([[:space:]]|$)' && echo 'mtls-listener-active'\n\
                  fi",
                 unit = shell_quote(&systemd_unit),
                 ca = shell_quote(&ca),
-                cred_dir = shell_quote(&cred_dir),
-                url = shell_quote(url),
-                port = shell_quote(port),
+                probe = probe,
+                port = port,
             )
         }
         CheckKind::HttpHealth => {
             let url = check.url.as_deref().unwrap_or("http://127.0.0.1/health");
             format!(
-                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsS --max-time 5 {url}",
+                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsS --max-time 10 {url}",
                 unit = shell_quote(&systemd_unit),
                 url = shell_quote(url),
             )
@@ -361,7 +481,7 @@ pub fn build_check_script(config: &PgctlConfig, _plan: &Plan, check: &Verificati
             let url = check.url.as_deref().unwrap_or("https://127.0.0.1/health");
             let host_header = domain_for_nginx(&check.service, config);
             format!(
-                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsSk --max-time 5 -H {hdr} {url}",
+                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsSk --max-time 10 -H {hdr} {url}",
                 unit = shell_quote(&systemd_unit),
                 hdr = shell_quote(&format!("Host: {host_header}")),
                 url = shell_quote(url),
@@ -370,15 +490,16 @@ pub fn build_check_script(config: &PgctlConfig, _plan: &Plan, check: &Verificati
         CheckKind::TcpConnect => {
             let addr = check.address.as_deref().unwrap_or("127.0.0.1:5432");
             let port = addr.rsplit(':').next().unwrap_or("5432");
-            if check.service == "postgresql" || check.service == "patroni" {
+            if is_postgres_service(&check.service) {
                 format!(
                     "set -e\n\
-                     systemctl is-active --quiet {unit}\n\
-                     su - postgres -c 'psql -Atqc \"SELECT 1\"' | grep -qx 1\n\
+                     systemctl is-active --quiet 'postgresql@18-main' || systemctl is-active --quiet postgresql || \
+                     systemctl list-units --state=active --plain --no-legend 'postgresql@*.service' | grep -q .\n\
+                     su - postgres -c 'psql -p {port} -Atqc \"SELECT 1\"' | grep -qx 1\n\
                      echo 'postgres-ready'",
-                    unit = shell_quote(&systemd_unit),
+                    port = port,
                 )
-            } else if check.service == "pgbouncer" {
+            } else if matches!(check.service.as_str(), "pgbouncer" | "pg-pgbouncer") {
                 format!(
                     "set -e\n\
                      systemctl is-active --quiet {unit}\n\
@@ -387,7 +508,7 @@ pub fn build_check_script(config: &PgctlConfig, _plan: &Plan, check: &Verificati
                     unit = shell_quote(&systemd_unit),
                     port = shell_quote(port),
                 )
-            } else if check.service == "redis" {
+            } else if matches!(check.service.as_str(), "redis" | "pg-redis") {
                 format!(
                     "set -e\n\
                      systemctl is-active --quiet {unit} || systemctl is-active --quiet valkey || systemctl is-active --quiet redis-server\n\
@@ -423,9 +544,7 @@ pub fn query_live_schema_version(
     if is_local_host(&target.address) && target.key_path.is_none() {
         target.address = format!("local://{}", target.address);
     }
-    let sudo_password = std::env::var(sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
+    let sudo_password = crate::config_load::resolve_sudo_password(db_host, None, sudo_password_env);
     let policy = config.deployment.known_hosts_policy;
 
     let mut runner =
@@ -454,11 +573,22 @@ pub fn query_live_schema_version(
     Ok(trimmed.parse::<u32>().ok())
 }
 
-fn systemd_unit_for(service: &str) -> String {
+fn is_postgres_service(service: &str) -> bool {
+    service.starts_with("pg-postgres")
+        || matches!(
+            service,
+            "postgresql" | "patroni" | "pg-audit-db" | "pg-log-db"
+        )
+}
+
+fn systemd_unit_for(service: &str, plan: &Plan) -> String {
+    if let Some(svc) = plan.service(service) {
+        return svc.systemd_unit.clone();
+    }
     match service {
-        "postgresql" => "postgresql".to_owned(),
-        "pgbouncer" => "pgbouncer".to_owned(),
-        "redis" => "pg-redis".to_owned(),
+        "postgresql" | "patroni" => "postgresql".to_owned(),
+        "pgbouncer" | "pg-pgbouncer" => "pgbouncer".to_owned(),
+        "redis" | "pg-redis" => "pg-redis".to_owned(),
         s if s.ends_with("-nginx") => "nginx".to_owned(),
         other => other.to_owned(),
     }

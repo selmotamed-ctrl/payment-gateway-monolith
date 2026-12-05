@@ -49,7 +49,15 @@ pub struct DevUsersArgs {
     pub merchant_email: Option<String>,
     #[arg(long = "merchant-name", env = "DEV_MERCHANT_NAME")]
     pub merchant_name: Option<String>,
-    #[arg(long = "allow-production")]
+    /// Additional named superuser admins (all authorities, maker + checker, MFA off), e.g. the
+    /// test team on a shared test server. Comma-separated in `DEV_EXTRA_ADMIN_EMAILS`.
+    #[arg(
+        long = "extra-admin-email",
+        env = "DEV_EXTRA_ADMIN_EMAILS",
+        value_delimiter = ','
+    )]
+    pub extra_admin_emails: Vec<String>,
+    #[arg(long = "allow-production", env = "DEV_USERS_ALLOW_PRODUCTION")]
     pub allow_production: bool,
 }
 
@@ -268,6 +276,7 @@ pub struct DevUsersPlan {
     pub checker_email: String,
     pub merchant_email: String,
     pub merchant_name: String,
+    pub extra_admin_emails: Vec<String>,
 }
 
 /// Parse and validate the dev-user arguments.
@@ -314,12 +323,30 @@ pub fn parse_dev_users(
     if emails.len() != 3 {
         return Err("the admin, checker and merchant emails must be distinct".to_owned());
     }
+    let mut extra_admin_emails: Vec<String> = Vec::new();
+    for value in args
+        .extra_admin_emails
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        let email = normalized_email(value, "extra admin email")?;
+        if email == merchant_email {
+            return Err(format!(
+                "'{email}' is the merchant user and cannot also be an admin"
+            ));
+        }
+        if email != admin_email && email != checker_email && !extra_admin_emails.contains(&email) {
+            extra_admin_emails.push(email);
+        }
+    }
     Ok(DevUsersPlan {
         password,
         admin_email,
         checker_email,
         merchant_email,
         merchant_name,
+        extra_admin_emails,
     })
 }
 
@@ -484,6 +511,22 @@ pub async fn run_dev_users(
         json!([]),
     )
     .await?;
+
+    for email in &plan.extra_admin_emails {
+        upsert_user(
+            &mut tx,
+            email,
+            "GATEWAY_ADMIN",
+            &hash,
+            &all_admin,
+            true,
+            true,
+            false,
+            None,
+            json!([]),
+        )
+        .await?;
+    }
 
     let merchant_id: Uuid = match sqlx::query_scalar(
         "SELECT id FROM merchants WHERE contact_email = $1 ORDER BY created_at ASC LIMIT 1",
@@ -655,6 +698,9 @@ pub async fn run_dev_users(
         "Dev admin checker: {} (MLRO, all authorities, MFA off)",
         plan.checker_email
     );
+    for email in &plan.extra_admin_emails {
+        println!("Dev admin (extra): {email} (GATEWAY_ADMIN, all authorities, MFA off)");
+    }
     println!(
         "Dev merchant user: {} (MERCHANT_ADMIN, merchant {merchant_id})",
         plan.merchant_email
@@ -874,8 +920,34 @@ mod tests {
             checker_email: Some("same@example.com".to_owned()),
             merchant_email: Some("merchant@example.com".to_owned()),
             merchant_name: None,
+            extra_admin_emails: Vec::new(),
             allow_production: false,
         };
         assert!(parse_dev_users(&args, Some("ValidPassword123".to_owned())).is_err());
+    }
+
+    #[test]
+    fn extra_admins_are_normalised_deduplicated_and_never_the_merchant() {
+        let mut args = DevUsersArgs {
+            password: None,
+            admin_email: None,
+            checker_email: None,
+            merchant_email: None,
+            merchant_name: None,
+            extra_admin_emails: vec![
+                " Alaa@PG.dev ".to_owned(),
+                "alaa@pg.dev".to_owned(),
+                "dev-admin@payment-gateway.local".to_owned(),
+                String::new(),
+                "salem@pg.dev".to_owned(),
+            ],
+            allow_production: false,
+        };
+        let plan = parse_dev_users(&args, Some("ValidPassword123-Aa1".to_owned())).expect("plan");
+        assert_eq!(plan.extra_admin_emails, vec!["alaa@pg.dev", "salem@pg.dev"]);
+        args.extra_admin_emails = vec!["dev-merchant@payment-gateway.local".to_owned()];
+        assert!(parse_dev_users(&args, Some("ValidPassword123-Aa1".to_owned())).is_err());
+        args.extra_admin_emails = vec!["not-an-email".to_owned()];
+        assert!(parse_dev_users(&args, Some("ValidPassword123-Aa1".to_owned())).is_err());
     }
 }

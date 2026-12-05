@@ -27,9 +27,9 @@ use pg_deploy_config::ImplKind;
 use pg_deploy_plan::diff::{PlanDiff, RestartPlan, ServiceView};
 use pg_deploy_plan::systemd::{
     binary_for, instance_unit_name, next_readiness_port, readiness_port, render_handoff_units,
-    service_current_link, service_next_link, supports_handoff, template_unit_name, unit_name,
-    HANDOFF_DRAIN_SECONDS, HANDOFF_READY_TIMEOUT_SECONDS, NEXT_INSTANCE, RELEASE_ROOT,
-    SERVICE_LINK_ROOT,
+    render_handoff_units_with_options, service_current_link, service_next_link, supports_handoff,
+    template_unit_name, unit_name, UnitOptions, HANDOFF_DRAIN_SECONDS,
+    HANDOFF_READY_TIMEOUT_SECONDS, NEXT_INSTANCE, RELEASE_ROOT, SERVICE_LINK_ROOT,
 };
 use pg_deploy_plan::{Plan, PlannedService};
 
@@ -429,6 +429,17 @@ impl HandoffPlan {
         previous_release: Option<&str>,
         reason: &str,
     ) -> Result<Self, String> {
+        Self::new_with_options(service, release, previous_release, reason, None)
+    }
+
+    /// Build the plan of one service with explicit unit/credential/cgroup options for `@.service`.
+    pub fn new_with_options(
+        service: &ServiceView,
+        release: &str,
+        previous_release: Option<&str>,
+        reason: &str,
+        unit_options: Option<&UnitOptions<'_>>,
+    ) -> Result<Self, String> {
         if service.implementation != ImplKind::Rs || !supports_handoff(&service.name) {
             return Err(format!(
                 "service '{}' is not handoff-eligible (stateful, provisioner-managed or not Rust)",
@@ -484,7 +495,11 @@ impl HandoffPlan {
             upstreams: Vec::new(),
             sandbox_upstreams: Vec::new(),
         };
-        let units: Vec<HandoffFile> = render_handoff_units(&planned)
+        let raw_units = match unit_options {
+            Some(opts) => render_handoff_units_with_options(&planned, opts),
+            None => render_handoff_units(&planned),
+        };
+        let units: Vec<HandoffFile> = raw_units
             .into_iter()
             .map(|unit| {
                 let install = if unit.path.contains("@next") || unit.path.ends_with("@.service") {
@@ -1773,7 +1788,11 @@ pub fn execute_remote_handoff(
     }
     if let Err(e) = ssh.run_privileged_checked(
         &format!(
-            "ln -sfn {} {} && systemctl daemon-reload && systemctl start {}",
+            "systemctl stop {} 2>/dev/null || true; \
+             systemctl reset-failed {} 2>/dev/null || true; \
+             ln -sfn {} {} && systemctl daemon-reload && systemctl start {}",
+            shell_quote(&plan.next_unit),
+            shell_quote(&plan.next_unit),
             shell_quote(&release_path),
             shell_quote(&next_link),
             shell_quote(&plan.next_unit),
@@ -1788,10 +1807,25 @@ pub fn execute_remote_handoff(
             ),
             Duration::from_secs(30),
         );
+        let log = ssh
+            .run_privileged(
+                &format!(
+                    "journalctl -u {} -n 25 --no-pager 2>&1 | tail -n 25",
+                    shell_quote(&plan.next_unit)
+                ),
+                Duration::from_secs(20),
+            )
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap_or_default();
+        let message = if log.is_empty() {
+            e.to_string()
+        } else {
+            format!("{e}\n{log}")
+        };
         return Err(ExecuteFailure {
             service: plan.service.clone(),
             step: HandoffAction::StartNext,
-            message: e.to_string(),
+            message,
             recovery: Recovery {
                 serving: Serving::Old,
                 detail: "stopped @next cleanly; old unit still serving".to_owned(),
@@ -2439,8 +2473,8 @@ mod tests {
 
     fn prober(layout: &Layout) -> FileProber {
         let mut links = BTreeMap::new();
-        links.insert(44_000, layout.current.clone());
-        links.insert(44_001, layout.next.clone());
+        links.insert(24_000, layout.current.clone());
+        links.insert(25_000, layout.next.clone());
         FileProber { links }
     }
 
@@ -2487,8 +2521,8 @@ mod tests {
         assert_eq!(plan.template_unit, "pg-core-back@.service");
         assert_eq!(plan.current_link, "/opt/pg/services/pg-core-back/current");
         assert_eq!(plan.next_link, "/opt/pg/services/pg-core-back/next");
-        assert_eq!(plan.current_readiness.url, "http://127.0.0.1:44000/health");
-        assert_eq!(plan.next_readiness.url, "http://127.0.0.1:44001/health");
+        assert_eq!(plan.current_readiness.url, "http://127.0.0.1:24000/health");
+        assert_eq!(plan.next_readiness.url, "http://127.0.0.1:25000/health");
         assert!(plan.next_env.contents.contains("APP_RELEASE=2-bbb"));
         assert!(plan.next_env.contents.contains("PGCTL_INSTANCE=next"));
         assert_eq!(plan.next_env.mode, 0o644);
@@ -2500,7 +2534,7 @@ mod tests {
             .content
             .contains("flock -n /run/%p-%i/handoff.lock"));
         assert!(plan.units[0].content.contains("SO_REUSEPORT"));
-        assert!(plan.units[1].content.contains("PGCTL_READINESS_PORT=44001"));
+        assert!(plan.units[1].content.contains("PGCTL_READINESS_PORT=25000"));
         assert!(plan.units[2]
             .content
             .contains("ExecStart=/opt/pg/services/pg-core-back/current/bin/core-rs serve"));
@@ -2518,7 +2552,7 @@ mod tests {
         assert!(HandoffPlan::new(&core, "../2", None, "single-instance-rust").is_err());
         assert!(HandoffPlan::new(&core, "2/bbb", None, "single-instance-rust").is_err());
         assert!(HandoffPlan::new(&core, "2 bbb", None, "single-instance-rust").is_err());
-        let overflow = view("pg-core-back", 40_000);
+        let overflow = view("pg-core-back", 60_000);
         assert!(HandoffPlan::new(&overflow, "2-bbb", None, "single-instance-rust").is_err());
     }
 
@@ -2667,7 +2701,7 @@ mod tests {
         plan.next_readiness.timeout_seconds = 0;
         let runner = FakeRunner::new();
         let mut prober = prober(&layout);
-        prober.links.remove(&44_001);
+        prober.links.remove(&25_000);
         let outcome = execute_all(
             std::slice::from_ref(&plan),
             &options(&layout),

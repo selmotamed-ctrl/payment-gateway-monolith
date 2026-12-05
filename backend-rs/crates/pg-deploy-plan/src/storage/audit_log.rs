@@ -277,7 +277,7 @@ fn tier_steps(
             StepKind::TlsMaterial,
             true,
             tls_material_script(&tls_dir, "postgres", "postgres", true),
-            RestartPolicy::None,
+            RestartPolicy::Reload,
             Vec::new(),
         ));
         steps.push(file_step(
@@ -356,7 +356,7 @@ fn tier_steps(
         format!("apply the {} DDL (idempotent)", tier.database),
         &tier.database,
         format!("/var/lib/postgresql/.pgctl-{}-ddl/ddl.sql", kind.role()),
-        kind.ddl(&tier.writer_role),
+        owned_ddl(&tier.owner_role, &kind.ddl(&tier.writer_role)),
         Vec::new(),
     ));
     if kind == TierKind::Log {
@@ -368,7 +368,10 @@ fn tier_steps(
                 "/var/lib/postgresql/.pgctl-{}-ddl/partitions.sql",
                 kind.role()
             ),
-            ensure_log_partitions_sql(tier.partitions_ahead, tier.retention_months),
+            owned_ddl(
+                &tier.owner_role,
+                &ensure_log_partitions_sql(tier.partitions_ahead, tier.retention_months),
+            ),
             Vec::new(),
         ));
         steps.push(file_step(
@@ -513,6 +516,22 @@ fn log_partition_cron(tier: &TierSettings, port: u16) -> String {
     format!(
         "15 1 * * * root runuser -u postgres -- psql -p {port} -d {} -c 'SELECT ensure_log_partitions({}, {})' >/var/log/pg-log-partitions.log 2>&1\n",
         tier.database, tier.partitions_ahead, tier.retention_months
+    )
+}
+
+/// Run tier DDL as the tier owner so every object it creates belongs to the role that runs the
+/// `core-rs migrate audit|log deploy` history (a superuser-owned table cannot be altered by it).
+///
+/// The SQL file runs as the `postgres` superuser: it first hands any public-schema relation or
+/// routine still owned by `postgres` (from an older pgctl) to the owner, skipping extension
+/// members, then `SET ROLE`s for the DDL. `pg_trgm`/`pgcrypto` are trusted extensions, which the
+/// database owner may create.
+#[must_use]
+pub fn owned_ddl(owner: &str, ddl: &str) -> String {
+    let owner_literal = owner.replace('\'', "''");
+    let owner_ident = format!("\"{}\"", owner.replace('"', "\"\""));
+    format!(
+        "DO $pgctl$\nDECLARE r record;\nBEGIN\n  FOR r IN SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\n           WHERE n.nspname = 'public' AND pg_get_userbyid(c.relowner) = 'postgres' AND c.relkind IN ('r','p','S','v','m')\n             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')\n             AND NOT (c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype IN ('a','i')))\n  LOOP\n    EXECUTE format('ALTER %s public.%I OWNER TO %I',\n      CASE r.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END,\n      r.relname, '{owner_literal}');\n  END LOOP;\n  FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace\n           WHERE n.nspname = 'public' AND pg_get_userbyid(p.proowner) = 'postgres'\n             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')\n  LOOP\n    EXECUTE format('ALTER ROUTINE %s OWNER TO %I', r.sig, '{owner_literal}');\n  END LOOP;\nEND\n$pgctl$;\nSET ROLE {owner_ident};\n{ddl}\nRESET ROLE;\n"
     )
 }
 

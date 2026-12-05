@@ -3,9 +3,10 @@ id: deploy.storage
 title: Storage Provisioners
 status: implemented
 confidence: high
-last_verified: 2026-12-03
+last_verified: 2026-12-04
 verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
+  - backend-rs/bins/pgctl/src/scram.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/mod.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/settings.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs
@@ -347,3 +348,5 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust provisioners (`pg-deploy-plan` + `pgctl provision apply`); the TypeScript provisioners and self-signed storage certificates are retired, the Redis `ufw` remnant is documented as legacy.
+- 2026-12-03 (remote single-server hardening): fixes found deploying to Ubuntu 26.04 — `pg_controldata` resolved from `/usr/lib/postgresql/<major>/bin`; storage `ca.crt` installs the CA chain; login roles store a deterministic SCRAM-SHA-256 verifier (`{{scram:<name>}}` / `<name>_scram`, `bins/pgctl/src/scram.rs`) identical to the PgBouncer userlist (no comment header, owned by the pooler user) so SCRAM passes through; PgBouncer `LogsDirectory=`, TCP readiness probe and bounded login checks that run privileged with the uploaded role leaves (`/etc/pg/credentials/pg-client`). Executor: file markers include owner/group/mode; a daemon apply step's marker hashes its input steps' desired state so drift from an interrupted run is applied; TLS-material steps reload; secret-bearing scripts run from root-only files under `/run/pgctl` instead of `bash -c` argv.
+- 2026-12-04 (deploy-engine hardening): `credentials_for_config` adds `obj-client-cert` (`object-storage-client.crt`) and `obj-client-key` (`object-storage-client.key`) to `pg-core*` when object storage mTLS is enabled; `systemd::credential_environment_lines` exports `OBJECT_STORAGE_TLS_*=%d/...` in the systemd unit while `service_env::RemoteSystemd` strips literal `%d/` `MTLS_*` and `OBJECT_STORAGE_TLS_*` values from `config.env` (`EnvironmentFile=` does not expand `%d/`).

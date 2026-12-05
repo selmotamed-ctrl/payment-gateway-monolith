@@ -687,11 +687,28 @@ pub fn execute_remote_rollback(
     known_hosts: &mut KnownHosts,
     sudo_password_env: &str,
 ) -> Result<Vec<String>, String> {
+    execute_remote_rollback_with_secrets(
+        config,
+        target,
+        host_filter,
+        known_hosts,
+        None,
+        sudo_password_env,
+    )
+}
+
+/// Execute a remote `SO_REUSEPORT` reverse handoff across hosts, resolving secret-backed
+/// `host.sudo_password` entries when `secrets` is provided.
+pub fn execute_remote_rollback_with_secrets(
+    config: &PgctlConfig,
+    target: &ReleaseRecord,
+    host_filter: Option<&str>,
+    known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
+    sudo_password_env: &str,
+) -> Result<Vec<String>, String> {
     let plan_data = plan(config);
     let release_id = target.release_id();
-    let sudo_password = std::env::var(sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
     let policy = config.deployment.known_hosts_policy;
 
     let mut summary = Vec::new();
@@ -716,11 +733,13 @@ pub fn execute_remote_rollback(
         if is_local_host(&target_host.address) && target_host.key_path.is_none() {
             target_host.address = format!("local://{}", target_host.address);
         }
+        let sudo_password =
+            crate::config_load::resolve_sudo_password(host, secrets, sudo_password_env);
         let mut runner = RemoteRunner::connect_with_policy(
             &target_host,
             known_hosts,
             policy,
-            sudo_password.clone(),
+            sudo_password,
             |_, _| policy == KnownHostsPolicy::Tofu,
         )
         .map_err(|err| format!("connect host {}: {err}", host.name))?;
@@ -752,11 +771,12 @@ pub fn execute_remote_rollback(
         .into_iter()
         .filter(|c| host_filter.is_none_or(|h| h == c.host))
         .collect();
-    let verify_report = crate::commands_verify::verify_fleet(
+    let verify_report = crate::commands_verify::verify_fleet_with_secrets(
         config,
         &plan_data,
         &checks,
         known_hosts,
+        secrets,
         sudo_password_env,
         false,
     )?;
@@ -865,6 +885,19 @@ pub fn run_live_watch(
         return Report::ok(vec!["watch skipped (window_minutes = 0)".to_owned()]);
     }
 
+    let loaded_secrets = args
+        .secrets
+        .as_deref()
+        .and_then(|p| crate::secrets::load_secret_map_at(p).ok())
+        .or_else(|| {
+            crate::config_load::load_deployment_source(
+                cli,
+                args.file.as_deref(),
+                args.secrets.as_deref(),
+            )
+            .ok()
+            .map(|d| d.secrets)
+        });
     let interval = args.interval_secs.max(1);
     let max_iterations = policy.window_seconds.div_ceil(interval).max(2);
     let mut samples = Vec::new();
@@ -876,6 +909,7 @@ pub fn run_live_watch(
             config,
             &plan_data,
             &mut known_hosts,
+            loaded_secrets.as_ref(),
             &args.sudo_password_env,
         ) {
             Ok(curr) => {
@@ -893,11 +927,12 @@ pub fn run_live_watch(
                         let mut rollback_exit = EXIT_PRECONDITION;
                         if let Ok(mut state) = ReleaseState::load(&state_file) {
                             if let Some(prev) = state.previous().cloned() {
-                                match execute_remote_rollback(
+                                match execute_remote_rollback_with_secrets(
                                     config,
                                     &prev,
                                     None,
                                     &mut known_hosts,
+                                    loaded_secrets.as_ref(),
                                     &args.sudo_password_env,
                                 ) {
                                     Ok(rb_lines) => {
@@ -982,11 +1017,9 @@ fn collect_fleet_metrics_snapshot(
     config: &PgctlConfig,
     plan_data: &pg_deploy_plan::Plan,
     known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
     sudo_password_env: &str,
 ) -> Result<MetricsCounterSnapshot, String> {
-    let sudo_password = std::env::var(sudo_password_env)
-        .ok()
-        .filter(|v| !v.is_empty());
     let policy = config.deployment.known_hosts_policy;
 
     let mut total = MetricsCounterSnapshot::default();
@@ -1004,11 +1037,13 @@ fn collect_fleet_metrics_snapshot(
         if is_local_host(&target.address) && target.key_path.is_none() {
             target.address = format!("local://{}", target.address);
         }
+        let sudo_password =
+            crate::config_load::resolve_sudo_password(host, secrets, sudo_password_env);
         let mut runner = RemoteRunner::connect_with_policy(
             &target,
             known_hosts,
             policy,
-            sudo_password.clone(),
+            sudo_password,
             |_, _| policy == KnownHostsPolicy::Tofu,
         )
         .map_err(|err| format!("connect {}: {err}", host.name))?;
