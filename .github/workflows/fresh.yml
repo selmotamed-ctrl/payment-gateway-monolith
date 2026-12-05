@@ -168,9 +168,13 @@ jobs:
           set -euo pipefail
           # pgctl builds every enabled portal (and UAT when configured) with
           # `bun run build`, so the lockfile installs must exist before the deploy.
-          # These are independent workspaces, so install them concurrently.
+          # These are independent workspaces, so install them concurrently, bounded
+          # by the memory-safe concurrency computed for this runner.
+          eval "$(bash scripts/adaptive-cargo-env.sh)"
+          install_parallel=$((PGCTL_PORTAL_BUILD_PARALLEL + 1))
+          if [ "${install_parallel}" -gt 6 ]; then install_parallel=6; fi
           printf '%s\n' packages/ui admin-front merchant-front checkout-front fake-rails-front uat-studio |
-            xargs -P 6 -I{} sh -c '
+            xargs -P "${install_parallel}" -I{} sh -c '
               set -e
               echo "::group::bun install {}"
               cd "{}"
@@ -183,44 +187,59 @@ jobs:
           PORTAL_BUILD_PARALLEL: ${{ inputs.portal_build_parallel }}
         run: |
           set -euo pipefail
+          # Size rustc and portal builds from the runner's available memory. Low-memory
+          # machines run the two build groups sequentially; larger hosts overlap them.
+          eval "$(bash scripts/adaptive-cargo-env.sh)"
           parallel="${PORTAL_BUILD_PARALLEL:-2}"
           case "${parallel}" in
             ''|*[!0-9]*) parallel=2 ;;
           esac
           if [ "${parallel}" -lt 1 ]; then parallel=1; fi
+          if [ "${parallel}" -gt "${PGCTL_PORTAL_BUILD_PARALLEL}" ]; then
+            parallel="${PGCTL_PORTAL_BUILD_PARALLEL}"
+          fi
           if [ "${parallel}" -gt 6 ]; then parallel=6; fi
 
-          # Start the Rust release build first; it is the long pole. This is the
-          # same package set as pgctl's local builder, so `--skip-build` can use it.
-          (
-            cd backend-rs
-            cargo build --release --bins \
-              --package core-rs \
-              --package admin-edge \
-              --package merchant-edge \
-              --package checkout-edge \
-              --package fake-rails-rs \
-              --package backup-daemon-rs \
-              --package object-storage-daemon-rs \
-              --package pgctl \
+          build_rust() {
+            local cargo=(
+              cargo build --release --bins
+              --package core-rs
+              --package admin-edge
+              --package merchant-edge
+              --package checkout-edge
+              --package fake-rails-rs
+              --package backup-daemon-rs
+              --package object-storage-daemon-rs
+              --package pgctl
               --package wal-fetch
-          ) &
-          rust_pid=$!
+            )
+            (cd backend-rs && "${cargo[@]}")
+          }
 
-          # Build the four portals and UAT concurrently. pgctl publishes existing
-          # dist/ directories when the deploy runs with `--skip-build`.
-          printf '%s\n' admin-front merchant-front checkout-front fake-rails-front uat-studio |
-            xargs -P "${parallel}" -I{} sh -c '
-              set -e
-              echo "::group::bun run build {}"
-              cd "{}"
-              bun run build
-              echo "::endgroup::"
-            '
+          build_portals() {
+            printf '%s\n' admin-front merchant-front checkout-front fake-rails-front uat-studio |
+              xargs -P "${parallel}" -I{} sh -c '
+                set -e
+                echo "::group::bun run build {}"
+                cd "{}"
+                bun run build
+                echo "::endgroup::"
+              '
+          }
 
-          if ! wait "${rust_pid}"; then
-            echo "::error::Rust release build failed."
-            exit 1
+          if [ "${PGCTL_BUILD_CONCURRENT:-0}" = "1" ]; then
+            # Large host: overlap the Rust and portal builds.
+            build_rust &
+            rust_pid=$!
+            build_portals
+            if ! wait "${rust_pid}"; then
+              echo "::error::Rust release build failed."
+              exit 1
+            fi
+          else
+            # Small WSL/CI host: build sequentially so the two groups cannot OOM together.
+            build_rust
+            build_portals
           fi
 
           # --skip-build publishes existing dist/ directories; fail early if a

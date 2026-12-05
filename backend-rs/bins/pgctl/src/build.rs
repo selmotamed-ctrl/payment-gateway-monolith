@@ -102,6 +102,45 @@ pub fn resolve_strategy(
     }
 }
 
+/// Available memory in KiB, from `/proc/meminfo` when present.
+fn available_memory_kb() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    text.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+    })
+}
+
+/// Memory-safe Cargo settings for the current machine. The workspace release profile uses fat
+/// LTO and one codegen unit, which can exhaust a small WSL/CI host; low-memory machines get
+/// thin LTO, more codegen units and fewer rustc jobs. Explicit operator settings always win.
+fn adaptive_cargo_env() -> Vec<(&'static str, String)> {
+    const GIB_KB: u64 = 1024 * 1024;
+    let mem_kb = available_memory_kb().unwrap_or(4 * GIB_KB);
+    let cpus = std::thread::available_parallelism().map_or(2, |value| value.get());
+    let jobs = usize::try_from((mem_kb / (2 * GIB_KB)).max(1))
+        .unwrap_or(1)
+        .min(cpus)
+        .max(1);
+    let mut env = Vec::new();
+    if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
+        env.push(("CARGO_BUILD_JOBS", jobs.to_string()));
+    }
+    if mem_kb < 12 * GIB_KB {
+        if std::env::var_os("CARGO_PROFILE_RELEASE_LTO").is_none() {
+            env.push(("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned()));
+        }
+        if std::env::var_os("CARGO_PROFILE_RELEASE_CODEGEN_UNITS").is_none() {
+            env.push(("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16".to_owned()));
+        }
+        if std::env::var_os("CARGO_PROFILE_RELEASE_DEBUG").is_none() {
+            env.push(("CARGO_PROFILE_RELEASE_DEBUG", "0".to_owned()));
+        }
+    }
+    env
+}
+
 /// Build or reuse Rust release binaries locally, optionally stripping debug symbols.
 pub fn build_rust_release(
     repo: &Path,
@@ -118,31 +157,34 @@ pub fn build_rust_release(
     let all_present = BINARIES.iter().all(|b| bin_dir.join(b).is_file());
     let mut rebuilt = false;
     if !skip_build {
-        let status = Command::new("cargo")
-            .current_dir(&workspace)
-            .args([
-                "build",
-                "--release",
-                "--bins",
-                "--package",
-                "core-rs",
-                "--package",
-                "admin-edge",
-                "--package",
-                "merchant-edge",
-                "--package",
-                "checkout-edge",
-                "--package",
-                "fake-rails-rs",
-                "--package",
-                "backup-daemon-rs",
-                "--package",
-                "object-storage-daemon-rs",
-                "--package",
-                "pgctl",
-                "--package",
-                "wal-fetch",
-            ])
+        let mut cargo = Command::new("cargo");
+        cargo.current_dir(&workspace).args([
+            "build",
+            "--release",
+            "--bins",
+            "--package",
+            "core-rs",
+            "--package",
+            "admin-edge",
+            "--package",
+            "merchant-edge",
+            "--package",
+            "checkout-edge",
+            "--package",
+            "fake-rails-rs",
+            "--package",
+            "backup-daemon-rs",
+            "--package",
+            "object-storage-daemon-rs",
+            "--package",
+            "pgctl",
+            "--package",
+            "wal-fetch",
+        ]);
+        for (key, value) in adaptive_cargo_env() {
+            cargo.env(key, value);
+        }
+        let status = cargo
             .status()
             .map_err(|e| format!("failed to run cargo build --release: {e}"))?;
         if !status.success() {

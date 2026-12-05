@@ -635,6 +635,13 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
             lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_CERT_PATH=%d/obj-client-cert\n");
             lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_KEY_PATH=%d/obj-client-key\n");
         }
+        // Redis mTLS: the CA and the redis-client leaf are credentials, not files in the
+        // root-only /etc/pg/credentials source directory.
+        if has("tls-ca") && has("redis-client-cert") && has("redis-client-key") {
+            lines.push_str("Environment=REDIS_CA_CERT_PATH=%d/tls-ca\n");
+            lines.push_str("Environment=REDIS_CLIENT_CERT_PATH=%d/redis-client-cert\n");
+            lines.push_str("Environment=REDIS_CLIENT_KEY_PATH=%d/redis-client-key\n");
+        }
         if has("object_storage_kek_keyring") {
             lines.push_str(
                 "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring\n",
@@ -854,6 +861,25 @@ mod tests {
         assert!(edge.contains("Environment=MTLS_CLIENT_KEY_PATH=%d/tls-client-key"));
         assert!(edge.contains("Environment=MTLS_CA_CERT_PATH=%d/tls-ca"));
         assert!(!edge.contains("MTLS_SERVER_CERT_PATH"), "{edge}");
+    }
+
+    #[test]
+    fn core_redis_mtls_paths_point_at_load_credential_files() {
+        let mut credentials = credentials_for("pg-core-back");
+        credentials.push(Credential::new(
+            "redis-client-cert",
+            "pg-core-back",
+            "redis-client.crt",
+        ));
+        credentials.push(Credential::new(
+            "redis-client-key",
+            "pg-core-back",
+            "redis-client.key",
+        ));
+        let lines = credential_environment_lines("pg-core-back", &credentials);
+        assert!(lines.contains("Environment=REDIS_CA_CERT_PATH=%d/tls-ca"));
+        assert!(lines.contains("Environment=REDIS_CLIENT_CERT_PATH=%d/redis-client-cert"));
+        assert!(lines.contains("Environment=REDIS_CLIENT_KEY_PATH=%d/redis-client-key"));
     }
 
     #[test]

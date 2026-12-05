@@ -135,12 +135,7 @@ pub fn render_service_env_map(
         if config.database.tls {
             env.insert("DATABASE_SSLMODE".to_owned(), "verify-full".to_owned());
         }
-        if config.redis.tls {
-            env.insert(
-                "REDIS_CA_CERT_PATH".to_owned(),
-                format!("/etc/pg/credentials/{name}/internal-ca.crt"),
-            );
-        }
+
         if !sandbox {
             if let Some(replicas) = replica_endpoints(config) {
                 env.insert("DATABASE_REPLICA_HOSTS".to_owned(), replicas);

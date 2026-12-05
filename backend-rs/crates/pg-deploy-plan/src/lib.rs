@@ -148,6 +148,20 @@ pub fn credentials_for_config(
         for (id, file) in connection {
             credentials.push(Credential::new(id, service_name, file));
         }
+        // The managed Redis listener is mTLS (`tls-auth-clients yes`); the CA alone is not
+        // enough, so deliver the redis-client leaf to every core host that uses the cache.
+        if composable && config.redis.enabled && config.redis.tls {
+            credentials.push(Credential::new(
+                "redis-client-cert",
+                service_name,
+                "redis-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "redis-client-key",
+                service_name,
+                "redis-client.key",
+            ));
+        }
         if composable && config.database.tls && config.database.is_managed() {
             let role = config
                 .database
@@ -342,6 +356,31 @@ mod tests {
                 )),
             "edges never receive the core key ring or session seed"
         );
+    }
+
+    #[test]
+    fn core_gets_redis_client_material_when_redis_tls_is_enabled() {
+        let mut config = example();
+        config.database.app_password = Some("secret:pg_app_password".to_owned());
+        config.redis.enabled = true;
+        config.redis.tls = true;
+        let credentials = credentials_for_config(&config, "pg-core-back");
+        let cert = credentials
+            .iter()
+            .find(|credential| credential.id == "redis-client-cert")
+            .expect("redis-client cert");
+        let key = credentials
+            .iter()
+            .find(|credential| credential.id == "redis-client-key")
+            .expect("redis-client key");
+        assert!(cert.path.ends_with("/redis-client.crt"), "{cert:?}");
+        assert!(key.path.ends_with("/redis-client.key"), "{key:?}");
+
+        config.redis.tls = false;
+        let credentials = credentials_for_config(&config, "pg-core-back");
+        assert!(!credentials
+            .iter()
+            .any(|credential| credential.id.starts_with("redis-client")));
     }
 
     #[test]

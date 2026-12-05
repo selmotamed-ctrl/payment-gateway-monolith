@@ -715,7 +715,11 @@ pub fn redis_apply_script(
     };
     let detect = "for u in redis-server redis valkey; do for d in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do if [ -f \"$d/$u.service\" ] && [ ! -L \"$d/$u.service\" ]; then echo \"$u\"; exit 0; fi; done; done; echo redis-server";
     let tls_args = if tls {
-        format!("--tls --cacert {tls_dir}/ca.crt")
+        // `tls-auth-clients yes` rejects a client that presents no certificate. The PING probe
+        // must authenticate with the redis-client leaf, exactly like the application does.
+        format!(
+            "--tls --cacert {tls_dir}/ca.crt --cert {tls_dir}/client.crt --key {tls_dir}/client.key"
+        )
     } else {
         String::new()
     };
@@ -1353,6 +1357,18 @@ mod tests {
         assert!(acl.contains("user default off"));
         assert!(!acl.contains("hunter2"));
         assert_eq!(secrets.len(), 3);
+        let apply = redis_apply_script(
+            "",
+            6379,
+            true,
+            true,
+            "core",
+            "/etc/pg-redis/tls",
+            true,
+            false,
+        );
+        assert!(apply.contains("--cert /etc/pg-redis/tls/client.crt"));
+        assert!(apply.contains("--key /etc/pg-redis/tls/client.key"));
     }
 
     #[test]

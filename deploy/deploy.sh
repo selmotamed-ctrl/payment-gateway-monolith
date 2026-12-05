@@ -10,6 +10,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# Size rustc by the current machine's available memory. Fat LTO + one codegen unit can OOM a
+# small WSL/CI host; this exports CARGO_BUILD_JOBS and a low-memory thin-LTO profile.
+if [ -f "${REPO_ROOT}/scripts/adaptive-cargo-env.sh" ]; then
+  eval "$(bash "${REPO_ROOT}/scripts/adaptive-cargo-env.sh")"
+fi
+
 ENV_FILE="${SCRIPT_DIR}/deploy.env"
 FILE_FLAG="--env"
 if [ "${#}" -gt 0 ] && [ "${1#-}" = "${1}" ]; then

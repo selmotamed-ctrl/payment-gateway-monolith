@@ -310,7 +310,9 @@ fn redis_steps(
         "verify-ping",
         "the TLS listener answers PING with the core ACL user",
         StepKind::Verify,
-        false,
+        // The mTLS client key is 0600 and owned by the Redis unit user; a privileged read-only
+        // probe can present it without exposing the key to the deploy account.
+        true,
         ping_script,
         RestartPolicy::None,
         ping_secrets,
@@ -331,7 +333,7 @@ fn redis_steps(
             "verify-acl",
             "the default user is disabled",
             StepKind::Verify,
-            false,
+            true,
             acl_script,
             RestartPolicy::None,
             acl_secrets,
@@ -423,20 +425,25 @@ fn sentinel_steps(
             RestartPolicy::RestartIfChanged,
             Vec::new(),
         ),
-        verify_step(
+        script_step(
             "verify-monitor",
             format!("{unit} knows the master address"),
+            StepKind::Verify,
+            // mTLS Sentinel probes read the 0600 client key; run them privileged and read-only.
+            true,
             format!(
-                "redis-cli {} -p {sentinel_port} SENTINEL get-master-addr-by-name {SENTINEL_MONITOR}",
+                "set -eu\nredis-cli {} -p {sentinel_port} SENTINEL get-master-addr-by-name {SENTINEL_MONITOR} | grep -Fq -- {}",
                 if redis.tls {
-                    format!("--tls --cacert {REDIS_TLS_DIR}/ca.crt")
+                    format!(
+                        "--tls --cacert {REDIS_TLS_DIR}/ca.crt --cert {REDIS_TLS_DIR}/client.crt --key {REDIS_TLS_DIR}/client.key"
+                    )
                 } else {
                     String::new()
-                }
+                },
+                redis_host.private_ip
             ),
-            VerifyExpect::Contains {
-                value: redis_host.private_ip.clone(),
-            },
+            RestartPolicy::None,
+            Vec::new(),
         ),
     ]
 }
@@ -450,7 +457,11 @@ fn redis_checked_script(
     filter: &str,
 ) -> (String, Vec<String>) {
     let tls = if redis.tls {
-        format!("--tls --cacert {REDIS_TLS_DIR}/ca.crt")
+        // `tls-auth-clients yes` requires a client certificate; the core check uses the
+        // redis-client leaf uploaded beside the server material.
+        format!(
+            "--tls --cacert {REDIS_TLS_DIR}/ca.crt --cert {REDIS_TLS_DIR}/client.crt --key {REDIS_TLS_DIR}/client.key"
+        )
     } else {
         String::new()
     };
@@ -473,10 +484,14 @@ fn redis_checked_script(
     )
 }
 
-/// Internal-CA material for Redis (D4-T02).
+/// Internal-CA material for Redis (D4-T02). The `redis-client` leaf is required because
+/// `tls-auth-clients yes` rejects the provisioner's own PING/ACL probes without it.
 #[must_use]
 pub fn redis_tls_script() -> String {
-    super::postgres::tls_material_script(REDIS_TLS_DIR, "root", "root", false)
+    format!(
+        "{}\nfor f in client.crt client.key; do if [ ! -s {REDIS_TLS_DIR}/$f ]; then echo \"missing {REDIS_TLS_DIR}/$f: issue the redis-client leaf with 'pgctl pki'\" >&2; exit 1; fi; done",
+        super::postgres::tls_material_script(REDIS_TLS_DIR, "root", "root", false)
+    )
 }
 
 /// Resolve the installed unit user and converge ownership.
@@ -499,6 +514,8 @@ chmod 0640 {dir}/redis.conf
 chmod 0600 {dir}/users.acl 2>/dev/null || true
 if [ -s {tls}/server.key ]; then chmod 0600 {tls}/server.key; fi
 if [ -s {tls}/server.crt ]; then chmod 0644 {tls}/server.crt; fi
+if [ -s {tls}/client.key ]; then chmod 0600 {tls}/client.key; fi
+if [ -s {tls}/client.crt ]; then chmod 0644 {tls}/client.crt; fi
 if [ -s {tls}/ca.crt ]; then chmod 0644 {tls}/ca.crt; fi
 if [ -s {tls}/crl.pem ]; then chmod 0644 {tls}/crl.pem; fi",
         dir = REDIS_CONFIG_DIR,
@@ -511,7 +528,9 @@ if [ -s {tls}/crl.pem ]; then chmod 0644 {tls}/crl.pem; fi",
 #[must_use]
 pub fn sentinel_apply_script(unit: &str, conf_path: &str, port: u16, tls: bool) -> String {
     let tls_args = if tls {
-        format!("--tls --cacert {REDIS_TLS_DIR}/ca.crt")
+        format!(
+            "--tls --cacert {REDIS_TLS_DIR}/ca.crt --cert {REDIS_TLS_DIR}/client.crt --key {REDIS_TLS_DIR}/client.key"
+        )
     } else {
         String::new()
     };
@@ -593,6 +612,11 @@ mod tests {
         assert!(text.contains("pgctl firewall"));
         assert!(!text.contains("[ true = 1 ]"));
         assert!(!text.contains("[ false = 1 ]"));
+        // tls-auth-clients yes rejects a client with no certificate: every PING/ACL probe
+        // must present the redis-client leaf uploaded next to the server material.
+        assert!(text.contains("client.crt"));
+        assert!(text.contains("client.key"));
+        assert!(text.contains("missing /etc/pg-redis/tls/client.crt"));
     }
 
     #[test]
