@@ -34,6 +34,22 @@ const fail = (message: string): never => {
   process.exit(1);
 };
 
+// Build/dependency/VCS output must never feed a generated design artifact. Without this, a
+// machine with node_modules present generates a different test inventory than CI and --check
+// alternates between "out of date" and green.
+const WALK_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "target",
+  "coverage",
+  "playwright-report",
+  "test-results",
+  "blob-report",
+  ".git",
+  ".local",
+  ".pgctl-state",
+]);
+
 const walk = (directory: string, suffix = ".md"): string[] => {
   if (!existsSync(directory)) return [];
   const output: string[] = [];
@@ -46,8 +62,10 @@ const walk = (directory: string, suffix = ".md"): string[] => {
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) output.push(...walk(path, suffix));
-    else if (entry.isFile() && entry.name.endsWith(suffix)) output.push(path);
+    if (entry.isDirectory()) {
+      if (WALK_SKIP_DIRS.has(entry.name)) continue;
+      output.push(...walk(path, suffix));
+    } else if (entry.isFile() && entry.name.endsWith(suffix)) output.push(path);
   }
   return output;
 };

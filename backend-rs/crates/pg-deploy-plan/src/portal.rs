@@ -52,7 +52,7 @@ impl PortalKind {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "camelCase")]
 struct RuntimeConfigPayload {
     environment: String,
     api_base: String,
@@ -65,6 +65,8 @@ struct RuntimeConfigPayload {
     admin_show_help_panels: bool,
     fake_rails_enabled: bool,
     uat_studio_enabled: bool,
+    /// Public checkout base for `/verify/certificate/<publicId>`; empty when not configured.
+    academy_certificate_verify_url: Option<String>,
 }
 
 /// Render `window.__PG_RUNTIME_CONFIG__` JavaScript for `portal`.
@@ -80,6 +82,13 @@ pub fn render_runtime_config_js(config: &PgctlConfig, portal: PortalKind) -> Str
         PortalKind::Admin | PortalKind::Merchant | PortalKind::Checkout => "/api".to_owned(),
         PortalKind::FakeRails => "/api".to_owned(),
     };
+    let academy_certificate_verify_url = edges
+        .checkout
+        .public_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(|host| format!("https://{}/verify/certificate", host.trim_end_matches('/')));
 
     let payload = RuntimeConfigPayload {
         environment: config.deployment.environment.as_str().to_owned(),
@@ -111,16 +120,29 @@ mod tests {
         cfg.uat_studio.enabled = true;
         let js = render_runtime_config_js(&cfg, PortalKind::Admin);
         assert!(js.contains("window.__PG_RUNTIME_CONFIG__"));
-        assert!(js.contains("\"ADMIN_SHOW_CHECKLISTS\": false"));
-        assert!(js.contains("\"FAKE_RAILS_ENABLED\": false"));
-        assert!(js.contains("\"UAT_STUDIO_ENABLED\": false"));
+        assert!(js.contains("\"showChecklists\": false"));
+        assert!(js.contains("\"fakeRailsEnabled\": false"));
+        assert!(js.contains("\"uatStudioEnabled\": false"));
 
         let mut dev = PgctlConfig::new(Environment::Development);
         dev.services.fake_rails.enabled = true;
         dev.uat_studio.enabled = true;
         let dev_js = render_runtime_config_js(&dev, PortalKind::Admin);
-        assert!(dev_js.contains("\"ADMIN_SHOW_CHECKLISTS\": true"));
-        assert!(dev_js.contains("\"FAKE_RAILS_ENABLED\": true"));
-        assert!(dev_js.contains("\"UAT_STUDIO_ENABLED\": true"));
+        assert!(dev_js.contains("\"showChecklists\": true"));
+        assert!(dev_js.contains("\"fakeRailsEnabled\": true"));
+        assert!(dev_js.contains("\"uatStudioEnabled\": true"));
+    }
+
+    #[test]
+    fn renders_the_academy_certificate_verify_url_from_the_checkout_public_host() {
+        let mut cfg = PgctlConfig::new(Environment::Test);
+        cfg.services.edges.checkout.public_host = Some("checkout.example.test".to_owned());
+        let js = render_runtime_config_js(&cfg, PortalKind::Admin);
+        assert!(
+            js.contains(
+                "\"academyCertificateVerifyUrl\": \"https://checkout.example.test/verify/certificate\""
+            ),
+            "{js}"
+        );
     }
 }

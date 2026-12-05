@@ -10,13 +10,19 @@
 # Explicit CARGO_BUILD_JOBS / CARGO_PROFILE_RELEASE_* values win.
 set -euo pipefail
 
-mem_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+mem_kb="${PGCTL_MEM_AVAILABLE_KB:-}"
+if [ -z "${mem_kb}" ]; then
+  mem_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+fi
 if [ -z "${mem_kb}" ] || ! [ "${mem_kb}" -gt 0 ] 2>/dev/null; then
   # Unknown host: stay conservative. A 4 GiB budget permits two rustc jobs.
   mem_kb=4194304
 fi
 
-cpus="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+cpus="${PGCTL_CPU_COUNT:-}"
+if [ -z "${cpus}" ]; then
+  cpus="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+fi
 case "${cpus}" in
   ''|*[!0-9]*) cpus=2 ;;
 esac

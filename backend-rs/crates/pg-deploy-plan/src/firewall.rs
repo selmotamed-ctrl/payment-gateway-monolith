@@ -493,12 +493,18 @@ fn render_rule(rule: &FirewallRule) -> String {
     }
     let families: [(&str, &Vec<String>); 2] = [("ip", &v4), ("ip6", &v6)];
     for (family, sources) in families {
-        let mut line = format!("    {} dport {}", rule.proto.as_str(), rule.port);
-        if !sources.is_empty() {
-            line.push_str(&format!(" {family} saddr {{ {} }}", sources.join(", ")));
+        // A restricted rule has no source for this family: emitting an unqualified accept line
+        // would open the port to every address of that family. Only the restricted family line
+        // is rendered; the unrestricted case is handled after the loop.
+        if sources.is_empty() {
+            continue;
         }
-        line.push_str(&format!(" accept comment \"{comment}\"\n"));
-        lines.push_str(&line);
+        lines.push_str(&format!(
+            "    {} dport {} {family} saddr {{ {} }} accept comment \"{comment}\"\n",
+            rule.proto.as_str(),
+            rule.port,
+            sources.join(", ")
+        ));
     }
     if rule.from.is_empty() {
         // One unrestricted line is enough; the v4/v6 pair above would duplicate it.
@@ -606,6 +612,12 @@ mod tests {
                 "{}",
                 plan.ruleset
             );
+            // An IPv4-only allowlist must not produce an unqualified IPv6 accept line.
+            assert!(
+                !plan.ruleset.contains("tcp dport 22 accept"),
+                "restricted SSH opened on the missing family: {}",
+                plan.ruleset
+            );
         }
         let mut open = config();
         open.network.lan_allowlist.clear();
@@ -626,6 +638,8 @@ mod tests {
             .ruleset
             .contains("tcp dport 5432 ip saddr { 10.0.0.11/32, 127.0.0.1/32 }"));
         assert!(!db.ruleset.contains("203.0.113.10"));
+        // The PostgreSQL source list is IPv4-only; the missing IPv6 family must not be open.
+        assert!(!db.ruleset.contains("tcp dport 5432 accept"));
         let core = plans
             .iter()
             .find(|plan| plan.host == "core-1")

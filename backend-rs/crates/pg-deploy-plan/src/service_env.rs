@@ -246,10 +246,44 @@ pub fn render_service_env_map(
             {
                 env.insert("OBJECT_STORAGE_DAEMON_URL".to_owned(), obj);
             }
-            if config.object_storage.allow_insecure_http {
+            // The remote core performs the per-row GC and the destructive orphan sweep. The sweep
+            // must be off when Live and Sandbox share one vault: each plane has its own
+            // storage_objects table, so a plane that lists the whole vault would trash the other
+            // plane's active blobs (the 2026-11-15 incident).
+            env.insert(
+                "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
+                config.object_storage.active_kek_version.to_string(),
+            );
+            env.insert(
+                "OBJECT_STORAGE_TRASH_RETENTION_DAYS".to_owned(),
+                config.object_storage.trash_retention_days.to_string(),
+            );
+            env.insert(
+                "OBJECT_STORAGE_GC_GRACE_HOURS".to_owned(),
+                config.object_storage.gc_grace_hours.to_string(),
+            );
+            env.insert(
+                "OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED".to_owned(),
+                if config.sandbox.enabled {
+                    "false"
+                } else {
+                    "true"
+                }
+                .to_owned(),
+            );
+            env.insert(
+                "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
+                if config.object_storage.allow_insecure_http {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_owned(),
+            );
+            if !config.object_storage.root.trim().is_empty() {
                 env.insert(
-                    "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
-                    "true".to_owned(),
+                    "OBJECT_STORAGE_ROOT_DIR".to_owned(),
+                    config.object_storage.root.clone(),
                 );
             }
             let _ = mode;
@@ -612,6 +646,51 @@ mod tests {
         assert!(text.contains("SQLX_MAX_CONNECTIONS="));
         assert!(!text.contains("KMS_MASTER_KEY="));
         assert!(!text.contains("secret:"));
+    }
+
+    #[test]
+    fn sandbox_shared_vault_disables_the_core_orphan_sweep() {
+        let mut cfg = PgctlConfig::default();
+        cfg.sandbox.enabled = true;
+        cfg.services.object_storage.enabled = true;
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary],
+            ..pg_deploy_config::Host::default()
+        }];
+        let render = |cfg: &PgctlConfig| {
+            let p = plan(cfg);
+            let r = ResourcePlan::compute(cfg, &BTreeMap::new());
+            let svc = p.service("pg-core-back").expect("core");
+            render_service_env_map(
+                cfg,
+                &p,
+                svc,
+                &r,
+                EnvTargetMode::RemoteSystemd,
+                "0.1.0",
+                "deadbeef",
+            )
+        };
+        let sandbox = render(&cfg);
+        assert_eq!(
+            sandbox.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED").map(String::as_str),
+            Some("false"),
+            "Live and Sandbox share the vault; either plane sweeping it would trash the other's blobs"
+        );
+        assert!(sandbox.contains_key("OBJECT_STORAGE_ACTIVE_KEK_VERSION"));
+        assert!(sandbox.contains_key("OBJECT_STORAGE_TRASH_RETENTION_DAYS"));
+        assert!(sandbox.contains_key("OBJECT_STORAGE_GC_GRACE_HOURS"));
+
+        cfg.sandbox.enabled = false;
+        let live = render(&cfg);
+        assert_eq!(
+            live.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
+                .map(String::as_str),
+            Some("true")
+        );
     }
 
     #[test]

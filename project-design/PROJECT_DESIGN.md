@@ -13987,6 +13987,10 @@ The workspace release profile uses fat LTO and one codegen unit. On a 16 GiB WSL
 
 The workflow now pre-builds the nine release binaries and all portals/UAT, then deploys with `PGCTL_SKIP_BOOTSTRAP=1` and `--skip-build`. The deploy reuses the pre-built artifacts and does not rebuild them inside `pgctl`. The `runner` input selects a larger runtime; `portal_build_parallel` is an upper bound that the adaptive script may lower.
 
+### 3.5 Audit/log remote HBA
+
+The dedicated audit/log cluster HBA only admitted the primary's owner/app/worker roles. A remote core connects as `gw_audit_writer`/`gw_log_writer`, and the backup daemon uses the tier owner role, so those rules were missing. The audit/log `pg_hba` now appends the tier owner and writer roles for the core/backup/primary sources with `clientcert=verify-ca` (one process presents one client leaf, so the CN cannot be matched per role). A shared primary cluster still needs the same writer rules in the primary HBA; that remains a documented gap.
+
 ## 4. Root-level invariants
 
 1. Every certificate/key path has one shared constant or a single plan field; no module repeats a literal path.

@@ -65,7 +65,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1334 | 18 |
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 493 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
-| `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 690 | 6 |
+| `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 704 | 6 |
 | `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 408 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/metrics.rs` | 266 | 5 |
 | `backend-rs/crates/pg-deploy-plan/src/minio.rs` | 1823 | 12 |
@@ -74,11 +74,11 @@
 | `backend-rs/crates/pg-deploy-plan/src/object_storage.rs` | 2513 | 23 |
 | `backend-rs/crates/pg-deploy-plan/src/observability.rs` | 3022 | 27 |
 | `backend-rs/crates/pg-deploy-plan/src/plan.rs` | 1473 | 16 |
-| `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 127 | 1 |
+| `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 149 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 471 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 710 | 3 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 692 | 4 |
+| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 789 | 4 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 708 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/model.rs` | 760 | 4 |
@@ -715,7 +715,7 @@
 | `backend-rs/bins/pgctl/src/commands_lab.rs` | 885 | 4 |
 | `backend-rs/bins/pgctl/src/commands_local.rs` | 4657 | 19 |
 | `backend-rs/bins/pgctl/src/commands_ops.rs` | 1887 | 16 |
-| `backend-rs/bins/pgctl/src/commands_provision.rs` | 1553 | 12 |
+| `backend-rs/bins/pgctl/src/commands_provision.rs` | 1554 | 12 |
 | `backend-rs/bins/pgctl/src/commands_release.rs` | 1460 | 8 |
 | `backend-rs/bins/pgctl/src/commands_secrets.rs` | 750 | 5 |
 | `backend-rs/bins/pgctl/src/commands_stress.rs` | 434 | 6 |
@@ -926,6 +926,7 @@
 | `tests/unit/academy-next-step.test.ts` | 128 | 11 |
 | `tests/unit/academy-progress-merge.test.ts` | 148 | 9 |
 | `tests/unit/academy-progress-user-scope.test.ts` | 86 | 3 |
+| `tests/unit/adaptive-cargo-env.test.ts` | 58 | 4 |
 | `tests/unit/admin-bundle-lazy.test.ts` | 60 | 7 |
 | `tests/unit/audit-summary.test.ts` | 109 | 13 |
 | `tests/unit/authorities.test.ts` | 27 | 4 |
@@ -975,5 +976,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **970**
-- Total literal test declarations: **6294**
+- Total files: **971**
+- Total literal test declarations: **6300**

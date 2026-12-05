@@ -150,7 +150,7 @@ pub fn credentials_for_config(
         }
         // The managed Redis listener is mTLS (`tls-auth-clients yes`); the CA alone is not
         // enough, so deliver the redis-client leaf to every core host that uses the cache.
-        if composable && config.redis.enabled && config.redis.tls {
+        if config.redis.enabled && config.redis.tls {
             credentials.push(Credential::new(
                 "redis-client-cert",
                 service_name,

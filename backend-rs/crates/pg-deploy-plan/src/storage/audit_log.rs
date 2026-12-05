@@ -301,6 +301,19 @@ fn tier_steps(
             RestartPolicy::Reload,
             Vec::new(),
         ));
+        // The audit/log tiers use their own owner/writer roles, not the primary's app role.
+        // A co-located core reaches them over loopback (verify-ca), but a remote core/backup
+        // must be admitted explicitly. Their clients present a CA-signed leaf (the app or
+        // backup identity), so the CN cannot be matched here: verify the chain (verify-ca).
+        let mut hba = super::render::pg_hba(postgres, &sources, &[], false);
+        for source in &sources {
+            let mask = if source.contains(':') { "128" } else { "32" };
+            for role in [&tier.owner_role, &tier.writer_role] {
+                hba.push_str(&format!(
+                    "hostssl all             {role:<15} {source}/{mask}            scram-sha-256 clientcert=verify-ca\n"
+                ));
+            }
+        }
         steps.push(file_step(
             "pg-hba",
             "write hostssl-only pg_hba.conf (core, backup and the primary only)",
@@ -309,7 +322,7 @@ fn tier_steps(
             0o640,
             "postgres",
             "postgres",
-            super::render::pg_hba(postgres, &sources, &[], false),
+            hba,
             RestartPolicy::Reload,
             Vec::new(),
         ));
@@ -612,6 +625,9 @@ mod tests {
         assert!(text.contains("true/false"));
         assert!(text.contains("verify-chain"));
         assert!(text.contains("hostssl"));
+        // Remote core/backup connections use the dedicated audit/log roles, not the primary app role.
+        assert!(text.contains("gw_audit_writer"));
+        assert!(text.contains("clientcert=verify-ca"));
         assert!(text.contains("listen_addresses = '127.0.0.1,10.0.0.23'"));
         assert!(
             !text.contains("listen_addresses = '*'"),

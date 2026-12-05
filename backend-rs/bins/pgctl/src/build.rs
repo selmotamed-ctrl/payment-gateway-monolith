@@ -121,8 +121,7 @@ fn adaptive_cargo_env() -> Vec<(&'static str, String)> {
     let cpus = std::thread::available_parallelism().map_or(2, |value| value.get());
     let jobs = usize::try_from((mem_kb / (2 * GIB_KB)).max(1))
         .unwrap_or(1)
-        .min(cpus)
-        .max(1);
+        .clamp(1, cpus.max(1));
     let mut env = Vec::new();
     if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
         env.push(("CARGO_BUILD_JOBS", jobs.to_string()));
@@ -162,6 +161,7 @@ pub fn build_rust_release(
             "build",
             "--release",
             "--bins",
+            "--locked",
             "--package",
             "core-rs",
             "--package",

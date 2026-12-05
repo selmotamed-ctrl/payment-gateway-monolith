@@ -881,32 +881,33 @@ pub(crate) fn build_storage_tls_bindings(
         // `tls-auth-clients yes` also applies to the provisioner's own redis-cli PING and ACL
         // checks. Upload the redis-client leaf beside the server material so those checks can
         // present a certificate instead of being rejected with "peer did not return a certificate".
-        if target == ProvisionTarget::Redis {
-            if let Some(client) = tls_plan.clients.iter().find(|c| c.name == "redis-client") {
-                let mut client_creds = Vec::new();
-                for (id, local_path, file, mode) in [
-                    ("redis-client-cert", &client.cert, "client.crt", 0o644u32),
-                    ("redis-client-key", &client.key, "client.key", 0o600u32),
-                ] {
-                    if let Ok(bytes) =
-                        std::fs::read(crate::util::expand_tilde(Path::new(local_path)))
-                    {
-                        client_creds.push(ResolvedCredential {
-                            id: id.to_owned(),
-                            path: format!("{REDIS_TLS_DIR}/{file}"),
-                            mode,
-                            data: bytes,
-                        });
-                    }
+        let redis_client = if target == ProvisionTarget::Redis {
+            tls_plan.clients.iter().find(|c| c.name == "redis-client")
+        } else {
+            None
+        };
+        if let Some(client) = redis_client {
+            let mut client_creds = Vec::new();
+            for (id, local_path, file, mode) in [
+                ("redis-client-cert", &client.cert, "client.crt", 0o644u32),
+                ("redis-client-key", &client.key, "client.key", 0o600u32),
+            ] {
+                if let Ok(bytes) = std::fs::read(crate::util::expand_tilde(Path::new(local_path))) {
+                    client_creds.push(ResolvedCredential {
+                        id: id.to_owned(),
+                        path: format!("{REDIS_TLS_DIR}/{file}"),
+                        mode,
+                        data: bytes,
+                    });
                 }
-                if !client_creds.is_empty() {
-                    out.entry(ep.host.clone())
-                        .or_default()
-                        .push(CredentialBinding::new(
-                            &["verify-tls-material"],
-                            client_creds,
-                        ));
-                }
+            }
+            if !client_creds.is_empty() {
+                out.entry(ep.host.clone())
+                    .or_default()
+                    .push(CredentialBinding::new(
+                        &["verify-tls-material"],
+                        client_creds,
+                    ));
             }
         }
         // The pooler login checks authenticate as the owner/app roles; `client_tls_sslmode =

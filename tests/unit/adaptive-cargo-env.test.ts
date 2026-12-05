@@ -1,0 +1,57 @@
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import { describe, expect, test } from "vitest";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
+const SCRIPT = join(REPO_ROOT, "scripts", "adaptive-cargo-env.sh");
+
+const runScript = (
+  memKb: number,
+  cpus: number,
+  extraEnv: Record<string, string> = {},
+): string =>
+  execFileSync("bash", [SCRIPT], {
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+      PGCTL_MEM_AVAILABLE_KB: String(memKb),
+      PGCTL_CPU_COUNT: String(cpus),
+      ...extraEnv,
+    },
+  });
+
+describe("adaptive cargo environment", () => {
+  test("a large host keeps fat LTO and allows overlapping builds", () => {
+    const output = runScript(16 * 1024 * 1024, 8);
+    expect(output).toContain("export CARGO_BUILD_JOBS=8");
+    expect(output).not.toContain("CARGO_PROFILE_RELEASE_LTO");
+    expect(output).toContain("export PGCTL_PORTAL_BUILD_PARALLEL=5");
+    expect(output).toContain("export PGCTL_BUILD_CONCURRENT=1");
+  });
+
+  test("a 7 GiB CI/WSL host degrades LTO and serialises the build groups", () => {
+    const output = runScript(7 * 1024 * 1024, 4);
+    expect(output).toContain("export CARGO_BUILD_JOBS=3");
+    expect(output).toContain("export CARGO_PROFILE_RELEASE_LTO=thin");
+    expect(output).toContain("export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16");
+    expect(output).toContain("export CARGO_PROFILE_RELEASE_DEBUG=0");
+    expect(output).toContain("export PGCTL_PORTAL_BUILD_PARALLEL=2");
+    expect(output).toContain("export PGCTL_BUILD_CONCURRENT=0");
+  });
+
+  test("a 3 GiB host runs one rustc job and one portal build", () => {
+    const output = runScript(3 * 1024 * 1024, 8);
+    expect(output).toContain("export CARGO_BUILD_JOBS=1");
+    expect(output).toContain("export PGCTL_PORTAL_BUILD_PARALLEL=1");
+    expect(output).toContain("export PGCTL_BUILD_CONCURRENT=0");
+  });
+
+  test("explicit operator settings win", () => {
+    const output = runScript(7 * 1024 * 1024, 4, {
+      CARGO_BUILD_JOBS: "9",
+      CARGO_PROFILE_RELEASE_LTO: "fat",
+    });
+    expect(output).not.toContain("export CARGO_BUILD_JOBS=");
+    expect(output).not.toContain("export CARGO_PROFILE_RELEASE_LTO=");
+  });
+});

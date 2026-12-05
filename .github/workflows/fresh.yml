@@ -74,7 +74,9 @@ jobs:
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          # Pin the Bun used to build the deployed portals; a moving `latest` changes lockfile
+          # and build behaviour between deploys.
+          bun-version: "1.4.5"
 
       - name: Install deploy tools
         run: |
@@ -137,12 +139,10 @@ jobs:
           # loopback-only or private-LAN list would lock it out mid-deploy.
           # The 60s auto-revert guard restores the old table, but stage 7 fails.
           if [ -n "${LAN_ALLOWLIST_INPUT}" ]; then
-            printf '\n# Added by .github/workflows/fresh.yml (lan_allowlist input)\nLAN_ALLOWED_CIDRS=%s\n' "${LAN_ALLOWLIST_INPUT}" >> deploy/deploy.env
-            echo "LAN_ALLOWED_CIDRS overridden by the lan_allowlist input."
-            exit 0
+            current="${LAN_ALLOWLIST_INPUT}"
+          else
+            current="$(awk -F= '/^LAN_ALLOWED_CIDRS=/{sub(/^LAN_ALLOWED_CIDRS=/,""); print}' deploy/deploy.env | tail -n1)"
           fi
-
-          current="$(awk -F= '/^LAN_ALLOWED_CIDRS=/{sub(/^LAN_ALLOWED_CIDRS=/,""); print}' deploy/deploy.env | tail -n1)"
           current="$(printf '%s' "${current}" | tr -d "\"'" | sed 's/[[:space:]]*#.*$//' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
           if [ -z "${current}" ]; then
             echo "LAN_ALLOWED_CIDRS is empty (SSH is open to any source); leaving it unchanged."
@@ -155,11 +155,13 @@ jobs:
               ;;
           esac
 
-          runner_ip="$(curl -fsS --max-time 15 https://api.ipify.org || curl -fsS --max-time 15 https://ipv4.icanhazip.com || true)"
+          runner_ip="$(curl -4 -fsS --max-time 15 https://api.ipify.org || curl -4 -fsS --max-time 15 https://ipv4.icanhazip.com || true)"
           if ! printf '%s' "${runner_ip}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-            echo "::error::Could not determine the runner's public IPv4 address; set the lan_allowlist input instead."
+            echo "::error::Could not determine the runner's public IPv4 address; set the lan_allowlist input to a value that includes this runner."
             exit 1
           fi
+          # The input is an addition to the runner, not a replacement for it: a private override
+          # must not lock the runner out at stage 7/16.
           printf '\n# Added by .github/workflows/fresh.yml (this runner)\nLAN_ALLOWED_CIDRS=%s,%s/32\n' "${current}" "${runner_ip}" >> deploy/deploy.env
           echo "Added ${runner_ip}/32 to LAN_ALLOWED_CIDRS (now ${current},${runner_ip}/32)."
 
@@ -202,7 +204,7 @@ jobs:
 
           build_rust() {
             local cargo=(
-              cargo build --release --bins
+              cargo build --release --bins --locked
               --package core-rs
               --package admin-edge
               --package merchant-edge
@@ -245,8 +247,8 @@ jobs:
           # --skip-build publishes existing dist/ directories; fail early if a
           # portal build did not produce one instead of silently keeping the old UI.
           for dir in admin-front merchant-front checkout-front fake-rails-front uat-studio; do
-            test -d "${dir}/dist" || {
-              echo "::error::missing ${dir}/dist after the frontend build"
+            test -s "${dir}/dist/index.html" || {
+              echo "::error::missing ${dir}/dist/index.html after the frontend build"
               exit 1
             }
           done
@@ -254,11 +256,19 @@ jobs:
           # pgctl strips binaries when it builds them; --skip-build does not, so
           # strip here to keep the release upload small.
           for bin in core-rs admin-edge merchant-edge checkout-edge fake-rails-rs backup-daemon-rs object-storage-daemon-rs pgctl wal-fetch; do
-            test -x "backend-rs/target/release/${bin}" || {
+            src="backend-rs/target/release/${bin}"
+            test -x "${src}" || {
               echo "::error::missing release binary ${bin}"
               exit 1
             }
-            strip --strip-unneeded "backend-rs/target/release/${bin}" 2>/dev/null || true
+            # Strip to a sibling and rename atomically: an interrupted in-place strip can leave
+            # a truncated binary that the Rust cache would reuse.
+            tmp="${src}.strip.$$"
+            if strip --strip-unneeded -o "${tmp}" "${src}" 2>/dev/null; then
+              mv -f "${tmp}" "${src}"
+            else
+              rm -f "${tmp}"
+            fi
           done
 
       - name: Fresh deploy
@@ -282,3 +292,13 @@ jobs:
           # an empty known_hosts file; it still rejects changed host keys.
           # `--yes` keeps the run non-interactive.
           ./deploy/deploy.sh deploy/deploy.env "${FLAGS[@]}"
+
+      - name: Remove deployment secrets from the runner
+        if: always()
+        run: |
+          set -euo pipefail
+          # Hosted runners are ephemeral, but self-hosted runners are not: never leave the
+          # SSH key, env file, state secret store or host pins readable for the next job.
+          rm -f "${HOME}/.ssh/deploy_key" deploy/deploy.env
+          rm -rf deploy/.pgctl-state "${HOME}/.local/state/pgctl"
+          rm -f "${HOME}/.config/pgctl/known_hosts"
