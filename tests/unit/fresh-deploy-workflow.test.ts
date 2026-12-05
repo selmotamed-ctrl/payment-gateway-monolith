@@ -46,4 +46,9 @@ describe("fresh deploy workflow", () => {
     expect(workflow).toContain("https://api.ipify.org");
     expect(workflow).toContain("LAN_ALLOWED_CIDRS");
   });
+
+  test("supports verbose streaming", () => {
+    expect(workflow).toContain("verbose:");
+    expect(workflow).toContain("FLAGS+=(--verbose)");
+  });
 });

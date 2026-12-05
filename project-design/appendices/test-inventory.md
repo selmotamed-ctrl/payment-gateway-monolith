@@ -736,7 +736,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2811 | 6 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2944 | 6 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 949 | 8 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1813 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -944,7 +944,7 @@
 | `tests/unit/dark-overlay-colors.test.ts` | 16 | 1 |
 | `tests/unit/dispute-evidence.test.ts` | 101 | 7 |
 | `tests/unit/evolution-contracts.test.ts` | 278 | 8 |
-| `tests/unit/fresh-deploy-workflow.test.ts` | 50 | 5 |
+| `tests/unit/fresh-deploy-workflow.test.ts` | 55 | 6 |
 | `tests/unit/frontend-contracts.test.ts` | 140 | 6 |
 | `tests/unit/frontend-security-admin.test.ts` | 188 | 21 |
 | `tests/unit/frontend-security-checkout.test.ts` | 335 | 42 |
@@ -976,4 +976,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **970**
-- Total literal test declarations: **6290**
+- Total literal test declarations: **6291**

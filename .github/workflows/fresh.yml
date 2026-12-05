@@ -26,6 +26,10 @@ on:
         description: "Optional LAN_ALLOWED_CIDRS override for this run (e.g. 0.0.0.0/0,::/0 for a public test server). Empty keeps DEPLOY_ENV plus this runner's IPv4."
         type: string
         default: ""
+      verbose:
+        description: "Stream detailed stage and subcommand logs (secrets remain redacted)."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -169,6 +173,9 @@ jobs:
           fi
           if [ "${{ inputs.skip_watch }}" = "true" ]; then
             FLAGS+=(--skip-watch)
+          fi
+          if [ "${{ inputs.verbose }}" = "true" ]; then
+            FLAGS+=(--verbose)
           fi
           # `--accept-new-host-keys` is required because a hosted runner starts with
           # an empty known_hosts file; it still rejects changed host keys.

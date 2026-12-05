@@ -200,6 +200,29 @@ fn fail_with_subreport(mut log_lines: Vec<String>, r: Report) -> Report {
     }
 }
 
+/// Append an orchestration log line and stream it immediately in verbose mode.
+macro_rules! push_log {
+    ($log_lines:expr, $verbose:expr, $value:expr $(,)?) => {{
+        let line = $value;
+        if $verbose {
+            eprintln!("{line}");
+        }
+        $log_lines.push(line);
+    }};
+}
+
+/// Stream a subcommand report in verbose mode. The subcommand has already redacted secrets.
+fn print_subreport(verbose: bool, label: &str, report: &Report) {
+    if !verbose {
+        return;
+    }
+    for line in report.stdout.iter().chain(report.stderr.iter()) {
+        if !line.trim().is_empty() {
+            eprintln!("[{label}] {line}");
+        }
+    }
+}
+
 /// Filter helpers for `--only` tier subsets and `--nodes` host selection.
 #[must_use]
 pub fn want_tier(only: &[String], aliases: &[&str]) -> bool {
@@ -360,12 +383,16 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     );
     let sub_cli = synthetic_cli(cli, &effective_config_path, false);
     let plan_data = pg_deploy_plan::plan(&loaded.config);
-    log_lines.push(format!(
-        "[1/16] loaded {} deployment ({} host(s), {} planned service(s))",
-        loaded.config.deployment.environment.as_str(),
-        loaded.config.hosts.len(),
-        plan_data.services.len()
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!(
+            "[1/16] loaded {} deployment ({} host(s), {} planned service(s))",
+            loaded.config.deployment.environment.as_str(),
+            loaded.config.hosts.len(),
+            plan_data.services.len()
+        )
+    );
     stage_done!("load & validate");
 
     // Persist auditable plan.json beside state dir.
@@ -418,20 +445,28 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         .iter()
         .filter(|finding| finding.severity != PreflightSeverity::Error)
     {
-        log_lines.push(format!(
-            "  WARN [{}] {}@{}: {}",
-            finding.phase, finding.code, finding.host, finding.message
-        ));
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!(
+                "  WARN [{}] {}@{}: {}",
+                finding.phase, finding.code, finding.host, finding.message
+            )
+        );
     }
-    log_lines.push(format!(
-        "[2/16] preflight passed ({} finding(s), mode={})",
-        preflight.findings.len(),
-        if args.offline || args.skip_preflight {
-            "offline"
-        } else {
-            "live"
-        }
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!(
+            "[2/16] preflight passed ({} finding(s), mode={})",
+            preflight.findings.len(),
+            if args.offline || args.skip_preflight {
+                "offline"
+            } else {
+                "live"
+            }
+        )
+    );
     stage_done!("preflight");
     if args.preflight_only {
         return Report::ok(log_lines);
@@ -468,11 +503,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         );
     }
     let storage_mode_str = mode_plan.fleet_mode.provision_mode().as_str();
-    log_lines.push(format!(
-        "[3/16] resolved modes (fleet={}, storage={storage_mode_str}, {} host allocation(s))",
-        mode_plan.fleet_mode.as_str(),
-        resource_plan.hosts.len()
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!(
+            "[3/16] resolved modes (fleet={}, storage={storage_mode_str}, {} host allocation(s))",
+            mode_plan.fleet_mode.as_str(),
+            resource_plan.hosts.len()
+        )
+    );
     stage_done!("mode & resource plan");
 
     // -------------------------------------------------------------------------
@@ -544,25 +583,35 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 }
             }
             EffectiveBuildStrategy::Remote => {
-                log_lines.push(
+                push_log!(
+                    log_lines,
+                    cli.verbose,
                     "[4/16] build strategy=remote (using pre-built bin_dir / remote binaries)"
                         .to_owned(),
                 );
             }
             EffectiveBuildStrategy::Skip => {
-                log_lines.push("[4/16] build skipped per [build].strategy".to_owned());
+                push_log!(
+                    log_lines,
+                    cli.verbose,
+                    "[4/16] build skipped per [build].strategy".to_owned()
+                );
             }
         }
         let _ = mark_done(&mut cp, &cp_path, "build");
     } else {
-        log_lines.push(format!(
-            "[4/16] build {}",
-            if args.dry_run {
-                "(dry-run)"
-            } else {
-                "skipped/resumed"
-            }
-        ));
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!(
+                "[4/16] build {}",
+                if args.dry_run {
+                    "(dry-run)"
+                } else {
+                    "skipped/resumed"
+                }
+            )
+        );
         stage_done!("build");
     }
 
@@ -643,10 +692,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         }
         let _ = mark_done(&mut cp, &cp_path, "pki");
     }
-    log_lines.push(format!(
-        "[5/16] internal PKI ready at {}",
-        pki_dir.display()
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!("[5/16] internal PKI ready at {}", pki_dir.display())
+    );
     stage_done!("internal PKI");
 
     // -------------------------------------------------------------------------
@@ -712,17 +762,25 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             Err(err) => return Report::failure(format!("release package: {err}")),
         }
     }
-    log_lines.push(format!("[6/16] release artifact prepared ({release_id})"));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!("[6/16] release artifact prepared ({release_id})")
+    );
     stage_done!("release package");
 
     if args.dry_run {
         log_lines
             .push("[7-16/16] dry-run mode enabled: stopping before remote mutations".to_owned());
-        log_lines.push(format!(
-            "ready to deploy {} to {} host(s)",
-            release_id,
-            loaded.config.hosts.len()
-        ));
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!(
+                "ready to deploy {} to {} host(s)",
+                release_id,
+                loaded.config.hosts.len()
+            )
+        );
         return Report::ok(log_lines);
     }
 
@@ -871,12 +929,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 exec: pexec.clone(),
             }),
         );
+        print_subreport(cli.verbose, "firewall", &r);
         if r.exit != EXIT_OK {
             return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "firewall");
     }
-    log_lines.push("[7/16] host bootstrap, sysctl & nftables firewall stage checked".to_owned());
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[7/16] host bootstrap, sysctl & nftables firewall stage checked".to_owned()
+    );
     stage_done!("bootstrap & pre-wipe");
 
     // -------------------------------------------------------------------------
@@ -910,14 +973,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 exec: pexec.clone(),
             }),
         );
+        print_subreport(cli.verbose, "storage", &r);
         if r.exit != EXIT_OK {
             return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "storage");
     }
-    log_lines.push(format!(
-        "[8/16] storage tier stage checked (mode={storage_mode_str})"
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!("[8/16] storage tier stage checked (mode={storage_mode_str})")
+    );
     stage_done!("storage provisioning");
 
     // -------------------------------------------------------------------------
@@ -1282,10 +1348,14 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         }
         let _ = mark_done(&mut cp, &cp_path, "upload");
     }
-    log_lines.push(format!(
-        "[10/16] streamed binaries & portal bundles in parallel to {} host(s)",
-        selected_hosts.len()
-    ));
+    push_log!(
+        log_lines,
+        cli.verbose,
+        format!(
+            "[10/16] streamed binaries & portal bundles in parallel to {} host(s)",
+            selected_hosts.len()
+        )
+    );
     stage_done!("release & portal upload");
 
     // -------------------------------------------------------------------------
@@ -1338,13 +1408,18 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     exec: pexec.clone(),
                 }),
             );
+            print_subreport(cli.verbose, "auxiliary", &r);
             if r.exit != EXIT_OK {
                 return fail_with_subreport(log_lines, r);
             }
         }
         let _ = mark_done(&mut cp, &cp_path, "auxiliary");
     }
-    log_lines.push("[9/16] auxiliary tiers converged".to_owned());
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[9/16] auxiliary tiers converged".to_owned()
+    );
     stage_done!("auxiliary services");
 
     // -------------------------------------------------------------------------
@@ -1425,7 +1500,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                             .upload(&cred.path, cred.mode, &cred.data)
                             .map_err(|e| format!("upload {} -> {}: {e}", cred.path, core_host.name))
                             .unwrap_or_else(|e| {
-                                log_lines.push(format!("  WARNING {e}"));
+                                push_log!(log_lines, cli.verbose, format!("  WARNING {e}"));
                             });
                     }
                 }
@@ -1612,7 +1687,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                         true,
                     ));
                 } else {
-                    log_lines.push(format!(
+                    push_log!(log_lines, cli.verbose, format!(
                         "  admin bootstrap skipped: admin_bootstrap.password is not in the store ({email})"
                     ));
                 }
@@ -1656,7 +1731,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             }
             for (label, command, required) in &bootstrap {
                 match run_remote(&mut runner, &seed_env, command, Duration::from_secs(3600)) {
-                    Ok(out) if out.success() => log_lines.push(format!("  {label}: ok")),
+                    Ok(out) if out.success() => {
+                        push_log!(log_lines, cli.verbose, format!("  {label}: ok"))
+                    }
                     Ok(out) => {
                         let detail = String::from_utf8_lossy(&out.stderr);
                         let detail = detail.lines().rev().take(5).collect::<Vec<_>>();
@@ -1669,14 +1746,14 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                             let _ = runner.close();
                             return Report::failure(message);
                         }
-                        log_lines.push(format!("  WARNING {message}"));
+                        push_log!(log_lines, cli.verbose, format!("  WARNING {message}"));
                     }
                     Err(err) => {
                         if *required {
                             let _ = runner.close();
                             return Report::failure(format!("{label}: {err}"));
                         }
-                        log_lines.push(format!("  WARNING {label}: {err}"));
+                        push_log!(log_lines, cli.verbose, format!("  WARNING {label}: {err}"));
                     }
                 }
             }
@@ -1698,14 +1775,22 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                             )) {
                                 Ok(sum) => {
                                     let rows: u64 = sum.tables.iter().map(|t| t.rows).sum();
-                                    log_lines.push(format!(
-                                        "  sandbox sync: merged {} rows across {} table(s)",
-                                        rows,
-                                        sum.tables.len()
-                                    ));
+                                    push_log!(
+                                        log_lines,
+                                        cli.verbose,
+                                        format!(
+                                            "  sandbox sync: merged {} rows across {} table(s)",
+                                            rows,
+                                            sum.tables.len()
+                                        )
+                                    );
                                 }
                                 Err(err) => {
-                                    log_lines.push(format!("  sandbox sync skipped/warn: {err}"))
+                                    push_log!(
+                                        log_lines,
+                                        cli.verbose,
+                                        format!("  sandbox sync skipped/warn: {err}")
+                                    )
                                 }
                             }
                         }
@@ -1716,7 +1801,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         }
         let _ = mark_done(&mut cp, &cp_path, "migrate");
     }
-    log_lines.push("[12/16] database migrations & idempotent data bootstrap applied".to_owned());
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[12/16] database migrations & idempotent data bootstrap applied".to_owned()
+    );
     stage_done!("migrations & base seed");
 
     // -------------------------------------------------------------------------
@@ -1746,6 +1835,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     secrets: effective_secrets_path.clone(),
                 }),
             );
+            print_subreport(cli.verbose, "service", &r);
             if r.exit != EXIT_OK {
                 return Report {
                     exit: r.exit,
@@ -1756,7 +1846,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         }
         let _ = mark_done(&mut cp, &cp_path, "services");
     }
-    log_lines.push(
+    push_log!(
+        log_lines,
+        cli.verbose,
         "[11/16] service accounts, config.env, systemd units & credentials installed".to_owned(),
     );
     stage_done!("service install");
@@ -1961,7 +2053,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 prelude = crate::db_urls::STDIN_ENV_PRELUDE,
             );
             match runner.run_privileged_with_stdin(&script, Duration::from_secs(3600), &stdin) {
-                Ok(out) if out.success() => log_lines.push("  seed synthetic: ok".to_owned()),
+                Ok(out) if out.success() => {
+                    push_log!(log_lines, cli.verbose, "  seed synthetic: ok".to_owned())
+                }
                 Ok(out) => {
                     let detail = String::from_utf8_lossy(&out.stderr);
                     let detail = detail.lines().rev().take(8).collect::<Vec<_>>();
@@ -2017,12 +2111,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 exec: pexec.clone(),
             }),
         );
+        print_subreport(cli.verbose, "nginx", &r);
         if r.exit != EXIT_OK {
             return fail_with_subreport(log_lines, r);
         }
         let _ = mark_done(&mut cp, &cp_path, "nginx");
     }
-    log_lines.push("[13/16] nginx reverse proxies & TLS certificates converged".to_owned());
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "[13/16] nginx reverse proxies & TLS certificates converged".to_owned()
+    );
     stage_done!("nginx & public TLS");
 
     // -------------------------------------------------------------------------
@@ -2254,7 +2353,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         }
         let _ = mark_done(&mut cp, &cp_path, "handoff");
     }
-    log_lines.push(
+    push_log!(
+        log_lines,
+        cli.verbose,
         "[14/16] zero-downtime SO_REUSEPORT rolling handoff complete & old releases pruned"
             .to_owned(),
     );
@@ -2280,6 +2381,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             Ok(report) => report,
             Err(err) => return Report::failure(format!("verify stage: {err}")),
         };
+        if cli.verbose {
+            for outcome in &verify_report.outcomes {
+                eprintln!(
+                    "[verify] {} {}@{}: {}",
+                    if outcome.ok { "ok" } else { "FAIL" },
+                    outcome.name,
+                    outcome.host,
+                    outcome.detail
+                );
+            }
+        }
         if verify_report.failed > 0 {
             let mut stderr = vec![format!(
                 "verification failed ({}/{} passed, {} failed)",
@@ -2297,12 +2409,20 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 stderr,
             };
         }
-        log_lines.push(format!(
-            "[15/16] fleet verify passed ({}/{} checks)",
-            verify_report.passed, verify_report.total
-        ));
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!(
+                "[15/16] fleet verify passed ({}/{} checks)",
+                verify_report.passed, verify_report.total
+            )
+        );
     } else {
-        log_lines.push("[15/16] fleet verify skipped (--skip-verify)".to_owned());
+        push_log!(
+            log_lines,
+            cli.verbose,
+            "[15/16] fleet verify skipped (--skip-verify)".to_owned()
+        );
     }
     stage_done!("fleet verify");
 
@@ -2331,15 +2451,24 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             &loaded.config,
             &watch_policy,
         );
+        print_subreport(cli.verbose, "watch", &wr);
         if wr.exit != EXIT_OK {
             return fail_with_subreport(log_lines, wr);
         }
-        log_lines.push(format!(
-            "[16/16] watch window passed ({} min cleanly observed)",
-            loaded.config.deployment.watch.window_minutes
-        ));
+        push_log!(
+            log_lines,
+            cli.verbose,
+            format!(
+                "[16/16] watch window passed ({} min cleanly observed)",
+                loaded.config.deployment.watch.window_minutes
+            )
+        );
     } else {
-        log_lines.push("[16/16] watch window skipped".to_owned());
+        push_log!(
+            log_lines,
+            cli.verbose,
+            "[16/16] watch window skipped".to_owned()
+        );
     }
     stage_done!("watch window");
     let _ = stage_mark.elapsed();
@@ -2370,11 +2499,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         .as_deref()
         .unwrap_or("checkout.local");
 
-    log_lines.push("stage timings (seconds):".to_owned());
+    push_log!(
+        log_lines,
+        cli.verbose,
+        "stage timings (seconds):".to_owned()
+    );
     for (stage, seconds) in &stage_timings {
-        log_lines.push(format!("  {seconds:>6}s  {stage}"));
+        push_log!(log_lines, cli.verbose, format!("  {seconds:>6}s  {stage}"));
     }
-    log_lines.push(format!(
+    push_log!(log_lines, cli.verbose, format!(
         "DONE: deployed {} ({}) across {} host(s) in {}s | admin=https://{} merchant=https://{} checkout=https://{}",
         release_id,
         mode_plan.fleet_mode.as_str(),
