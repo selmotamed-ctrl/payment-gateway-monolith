@@ -1597,7 +1597,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             if storage_mode_str == "fresh" || loaded.config.seed.run_base {
                 bootstrap.push(("seed base", format!("{bin} seed base"), true));
             }
-            if storage_mode_str == "fresh" && loaded.config.communication.bootstrap_enabled {
+            if loaded.config.communication.bootstrap_enabled {
+                // Idempotent and never overwrites an ADMIN value, so it is safe (and useful) to
+                // converge the ENV_BOOTSTRAP communication settings on updates too.
                 bootstrap.push(("comms bootstrap", format!("{bin} comms bootstrap"), false));
             }
             let boot = &loaded.config.admin_bootstrap;

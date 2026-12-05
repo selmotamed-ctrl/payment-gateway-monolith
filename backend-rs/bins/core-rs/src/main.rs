@@ -119,6 +119,36 @@ enum SeedCommand {
     Synthetic(Box<core_rs::synthetic_seed::cli::SyntheticArgs>),
 }
 
+/// Hydrate a secret from its systemd `LoadCredential` file when the unit provides
+/// `<NAME>_PATH` (for example `OBJECT_STORAGE_KEK_KEYRING_PATH`).
+///
+/// Secrets are never written to `config.env`; the core reads/writes encrypted blobs and calls the
+/// Fake Rails control API directly, and those code paths read the value from the process
+/// environment. The files live in systemd's credential tmpfs and are service-readable only.
+fn hydrate_secret(name: &str) {
+    if std::env::var(name)
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return;
+    }
+    let Some(path) = std::env::var_os(format!("{name}_PATH")) else {
+        return;
+    };
+    let Ok(value) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let value = value.trim();
+    if !value.is_empty() {
+        std::env::set_var(name, value);
+    }
+}
+
+fn hydrate_runtime_secrets() {
+    hydrate_secret("OBJECT_STORAGE_KEK_KEYRING");
+    hydrate_secret("FAKE_RAILS_CONTROL_TOKEN");
+}
+
 #[ntex::main(name = "core-rs", signals = false)]
 async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt()
@@ -127,6 +157,7 @@ async fn main() -> std::io::Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    hydrate_runtime_secrets();
     let cli = Cli::parse();
     let result = match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve().await,

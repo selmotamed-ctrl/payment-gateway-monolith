@@ -221,8 +221,11 @@ pub fn postgres_bootstrap_sql(
              -- a role attribute that is NOT inherited through membership, so granting\n\
              -- `pgw_core_rt` to a login would not by itself bypass RLS; only an explicit\n\
              -- `SET ROLE pgw_core_rt` changes the current user and therefore the RLS outcome.\n\
-             -- `pgw_app_login` itself stays NOBYPASSRLS; it is granted only the RLS-scoped\n\
-             -- merchant role, which is the one place a tenant-scoped transaction needs it.\n\
+             -- The core service is a trusted cross-tenant runtime: it authenticates as its own\n\
+             -- login and must serve staff, checkout and reporting paths across tenants. It\n\
+             -- therefore runs BYPASSRLS; merchant requests still bind the authenticated\n\
+             -- `merchant_id` in their SQL. Per-request merchant RLS is a documented hardening\n\
+             -- gap, and the `pgw_merchant_rt` policies remain enabled for a future scoped login.\n\
              -- runtime group (DML only; created by the append-only migration too)\n\
              SELECT 'CREATE ROLE {} NOLOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})\\gexec\n\
              SELECT 'CREATE ROLE pgw_core_rt NOLOGIN BYPASSRLS' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pgw_core_rt')\\gexec\n\
@@ -246,7 +249,7 @@ pub fn postgres_bootstrap_sql(
         ));
         sql.push_str(&create_login_role_sql(&roles.app, &name));
         sql.push_str(&format!(
-            "ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;\n\
+            "ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;\n\
              GRANT {} TO {};\n\
              GRANT pgw_merchant_rt TO {};\n\
              ALTER ROLE {} SET statement_timeout = '30s';\n\
@@ -1305,8 +1308,12 @@ mod tests {
         assert!(sql.contains("ALTER ROLE pgw_core_rt NOLOGIN BYPASSRLS;"));
         assert!(sql.contains("ALTER ROLE pgw_merchant_rt NOLOGIN NOBYPASSRLS;"));
         assert!(sql.contains("ALTER ROLE pgw_report_ro NOLOGIN NOBYPASSRLS;"));
-        // Only the RLS-scoped merchant role is granted to the app login: there is no protected
-        // SET ROLE path for the staff/worker/report roles.
+        // The core service login is a trusted cross-tenant runtime and therefore BYPASSRLS; the
+        // RLS-scoped merchant group is kept for a future per-request tenant login. There is no
+        // protected SET ROLE path for the staff/worker/report groups.
+        assert!(sql.contains(
+            "ALTER ROLE \"pgw_app_login\" NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;"
+        ));
         assert!(sql.contains("GRANT pgw_merchant_rt TO \"pgw_app_login\";"));
         assert!(!sql.contains("GRANT pgw_core_rt"), "{sql}");
         assert!(!sql.contains("GRANT pgw_worker_rt"), "{sql}");

@@ -155,6 +155,19 @@ export const JsonDiffViewer = defineComponent({
                     <div class="pg-json-diff__scroll">
                         <table class="pg-json-diff__table">
                             <caption class="pg-sr-only">{t("Proposed change")}</caption>
+                            <colgroup>
+                                <col class="pg-json-diff__col--bar" />
+                                <col class="pg-json-diff__col--field" />
+                                {twoColumn ? (
+                                    <col class="pg-json-diff__col--value" />
+                                ) : (
+                                    <>
+                                        <col class="pg-json-diff__col--value" />
+                                        <col class="pg-json-diff__col--value" />
+                                    </>
+                                )}
+                                <col class="pg-json-diff__col--copy" />
+                            </colgroup>
                             <thead>
                                 <tr>
                                     <th scope="col" class="pg-json-diff__th pg-json-diff__bar" aria-hidden="true" />

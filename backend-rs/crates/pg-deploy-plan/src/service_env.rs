@@ -279,6 +279,75 @@ pub fn render_service_env_map(
                 config.communication.smtp.port.to_string(),
             );
         }
+        // `comms bootstrap` and the running core read these flags/fields directly; they were
+        // previously omitted, so the Platform Setting stayed `enabled:false` and merchant
+        // registration/sign-in returned `AUTH_MAINTENANCE_EMAIL_NOT_CONFIGURED`.
+        env.insert(
+            "COMMUNICATION_BOOTSTRAP_ENABLED".to_owned(),
+            bool_str(config.communication.bootstrap_enabled).to_owned(),
+        );
+        env.insert(
+            "COMMUNICATION_EMAIL_ENABLED".to_owned(),
+            bool_str(config.communication.email_enabled).to_owned(),
+        );
+        env.insert(
+            "COMMUNICATION_SMS_ENABLED".to_owned(),
+            bool_str(config.communication.sms_enabled).to_owned(),
+        );
+        if let Some(from) = config.communication.smtp.from_email.as_deref() {
+            env.insert("SMTP_FROM_EMAIL".to_owned(), from.to_owned());
+        }
+        env.insert(
+            "SMTP_FROM_NAME".to_owned(),
+            config.communication.smtp.from_name.clone(),
+        );
+        env.insert(
+            "SMTP_SECURITY".to_owned(),
+            config.communication.smtp.security.as_str().to_owned(),
+        );
+        env.insert(
+            "SMTP_ALLOW_INSECURE".to_owned(),
+            bool_str(config.communication.smtp.allow_insecure).to_owned(),
+        );
+        env.insert(
+            "SMTP_TIMEOUT_MS".to_owned(),
+            config.communication.smtp.timeout_ms.to_string(),
+        );
+        if let Some(reply) = config.communication.smtp.reply_to.as_deref() {
+            env.insert("SMTP_REPLY_TO".to_owned(), reply.to_owned());
+        }
+        if let Some(user) = config.communication.smtp.user.as_deref() {
+            env.insert("SMTP_USER".to_owned(), user.to_owned());
+        }
+        if let Some(url) = config.communication.sms.webhook_url.as_deref() {
+            env.insert("SMS_WEBHOOK_URL".to_owned(), url.to_owned());
+        }
+        if let Some(sender) = config.communication.sms.sender_id.as_deref() {
+            env.insert("SMS_SENDER_ID".to_owned(), sender.to_owned());
+        }
+        env.insert(
+            "SMS_TIMEOUT_MS".to_owned(),
+            config.communication.sms.timeout_ms.to_string(),
+        );
+        env.insert(
+            "GOOGLE_AUTH_ENABLED".to_owned(),
+            bool_str(config.communication.google.enabled).to_owned(),
+        );
+        if let Some(client) = config.communication.google.client_id.as_deref() {
+            env.insert("GOOGLE_CLIENT_ID".to_owned(), client.to_owned());
+        }
+        if let Some(domain) = config.communication.google.hosted_domain.as_deref() {
+            env.insert("GOOGLE_HOSTED_DOMAIN".to_owned(), domain.to_owned());
+        }
+        if let Some(uri) = config.communication.google.redirect_uri.as_deref() {
+            env.insert("GOOGLE_REDIRECT_URI".to_owned(), uri.to_owned());
+        }
+        if let Some(email) = config.communication.platform_alert_email.as_deref() {
+            env.insert("PLATFORM_ALERT_EMAIL".to_owned(), email.to_owned());
+        }
+        if let Some(phone) = config.communication.platform_alert_sms.as_deref() {
+            env.insert("PLATFORM_ALERT_SMS".to_owned(), phone.to_owned());
+        }
     } else if name.starts_with("pg-admin-back")
         || name.starts_with("pg-merchant-back")
         || name.starts_with("pg-checkout-back")
@@ -310,7 +379,10 @@ pub fn render_service_env_map(
             }
             env.insert("CORE_BACK_URLS".to_owned(), upstream_urls);
         }
-        if name.starts_with("pg-merchant-back") || name.starts_with("pg-checkout-back") {
+        if name.starts_with("pg-admin-back")
+            || name.starts_with("pg-merchant-back")
+            || name.starts_with("pg-checkout-back")
+        {
             let sandbox_urls = core_upstream_urls(config, plan, true);
             if !sandbox_urls.is_empty() {
                 if let Some(first) = sandbox_urls.split(',').next() {

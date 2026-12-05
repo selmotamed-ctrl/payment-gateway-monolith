@@ -152,7 +152,7 @@ Column names are snake_case in SQL; generated Rust structs use the domain naming
 
 ### 3.7 Roles and RLS
 
-Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `pgw_worker_rt` (BYPASSRLS) and `pgw_report_ro` (SELECT-only); the append-only migration creates `pgw_app` and `pgw_ledger_maintenance`. Production connects as a runtime role; migrations run as `pgw_migrator`/the owner. The 15 tenant tables carry `pgw_tenant_isolation`; `pg_db::rls` sets the role/tenant locally when a UoW caller opts in. `find_tables_missing_tenant_rls` audits the catalog.
+Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `pgw_worker_rt` (BYPASSRLS) and `pgw_report_ro` (SELECT-only); the append-only migration creates `pgw_app` and `pgw_ledger_maintenance`. Production connects as `pgw_app_login`, a non-owner login with `BYPASSRLS` because the core serves staff, checkout and reporting across tenants; migrations run as `pgw_migrator`/the owner. The 15 tenant tables carry `pgw_tenant_isolation`; `pg_db::rls` sets the role/tenant locally when a UoW caller opts in, and `find_tables_missing_tenant_rls` audits the catalog. Per-request merchant RLS is not wired through the pooled HTTP handlers yet, so merchant routes scope by `merchant_id` in SQL and the app login bypasses the policies (GAP-092).
 
 ### 3.8 Seeding
 

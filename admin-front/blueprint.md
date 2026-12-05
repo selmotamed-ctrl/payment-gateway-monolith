@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-05
 
 ## 1. Purpose and scope
 
@@ -112,6 +112,7 @@ Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 i
 10. **English and Arabic catalogues stay in sync.** Arabic is RTL; directional icons flip; authored English inside Arabic prose is bidi-isolated.
 11. **No global scale transform.** The old `#app { transform: scale() }` must not be reintroduced.
 12. **Governance gate stays green.** New components are added to `packages/ui`, exported from the barrel, unit-tested, documented in `CATALOG.md` and pass `ui:audit` before use.
+13. **One stylesheet owner per component class.** `parts/*.css` own their component classes; `components.css` must not re-declare them. A legacy `.pg-json-diff__row { display: grid }` survived there and overrode the diff table rows, wrapping every value one character per line in Audit Log, Approvals, KYB, merchant, operator-case, pricing, platform-settings and user detail. The diff now declares an explicit `<colgroup>` (22 px bar / 30% field / flexible value columns / 44 px copy), `table-layout: fixed` and `display: table-row`, guarded by `packages/ui/test/json.test.tsx`.
 
 ## 5. Surface
 
@@ -189,6 +190,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## 10. Change history
 
+- 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.
 - 2026-11-27 — `@pg/ui` implementation, interaction audits, `dc` re-render and one-shot render fixes, drawer brand lockup, sidebar scroll/focus, row menus, checklists, KPI strip and dashboard cards.

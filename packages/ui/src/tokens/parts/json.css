@@ -76,10 +76,36 @@
 
 .pg-json-diff__table {
     inline-size: 100%;
-    min-inline-size: 520px;
+    min-inline-size: 640px;
+    table-layout: fixed;
     border-collapse: collapse;
     font-size: 12px;
     line-height: 1.5;
+}
+
+/* Fixed column geometry. The value columns are the only flexible tracks: the bar and copy
+ * columns are icon-sized, and the field column keeps a readable 30%. Declaring this on <col>
+ * (rather than only on body cells) keeps the header and every row aligned. */
+.pg-json-diff__col--bar {
+    inline-size: 22px;
+}
+
+.pg-json-diff__col--field {
+    inline-size: 30%;
+}
+
+.pg-json-diff__col--value {
+    inline-size: auto;
+}
+
+.pg-json-diff__col--copy {
+    inline-size: 44px;
+}
+
+/* Rows must stay table rows. A legacy grid rule here collapsed all five cells and wrapped values
+ * one character per line; keep the display mode explicit so that cannot recur. */
+.pg-json-diff__row {
+    display: table-row;
 }
 
 .pg-json-diff__th {
@@ -168,7 +194,8 @@
 }
 
 .pg-json-diff__field {
-    max-inline-size: 26rem;
+    inline-size: 30%;
+    max-inline-size: none;
     padding: 8px 12px;
     text-align: start;
     vertical-align: top;

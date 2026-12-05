@@ -20,6 +20,7 @@ import { mount } from "./helpers/render";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const css = fs.readFileSync(path.resolve(here, "../src/tokens/parts/json.css"), "utf8");
+const componentsCss = fs.readFileSync(path.resolve(here, "../src/tokens/components.css"), "utf8");
 
 const mountViewer = (props: Record<string, unknown>) => mount(JsonDiffViewer as any, props);
 const mountCell = (props: Record<string, unknown>) => mount(JsonValueCell as any, props);
@@ -294,6 +295,32 @@ describe("JsonValueList", () => {
 });
 
 describe("json.css contract", () => {
+    it("keeps the diff a fixed table with deterministic column geometry", () => {
+        expect(css).toMatch(/\.pg-json-diff__table\s*\{[^}]*table-layout:\s*fixed/s);
+        expect(css).toMatch(/\.pg-json-diff__col--bar\s*\{[^}]*inline-size:\s*22px/s);
+        expect(css).toMatch(/\.pg-json-diff__col--field\s*\{[^}]*inline-size:\s*30%/s);
+        expect(css).toMatch(/\.pg-json-diff__col--value\s*\{[^}]*inline-size:\s*auto/s);
+        expect(css).toMatch(/\.pg-json-diff__col--copy\s*\{[^}]*inline-size:\s*44px/s);
+        expect(css).toMatch(/\.pg-json-diff__row\s*\{[^}]*display:\s*table-row/s);
+        // The legacy grid rows in components.css collapsed all five cells into a narrow column.
+        expect(componentsCss).not.toMatch(/\.pg-json-diff__row[^}]*display:\s*grid/s);
+        expect(componentsCss).not.toContain(".pg-json-diff__key");
+    });
+
+    it("renders one <col> per column so header and body widths stay aligned", async () => {
+        const compare = mountViewer({ diff: { before: { a: 1, b: "x" }, after: { a: 2, b: "x" } } });
+        await nextTick();
+        expect(compare.el.querySelectorAll(".pg-json-diff__table colgroup col").length).toBe(5);
+        expect(compare.el.querySelectorAll(".pg-json-diff__table thead th").length).toBe(5);
+        compare.unmount();
+
+        const payload = mountViewer({ diff: { a: 1, b: "x" } });
+        await nextTick();
+        expect(payload.el.querySelectorAll(".pg-json-diff__table colgroup col").length).toBe(4);
+        expect(payload.el.querySelectorAll(".pg-json-diff__table thead th").length).toBe(4);
+        payload.unmount();
+    });
+
     it("owns the diff rows, bars and typed value classes", () => {
         expect(css).toContain(".pg-json-diff {");
         expect(css).toContain(".pg-json-diff__row--added {");

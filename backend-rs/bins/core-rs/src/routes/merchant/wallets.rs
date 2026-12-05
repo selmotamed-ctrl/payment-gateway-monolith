@@ -352,6 +352,7 @@ pub fn list_wallets<'a>(
         let spec = ListSpec::default()
             .with_in("status", "status")
             .with_equals("currency", "currency")
+            .with_equals("__merchant", "merchant")
             .with_date(DateFilter::new("createdAt", "createdAt"))
             .with_sortable("currency", "currency")
             .with_sortable("status", "status")

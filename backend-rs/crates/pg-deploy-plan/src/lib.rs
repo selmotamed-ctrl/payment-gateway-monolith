@@ -179,6 +179,31 @@ pub fn credentials_for_config(
                 "object-storage-client.key",
             ));
         }
+        if config.services.object_storage.enabled {
+            // The core reads/writes encrypted blobs directly and therefore needs the same KEK as
+            // the object-storage daemon. It is delivered as a LoadCredential and hydrated into
+            // `OBJECT_STORAGE_KEK_KEYRING` at startup (never written to `config.env`).
+            credentials.push(Credential::new(
+                "object_storage_kek_keyring",
+                service_name,
+                "object_storage_kek_keyring",
+            ));
+        }
+        if config.services.fake_rails.enabled
+            && config
+                .services
+                .fake_rails
+                .control_token
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        {
+            // The sandbox control routes call the Fake Rails control API from the core process.
+            credentials.push(Credential::new(
+                "FAKE_RAILS_CONTROL_TOKEN",
+                service_name,
+                "fake_rails_control_token",
+            ));
+        }
         if config
             .services
             .core

@@ -396,7 +396,7 @@ Raw downloads (KYB content, brand asset content, statements, report outputs) rel
 
 ### 3.4 Sandbox proxy
 
-`/api/v1/admin/sandbox/*` is forwarded only to `SANDBOX_CORE_BACK_URLS`; an unconfigured sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`, never a Live fallback.
+`/api/v1/admin/sandbox/*` is forwarded only to `SANDBOX_CORE_BACK_URLS`; an unconfigured sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`, never a Live fallback. `pg-deploy-plan::service_env` renders the pool on `pg-admin-back` from the planned sandbox core service (same host, port 4005, TLS), so a standard full-stack deploy enables the proxy without a manual edit. Verified live on 2026-12-05: overview, merchant, Fake Rails account/clearing, and `/mirror/auth/me` / `/mirror/finance/invariant-check` all return 200.
 
 `sandbox.rs::target_path` maps the Studio vocabulary:
 

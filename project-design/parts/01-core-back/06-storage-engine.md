@@ -95,12 +95,15 @@ The runtime roles are:
 
 | Role | Use |
 | :--- | :--- |
-| `pgw_core_rt` | main core process (BYPASSRLS, inherits `pgw_merchant_rt`) |
+| `pgw_app_login` | non-owner runtime login used by `core-rs`; `BYPASSRLS` because the core serves staff, checkout and reporting across tenants (member of `pgw_app` and `pgw_merchant_rt`) |
+| `pgw_core_rt` | staff/core runtime group (BYPASSRLS, inherits `pgw_merchant_rt`) |
 | `pgw_merchant_rt` | tenant-scoped reads through RLS (`NOBYPASSRLS`) |
 | `pgw_worker_rt` | workers (BYPASSRLS, explicit grants) |
 | `pgw_report_ro` | report-engine read-only queries |
 | `pgw_app` | legacy non-owner application role with append-only revokes |
 | `pgw_migrator` | migration owner/maintenance (never the runtime URL) |
+
+Merchant routes still bind the authenticated `merchant_id` in their list/detail SQL; RLS remains enabled and is available for a future dedicated merchant login. The app login is `BYPASSRLS` because per-request `SET ROLE`/tenant context is not wired through the pooled HTTP handlers yet (see `core.security` section 3.11 and GAP-092).
 
 The deploy provisions a non-owner login; migrations run as the owner. A managed database that forbids role creation reports it and requires manual provisioning.
 

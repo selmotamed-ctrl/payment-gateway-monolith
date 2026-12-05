@@ -3,7 +3,7 @@ id: core.object-storage
 title: Shared Object & Asset Storage Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-05
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-objstore/src/**
@@ -86,7 +86,7 @@ frame = uint32be(plaintextLength) | AES-256-GCM ciphertext | 16-byte tag
 - Chunk nonce `streamNoncePrefix(7) | uint32be(index) | finalFlag`; chunk AAD `objectId(16) | uint32be(index) | finalFlag`.
 - Tampering, truncation, reordering, cross-object swaps, size/count/SHA-256 mismatches and missing blobs raise `STORAGE_INTEGRITY_CORRUPTED`.
 - Default chunk size 64 KiB; the reader caps a frame at 16 MiB.
-- `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact.
+- `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact. A deploy delivers it to every core service as a `LoadCredential` file and hydrates `OBJECT_STORAGE_KEK_KEYRING` from `OBJECT_STORAGE_KEK_KEYRING_PATH` at startup, so KYB content, statement downloads and report asset reads work without the value ever appearing in `config.env`. Before that wiring, the core could reach the daemon but every read returned `STORAGE_OBJECT_UNAVAILABLE`.
 
 The daemon filesystem store (`FsBlobStore`, `pg-objstore::blob_store`) is byte-compatible with the historical TypeScript store: HOT/COLD/QUARANTINE directories, a `tmp/<uuid>.part` write with fsync then rename, mode 0640 and the same `.trash/YYYY-MM-DD/` layout. The core and backup daemon use `RemoteMtlsBlobStore` over the daemon's mTLS API.
 

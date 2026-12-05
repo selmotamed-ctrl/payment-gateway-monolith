@@ -66,7 +66,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 493 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 690 | 6 |
-| `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 344 | 2 |
+| `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 369 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/metrics.rs` | 266 | 5 |
 | `backend-rs/crates/pg-deploy-plan/src/minio.rs` | 1823 | 12 |
 | `backend-rs/crates/pg-deploy-plan/src/mode.rs` | 277 | 1 |
@@ -77,7 +77,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 127 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 471 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 643 | 3 |
+| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 715 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 692 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
@@ -87,11 +87,11 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1126 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 632 | 3 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1446 | 11 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1453 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 487 | 15 |
-| `backend-rs/crates/pg-deploy-plan/src/systemd.rs` | 1170 | 14 |
+| `backend-rs/crates/pg-deploy-plan/src/systemd.rs` | 1180 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/telemetry.rs` | 436 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/verify.rs` | 324 | 7 |
 | `backend-rs/crates/pg-deploy-plan/tests/planner_parity.rs` | 182 | 3 |
@@ -485,7 +485,7 @@
 | `backend-rs/bins/core-rs/src/health.rs` | 212 | 2 |
 | `backend-rs/bins/core-rs/src/http.rs` | 784 | 14 |
 | `backend-rs/bins/core-rs/src/logging.rs` | 394 | 6 |
-| `backend-rs/bins/core-rs/src/main.rs` | 869 | 6 |
+| `backend-rs/bins/core-rs/src/main.rs` | 900 | 6 |
 | `backend-rs/bins/core-rs/src/migrate/auditlog.rs` | 1392 | 11 |
 | `backend-rs/bins/core-rs/src/migrate/checksum.rs` | 184 | 5 |
 | `backend-rs/bins/core-rs/src/migrate/deploy.rs` | 1036 | 3 |
@@ -579,7 +579,7 @@
 | `backend-rs/bins/core-rs/src/routes/merchant/report_catalog.rs` | 1989 | 8 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_engine.rs` | 1300 | 4 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_writes.rs` | 6257 | 24 |
-| `backend-rs/bins/core-rs/src/routes/merchant/wallets.rs` | 1168 | 5 |
+| `backend-rs/bins/core-rs/src/routes/merchant/wallets.rs` | 1169 | 5 |
 | `backend-rs/bins/core-rs/src/routes/merchant.rs` | 2853 | 22 |
 | `backend-rs/bins/core-rs/src/routes/merchant_evolution.rs` | 1664 | 6 |
 | `backend-rs/bins/core-rs/src/routes/mod.rs` | 553 | 8 |
@@ -736,7 +736,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2809 | 6 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2811 | 6 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 949 | 8 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1813 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |

@@ -766,7 +766,7 @@ MFA is enforced after login by the central authoriser (`security::mfa`), not onl
 - **Merchant.** The catalogue is closed: 17 authorities (`merchant:read`, `merchant:write`, `link:write`, `payment:read`, `link:read`, `wallet:create`, `application:manage`, `pos:manage`, `onboarding:write`, `dispute:respond`, `cashout:read`, `cashout:request`, `user:manage`, `token:manage`, `credential:manage`, `report_engine:run`, `report_engine:author`). Unknown strings and `*` are rejected. Implication rules expand `merchant:write`/`merchant:read`/`link:write` to the documented sets.
 - **API token scopes.** v1 tokens carry the three-scope catalogue; v2 tokens carry the seven-scope catalogue (`link:write`, `link:read`, `payment:read`, `payment:write`, `event:read`, `webhook:manage`, `report:read`). The dispatcher enforces `ScopeRule::Required` on every external route; a missing scope is `403`.
 - **Application scope.** `withAppScope`/`assertApplicationInScope` narrow an app-scoped merchant user to its application; cross-application access is refused with `403 APP_SCOPE_VIOLATION`/`APP_SCOPE_RESTRICTED`.
-- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). `pg_db::rls::apply_merchant_tenant_context` switches the transaction to `pgw_merchant_rt` and binds `app.tenant_id`; `UowOptions::with_tenant` is the opt-in helper. Most handlers still scope by `merchant_id` in SQL, so RLS is defense-in-depth, not the primary mechanism.
+- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). `pg_db::rls::apply_merchant_tenant_context` switches the transaction to `pgw_merchant_rt` and binds `app.tenant_id`; `UowOptions::with_tenant` is the opt-in helper. The production `pgw_app_login` is `BYPASSRLS` because the pooled HTTP handlers do not set a per-request role/tenant yet; merchant routes bind the authenticated `merchant_id` in SQL instead (GAP-092). RLS remains enabled for any future scoped merchant login and for opted-in units of work.
 
 ### 3.5 Maker-checker enforcement
 
@@ -941,7 +941,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 
 ### Partial
 
-- **Tenant RLS.** Policies and the `with_tenant` unit-of-work helper exist for 15 tables, but most handlers do SQL scoping; RLS is defense-in-depth once a transaction opts in.
+- **Tenant RLS.** Policies and the `with_tenant` unit-of-work helper exist for 15 tables, but the pooled HTTP handlers do not set a per-request role/tenant; the production app login is `BYPASSRLS` and merchant routes rely on explicit `merchant_id` SQL filters (GAP-092). A missing merchant filter in the wallet list was found and fixed; the remaining merchant list modules were audited and carry `__merchant` or explicit binds.
 - **PII blind indexes.** The schema columns and helpers exist; the runtime write paths do not fill them yet.
 - **Storage mTLS.** Client certificates are issued; runtime PostgreSQL/Redis connections do not require a verified client certificate.
 - **WORM retention.** Object-lock retention is advisory metadata plus a no-overwrite rule; the daemon cannot enforce S3 Object Lock.
@@ -1016,7 +1016,7 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 
 <a id="platformruntime"></a>
 
-> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-2026-12-02`
+> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `system-finalization-2026-12-02`
 
 # Runtime and Configuration
 
@@ -1088,6 +1088,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Object storage, backup and communication
 
 - `OBJECT_STORAGE_DAEMON_URL`, `OBJECT_STORAGE_TLS_CA_PATH`, `OBJECT_STORAGE_TLS_CLIENT_CERT_PATH`, `OBJECT_STORAGE_TLS_CLIENT_KEY_PATH`, `OBJECT_STORAGE_DAEMON_TIMEOUT_MS`, `OBJECT_STORAGE_KEK_KEYRING`, `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, `OBJECT_STORAGE_TRASH_RETENTION_DAYS`, `OBJECT_STORAGE_GC_GRACE_HOURS`, `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED`, `CLUSTER_CORE_NODE_COUNT`.
+- The deploy never writes the object-storage keyring or the Fake Rails control token into `config.env`. Each core service receives them as systemd `LoadCredential` files (`object_storage_kek_keyring`, `FAKE_RAILS_CONTROL_TOKEN`), the unit exports `OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring` and `FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN`, and `core-rs` hydrates the values into the process environment before `AppState::connect` and the workers start.
 - `BACKUP_DAEMON_URL`, `BACKUP_DAEMON_CA_CERT_PATH`, `BACKUP_DAEMON_CLIENT_CERT_PATH`, `BACKUP_DAEMON_CLIENT_KEY_PATH`, `BACKUP_DAEMON_TIMEOUT_MS`.
 - `SMTP_*`, `SMS_*`, `COMMUNICATION_*`, `GOOGLE_*`, `NOTIFICATION_WEBHOOK_*` and the `communication.email`/`communication.sms`/`communication.policy`/`auth.google` Platform Settings (with encrypted secrets). The environment is the first-run bootstrap input (`core-rs comms bootstrap`); an administrator-saved setting wins.
 
@@ -4212,12 +4213,15 @@ The runtime roles are:
 
 | Role | Use |
 | :--- | :--- |
-| `pgw_core_rt` | main core process (BYPASSRLS, inherits `pgw_merchant_rt`) |
+| `pgw_app_login` | non-owner runtime login used by `core-rs`; `BYPASSRLS` because the core serves staff, checkout and reporting across tenants (member of `pgw_app` and `pgw_merchant_rt`) |
+| `pgw_core_rt` | staff/core runtime group (BYPASSRLS, inherits `pgw_merchant_rt`) |
 | `pgw_merchant_rt` | tenant-scoped reads through RLS (`NOBYPASSRLS`) |
 | `pgw_worker_rt` | workers (BYPASSRLS, explicit grants) |
 | `pgw_report_ro` | report-engine read-only queries |
 | `pgw_app` | legacy non-owner application role with append-only revokes |
 | `pgw_migrator` | migration owner/maintenance (never the runtime URL) |
+
+Merchant routes still bind the authenticated `merchant_id` in their list/detail SQL; RLS remains enabled and is available for a future dedicated merchant login. The app login is `BYPASSRLS` because per-request `SET ROLE`/tenant context is not wired through the pooled HTTP handlers yet (see `core.security` section 3.11 and GAP-092).
 
 The deploy provisions a non-owner login; migrations run as the owner. A managed database that forbids role creation reports it and requires manual provisioning.
 
@@ -4556,7 +4560,7 @@ Column names are snake_case in SQL; generated Rust structs use the domain naming
 
 ### 3.7 Roles and RLS
 
-Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `pgw_worker_rt` (BYPASSRLS) and `pgw_report_ro` (SELECT-only); the append-only migration creates `pgw_app` and `pgw_ledger_maintenance`. Production connects as a runtime role; migrations run as `pgw_migrator`/the owner. The 15 tenant tables carry `pgw_tenant_isolation`; `pg_db::rls` sets the role/tenant locally when a UoW caller opts in. `find_tables_missing_tenant_rls` audits the catalog.
+Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `pgw_worker_rt` (BYPASSRLS) and `pgw_report_ro` (SELECT-only); the append-only migration creates `pgw_app` and `pgw_ledger_maintenance`. Production connects as `pgw_app_login`, a non-owner login with `BYPASSRLS` because the core serves staff, checkout and reporting across tenants; migrations run as `pgw_migrator`/the owner. The 15 tenant tables carry `pgw_tenant_isolation`; `pg_db::rls` sets the role/tenant locally when a UoW caller opts in, and `find_tables_missing_tenant_rls` audits the catalog. Per-request merchant RLS is not wired through the pooled HTTP handlers yet, so merchant routes scope by `merchant_id` in SQL and the app login bypasses the policies (GAP-092).
 
 ### 3.8 Seeding
 
@@ -6494,7 +6498,7 @@ Report execution, saves, publishes, chrome set-default/reconcile-defaults and me
 
 <a id="coreobject-storage"></a>
 
-> **Part ID:** `core.object-storage` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `final-audit-2026-12-02`
+> **Part ID:** `core.object-storage` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `final-audit-2026-12-02`
 
 # Shared Object & Asset Storage Engine
 
@@ -6544,7 +6548,7 @@ frame = uint32be(plaintextLength) | AES-256-GCM ciphertext | 16-byte tag
 - Chunk nonce `streamNoncePrefix(7) | uint32be(index) | finalFlag`; chunk AAD `objectId(16) | uint32be(index) | finalFlag`.
 - Tampering, truncation, reordering, cross-object swaps, size/count/SHA-256 mismatches and missing blobs raise `STORAGE_INTEGRITY_CORRUPTED`.
 - Default chunk size 64 KiB; the reader caps a frame at 16 MiB.
-- `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact.
+- `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact. A deploy delivers it to every core service as a `LoadCredential` file and hydrates `OBJECT_STORAGE_KEK_KEYRING` from `OBJECT_STORAGE_KEK_KEYRING_PATH` at startup, so KYB content, statement downloads and report asset reads work without the value ever appearing in `config.env`. Before that wiring, the core could reach the daemon but every read returned `STORAGE_OBJECT_UNAVAILABLE`.
 
 The daemon filesystem store (`FsBlobStore`, `pg-objstore::blob_store`) is byte-compatible with the historical TypeScript store: HOT/COLD/QUARANTINE directories, a `tmp/<uuid>.part` write with fsync then rename, mode 0640 and the same `.trash/YYYY-MM-DD/` layout. The core and backup daemon use `RemoteMtlsBlobStore` over the daemon's mTLS API.
 
@@ -7250,7 +7254,7 @@ Raw downloads (KYB content, brand asset content, statements, report outputs) rel
 
 ### 3.4 Sandbox proxy
 
-`/api/v1/admin/sandbox/*` is forwarded only to `SANDBOX_CORE_BACK_URLS`; an unconfigured sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`, never a Live fallback.
+`/api/v1/admin/sandbox/*` is forwarded only to `SANDBOX_CORE_BACK_URLS`; an unconfigured sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`, never a Live fallback. `pg-deploy-plan::service_env` renders the pool on `pg-admin-back` from the planned sandbox core service (same host, port 4005, TLS), so a standard full-stack deploy enables the proxy without a manual edit. Verified live on 2026-12-05: overview, merchant, Fake Rails account/clearing, and `/mirror/auth/me` / `/mirror/finance/invariant-check` all return 200.
 
 `sandbox.rs::target_path` maps the Studio vocabulary:
 
@@ -7966,7 +7970,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 <a id="admin-uisystem"></a>
 
-> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-f1-f5+working-tree`
+> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `system-finalization-f1-f5+working-tree`
 
 # Admin UI System
 
@@ -8074,6 +8078,7 @@ Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 i
 10. **English and Arabic catalogues stay in sync.** Arabic is RTL; directional icons flip; authored English inside Arabic prose is bidi-isolated.
 11. **No global scale transform.** The old `#app { transform: scale() }` must not be reintroduced.
 12. **Governance gate stays green.** New components are added to `packages/ui`, exported from the barrel, unit-tested, documented in `CATALOG.md` and pass `ui:audit` before use.
+13. **One stylesheet owner per component class.** `parts/*.css` own their component classes; `components.css` must not re-declare them. A legacy `.pg-json-diff__row { display: grid }` survived there and overrode the diff table rows, wrapping every value one character per line in Audit Log, Approvals, KYB, merchant, operator-case, pricing, platform-settings and user detail. The diff now declares an explicit `<colgroup>` (22 px bar / 30% field / flexible value columns / 44 px copy), `table-layout: fixed` and `display: table-row`, guarded by `packages/ui/test/json.test.tsx`.
 
 ## 5. Surface
 
@@ -8151,6 +8156,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## 10. Change history
 
+- 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.
 - 2026-11-27 — `@pg/ui` implementation, interaction audits, `dc` re-render and one-shot render fixes, drawer brand lockup, sidebar scroll/focus, row menus, checklists, KPI strip and dashboard cards.
@@ -12419,7 +12425,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Deployment Pipeline
 
@@ -12838,6 +12844,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-04 (first real `.env` fresh run fixes): portals build/deploy automatically for enabled edge roles; the pre-wipe safety dump is root-owned and mandatory (the old SQL literal was triple-quoted, silently skipping it); Fake Rails data is reset on force-fresh and its state directory is service-owned; admin/Fake Rails bind addresses match their Nginx upstreams; transient `sudo: timed out`/transport resets retry in provisioning; `WATCH_ENABLED=false` skips the window; `seed synthetic` receives `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core object-storage mTLS client paths and is fatal when requested. Handoff readiness moved to `port+20000`/`port+21000` (old adjacent offsets collided with the next service's current port), and Stage 10 restarts/clears a stale `@next` first.
 - 2026-12-04 (slow-link and redeploy optimization, verified 1134s): release archive ships eight deployable binaries and no longer includes the control-plane `pgctl`, so deploy-engine changes do not alter the archive; Stage 10 verifies an existing remote release tree against the local manifest and, when every deployed file matches, uploads only `manifest.json`/`sbom.json`; portal bundles and archives are content-addressed; uploads use 1 MiB chunks with restart-on-failure retries; force-fresh keeps package/TLS/config markers and invalidates only data-bearing PostgreSQL/audit plus the PgBouncer/Redis/object-storage/backup start/verify markers; Stage 15 uses 45 s checks and one reconnect/whole-host retry on transport failure; the final summary prints per-stage timings. Verified on the single-host test server: 19 min total, 17/17 checks, 14,880 attempts seeded.
 - 2026-12-05: **public admin edge allowlist.** `pg-deploy-plan::service_env` now renders `ADMIN_LAN_CIDRS` for `pg-admin-back` from `LAN_ALLOWED_CIDRS`; when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` it renders `0.0.0.0/0,::/0` so the public Nginx vhost (which has no CIDR allowlist) and the edge LAN guard agree. Before this, a verified public admin login still received `403 ADMIN_LAN_ONLY` from the edge default (loopback + RFC1918). An admin-only `--update` deployed the new config and a public login returned 200.
+- 2026-12-05: **core runtime secrets and sandbox proxy wiring.** `credentials_for_config` gives every core service the object-storage KEK (`object_storage_kek_keyring`) and, when Fake Rails is enabled, the control token (`FAKE_RAILS_CONTROL_TOKEN`). `systemd::credential_environment_lines` exports `OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring` and `FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN` (credential ids are uppercase, matching `LoadCredential`), and `core-rs` hydrates both from their `_PATH` values at startup before connecting the database or starting workers. `pg-deploy-plan::service_env` also renders `SANDBOX_CORE_BACK_URL(S)` on `pg-admin-back` from the planned sandbox service. Together these close live KYB content `503 STORAGE_OBJECT_UNAVAILABLE`, sandbox `503 SANDBOX_NODE_UNAVAILABLE` and sandbox Fake Rails `401 FAKE_RAILS_CONTROL_UNAUTHORIZED` after a normal deploy. Verified with `--update --only=core,sandbox,admin` (17/17 checks; KYB content 200; sandbox summaries 200, 100 Fake Rails accounts).
 
 ---
 

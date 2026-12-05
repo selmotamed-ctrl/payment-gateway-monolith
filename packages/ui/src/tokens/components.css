@@ -3289,21 +3289,6 @@ html[dir="rtl"] .pg-list-item--active { box-shadow: inset -3px 0 0 var(--pg-acce
   border-bottom: 1px solid var(--pg-border-subtle);
 }
 
-/* --- JSON diff ------------------------------------------------------------ */
-.pg-json-diff {
-  border: 1px solid var(--pg-border-subtle);
-  border-radius: 10px;
-  overflow: hidden;
-  font-family: var(--pg-font-mono);
-  font-size: 12.5px;
-}
-.pg-json-diff__row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 8px 12px; border-top: 1px solid var(--pg-border-subtle); }
-.pg-json-diff__row--added { background: var(--pg-status-success-bg); box-shadow: inset 3px 0 0 var(--pg-status-success-dot); }
-.pg-json-diff__row--removed { background: var(--pg-status-danger-bg); box-shadow: inset 3px 0 0 var(--pg-status-danger-dot); }
-.pg-json-diff__row--modified { background: var(--pg-status-warning-bg); box-shadow: inset 3px 0 0 var(--pg-status-warning-dot); }
-.pg-json-diff__key { color: var(--pg-ink-muted); font-weight: 500; }
-.pg-json-diff__value { color: var(--pg-ink-primary); overflow-wrap: anywhere; }
-
 /* --- Empty state / skeleton ---------------------------------------------- */
 .pg-empty { max-width: 440px; margin: 0 auto; padding: 48px 24px; text-align: center; }
 .pg-empty--compact { padding: 32px 16px; }

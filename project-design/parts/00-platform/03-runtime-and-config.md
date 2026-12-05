@@ -3,7 +3,7 @@ id: platform.runtime
 title: Runtime and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-05
 verified_against: system-finalization-2026-12-02
 code:
   - backend-rs/bins/core-rs/src/main.rs
@@ -125,6 +125,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Object storage, backup and communication
 
 - `OBJECT_STORAGE_DAEMON_URL`, `OBJECT_STORAGE_TLS_CA_PATH`, `OBJECT_STORAGE_TLS_CLIENT_CERT_PATH`, `OBJECT_STORAGE_TLS_CLIENT_KEY_PATH`, `OBJECT_STORAGE_DAEMON_TIMEOUT_MS`, `OBJECT_STORAGE_KEK_KEYRING`, `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, `OBJECT_STORAGE_TRASH_RETENTION_DAYS`, `OBJECT_STORAGE_GC_GRACE_HOURS`, `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED`, `CLUSTER_CORE_NODE_COUNT`.
+- The deploy never writes the object-storage keyring or the Fake Rails control token into `config.env`. Each core service receives them as systemd `LoadCredential` files (`object_storage_kek_keyring`, `FAKE_RAILS_CONTROL_TOKEN`), the unit exports `OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring` and `FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN`, and `core-rs` hydrates the values into the process environment before `AppState::connect` and the workers start.
 - `BACKUP_DAEMON_URL`, `BACKUP_DAEMON_CA_CERT_PATH`, `BACKUP_DAEMON_CLIENT_CERT_PATH`, `BACKUP_DAEMON_CLIENT_KEY_PATH`, `BACKUP_DAEMON_TIMEOUT_MS`.
 - `SMTP_*`, `SMS_*`, `COMMUNICATION_*`, `GOOGLE_*`, `NOTIFICATION_WEBHOOK_*` and the `communication.email`/`communication.sms`/`communication.policy`/`auth.google` Platform Settings (with encrypted secrets). The environment is the first-run bootstrap input (`core-rs comms bootstrap`); an administrator-saved setting wins.
 

@@ -635,6 +635,16 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
             lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_CERT_PATH=%d/obj-client-cert\n");
             lines.push_str("Environment=OBJECT_STORAGE_TLS_CLIENT_KEY_PATH=%d/obj-client-key\n");
         }
+        if has("object_storage_kek_keyring") {
+            lines.push_str(
+                "Environment=OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring\n",
+            );
+        }
+        if has("FAKE_RAILS_CONTROL_TOKEN") {
+            lines.push_str(
+                "Environment=FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN\n",
+            );
+        }
     } else if service_name.starts_with("pg-admin-back")
         || service_name.starts_with("pg-merchant-back")
         || service_name.starts_with("pg-checkout-back")

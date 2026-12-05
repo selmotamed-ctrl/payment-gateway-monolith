@@ -2052,12 +2052,15 @@ The runtime roles are:
 
 | Role | Use |
 | :--- | :--- |
-| `pgw_core_rt` | main core process (BYPASSRLS, inherits `pgw_merchant_rt`) |
+| `pgw_app_login` | non-owner runtime login used by `core-rs`; `BYPASSRLS` because the core serves staff, checkout and reporting across tenants (member of `pgw_app` and `pgw_merchant_rt`) |
+| `pgw_core_rt` | staff/core runtime group (BYPASSRLS, inherits `pgw_merchant_rt`) |
 | `pgw_merchant_rt` | tenant-scoped reads through RLS (`NOBYPASSRLS`) |
 | `pgw_worker_rt` | workers (BYPASSRLS, explicit grants) |
 | `pgw_report_ro` | report-engine read-only queries |
 | `pgw_app` | legacy non-owner application role with append-only revokes |
 | `pgw_migrator` | migration owner/maintenance (never the runtime URL) |
+
+Merchant routes still bind the authenticated `merchant_id` in their list/detail SQL; RLS remains enabled and is available for a future dedicated merchant login. The app login is `BYPASSRLS` because per-request `SET ROLE`/tenant context is not wired through the pooled HTTP handlers yet (see `core.security` section 3.11 and GAP-092).
 
 The deploy provisions a non-owner login; migrations run as the owner. A managed database that forbids role creation reports it and requires manual provisioning.
 
@@ -2392,7 +2395,7 @@ Column names are snake_case in SQL; generated Rust structs use the domain naming
 
 ### 3.7 Roles and RLS
 
-Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `pgw_worker_rt` (BYPASSRLS) and `pgw_report_ro` (SELECT-only); the append-only migration creates `pgw_app` and `pgw_ledger_maintenance`. Production connects as a runtime role; migrations run as `pgw_migrator`/the owner. The 15 tenant tables carry `pgw_tenant_isolation`; `pg_db::rls` sets the role/tenant locally when a UoW caller opts in. `find_tables_missing_tenant_rls` audits the catalog.
+Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `pgw_worker_rt` (BYPASSRLS) and `pgw_report_ro` (SELECT-only); the append-only migration creates `pgw_app` and `pgw_ledger_maintenance`. Production connects as `pgw_app_login`, a non-owner login with `BYPASSRLS` because the core serves staff, checkout and reporting across tenants; migrations run as `pgw_migrator`/the owner. The 15 tenant tables carry `pgw_tenant_isolation`; `pg_db::rls` sets the role/tenant locally when a UoW caller opts in, and `find_tables_missing_tenant_rls` audits the catalog. Per-request merchant RLS is not wired through the pooled HTTP handlers yet, so merchant routes scope by `merchant_id` in SQL and the app login bypasses the policies (GAP-092).
 
 ### 3.8 Seeding
 
