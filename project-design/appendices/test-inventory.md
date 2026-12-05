@@ -62,7 +62,7 @@
 | `backend-rs/crates/pg-deploy-config/src/schema.rs` | 76 | 3 |
 | `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 196 | 1 |
 | `backend-rs/crates/pg-deploy-config/src/validate.rs` | 3912 | 44 |
-| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1648 | 20 |
+| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1663 | 20 |
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 511 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 704 | 6 |

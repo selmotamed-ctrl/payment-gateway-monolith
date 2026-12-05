@@ -794,10 +794,12 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
     ];
     // PostgreSQL endpoints the daemon backs up and drills. Passwords are credential files
     // exported by the launcher; every value here is non-secret.
-    let primary_host = host_address(config, Role::PgPrimary)
+    let backup_host = config.hosts_with_role(Role::Backup).first().copied();
+    let primary_host = endpoint_address(config, Role::PgPrimary, backup_host)
         .or_else(|| config.database.host.clone())
         .unwrap_or_else(|| "127.0.0.1".to_owned());
-    let audit_host = host_address(config, Role::AuditDb).unwrap_or_else(|| primary_host.clone());
+    let audit_host = endpoint_address(config, Role::AuditDb, backup_host)
+        .unwrap_or_else(|| primary_host.clone());
     let owner_role = non_empty_or(&config.database.owner_role, "postgres");
     let replication_role = non_empty_or(&config.database.replication_role, owner_role);
     let primary_db = config.database.name.as_str();
@@ -912,12 +914,20 @@ fn effective_s3_prefix(bucket: Option<&str>, configured: &str, suffix: &str) -> 
     Some(format!("{}/{suffix}", crate::minio::s3_bucket_name(bucket)))
 }
 
-/// Address of the first host with `role`, preferring its private IP.
-fn host_address(config: &PgctlConfig, role: Role) -> Option<String> {
-    config
-        .hosts_with_role(role)
-        .first()
-        .and_then(|host| host_address_of(host))
+/// PostgreSQL endpoint for the daemon: loopback when the tier is on the backup host (the
+/// `pg_hba.conf` loopback rule accepts the role certificate and the server certificate carries
+/// loopback SANs), otherwise the tier's private address.
+fn endpoint_address(
+    config: &PgctlConfig,
+    role: Role,
+    backup_host: Option<&pg_deploy_config::Host>,
+) -> Option<String> {
+    let host = config.hosts_with_role(role).first().copied()?;
+    if backup_host.is_some_and(|backup| backup.name == host.name) {
+        Some("127.0.0.1".to_owned())
+    } else {
+        host_address_of(host)
+    }
 }
 
 fn host_address_of(host: &pg_deploy_config::Host) -> Option<String> {
@@ -1020,6 +1030,11 @@ for pair in pg_primary_password:PG_PRIMARY_PASSWORD pg_replication_password:PG_R
 done\n\
 if [ -r \"$CREDENTIALS_DIRECTORY/object_storage_kek_keyring\" ]; then\n\
   export OBJECT_STORAGE_KEK_KEYRING=\"$(cat \"$CREDENTIALS_DIRECTORY/object_storage_kek_keyring\")\"\n\
+fi\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/obj-client-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/obj-client-key\" ]; then\n\
+  export OBJECT_STORAGE_TLS_CA_PATH=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+  export OBJECT_STORAGE_TLS_CLIENT_CERT_PATH=\"$CREDENTIALS_DIRECTORY/obj-client-cert\"\n\
+  export OBJECT_STORAGE_TLS_CLIENT_KEY_PATH=\"$CREDENTIALS_DIRECTORY/obj-client-key\"\n\
 fi\n\
 {s3_exports}exec {DAEMON_BINARY} serve\n",
         crate::storage::GENERATOR_VERSION
