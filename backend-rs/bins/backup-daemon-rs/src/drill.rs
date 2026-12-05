@@ -603,6 +603,10 @@ impl RestoreDrillRunner {
         let mut env = command.env.clone();
         env.retain(|(key, _)| key != "PGSSLMODE");
         env.push(("PGSSLMODE".to_owned(), "disable".to_owned()));
+        // The shard parity query is complex enough for PostgreSQL to JIT it. The scratch
+        // cluster/daemon account cannot materialize LLVM symbols (`Permission denied`); JIT
+        // has no effect on the result, so disable it for every drill query.
+        env.push(("PGOPTIONS".to_owned(), "-c jit=off".to_owned()));
         match self
             .deps
             .runner

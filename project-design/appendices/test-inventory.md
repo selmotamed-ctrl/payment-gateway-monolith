@@ -414,7 +414,7 @@
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | 958 | 4 |
 | `backend-rs/bins/backup-daemon-rs/src/cron.rs` | 315 | 1 |
 | `backend-rs/bins/backup-daemon-rs/src/crypto.rs` | 645 | 2 |
-| `backend-rs/bins/backup-daemon-rs/src/drill.rs` | 1477 | 2 |
+| `backend-rs/bins/backup-daemon-rs/src/drill.rs` | 1481 | 2 |
 | `backend-rs/bins/backup-daemon-rs/src/engine/alternate.rs` | 1396 | 16 |
 | `backend-rs/bins/backup-daemon-rs/src/engine/barman.rs` | 1036 | 14 |
 | `backend-rs/bins/backup-daemon-rs/src/engine/pg_native.rs` | 1655 | 4 |
