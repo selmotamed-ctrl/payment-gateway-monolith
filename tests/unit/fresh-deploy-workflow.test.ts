@@ -39,4 +39,11 @@ describe("fresh deploy workflow", () => {
     );
     expect(workflow).toContain("bun install --frozen-lockfile");
   });
+
+  test("keeps the runner inside the stage-7 firewall allowlist", () => {
+    expect(workflow).toContain("Allow this runner through the target firewall");
+    expect(workflow).toContain("LAN_ALLOWLIST_INPUT");
+    expect(workflow).toContain("https://api.ipify.org");
+    expect(workflow).toContain("LAN_ALLOWED_CIDRS");
+  });
 });

@@ -944,7 +944,7 @@
 | `tests/unit/dark-overlay-colors.test.ts` | 16 | 1 |
 | `tests/unit/dispute-evidence.test.ts` | 101 | 7 |
 | `tests/unit/evolution-contracts.test.ts` | 278 | 8 |
-| `tests/unit/fresh-deploy-workflow.test.ts` | 43 | 4 |
+| `tests/unit/fresh-deploy-workflow.test.ts` | 50 | 5 |
 | `tests/unit/frontend-contracts.test.ts` | 140 | 6 |
 | `tests/unit/frontend-security-admin.test.ts` | 188 | 21 |
 | `tests/unit/frontend-security-checkout.test.ts` | 335 | 42 |
@@ -976,4 +976,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **970**
-- Total literal test declarations: **6289**
+- Total literal test declarations: **6290**
