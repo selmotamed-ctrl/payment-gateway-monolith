@@ -486,26 +486,34 @@ pub fn pgbouncer_ini(
 pub fn pgbouncer_userlist(settings: &PostgresSettings) -> (String, Vec<String>) {
     // No header comment: PgBouncer's auth_file parser only accepts `"user" "secret"` lines and
     // rejects the whole file ("broken auth file") on anything else.
+    //
+    // The value is the plaintext password, not a SCRAM verifier. PgBouncer authenticates the
+    // client with the stored verifier but must also log in to PostgreSQL as that role; a verifier
+    // contains only StoredKey/ServerKey (not ClientKey), so it cannot produce a SCRAM client proof.
+    // The file is 0600 and owned by the PgBouncer account, never part of a unit, env file or log.
     let mut lines: Vec<String> = Vec::new();
     let mut secrets = Vec::new();
     if let Some(name) = secret_name(&settings.owner_password) {
         lines.push(format!(
-            "\"{}\" \"{{{{scram:{name}}}}}\"",
-            settings.roles.owner
+            "\"{}\" \"{}\"",
+            settings.roles.owner,
+            secret_placeholder(&name)
         ));
         secrets.push(name);
     }
     if let Some(name) = secret_name(&settings.app_password) {
         lines.push(format!(
-            "\"{}\" \"{{{{scram:{name}}}}}\"",
-            settings.roles.app
+            "\"{}\" \"{}\"",
+            settings.roles.app,
+            secret_placeholder(&name)
         ));
         secrets.push(name);
     }
     if let Some(name) = secret_name(&settings.worker_password) {
         lines.push(format!(
-            "\"{}\" \"{{{{scram:{name}}}}}\"",
-            settings.roles.worker
+            "\"{}\" \"{}\"",
+            settings.roles.worker,
+            secret_placeholder(&name)
         ));
         secrets.push(name);
     }

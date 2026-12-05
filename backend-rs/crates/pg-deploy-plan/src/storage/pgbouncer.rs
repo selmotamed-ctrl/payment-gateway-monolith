@@ -340,7 +340,10 @@ mod tests {
         assert!(text.contains("server_tls_sslmode = verify-full"));
         assert!(text.contains("client_tls_sslmode = verify-full"));
         assert!(text.contains("KillSignal=SIGINT"));
-        assert!(text.contains("SCRAM-SHA-256"));
+        assert!(
+            text.contains("{{secret:"),
+            "PgBouncer needs plaintext to authenticate to PostgreSQL: {text}"
+        );
         assert!(text.contains("verify-owner-login"));
         assert!(text.contains("verify-session-alias"));
         assert!(text.contains("verify-app-login"));
