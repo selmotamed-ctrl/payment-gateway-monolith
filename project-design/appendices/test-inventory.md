@@ -61,8 +61,8 @@
 | `backend-rs/crates/pg-deploy-config/src/problem.rs` | 277 | 3 |
 | `backend-rs/crates/pg-deploy-config/src/schema.rs` | 76 | 3 |
 | `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 196 | 1 |
-| `backend-rs/crates/pg-deploy-config/src/validate.rs` | 3879 | 43 |
-| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1334 | 18 |
+| `backend-rs/crates/pg-deploy-config/src/validate.rs` | 3912 | 44 |
+| `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1634 | 20 |
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 511 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 704 | 6 |
@@ -74,20 +74,20 @@
 | `backend-rs/crates/pg-deploy-plan/src/object_storage.rs` | 2513 | 23 |
 | `backend-rs/crates/pg-deploy-plan/src/observability.rs` | 3022 | 27 |
 | `backend-rs/crates/pg-deploy-plan/src/plan.rs` | 1473 | 16 |
-| `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 149 | 2 |
+| `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 150 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 471 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 789 | 4 |
+| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 792 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 708 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/model.rs` | 760 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/patroni.rs` | 1910 | 9 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/pgbouncer.rs` | 380 | 3 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/pgbouncer.rs` | 386 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1126 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 656 | 3 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1469 | 11 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1470 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 487 | 15 |
@@ -709,25 +709,25 @@
 | `backend-rs/bins/object-storage-daemon-rs/src/main.rs` | 941 | 13 |
 | `backend-rs/bins/pgctl/src/build.rs` | 428 | 1 |
 | `backend-rs/bins/pgctl/src/cli.rs` | 1557 | 3 |
-| `backend-rs/bins/pgctl/src/commands.rs` | 1024 | 16 |
+| `backend-rs/bins/pgctl/src/commands.rs` | 1025 | 16 |
 | `backend-rs/bins/pgctl/src/commands_cutover.rs` | 1199 | 8 |
 | `backend-rs/bins/pgctl/src/commands_firewall.rs` | 642 | 5 |
 | `backend-rs/bins/pgctl/src/commands_lab.rs` | 885 | 4 |
 | `backend-rs/bins/pgctl/src/commands_local.rs` | 4657 | 19 |
 | `backend-rs/bins/pgctl/src/commands_ops.rs` | 1887 | 16 |
 | `backend-rs/bins/pgctl/src/commands_provision.rs` | 1554 | 12 |
-| `backend-rs/bins/pgctl/src/commands_release.rs` | 1460 | 8 |
+| `backend-rs/bins/pgctl/src/commands_release.rs` | 1462 | 8 |
 | `backend-rs/bins/pgctl/src/commands_secrets.rs` | 750 | 5 |
 | `backend-rs/bins/pgctl/src/commands_stress.rs` | 434 | 6 |
 | `backend-rs/bins/pgctl/src/commands_verify.rs` | 731 | 2 |
 | `backend-rs/bins/pgctl/src/config_load.rs` | 563 | 3 |
-| `backend-rs/bins/pgctl/src/credential_upload.rs` | 904 | 10 |
+| `backend-rs/bins/pgctl/src/credential_upload.rs` | 923 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/exec.rs` | 1940 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/plan.rs` | 1167 | 7 |
 | `backend-rs/bins/pgctl/src/cutover/preflight.rs` | 1599 | 8 |
 | `backend-rs/bins/pgctl/src/cutover/state.rs` | 568 | 5 |
 | `backend-rs/bins/pgctl/src/cutover.rs` | 340 | 4 |
-| `backend-rs/bins/pgctl/src/db_urls.rs` | 537 | 3 |
+| `backend-rs/bins/pgctl/src/db_urls.rs` | 560 | 3 |
 | `backend-rs/bins/pgctl/src/lab/bootstrap.rs` | 1279 | 8 |
 | `backend-rs/bins/pgctl/src/lab/gates.rs` | 1688 | 9 |
 | `backend-rs/bins/pgctl/src/lab/model.rs` | 1976 | 13 |
@@ -736,7 +736,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2965 | 6 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 3032 | 6 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 949 | 8 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1813 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -745,9 +745,9 @@
 | `backend-rs/bins/pgctl/src/pki/storage.rs` | 605 | 4 |
 | `backend-rs/bins/pgctl/src/pki/timeutil.rs` | 101 | 3 |
 | `backend-rs/bins/pgctl/src/pki/verify.rs` | 1134 | 14 |
-| `backend-rs/bins/pgctl/src/preflight.rs` | 652 | 1 |
+| `backend-rs/bins/pgctl/src/preflight.rs` | 657 | 1 |
 | `backend-rs/bins/pgctl/src/provision_exec.rs` | 1332 | 13 |
-| `backend-rs/bins/pgctl/src/redact.rs` | 123 | 4 |
+| `backend-rs/bins/pgctl/src/redact.rs` | 174 | 5 |
 | `backend-rs/bins/pgctl/src/release/build.rs` | 644 | 4 |
 | `backend-rs/bins/pgctl/src/release/handoff.rs` | 2970 | 14 |
 | `backend-rs/bins/pgctl/src/release/manifest.rs` | 232 | 3 |
@@ -926,7 +926,7 @@
 | `tests/unit/academy-next-step.test.ts` | 128 | 11 |
 | `tests/unit/academy-progress-merge.test.ts` | 148 | 9 |
 | `tests/unit/academy-progress-user-scope.test.ts` | 86 | 3 |
-| `tests/unit/adaptive-cargo-env.test.ts` | 58 | 4 |
+| `tests/unit/adaptive-cargo-env.test.ts` | 63 | 5 |
 | `tests/unit/admin-bundle-lazy.test.ts` | 60 | 7 |
 | `tests/unit/audit-summary.test.ts` | 109 | 13 |
 | `tests/unit/authorities.test.ts` | 27 | 4 |
@@ -977,4 +977,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **971**
-- Total literal test declarations: **6300**
+- Total literal test declarations: **6305**

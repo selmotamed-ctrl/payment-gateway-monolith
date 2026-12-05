@@ -69,6 +69,24 @@ pub const DEFAULT_S3_ACCESS_SECRET: &str = "backup_s3_access_key";
 /// Default secret-store name of the S3 secret key.
 pub const DEFAULT_S3_SECRET_SECRET: &str = "backup_s3_secret_key";
 
+/// Credential file carrying the primary/owner password.
+pub const PG_PRIMARY_PASSWORD_FILE: &str = "pg_primary_password";
+
+/// Credential file carrying the replication password.
+pub const PG_REPLICATION_PASSWORD_FILE: &str = "pg_replication_password";
+
+/// Credential file carrying the audit writer password.
+pub const PG_AUDIT_PASSWORD_FILE: &str = "pg_audit_password";
+
+/// Default secret-store name of the primary/owner password.
+pub const DEFAULT_PG_PRIMARY_SECRET: &str = "PG_DB_PASSWORD";
+
+/// Default secret-store name of the replication password.
+pub const DEFAULT_PG_REPLICATION_SECRET: &str = "PG_REPLICATION_PASSWORD";
+
+/// Default secret-store name of the audit writer password.
+pub const DEFAULT_PG_AUDIT_SECRET: &str = "AUDIT_DB_PASSWORD";
+
 /// State directory (catalog, repository, scratch).
 pub const STATE_DIR: &str = "/var/lib/pg-backup";
 
@@ -244,6 +262,37 @@ fn secret_name(reference: Option<&str>, default_name: &str) -> String {
     }
 }
 
+/// Secret-store names for the daemon's PostgreSQL passwords.
+///
+/// The values are never rendered into the environment file: the launcher reads the matching
+/// `LoadCredential` files and exports them as `PG_PRIMARY_PASSWORD`, `PG_REPLICATION_PASSWORD`
+/// and `PG_AUDIT_PASSWORD` before exec, the same way the S3 key pair is handled.
+#[must_use]
+pub fn pg_secret_names(config: &PgctlConfig) -> (String, Option<String>, Option<String>) {
+    let primary = secret_name(
+        config.database.owner_password.as_deref(),
+        DEFAULT_PG_PRIMARY_SECRET,
+    );
+    let replication = config.database.replication_password.as_deref().map(|_| {
+        secret_name(
+            config.database.replication_password.as_deref(),
+            DEFAULT_PG_REPLICATION_SECRET,
+        )
+    });
+    let audit = config
+        .audit_database
+        .password
+        .as_deref()
+        .filter(|_| !config.audit_database.name.trim().is_empty())
+        .map(|_| {
+            secret_name(
+                config.audit_database.password.as_deref(),
+                DEFAULT_PG_AUDIT_SECRET,
+            )
+        });
+    (primary, replication, audit)
+}
+
 /// Credentials the daemon needs: the five static ones plus the S3 pair when configured.
 ///
 /// `service_name` is the planned service (`pg-backup-daemon`, or a suffixed instance); the files
@@ -261,6 +310,80 @@ pub fn credentials(config: &PgctlConfig, service_name: &str) -> Vec<Credential> 
             S3_SECRET_KEY_CREDENTIAL_ID,
             service_name,
             S3_SECRET_KEY_FILE,
+        ));
+    }
+    // A managed cluster's `pg_hba.conf` requires the matching client leaf (CN = role) on the
+    // owner line. The daemon connects as the owner role, so it presents that leaf too; the audit
+    // writer rule is `verify-ca`, which accepts the same CA-signed certificate.
+    if config.database.is_managed() && config.database.tls {
+        let owner = db_role_leaf(&config.database.owner_role);
+        credentials.push(Credential::new(
+            "db-owner-cert",
+            service_name,
+            &format!("{owner}.crt"),
+        ));
+        credentials.push(Credential::new(
+            "db-owner-key",
+            service_name,
+            &format!("{owner}.key"),
+        ));
+        if !config.audit_database.name.trim().is_empty() {
+            let audit = db_role_leaf(&config.audit_database.user);
+            credentials.push(Credential::new(
+                "db-audit-cert",
+                service_name,
+                &format!("{audit}.crt"),
+            ));
+            credentials.push(Credential::new(
+                "db-audit-key",
+                service_name,
+                &format!("{audit}.key"),
+            ));
+        }
+    }
+    // The daemon talks to PostgreSQL over TCP as the owner/replication/audit roles. Their
+    // passwords are delivered as LoadCredential files and exported by the launcher, never written
+    // to `config.env`.
+    if config.database.owner_password.is_some() {
+        credentials.push(Credential::new(
+            "pg-primary-password",
+            service_name,
+            PG_PRIMARY_PASSWORD_FILE,
+        ));
+    }
+    if config.database.replication_password.is_some() {
+        credentials.push(Credential::new(
+            "pg-replication-password",
+            service_name,
+            PG_REPLICATION_PASSWORD_FILE,
+        ));
+    }
+    if !config.audit_database.name.trim().is_empty() && config.audit_database.password.is_some() {
+        credentials.push(Credential::new(
+            "pg-audit-password",
+            service_name,
+            PG_AUDIT_PASSWORD_FILE,
+        ));
+    }
+    // Restore drills decrypt sampled vault objects and verify object-storage parity, so the
+    // daemon needs the same mTLS leaf pair and KEK as the core.
+    if config.services.object_storage.enabled {
+        if !config.object_storage.allow_insecure_http {
+            credentials.push(Credential::new(
+                "obj-client-cert",
+                service_name,
+                "object-storage-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "obj-client-key",
+                service_name,
+                "object-storage-client.key",
+            ));
+        }
+        credentials.push(Credential::new(
+            "object_storage_kek_keyring",
+            service_name,
+            "object_storage_kek_keyring",
         ));
     }
     credentials
@@ -656,6 +779,69 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
         "# WAL_FETCH_BIN must implement `wal-fetch <postgres_core|audit_db> %f %p`".to_owned(),
         format!("WAL_FETCH_BIN={DAEMON_BINARY}"),
     ];
+    // PostgreSQL endpoints the daemon backs up and drills. Passwords are credential files
+    // exported by the launcher; every value here is non-secret.
+    let primary_host = host_address(config, Role::PgPrimary)
+        .or_else(|| config.database.host.clone())
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let audit_host = host_address(config, Role::AuditDb).unwrap_or_else(|| primary_host.clone());
+    let owner_role = non_empty_or(&config.database.owner_role, "postgres");
+    let replication_role = non_empty_or(&config.database.replication_role, owner_role);
+    lines.push(format!("PG_PRIMARY_HOST={primary_host}"));
+    lines.push(format!("PG_PRIMARY_PORT={}", config.database.port));
+    lines.push(format!("PG_PRIMARY_USER={owner_role}"));
+    lines.push(format!("PG_PRIMARY_DB_NAME={}", config.database.name));
+    lines.push(format!("PG_AUDIT_HOST={audit_host}"));
+    lines.push(format!("PG_AUDIT_PORT={}", config.database.port));
+    lines.push(format!(
+        "PG_AUDIT_USER={}",
+        non_empty_or(&config.audit_database.user, "gw_audit_writer")
+    ));
+    lines.push(format!(
+        "PG_AUDIT_DB_NAME={}",
+        non_empty_or(&config.audit_database.name, "pg_audit_db")
+    ));
+    lines.push(format!("PG_REPLICATION_USER={replication_role}"));
+    lines.push(format!(
+        "PG_SSLMODE={}",
+        if config.database.tls {
+            "verify-full"
+        } else {
+            "prefer"
+        }
+    ));
+    let replicas: Vec<String> = config
+        .hosts_with_role(Role::PgReplica)
+        .iter()
+        .filter_map(|host| host_address_of(*host))
+        .collect();
+    if !replicas.is_empty() {
+        lines.push(format!("PG_REPLICA_NODES={}", replicas.join(",")));
+    }
+    if let Some(data_dir) = config.database.pg_data_dir.as_deref() {
+        if !data_dir.trim().is_empty() {
+            lines.push(format!("PG_DATA_DIR={data_dir}"));
+        }
+    }
+    if let Some(data_dir) = config.database.pg_audit_data_dir.as_deref() {
+        if !data_dir.trim().is_empty() {
+            lines.push(format!("PG_AUDIT_DATA_DIR={data_dir}"));
+        }
+    }
+    if config.services.object_storage.enabled {
+        let settings = crate::object_storage::ObjectStorageSettings::resolve(config);
+        let object = crate::object_storage::render_core_env(&settings);
+        for key in [
+            "OBJECT_STORAGE_DAEMON_URL",
+            "OBJECT_STORAGE_ALLOW_INSECURE_HTTP",
+            "OBJECT_STORAGE_ACTIVE_KEK_VERSION",
+            "OBJECT_STORAGE_ROOT_DIR",
+        ] {
+            if let Some(value) = object.get(key) {
+                lines.push(format!("{key}={value}"));
+            }
+        }
+    }
     if let Some(bind) = metrics_bind_for(config, SERVICE_NAME) {
         lines.push(format!("{}={bind}", crate::metrics::METRICS_BIND_ENV));
     }
@@ -713,6 +899,39 @@ fn effective_s3_prefix(bucket: Option<&str>, configured: &str, suffix: &str) -> 
         return None;
     }
     Some(format!("{}/{suffix}", crate::minio::s3_bucket_name(bucket)))
+}
+
+/// Address of the first host with `role`, preferring its private IP.
+fn host_address(config: &PgctlConfig, role: Role) -> Option<String> {
+    config
+        .hosts_with_role(role)
+        .first()
+        .and_then(|host| host_address_of(*host))
+}
+
+fn host_address_of(host: &pg_deploy_config::Host) -> Option<String> {
+    let value = if host.private_ip.trim().is_empty() {
+        host.address.trim()
+    } else {
+        host.private_ip.trim()
+    };
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn non_empty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
+    if value.trim().is_empty() {
+        fallback
+    } else {
+        value.trim()
+    }
+}
+
+/// Catalogue/credential file stem of a database role's client leaf (`db-role-<role>`).
+fn db_role_leaf(role: &str) -> String {
+    format!(
+        "db-role-{}",
+        role.trim().to_ascii_lowercase().replace('_', "-")
+    )
 }
 
 /// Bind address of the daemon: `backup.daemon_bind_host` or the backup host's private IP.
@@ -777,6 +996,20 @@ export BACKUP_ENCRYPTION_KEY_HEX=\"$(cat \"$CREDENTIALS_DIRECTORY/backup-key\")\
 export BACKUP_DAEMON_CERT_PATH=\"$CREDENTIALS_DIRECTORY/tls-server-cert\"\n\
 export BACKUP_DAEMON_KEY_PATH=\"$CREDENTIALS_DIRECTORY/tls-server-key\"\n\
 export BACKUP_DAEMON_CA_CERT_PATH=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+export PGSSLROOTCERT=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/db-owner-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/db-owner-key\" ]; then\n\
+  export PGSSLCERT=\"$CREDENTIALS_DIRECTORY/db-owner-cert\"\n\
+  export PGSSLKEY=\"$CREDENTIALS_DIRECTORY/db-owner-key\"\n\
+fi\n\
+for pair in pg_primary_password:PG_PRIMARY_PASSWORD pg_replication_password:PG_REPLICATION_PASSWORD pg_audit_password:PG_AUDIT_PASSWORD; do\n\
+  file=\"${{pair%%:*}}\"; key=\"${{pair#*:}}\"\n\
+  if [ -r \"$CREDENTIALS_DIRECTORY/$file\" ]; then\n\
+    export \"$key=$(cat \"$CREDENTIALS_DIRECTORY/$file\")\"\n\
+  fi\n\
+done\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/object_storage_kek_keyring\" ]; then\n\
+  export OBJECT_STORAGE_KEK_KEYRING=\"$(cat \"$CREDENTIALS_DIRECTORY/object_storage_kek_keyring\")\"\n\
+fi\n\
 {s3_exports}exec {DAEMON_BINARY} serve\n",
         crate::storage::GENERATOR_VERSION
     )
@@ -965,6 +1198,73 @@ mod tests {
         let ids = credential_ids();
         assert!(ids.iter().any(|id| id == "tls-crl"));
         assert!(ids.iter().any(|id| id == "backup-key"));
+    }
+
+    #[test]
+    fn pg_and_object_storage_endpoints_reach_the_daemon_without_secrets() {
+        let mut config = config_with_backup_host();
+        config.hosts.push(Host {
+            name: "db-1".to_owned(),
+            address: "10.0.0.20".to_owned(),
+            private_ip: "10.0.0.20".to_owned(),
+            roles: vec![Role::PgPrimary, Role::AuditDb],
+            ..Host::default()
+        });
+        config.hosts.push(Host {
+            name: "obj-1".to_owned(),
+            address: "10.0.0.50".to_owned(),
+            private_ip: "10.0.0.50".to_owned(),
+            roles: vec![Role::ObjectStorage],
+            ..Host::default()
+        });
+        config.database.host = Some("10.0.0.20".to_owned());
+        config.database.port = 5432;
+        config.database.name = "payment_gateway".to_owned();
+        config.database.owner_role = "gw_owner".to_owned();
+        config.audit_database.name = "pg_audit_db".to_owned();
+        config.audit_database.user = "gw_audit_writer".to_owned();
+        config.database.tls = true;
+        config.services.object_storage.enabled = true;
+
+        let env = render_env_file(&config, 4090);
+        assert!(env.contains("PG_PRIMARY_HOST=10.0.0.20"), "{env}");
+        assert!(env.contains("PG_PRIMARY_USER=gw_owner"), "{env}");
+        assert!(env.contains("PG_PRIMARY_DB_NAME=payment_gateway"), "{env}");
+        assert!(env.contains("PG_AUDIT_HOST=10.0.0.20"), "{env}");
+        assert!(env.contains("PG_AUDIT_DB_NAME=pg_audit_db"), "{env}");
+        assert!(env.contains("PG_SSLMODE=verify-full"), "{env}");
+        assert!(
+            env.contains("OBJECT_STORAGE_DAEMON_URL=https://10.0.0.50:4095"),
+            "{env}"
+        );
+        assert!(!env.to_ascii_lowercase().contains("password"), "{env}");
+        assert!(!env.to_ascii_lowercase().contains("secret"), "{env}");
+    }
+
+    #[test]
+    fn database_passwords_and_vault_material_are_load_credentials() {
+        let mut config = config_with_backup_host();
+        config.database.owner_password = Some("secret:pg_db_password".to_owned());
+        config.database.replication_password = Some("secret:pg_replication_password".to_owned());
+        config.audit_database.password = Some("secret:audit_db_password".to_owned());
+        config.services.object_storage.enabled = true;
+        let ids = credential_ids_for(&config, SERVICE_NAME);
+        for id in [
+            "pg-primary-password",
+            "pg-replication-password",
+            "pg-audit-password",
+            "obj-client-cert",
+            "obj-client-key",
+            "object_storage_kek_keyring",
+        ] {
+            assert!(ids.iter().any(|candidate| candidate == id), "{ids:?}");
+        }
+        let launcher = render_launcher_script_for(&config);
+        assert!(launcher.contains("pg_primary_password:PG_PRIMARY_PASSWORD"));
+        assert!(launcher.contains("pg_replication_password:PG_REPLICATION_PASSWORD"));
+        assert!(launcher.contains("pg_audit_password:PG_AUDIT_PASSWORD"));
+        assert!(launcher.contains("OBJECT_STORAGE_KEK_KEYRING"));
+        assert!(!launcher.contains("pg_db_password="));
     }
 
     #[test]

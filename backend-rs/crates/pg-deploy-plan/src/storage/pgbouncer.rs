@@ -123,10 +123,16 @@ fn pgbouncer_steps(
     let mut pgbouncer = settings.pgbouncer.clone();
     pgbouncer.port = host.port;
     let listen = listen_addr(&pgbouncer.listen_addr, &host.private_ip);
+    let postgres_host = if primary.private_ip.trim().is_empty() {
+        primary.address.as_str()
+    } else {
+        primary.private_ip.as_str()
+    };
     let ini = pgbouncer_ini(
         &settings.postgres,
         &pgbouncer,
         &settings.postgres.database,
+        postgres_host,
         primary.port,
         &listen,
         PGBOUNCER_TLS_DIR,

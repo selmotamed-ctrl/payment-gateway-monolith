@@ -206,9 +206,12 @@ pub fn render_service_env_map(
         if sandbox {
             env.insert("SANDBOX_DB_NAME".to_owned(), config.sandbox.db_name.clone());
         }
-        if config.services.fake_rails.enabled && !sandbox {
+        if config.services.fake_rails.enabled {
+            // Sandbox uses the same Fake Rails emulator for its rails and the control API; the
+            // Live plane additionally needs the explicit test-server fence allowance.
             env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
-            if !config.is_production()
+            if !sandbox
+                && !config.is_production()
                 && (core.is_test_server || config.services.fake_rails.allow_in_production)
             {
                 env.insert(

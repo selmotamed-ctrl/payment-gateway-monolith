@@ -37,15 +37,30 @@ if [ ! -f "${ENV_FILE}" ]; then
   exit 2
 fi
 
-# The file usually contains secrets. Refuse to continue silently when it is world/group readable.
-MODE="$(stat -c '%a' "${ENV_FILE}" 2>/dev/null || echo '')"
+# The file usually contains secrets. Refuse to continue when another account can read it; the
+# check is portable between GNU (`stat -c`) and BSD/macOS (`stat -f`) userlands.
+MODE=""
+if stat -c '%a' "${ENV_FILE}" >/dev/null 2>&1; then
+  MODE="$(stat -c '%a' "${ENV_FILE}")"
+elif stat -f '%Lp' "${ENV_FILE}" >/dev/null 2>&1; then
+  MODE="$(stat -f '%Lp' "${ENV_FILE}")"
+fi
 if [ -n "${MODE}" ] && [ $(( 0${MODE} & 077 )) -ne 0 ]; then
-  echo "warning: ${ENV_FILE} is mode ${MODE}; secrets in it should be 0600 (chmod 600)" >&2
+  echo "error: ${ENV_FILE} is mode ${MODE}; it contains deployment secrets and must be 0600" >&2
+  echo "hint: chmod 600 ${ENV_FILE}" >&2
+  exit 4
 fi
 
 PGCTL_BIN="${PGCTL_BIN:-}"
 if [ -z "${PGCTL_BIN}" ]; then
-  if [ "${PGCTL_SKIP_BOOTSTRAP:-0}" != "1" ] && command -v cargo >/dev/null 2>&1; then
+  if [ "${PGCTL_SKIP_BOOTSTRAP:-0}" = "1" ]; then
+    # The caller promised a prebuilt release; do not silently fall back to an older PATH binary.
+    PGCTL_BIN="${REPO_ROOT}/backend-rs/target/release/pgctl"
+    if [ ! -x "${PGCTL_BIN}" ]; then
+      echo "error: PGCTL_SKIP_BOOTSTRAP=1 but ${PGCTL_BIN} is missing" >&2
+      exit 3
+    fi
+  elif command -v cargo >/dev/null 2>&1; then
     echo "building pgctl release binary..." >&2
     # Keep the launcher output focused: only errors matter here (the orchestrator reports stages).
     (cd "${REPO_ROOT}/backend-rs" && cargo build --quiet --release -p pgctl) >&2

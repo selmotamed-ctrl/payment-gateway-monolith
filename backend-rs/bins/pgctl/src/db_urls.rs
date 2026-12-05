@@ -98,6 +98,25 @@ fn db_host(config: &PgctlConfig, host_name: &str) -> String {
     format_host(host)
 }
 
+/// Address a service uses for the PgBouncer endpoint.
+///
+/// When the service host carries the pooler role, the pooler is local; on a dedicated PgBouncer
+/// host the service must use that host rather than the primary's address (the pooler's own
+/// `[databases]` section points back at the primary).
+fn pgbouncer_host(config: &PgctlConfig, host_name: &str) -> String {
+    if config
+        .hosts
+        .iter()
+        .any(|host| host.name == host_name && host.has_role(Role::Pgbouncer))
+    {
+        return "127.0.0.1".to_owned();
+    }
+    if let Some(host) = config.first_host_with_role(Role::Pgbouncer) {
+        return format_host(host.peer_address().to_owned());
+    }
+    db_host(config, host_name)
+}
+
 fn tier_host(config: &PgctlConfig, host_name: &str, role: Role) -> String {
     if config
         .hosts
@@ -165,7 +184,11 @@ pub fn runtime_credentials(
             database.app_password.as_ref(),
             "database.app_password",
         )?;
-        let host = db_host(config, host_name);
+        let host = if database.pgbouncer {
+            pgbouncer_host(config, host_name)
+        } else {
+            db_host(config, host_name)
+        };
         let query = ssl_query(config);
         let (port, transaction_db, session_db) = if database.pgbouncer {
             if sandbox {

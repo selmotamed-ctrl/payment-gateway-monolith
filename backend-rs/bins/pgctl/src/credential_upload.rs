@@ -177,6 +177,25 @@ pub fn service_specs(config: &PgctlConfig, service: &str) -> Result<Vec<Credenti
             CredentialSource::Secret(s3_access.clone())
         } else if service.starts_with("pg-backup-daemon") && file == "backup_s3_secret_key" {
             CredentialSource::Secret(s3_secret.clone())
+        } else if service.starts_with("pg-backup-daemon") && file == "pg_primary_password" {
+            CredentialSource::Secret(pg_deploy_plan::backup_daemon::pg_secret_names(config).0)
+        } else if service.starts_with("pg-backup-daemon") && file == "pg_replication_password" {
+            CredentialSource::Secret(
+                pg_deploy_plan::backup_daemon::pg_secret_names(config)
+                    .1
+                    .ok_or_else(|| {
+                        "pg_replication_password credential has no database.replication_password"
+                            .to_owned()
+                    })?,
+            )
+        } else if service.starts_with("pg-backup-daemon") && file == "pg_audit_password" {
+            CredentialSource::Secret(
+                pg_deploy_plan::backup_daemon::pg_secret_names(config)
+                    .2
+                    .ok_or_else(|| {
+                        "pg_audit_password credential has no audit_database.password".to_owned()
+                    })?,
+            )
         } else {
             match secret_name_for_file(&file) {
                 Some(name) => CredentialSource::Secret(name.to_owned()),

@@ -60,9 +60,9 @@ struct RuntimeConfigPayload {
     gateway_timezone: String,
     is_test_server: bool,
     sandbox_enabled: bool,
-    admin_show_checklists: bool,
-    admin_show_snapshot_export_checklist: bool,
-    admin_show_help_panels: bool,
+    show_checklists: bool,
+    show_snapshot_export_checklist: bool,
+    show_help_panels: bool,
     fake_rails_enabled: bool,
     uat_studio_enabled: bool,
     /// Public checkout base for `/verify/certificate/<publicId>`; empty when not configured.
@@ -97,11 +97,12 @@ pub fn render_runtime_config_js(config: &PgctlConfig, portal: PortalKind) -> Str
         gateway_timezone: config.services.core.gateway_timezone.clone(),
         is_test_server: config.services.core.is_test_server,
         sandbox_enabled: config.sandbox.enabled,
-        admin_show_checklists: checklists,
-        admin_show_snapshot_export_checklist: edges.admin.show_snapshot_export_checklist,
-        admin_show_help_panels: edges.admin.show_help_panels,
+        show_checklists: checklists,
+        show_snapshot_export_checklist: edges.admin.show_snapshot_export_checklist,
+        show_help_panels: edges.admin.show_help_panels,
         fake_rails_enabled: config.services.fake_rails.enabled && !config.is_production(),
         uat_studio_enabled: config.uat_studio.enabled && !config.is_production(),
+        academy_certificate_verify_url,
     };
 
     let json = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned());

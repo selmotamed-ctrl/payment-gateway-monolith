@@ -57,6 +57,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -78,6 +80,21 @@ jobs:
           # and build behaviour between deploys.
           bun-version: "1.4.5"
 
+      - name: Cache Bun installs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            packages/ui/node_modules
+            admin-front/node_modules
+            merchant-front/node_modules
+            checkout-front/node_modules
+            fake-rails-front/node_modules
+            uat-studio/node_modules
+          key: bun-${{ runner.os }}-${{ hashFiles('packages/ui/bun.lock', 'admin-front/bun.lock', 'merchant-front/bun.lock', 'checkout-front/bun.lock', 'fake-rails-front/bun.lock', 'uat-studio/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - name: Install deploy tools
         run: |
           set -euo pipefail
@@ -98,8 +115,8 @@ jobs:
             exit 1
           fi
           install -m 700 -d "${HOME}/.ssh"
-          # Strip CRLF pasted from Windows; OpenSSH rejects it.
-          printf '%s\n' "${SSH_KEY}" | tr -d '\r' > "${HOME}/.ssh/deploy_key"
+          # Strip CRLF and a UTF-8 BOM pasted from Windows; both break the key.
+          printf '%s\n' "${SSH_KEY}" | tr -d '\r' | sed '1s/^\xEF\xBB\xBF//' > "${HOME}/.ssh/deploy_key"
           chmod 600 "${HOME}/.ssh/deploy_key"
           # Fail fast (and clearly) if the key is encrypted or malformed instead of
           # hanging on a passphrase prompt later.
@@ -120,7 +137,7 @@ jobs:
             exit 1
           fi
           mkdir -p deploy
-          printf '%s\n' "${DEPLOY_ENV_CONTENT}" | tr -d '\r' > deploy/deploy.env
+          printf '%s\n' "${DEPLOY_ENV_CONTENT}" | tr -d '\r' | sed '1s/^\xEF\xBB\xBF//' > deploy/deploy.env
           chmod 600 deploy/deploy.env
           # The workflow owns the SSH key location. Appended last so it wins over a
           # DEPLOY_SSH_KEY_PATH already present in the secret; per-role *_SSH_KEY_PATH
@@ -276,6 +293,9 @@ jobs:
           # The release binaries were built by the previous step; do not rebuild
           # pgctl (or let pgctl rebuild the workspace) during the deploy.
           PGCTL_SKIP_BOOTSTRAP: "1"
+          # Use the binary this job just built, not a stale pgctl inherited from a
+          # self-hosted runner's PATH.
+          PGCTL_BIN: ${{ github.workspace }}/backend-rs/target/release/pgctl
         run: |
           set -euo pipefail
           FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes --skip-build)

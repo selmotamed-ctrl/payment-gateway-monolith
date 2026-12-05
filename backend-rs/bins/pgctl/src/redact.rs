@@ -55,10 +55,10 @@ pub fn redact_line(line: &str) -> String {
                 out.push('=');
                 out.push_str(REDACTED);
             } else {
-                out.push_str(candidate);
+                out.push_str(&redact_url_userinfo(candidate));
             }
         } else {
-            out.push_str(candidate);
+            out.push_str(&redact_url_userinfo(candidate));
         }
         if let Some(separator) = tail.chars().next() {
             out.push(separator);
@@ -67,6 +67,39 @@ pub fn redact_line(line: &str) -> String {
             rest = "";
         }
     }
+    out
+}
+
+/// Mask the password in `scheme://user:password@host` URLs.
+///
+/// `DATABASE_URL`/`REDIS_URL` are not secret *names* (the key does not contain KEY/SECRET/
+/// PASSWORD/TOKEN), but their values carry credentials, and verbose logs or transport errors can
+/// print them. Everything up to the `@` is kept except the password.
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme) = rest.find("://") {
+        let after = &rest[scheme + 3..];
+        out.push_str(&rest[..scheme + 3]);
+        let Some(at) = after.find('@') else {
+            out.push_str(after);
+            return out;
+        };
+        let authority = &after[..at];
+        // A path/query before `@` means this is not a single URL authority; do not guess.
+        if authority.contains('/') {
+            out.push_str(after);
+            return out;
+        }
+        let Some(colon) = authority.rfind(':') else {
+            out.push_str(after);
+            return out;
+        };
+        out.push_str(&authority[..colon]);
+        out.push_str(":***@");
+        rest = &after[at + 1..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -118,5 +151,23 @@ mod tests {
     #[test]
     fn a_line_without_pairs_is_untouched() {
         assert_eq!(redact_line("planning 5 services"), "planning 5 services");
+    }
+
+    #[test]
+    fn connection_url_passwords_are_masked() {
+        assert_eq!(
+            redact_line(
+                "DATABASE_URL=postgres://core:secret@db.internal:5432/gateway?sslmode=verify-full"
+            ),
+            "DATABASE_URL=postgres://core:***@db.internal:5432/gateway?sslmode=verify-full"
+        );
+        assert_eq!(
+            redact_line("REDIS_URL=rediss://:redis-secret@cache.internal:6379/0"),
+            "REDIS_URL=rediss://:***@cache.internal:6379/0"
+        );
+        assert_eq!(
+            redact_line("plain https://example.test/path stays"),
+            "plain https://example.test/path stays"
+        );
     }
 }

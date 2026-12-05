@@ -1626,6 +1626,23 @@ fn check_network(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             ));
         }
     }
+    // `LAN_ALLOWED_CIDRS` gates SSH *and* the LAN-only admin/merchant/checkout vhosts,
+    // Fake Rails tester and observability UIs. A `/0` there silently exposes the back office
+    // without the explicit public-admin acknowledgement.
+    let broad_allowlist = config
+        .network
+        .lan_allowlist
+        .iter()
+        .any(|cidr| matches!(cidr.trim(), "0.0.0.0/0" | "::/0"));
+    let admin = &config.services.edges.admin;
+    if broad_allowlist && !(admin.expose_public && admin.acknowledge_public_risk) {
+        problems.push(ConfigProblem::error(
+            codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED,
+            "network.lan_allowlist",
+            "a 0.0.0.0/0 or ::/0 LAN allowlist exposes the admin/merchant/checkout LAN vhosts and SSH; \
+             set services.edges.admin.expose_public = true with acknowledge_public_risk = true, or list the LAN ranges",
+        ));
+    }
     for (index, origin) in config.network.cors_origins.iter().enumerate() {
         if !is_http_origin(origin) {
             problems.push(ConfigProblem::error(
@@ -3396,6 +3413,22 @@ mod tests {
         let codes = codes(&config);
         assert!(codes.contains(&codes::INVALID_CIDR));
         assert!(codes.contains(&codes::INVALID_CORS_ORIGIN));
+    }
+
+    #[test]
+    fn a_world_open_lan_allowlist_needs_the_public_admin_acknowledgement() {
+        let mut config = base();
+        config.network.lan_allowlist = vec!["0.0.0.0/0".to_owned(), "::/0".to_owned()];
+        assert!(codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED));
+
+        config.services.edges.admin.public_host = Some("admin.example.ly".to_owned());
+        config
+            .tls
+            .certbot_domains
+            .push("admin.example.ly".to_owned());
+        config.services.edges.admin.expose_public = true;
+        config.services.edges.admin.acknowledge_public_risk = true;
+        assert!(!codes(&config).contains(&codes::ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED));
     }
 
     #[test]

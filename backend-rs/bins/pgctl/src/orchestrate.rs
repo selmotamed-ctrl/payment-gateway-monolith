@@ -414,6 +414,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             args.stop_unmanaged,
             Some(&known_hosts_path),
             &args.sudo_password_env,
+            Some(effective_policy),
         )
     } else {
         evaluate_preflight(
@@ -422,6 +423,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             args.stop_unmanaged,
             Some(&known_hosts_path),
             &args.sudo_password_env,
+            Some(effective_policy),
         )
     };
     if preflight.error_count() > 0 {
@@ -799,7 +801,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             &args.only,
             &["storage", "postgres", "pgbouncer", "redis", "audit-log"],
         );
-        let includes_migrate = want_tier(&args.only, &["core", "storage", "migrate"]);
+        let includes_migrate = want_tier(&args.only, &["core", "migrate"]);
         if !includes_storage || !includes_migrate {
             return Report {
                 exit: EXIT_PRECONDITION,
@@ -1475,29 +1477,88 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .find(|h| h.roles.contains(&Role::Backup))
                 {
                     let b_port = loaded.config.services.backup.port;
+                    let backup_addr = if backup_host.private_ip.trim().is_empty() {
+                        backup_host.address.trim()
+                    } else {
+                        backup_host.private_ip.trim()
+                    };
+                    // The daemon binds the backup host's private address, not loopback.
+                    let backup_url_host = if backup_addr.contains(':') {
+                        format!("[{backup_addr}]")
+                    } else {
+                        backup_addr.to_owned()
+                    };
+                    // The trigger returns 202 immediately; poll the catalog until the run finishes.
+                    // Migrations must not start on an unverified backup, so a missing daemon,
+                    // rejected trigger, FAILED run or timeout aborts the deploy.
+                    let poll_seconds = 1800u64;
                     let backup_trigger = format!(
-                        "if [ -f /etc/pg/credentials/pg-backup-daemon/internal-ca.crt ]; then \
-                           CA=/etc/pg/credentials/pg-backup-daemon/internal-ca.crt; \
-                           CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
-                           KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
-                           if [ -f \"$CERT\" ] && [ -f \"$KEY\" ]; then \
-                             curl -fsS --max-time 60 --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \
-                             -X POST -H 'Idempotency-Key: pre-migrate-{}' https://127.0.0.1:{b_port}/v1/backups/trigger >/dev/null 2>&1 || true; \
-                           fi; \
-                         fi",
-                        util::now_unix()
+                        "set -eu; \
+                         CA=/etc/pg/credentials/pg-backup-daemon/internal-ca.crt; \
+                         CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
+                         KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
+                         test -s \"$CA\" && test -s \"$CERT\" && test -s \"$KEY\" || {{ echo 'pre-migration backup refused: backup-daemon mTLS material is missing' >&2; exit 1; }}; \
+                         API=\"https://{backup_url_host}:{b_port}\"; \
+                         AUTH=(--cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\"); \
+                         response=$(curl -fsS --max-time 60 \"${{AUTH[@]}}\" -H 'Content-Type: application/json' \
+                           -H 'Idempotency-Key: pre-migrate-{epoch}' \
+                           -d '{{\"target\":\"all\",\"kind\":\"full\",\"requestedBy\":\"pgctl-pre-migrate\"}}' \
+                           \"$API/v1/backups/trigger\"); \
+                         job=$(printf '%s' \"$response\" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(\"backupJobId\",\"\"))'); \
+                         test -n \"$job\" || {{ echo 'pre-migration backup refused: the daemon returned no job id' >&2; exit 1; }}; \
+                         echo \"pre-migration backup queued: $job\"; \
+                         JOB=\"$job\" deadline=$((SECONDS + {poll_seconds})); \
+                         while [ \"$SECONDS\" -lt \"$deadline\" ]; do \
+                           runs=$(curl -fsS --max-time 30 \"${{AUTH[@]}}\" \"$API/v1/runs?limit=50\"); \
+                           status=$(printf '%s' \"$runs\" | JOB=\"$JOB\" python3 -c 'import json,os,sys; d=json.load(sys.stdin); print(next((r[\"status\"] for r in d.get(\"runs\",[]) if r.get(\"id\")==os.environ[\"JOB\"]),\"\"))'); \
+                           case \"$status\" in \
+                             PASSED) echo \"pre-migration backup PASSED: $job\"; exit 0;; \
+                             FAILED|CANCELLED) echo \"pre-migration backup $status: $job\" >&2; exit 1;; \
+                           esac; \
+                           sleep 5; \
+                         done; \
+                         echo \"pre-migration backup timed out after {poll_seconds}s: $job\" >&2; exit 1",
+                        epoch = util::now_unix()
                     );
-                    if backup_host.name == core_host.name {
-                        let _ = runner.run_privileged(&backup_trigger, Duration::from_secs(70));
-                    } else if let Ok(mut b_runner) = connect_host(
-                        backup_host,
-                        &mut known_hosts,
-                        Some(secrets_ref),
-                        sudo_env_ref,
-                        effective_policy,
-                    ) {
-                        let _ = b_runner.run_privileged(&backup_trigger, Duration::from_secs(70));
-                        let _ = b_runner.close();
+                    let trigger_timeout = Duration::from_secs(poll_seconds + 120);
+                    let trigger_result: Result<crate::ssh::CommandOutput, String> =
+                        if backup_host.name == core_host.name {
+                            runner
+                                .run_privileged(&backup_trigger, trigger_timeout)
+                                .map_err(|error| error.to_string())
+                        } else if let Ok(mut b_runner) = connect_host(
+                            backup_host,
+                            &mut known_hosts,
+                            Some(secrets_ref),
+                            sudo_env_ref,
+                            effective_policy,
+                        ) {
+                            let result = b_runner
+                                .run_privileged(&backup_trigger, trigger_timeout)
+                                .map_err(|error| error.to_string());
+                            let _ = b_runner.close();
+                            result
+                        } else {
+                            Err("cannot connect to the backup host".to_owned())
+                        };
+                    match trigger_result {
+                        Ok(out) if out.success() => push_log!(
+                            log_lines,
+                            cli.verbose,
+                            "  pre-migration backup: PASSED".to_owned()
+                        ),
+                        Ok(out) => {
+                            let detail = String::from_utf8_lossy(&out.stderr);
+                            return Report::failure(format!(
+                                "pre-migration backup failed; refusing to migrate: {}",
+                                detail.lines().rev().take(5).collect::<Vec<_>>().join(" | ")
+                            ));
+                        }
+                        Err(err) => {
+                            return Report::failure(format!(
+                                "pre-migration backup could not run; refusing to migrate: {err}"
+                            ))
+                        }
                     }
                 }
             }
@@ -2451,9 +2512,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Stage 16: Post-Deploy Live Watch Window + Auto-Rollback Gate (Exit 4/5)
     // -------------------------------------------------------------------------
     let watch_policy = WatchPolicy::from_settings(&loaded.config.deployment.watch);
+    // A fresh deploy has no previous release on this runner (hosted runners keep no state), so an
+    // automatic rollback could not run. Verification is the gate; watch only runs when the
+    // operator explicitly asks for it.
+    let fresh_run = args.fresh || args.force_fresh;
     let should_watch = !args.skip_watch
         && (args.watch
-            || (loaded.config.deployment.watch.enabled && watch_policy.window_seconds > 0));
+            || (!fresh_run
+                && loaded.config.deployment.watch.enabled
+                && watch_policy.window_seconds > 0));
     if should_watch {
         let watch_args = WatchArgs {
             file: Some(effective_config_path),

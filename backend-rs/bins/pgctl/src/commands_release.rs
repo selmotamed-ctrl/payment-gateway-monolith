@@ -954,9 +954,11 @@ pub fn run_live_watch(
                                 }
                             } else {
                                 lines.push(
-                                    "no previous release in state to roll back to".to_owned(),
+                                    "no previous release in state; auto-rollback cannot run and the \
+                                     breach needs operator review"
+                                        .to_owned(),
                                 );
-                                rollback_exit = EXIT_ROLLBACK_OK;
+                                rollback_exit = EXIT_ROLLBACK_FAILED;
                             }
                         }
                         return Report {

@@ -81,6 +81,7 @@ pub fn run(cli: &Cli, args: &PreflightArgs) -> Report {
         args.stop_unmanaged,
         args.known_hosts.as_deref(),
         &args.sudo_password_env,
+        None,
     );
     render_report(cli, &loaded, &report)
 }
@@ -93,6 +94,7 @@ pub fn evaluate_preflight(
     stop_unmanaged: bool,
     known_hosts_path: Option<&Path>,
     sudo_password_env: &str,
+    host_key_policy_override: Option<KnownHostsPolicy>,
 ) -> PreflightReport {
     let mut findings = Vec::new();
     let mut telemetry = BTreeMap::new();
@@ -159,7 +161,10 @@ pub fn evaluate_preflight(
                 target.address = format!("local://{}", host.address);
             }
 
-            let policy = loaded.config.deployment.known_hosts_policy;
+            // `pgctl up --accept-new-host-keys` applies to preflight as well; otherwise a clean
+            // runner with an empty known_hosts store would fail before any stage could connect.
+            let policy =
+                host_key_policy_override.unwrap_or(loaded.config.deployment.known_hosts_policy);
             let mut runner = match RemoteRunner::connect_with_policy(
                 &target,
                 &mut known_hosts,
@@ -626,7 +631,7 @@ mod tests {
             state_root: std::path::PathBuf::from(".pgctl-state/pre"),
             source_sha256: Some(compiled.source_sha256),
         };
-        let report = evaluate_preflight(&loaded, false, false, None, "PGCTL_SUDO_PASSWORD");
+        let report = evaluate_preflight(&loaded, false, false, None, "PGCTL_SUDO_PASSWORD", None);
         assert!(report.passed, "{:?}", report.findings);
 
         // Telemetry rule should catch unmanaged port conflict

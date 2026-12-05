@@ -504,6 +504,7 @@ fn run_plan(cli: &Cli, args: &crate::cli::PlanArgs) -> Report {
             false,
             args.known_hosts.as_deref(),
             &args.sudo_password_env,
+            None,
         )
         .telemetry
     } else {

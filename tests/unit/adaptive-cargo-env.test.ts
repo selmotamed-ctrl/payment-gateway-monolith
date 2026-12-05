@@ -21,11 +21,16 @@ const runScript = (
   });
 
 describe("adaptive cargo environment", () => {
-  test("a large host keeps fat LTO and allows overlapping builds", () => {
+  test("a 16 GiB host still serialises the two build groups", () => {
     const output = runScript(16 * 1024 * 1024, 8);
     expect(output).toContain("export CARGO_BUILD_JOBS=8");
     expect(output).not.toContain("CARGO_PROFILE_RELEASE_LTO");
     expect(output).toContain("export PGCTL_PORTAL_BUILD_PARALLEL=5");
+    expect(output).toContain("export PGCTL_BUILD_CONCURRENT=0");
+  });
+
+  test("a very large host can overlap both build budgets", () => {
+    const output = runScript(64 * 1024 * 1024, 16);
     expect(output).toContain("export PGCTL_BUILD_CONCURRENT=1");
   });
 

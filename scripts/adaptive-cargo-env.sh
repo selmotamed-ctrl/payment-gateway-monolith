@@ -45,9 +45,10 @@ if [ "${mem_kb}" -lt 12582912 ]; then
   if [ -z "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" ]; then
     echo "export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
   fi
-  if [ -z "${CARGO_PROFILE_RELEASE_DEBUG:-}" ]; then
-    echo "export CARGO_PROFILE_RELEASE_DEBUG=0"
-  fi
+fi
+# The deploy strips the binaries anyway; line tables only slow the link and enlarge the cache.
+if [ -z "${CARGO_PROFILE_RELEASE_DEBUG:-}" ]; then
+  echo "export CARGO_PROFILE_RELEASE_DEBUG=0"
 fi
 
 # Each Vite/rolldown portal build can use ~3 GiB. This is an upper bound, not a target.
@@ -56,9 +57,12 @@ portal=$((mem_kb / 3145728))
 [ "${portal}" -le 6 ] || portal=6
 echo "export PGCTL_PORTAL_BUILD_PARALLEL=${portal}"
 
-# Run Rust and portal builds sequentially below 16 GiB available. On larger hosts they can
-# overlap; on small WSL/CI machines overlapping them is the fastest route to an OOM kill.
-if [ "${mem_kb}" -lt 16777216 ]; then
+# Run Rust and portal builds sequentially unless the two independently sized budgets plus a
+# 2 GiB safety margin actually fit in available memory. `jobs` and `portal` are upper bounds, so
+# comparing them separately to `mem_kb` is not enough; a 16 GiB runner would otherwise overlap
+# eight rustc jobs with five Vite builds and invite an OOM kill.
+overlap_budget_kb=$(( jobs * 2097152 + portal * 3145728 + 2097152 ))
+if [ "${mem_kb}" -lt "${overlap_budget_kb}" ]; then
   echo "export PGCTL_BUILD_CONCURRENT=0"
 else
   echo "export PGCTL_BUILD_CONCURRENT=1"

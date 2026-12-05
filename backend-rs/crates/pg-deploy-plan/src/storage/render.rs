@@ -432,6 +432,7 @@ pub fn pgbouncer_ini(
     settings: &PostgresSettings,
     pgbouncer: &PgbouncerSettings,
     database: &str,
+    postgres_host: &str,
     postgres_port: u16,
     listen_addr: &str,
     tls_dir: &str,
@@ -439,18 +440,18 @@ pub fn pgbouncer_ini(
     let session_pool = pgbouncer.session_pool_size();
     let mut text = String::from("[databases]\n");
     text.push_str(&format!(
-        "{database} = host=127.0.0.1 port={} dbname={}\n",
+        "{database} = host={postgres_host} port={} dbname={}\n",
         postgres_port,
         conn_value(database)
     ));
     text.push_str(&format!(
-        "{} = host=127.0.0.1 port={postgres_port} dbname={} pool_mode=session pool_size={session_pool}\n",
+        "{} = host={postgres_host} port={postgres_port} dbname={} pool_mode=session pool_size={session_pool}\n",
         pgbouncer.session_alias,
         conn_value(database)
     ));
     if let Some(sandbox) = &settings.sandbox_database {
         text.push_str(&format!(
-            "pgw_sandbox = host=127.0.0.1 port={} dbname={}\npgw_sandbox_session = host=127.0.0.1 port={} dbname={} pool_mode=session pool_size={session_pool}\n",
+            "pgw_sandbox = host={postgres_host} port={} dbname={}\npgw_sandbox_session = host={postgres_host} port={} dbname={} pool_mode=session pool_size={session_pool}\n",
             postgres_port,
             conn_value(sandbox),
             postgres_port,
