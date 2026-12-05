@@ -292,42 +292,44 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
     if host.has_role(Role::PgPrimary) || host.has_role(Role::AuditDb) || host.has_role(Role::LogDb)
     {
         let pg_port = config.database.port;
-        let main_db = shell_quote(&config.database.name);
-        let main_lit = config.database.name.replace('\'', "''");
-        let dump_file = format!(
-            "{PRE_WIPE_BACKUP_DIR}/pre-wipe-{}-{epoch}.dump",
-            config.database.name
-        );
+        let mut dump_script = String::new();
         let mut drop_sql = String::new();
         for db in &dbs {
             let ident = db.replace('"', "\"\"");
             let lit = db.replace('\'', "''");
+            let dump_file = format!("{PRE_WIPE_BACKUP_DIR}/pre-wipe-{db}-{epoch}.dump");
+            dump_script.push_str(&format!(
+                "db_exists=$(su - postgres -c \"psql -p {pg_port} -tAc \\\"SELECT count(*) FROM pg_database WHERE datname = '{lit}'\\\"\" 2>/dev/null) || {{\n\
+                   echo 'pre-wipe safety check failed: cannot inspect {db}; refusing to wipe' >&2; exit 1\n\
+                 }}\n\
+                 if [ \"${{db_exists:-0}}\" != '0' ]; then\n\
+                   if ! su - postgres -c \"pg_dump -Fc -p {pg_port} -d '{lit}'\" > {dump_q} 2>/dev/null; then\n\
+                     echo 'pre-wipe safety backup failed for {db}; refusing to drop databases' >&2; exit 1\n\
+                   fi\n\
+                   chmod 0600 {dump_q} 2>/dev/null || true\n\
+                   echo \"pre-wipe safety backup: {dump_file}\"\n\
+                 fi\n",
+                dump_q = shell_quote(&dump_file),
+            ));
             drop_sql.push_str(&format!(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{lit}' AND pid <> pg_backend_pid();\n\
                  DROP DATABASE IF EXISTS \"{ident}\" WITH (FORCE);\n"
             ));
         }
         script.push_str(&format!(
-            "if command -v pg_isready >/dev/null 2>&1 && su - postgres -c \"pg_isready -q -p {pg_port}\" 2>/dev/null; then\n\
-               main_exists=$(su - postgres -c \"psql -p {pg_port} -tAc \\\"SELECT count(*) FROM pg_database WHERE datname = '{main_lit}'\\\"\" 2>/dev/null) || {{\n\
-                 echo 'pre-wipe safety check failed: cannot inspect the primary database; refusing to wipe' >&2; exit 1\n\
-               }}\n\
-               if [ \"${{main_exists:-0}}\" != '0' ]; then\n\
+            "if command -v pg_isready >/dev/null 2>&1; then\n\
+               if su - postgres -c \"pg_isready -q -p {pg_port}\" 2>/dev/null; then\n\
                  if ! command -v pg_dump >/dev/null 2>&1; then\n\
                    echo 'pre-wipe safety backup refused: pg_dump is not installed' >&2; exit 1\n\
                  fi\n\
-                 if ! su - postgres -c \"pg_dump -Fc -p {pg_port} -d {main_db}\" > {} 2>/dev/null; then\n\
-                   echo 'pre-wipe safety backup failed; refusing to drop databases' >&2; exit 1\n\
-                 fi\n\
-                 chmod 0600 {} 2>/dev/null || true\n\
-                 echo \"pre-wipe safety backup: {}\"\n\
-               fi\n\
-               su - postgres -c \"psql -v ON_ERROR_STOP=1 -p {pg_port}\" <<'PGCTL_WIPE_SQL'\n\
+                 {dump_script}\
+                 su - postgres -c \"psql -v ON_ERROR_STOP=1 -p {pg_port}\" <<'PGCTL_WIPE_SQL'\n\
 {drop_sql}PGCTL_WIPE_SQL\n\
+               elif find /var/lib/postgresql/18 -name PG_VERSION -print -quit 2>/dev/null | grep -q .; then\n\
+                 echo 'pre-wipe safety check failed: a PostgreSQL data directory exists but the server is not reachable; refusing to wipe' >&2\n\
+                 exit 1\n\
+               fi\n\
              fi\n",
-            shell_quote(&dump_file),
-            shell_quote(&dump_file),
-            dump_file,
         ));
         if pg_port == 5432 {
             script.push_str(
@@ -358,16 +360,28 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
         } else {
             config.object_storage.root.as_str()
         };
+        let vault_archive = format!("{PRE_WIPE_BACKUP_DIR}/pre-wipe-vault-{epoch}.tgz");
         script.push_str(&format!(
-            "rm -rf {}/* 2>/dev/null || true\n",
-            shell_quote(vault_dir)
+            "if [ -d {vault} ]; then\n\
+               tar -C {vault} -czf {archive} . 2>/dev/null || {{ echo 'pre-wipe vault snapshot failed; refusing to clear the vault' >&2; exit 1; }}\n\
+             fi\n\
+             rm -rf {vault}/* 2>/dev/null || true\n",
+            vault = shell_quote(vault_dir),
+            archive = shell_quote(&vault_archive),
         ));
     }
     if host.has_role(Role::FakeRails) {
         // The emulator keeps its accounts, hosted sessions and clearing state in a local SQLite
         // database. `fresh` must start from an empty emulator (the TS engine did the same); the
         // directory is recreated service-owned by `pgctl service install`.
-        script.push_str("rm -rf /var/lib/pg-fake-rails 2>/dev/null || true\n");
+        let fr_archive = format!("{PRE_WIPE_BACKUP_DIR}/pre-wipe-fake-rails-{epoch}.tgz");
+        script.push_str(&format!(
+            "if [ -d /var/lib/pg-fake-rails ]; then\n\
+               tar -C /var/lib/pg-fake-rails -czf {archive} . 2>/dev/null || {{ echo 'pre-wipe Fake Rails snapshot failed; refusing to clear the emulator state' >&2; exit 1; }}\n\
+             fi\n\
+             rm -rf /var/lib/pg-fake-rails 2>/dev/null || true\n",
+            archive = shell_quote(&fr_archive),
+        ));
     }
     // `fresh` resets data, not the installed OS/package/TLS configuration. Keep the converged
     // package/config/TLS markers and re-run only the steps whose effect lived in the dropped
@@ -466,6 +480,10 @@ mod tests {
         assert!(reset.contains("refusing to drop databases"));
         assert!(reset.contains("pg_isready -q -p 5432"));
         assert!(reset.contains("datname = 'payment_gateway_prod'"));
+        assert!(reset.contains("pre-wipe-payment_gateway_prod-1700000000.dump"));
+        assert!(reset.contains("pre-wipe-pg_audit_db-1700000000.dump"));
+        assert!(reset.contains("pre-wipe-pg_logs_db-1700000000.dump"));
+        assert!(reset.contains("pre-wipe-vault-1700000000.tgz"));
         assert!(!reset.contains("'''"));
         assert!(reset.contains("WITH (FORCE);"));
         assert!(reset.contains("systemctl stop 'pg-core-*'"));

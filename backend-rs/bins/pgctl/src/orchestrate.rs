@@ -792,6 +792,27 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         .collect();
     let run_id = format!("run-{}", util::now_unix());
 
+    // A fresh pre-wipe drops every data-bearing database. It must not run when `--only` selects
+    // tiers that neither own that data nor run the migrations that recreate it.
+    if (args.fresh || args.force_fresh || storage_mode_str == "fresh") && !args.only.is_empty() {
+        let includes_storage = want_tier(
+            &args.only,
+            &["storage", "postgres", "pgbouncer", "redis", "audit-log"],
+        );
+        let includes_migrate = want_tier(&args.only, &["core", "storage", "migrate"]);
+        if !includes_storage || !includes_migrate {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: log_lines,
+                stderr: vec![
+                    "fresh/force-fresh would wipe the databases, but --only excludes the storage \
+                     and/or migration tiers; include them or use --update"
+                        .to_owned(),
+                ],
+            };
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Host OS Bootstrap, Sysctl Tuning, Remote State Ledger & Fresh Emptiness Guard
     // -------------------------------------------------------------------------

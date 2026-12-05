@@ -26,6 +26,12 @@ gaps:
   - The cross-module TLS path contract is not yet enforced by a preflight lint; Redis was fixed, other materials may still drift.
   - Multi-host audit/log authentication uses the app-role client leaf with `verify-ca`; dedicated writer leaves and `verify-full` per connection are not wired. A shared primary cluster still needs the writer rules in the primary HBA.
   - Redis Sentinel hosts on separate machines do not receive the Redis client leaf through the current storage credential binding.
+  - `--fresh`/`--force-fresh` is not scoped against `--only`, dumps only the Live database, and does not snapshot the shared object vault or Fake Rails state; the update pre-migration backup is fire-and-forget.
+  - A dedicated PgBouncer host and Patroni/etcd topology cannot converge: pooler database targets point at loopback, runtime URLs ignore the pooler host, and Patroni/etcd TLS material is never issued.
+  - The remote backup daemon lacks PostgreSQL connection/TLS settings and the core backup-client credential; the pre-migration trigger paths are never populated.
+  - Sandbox on a separate host can miss `EXECUTION_PLANE=SANDBOX`, the Fake Rails seed and a reachable control URL; sandbox auto-sync depends on operator process env.
+  - `--only`/`--nodes` do not scope every mutation stage, checkpoints carry no selection/release fingerprint, and stage-15 verification checks listeners rather than the expected release.
+  - Preflight does not honor `--accept-new-host-keys`; `LAN_ALLOWED_CIDRS` is shared between SSH and admin/portal allowlists, so an empty or broad value can expose or lock out SSH.
   - The deployment test matrix does not exercise every topology/OS/TLS/sandbox permutation in one gate.
 ---
 
@@ -80,6 +86,29 @@ The workflow now pre-builds the nine release binaries and all portals/UAT, then 
 ### 3.5 Audit/log remote HBA
 
 The dedicated audit/log cluster HBA only admitted the primary's owner/app/worker roles. A remote core connects as `gw_audit_writer`/`gw_log_writer`, and the backup daemon uses the tier owner role, so those rules were missing. The audit/log `pg_hba` now appends the tier owner and writer roles for the core/backup/primary sources with `clientcert=verify-ca` (one process presents one client leaf, so the CN cannot be matched per role). A shared primary cluster still needs the same writer rules in the primary HBA; that remains a documented gap.
+
+### 3.6 Parallel audit findings and disposition
+
+A parallel read-only audit covered PKI/storage TLS, config/env adaptation, the 16-stage orchestrator, firewall/network/preflight, service/handoff/verify, migrations/seeds, the GitHub workflow and the docs/test matrix. The confirmed findings are tracked here; fixed items are in the current tree, the rest are the implementation backlog.
+
+| Area | Finding | Severity | Status |
+| :--- | :--- | :--- | :--- |
+| Firewall | A restricted rule emitted an unqualified accept line for the IP family with no sources, opening SSH/DB/edge ports to any address of that family. | P0 | Fixed: only the restricted family is rendered, with regression tests. |
+| Object storage | Remote core never received `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED`, GC/trash/KEK flags; with a shared Live/Sandbox vault a plane's sweep could trash the other plane's active blobs. | P0 | Fixed: core env renders the flags and disables the destructive sweep when Sandbox shares the vault. |
+| PKI/Redis | `tls-auth-clients yes` rejected the provisioner's own PING/ACL probes and the core because only the CA was delivered. | P0 | Fixed: client leaf uploaded beside server material, probes use it, core receives it through `LoadCredential`, verify fails closed. |
+| PKI/audit-log | Dedicated audit/log HBA omitted the tier owner/writer roles used by remote core/backup. | P0 | Fixed for dedicated clusters; shared-primary writer rules remain. |
+| Runtime config | Generated `runtime-config.js` used SCREAMING_SNAKE keys while the admin SPA reads camelCase; the Academy certificate URL was never emitted. | P1 | Fixed: camelCase payload, `academyCertificateVerifyUrl` from the checkout public host. |
+| Force-fresh | `--fresh/--force-fresh` runs the destructive pre-wipe without a `--only` scope guard and dumps only the Live DB; Sandbox/audit/log and object-vault blobs can be destroyed without a dump. | P0 | Backlog: scope guard, per-DB dumps, vault/Fake Rails snapshot. |
+| Pre-migration backup | The update backup trigger is fire-and-forget (`|| true`), so migrations can run without a verified backup. | P0 | Backlog: poll the job, fail closed, explicit skip flag. |
+| PostgreSQL/PgBouncer | A dedicated PgBouncer host is unusable: `[databases]` points at its own loopback and runtime URLs target the primary host's pooler port. | P0 | Backlog: render the primary peer address and select the pooler host in `db_urls`. |
+| Patroni/etcd | Patroni/etcd TLS material is required but never issued or uploaded. | P0 | Backlog: PKI leaves, both TLS dirs, SAN/EKU checks. |
+| Backup daemon | Remote backup daemon lacks PG/AUDIT/REPLICATION settings, PostgreSQL client certs and the object-storage URL/KEK; pre-migration trigger paths are never populated. | P1 | Backlog: render env/credentials and fail the trigger when the daemon is unreachable. |
+| Sandbox multi-host | Sandbox migrate/seed can run without `EXECUTION_PLANE=SANDBOX`, Fake Rails seed is not run for Sandbox, and a remote sandbox core lacks a reachable Fake Rails control URL. | P0/P1 | Backlog: compose sandbox DSN/plane in `migration_env`, seed Fake Rails, render the control URL. |
+| Orchestrator selection | `--only`/`--nodes` do not scope storage/firewall/auxiliary/nginx/migrations; a partial admin deploy can switch `/opt/pg/current` and upload core binaries. | P0/P1 | Backlog: thread one host/service allowlist through every mutation stage. |
+| Checkpoints/verify | Checkpoints carry no config/selection/release fingerprint; verify only checks listener health, not the expected release; watch rollback is not selection- or schema-guarded. | P1 | Backlog: fingerprinted checkpoints, release/status verification, selection-aware rollback. |
+| Preflight/host keys | `--accept-new-host-keys` is not applied to preflight; an empty/whitespace `LAN_ALLOWED_CIDRS` opens SSH; the runner IP is added to the full LAN allowlist rather than SSH-only. | P0/P1 | Partly fixed: workflow cleanup and override+runner IP. Backlog: preflight policy override, SSH-only allowlist, empty-list rejection. |
+| CI/tooling | Portal/test jobs did not install `packages/ui`, UAT tested before building `dist`, and the test-inventory walker included `node_modules`, making the design gate machine-dependent. | P1 | Fixed: CI dependency order, build-before-test, walker skips build/dependency trees. |
+| Speed | Frontend installs/builds are repeated every run, the release archive is timestamped, and the Rust profile is memory-sensitive. | P2 | Partial: parallel installs, adaptive Rust profile, bounded portal builds, cached Rust target. Backlog: frontend cache, deterministic archive, larger runner. |
 
 ## 4. Root-level invariants
 

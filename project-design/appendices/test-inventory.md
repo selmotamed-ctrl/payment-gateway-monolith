@@ -63,7 +63,7 @@
 | `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 196 | 1 |
 | `backend-rs/crates/pg-deploy-config/src/validate.rs` | 3879 | 43 |
 | `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1334 | 18 |
-| `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 493 | 3 |
+| `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 511 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 704 | 6 |
 | `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 408 | 3 |
@@ -736,7 +736,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2944 | 6 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 2965 | 6 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 949 | 8 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1813 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
