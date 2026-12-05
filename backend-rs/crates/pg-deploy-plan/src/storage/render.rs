@@ -132,11 +132,12 @@ pub fn postgres_conf(
 /// before rendering. There is deliberately no plain `host` rule.
 ///
 /// Client certificates (D4-T02, S-SEC-06):
-/// - the **owner** role always gets `clientcert=verify-full` (migrations and maintenance connect
-///   directly with the owner certificate, so its CN can be checked);
-/// - the **app** role gets `clientcert=verify-full` unless a PgBouncer fronts it. One pooler
-///   certificate cannot match every pooled role, so the pooled rule degrades to `verify-ca`
-///   (chain verified, CN not matched) and the planner emits a `TLS_DOWNGRADE` warning;
+/// - direct deployments give the **owner** and **app** roles `clientcert=verify-full` (the
+///   migrations and runtime connect with their own CN);
+/// - when a PgBouncer fronts PostgreSQL it presents **one** certificate for every pooled role, and
+///   the owner is pooled too (migrations use the session alias). Both the owner and app rules
+///   therefore degrade to `verify-ca` (chain verified, CN not matched) and the planner emits a
+///   `TLS_DOWNGRADE` warning;
 /// - loopback keeps `verify-ca`: a local `psql` is already on the host, and demanding a per-role
 ///   client certificate there would lock out maintenance;
 /// - replication stays SCRAM-only: `pg_basebackup` has no client certificate.
@@ -147,7 +148,10 @@ pub fn pg_hba(
     replication_sources: &[String],
     pooler_enabled: bool,
 ) -> String {
-    let owner_cert = settings.client_cert.hba_suffix();
+    let owner_cert = match settings.client_cert {
+        ClientCertMode::VerifyFull if pooler_enabled => ClientCertMode::VerifyCa.hba_suffix(),
+        other => other.hba_suffix(),
+    };
     let app_cert = match settings.client_cert {
         ClientCertMode::VerifyFull if pooler_enabled => ClientCertMode::VerifyCa.hba_suffix(),
         other => other.hba_suffix(),
@@ -1272,14 +1276,15 @@ mod tests {
         assert!(text.contains("clientcert=verify-ca"));
         assert!(!text.contains("10.0.0.99"));
 
-        // A pooler cannot present a per-role certificate: the app rule degrades to verify-ca.
+        // A pooler cannot present a per-role certificate: owner and app rules degrade to verify-ca.
         let pooled = pg_hba(&pg(), &["10.0.0.11".to_owned()], &[], true);
         assert!(pooled.contains(
             "hostssl all             pgw_app_login   10.0.0.11/32            scram-sha-256 clientcert=verify-ca"
         ));
         assert!(pooled.contains(
-            "hostssl all             gw_core_user    10.0.0.11/32            scram-sha-256 clientcert=verify-full"
+            "hostssl all             gw_core_user    10.0.0.11/32            scram-sha-256 clientcert=verify-ca"
         ));
+        assert!(!pooled.contains("clientcert=verify-full"), "{pooled}");
     }
 
     #[test]

@@ -1153,7 +1153,7 @@ pub fn validate_storage(
         findings.push(ProvisionFinding::warning(
             codes::TLS_DOWNGRADE,
             "storage.postgres.client_cert",
-            "PgBouncer presents one certificate for every pooled role, so the app-role hostssl rule degrades to clientcert=verify-ca (the owner role keeps verify-full); issue a per-role pooler or connect the app role directly to keep verify-full",
+            "PgBouncer presents one certificate for every pooled role (owner included; migrations use the session alias), so the owner and app hostssl rules degrade to clientcert=verify-ca; issue per-role pooler certificates or connect directly to keep verify-full",
         ));
     }
     for (field, reference) in [
