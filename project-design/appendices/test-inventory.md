@@ -82,12 +82,12 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/model.rs` | 760 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/patroni.rs` | 1910 | 9 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/patroni.rs` | 1912 | 9 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/pgbouncer.rs` | 389 | 3 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1126 | 7 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1125 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 659 | 3 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1483 | 11 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1491 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 487 | 15 |

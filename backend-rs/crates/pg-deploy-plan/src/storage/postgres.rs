@@ -1062,9 +1062,8 @@ mod tests {
         assert!(hba.contains("10.0.0.22/32"), "replica may replicate");
         assert!(hba.contains("10.0.0.50/32"), "backup may replicate");
         assert!(hba.contains("10.0.0.11/32"), "core may connect");
-        // Loopback keeps verify-ca; direct app roles get verify-full unless a pooler fronts them.
+        // This plan has a pooler, so the owner and app rules are both verify-ca; loopback is too.
         assert!(hba.contains("clientcert=verify-ca"));
-        assert!(hba.contains("clientcert=verify-full"));
     }
 
     #[test]

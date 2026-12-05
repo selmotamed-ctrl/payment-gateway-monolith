@@ -189,6 +189,14 @@ pub fn pg_hba(
         }
     }
     let replication_role = &settings.roles.replication;
+    // A co-located backup daemon streams WAL from the primary over loopback; the remote
+    // replication sources below cover the dedicated backup/replica hosts.
+    for address in ["127.0.0.1", "::1"] {
+        let mask = if address.contains(':') { "128" } else { "32" };
+        lines.push(format!(
+            "hostssl replication     {replication_role:<15} {address}/{mask}            scram-sha-256"
+        ));
+    }
     for source in replication_sources {
         let mask = if source.contains(':') { "128" } else { "32" };
         lines.push(format!(

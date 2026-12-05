@@ -1022,7 +1022,7 @@ if [ -r \"$CREDENTIALS_DIRECTORY/db-owner-cert\" ] && [ -r \"$CREDENTIALS_DIRECT
   export PGSSLCERT=\"$CREDENTIALS_DIRECTORY/db-owner-cert\"\n\
   export PGSSLKEY=\"$CREDENTIALS_DIRECTORY/db-owner-key\"\n\
 fi\n\
-for pair in pg_primary_password:PG_PRIMARY_PASSWORD pg_replication_password:PG_REPLICATION_PASSWORD pg_audit_password:PG_AUDIT_PASSWORD; do\n\
+for pair in pg-primary-password:PG_PRIMARY_PASSWORD pg-replication-password:PG_REPLICATION_PASSWORD pg-audit-password:PG_AUDIT_PASSWORD; do\n\
   file=\"${{pair%%:*}}\"; key=\"${{pair#*:}}\"\n\
   if [ -r \"$CREDENTIALS_DIRECTORY/$file\" ]; then\n\
     export \"$key=$(cat \"$CREDENTIALS_DIRECTORY/$file\")\"\n\
@@ -1285,9 +1285,9 @@ mod tests {
             assert!(ids.iter().any(|candidate| candidate == id), "{ids:?}");
         }
         let launcher = render_launcher_script_for(&config);
-        assert!(launcher.contains("pg_primary_password:PG_PRIMARY_PASSWORD"));
-        assert!(launcher.contains("pg_replication_password:PG_REPLICATION_PASSWORD"));
-        assert!(launcher.contains("pg_audit_password:PG_AUDIT_PASSWORD"));
+        assert!(launcher.contains("pg-primary-password:PG_PRIMARY_PASSWORD"));
+        assert!(launcher.contains("pg-replication-password:PG_REPLICATION_PASSWORD"));
+        assert!(launcher.contains("pg-audit-password:PG_AUDIT_PASSWORD"));
         assert!(launcher.contains("OBJECT_STORAGE_KEK_KEYRING"));
         assert!(!launcher.contains("pg_db_password="));
     }
