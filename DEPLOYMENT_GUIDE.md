@@ -272,6 +272,21 @@ pgctl up --env deploy/deploy.env --dry-run
 #### Exit Codes
 `0` Success | `1` Runtime/build/SSH error | `2` Config/CLI error | `3` Preflight/guard/verify failure | `4` Watch breached, **auto-rollback succeeded** | `5` Watch breached, **auto-rollback failed**
 
+### Step 3 — GitHub Actions (Dev/Test Server)
+
+`.github/workflows/fresh.yml` (`Fresh deploy`) is a manual `workflow_dispatch` job for a dev/test server:
+
+1. Add two repository secrets: `DEPLOY_ENV` (the full `.env` contents) and `SSH_KEY` (the target's passphrase-less private key).
+2. Open **Actions → Fresh deploy → Run workflow**.
+
+The job writes `deploy/deploy.env` and `~/.ssh/deploy_key` (both `0600`), installs Rust 1.100.1, Bun, `zstd` and the frozen frontend lockfiles, then runs:
+
+```bash
+./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes
+```
+
+`--accept-new-host-keys` is required on an ephemeral runner with an empty `known_hosts`; changed host keys are still rejected. The optional `skip_preflight` and `skip_watch` inputs map to `--skip-preflight` / `--skip-watch`. A `fresh-deploy` concurrency group serialises runs, the production `--i-know-what-i-am-doing` guard is unchanged, and no secret value is printed. Use a self-hosted runner if the target is not reachable from GitHub-hosted runners.
+
 ---
 
 ## 4. Day-2 Operations & Recovery

@@ -1,0 +1,136 @@
+name: Fresh deploy
+
+# Manual, destructive deployment of the dev/test server through the `.env`-driven
+# deploy engine. Run it from the Actions tab: "Fresh deploy" -> "Run workflow".
+#
+# Required repository secrets:
+#   DEPLOY_ENV  Full contents of the deployment `.env` (targets, domains, storage,
+#               seeds, sudo password, etc.). It is written to deploy/deploy.env.
+#   SSH_KEY     Private SSH key used to reach the target host(s). It is written to
+#               ~/.ssh/deploy_key on the runner.
+#
+# The workflow is intentionally manual-only. It runs `--fresh --force-fresh`, which
+# drops and recreates the target databases after taking the engine's pre-wipe dump.
+on:
+  workflow_dispatch:
+    inputs:
+      skip_preflight:
+        description: "Skip live SSH preflight probes (use when the deploy user cannot read root-only nginx keys)."
+        type: boolean
+        default: false
+      skip_watch:
+        description: "Skip the post-deploy /metrics watch window."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A fresh deploy is destructive; never let two of them overlap.
+concurrency:
+  group: fresh-deploy
+  cancel-in-progress: false
+
+jobs:
+  fresh:
+    name: Fresh deploy
+    # A private target needs a self-hosted runner; the deploy must be able to reach
+    # the target host over SSH.
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Keep this in sync with backend-rs/rust-toolchain.toml.
+          toolchain: "1.100.1"
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rs
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install deploy tools
+        run: |
+          set -euo pipefail
+          # pgctl packages portals and releases with `tar --zstd`.
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zstd
+          fi
+
+      - name: Write SSH key
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${SSH_KEY}" ]; then
+            echo "::error::The SSH_KEY secret is not set."
+            exit 1
+          fi
+          install -m 700 -d "${HOME}/.ssh"
+          # Strip CRLF pasted from Windows; OpenSSH rejects it.
+          printf '%s\n' "${SSH_KEY}" | tr -d '\r' > "${HOME}/.ssh/deploy_key"
+          chmod 600 "${HOME}/.ssh/deploy_key"
+          # Fail fast (and clearly) if the key is encrypted or malformed instead of
+          # hanging on a passphrase prompt later.
+          if ! timeout 15 ssh-keygen -y -f "${HOME}/.ssh/deploy_key" </dev/null >/dev/null 2>&1; then
+            echo "::error::SSH_KEY is not a usable passphrase-less private key."
+            exit 1
+          fi
+          echo "SSH key written to ${HOME}/.ssh/deploy_key"
+
+      - name: Write deploy/deploy.env
+        env:
+          DEPLOY_ENV_CONTENT: ${{ secrets.DEPLOY_ENV }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${DEPLOY_ENV_CONTENT}" ]; then
+            echo "::error::The DEPLOY_ENV secret is not set."
+            exit 1
+          fi
+          mkdir -p deploy
+          printf '%s\n' "${DEPLOY_ENV_CONTENT}" | tr -d '\r' > deploy/deploy.env
+          chmod 600 deploy/deploy.env
+          # The workflow owns the SSH key location. Appended last so it wins over a
+          # DEPLOY_SSH_KEY_PATH already present in the secret; per-role *_SSH_KEY_PATH
+          # values still take precedence inside pgctl.
+          printf '\n# Added by .github/workflows/fresh.yml\nDEPLOY_SSH_KEY_PATH=~/.ssh/deploy_key\n' >> deploy/deploy.env
+          # Show which keys were supplied, never their values.
+          sed -n 's/^\([A-Za-z0-9_]*\)=.*/  \1/p' deploy/deploy.env | sort -u
+
+      - name: Install frontend dependencies
+        run: |
+          set -euo pipefail
+          # pgctl builds every enabled portal (and UAT when configured) with
+          # `bun run build`, so the lockfile installs must exist before the deploy.
+          for workspace in packages/ui admin-front merchant-front checkout-front fake-rails-front uat-studio; do
+            echo "::group::bun install ${workspace}"
+            (cd "${workspace}" && bun install --frozen-lockfile)
+            echo "::endgroup::"
+          done
+
+      - name: Fresh deploy
+        run: |
+          set -euo pipefail
+          FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes)
+          if [ "${{ inputs.skip_preflight }}" = "true" ]; then
+            FLAGS+=(--skip-preflight)
+          fi
+          if [ "${{ inputs.skip_watch }}" = "true" ]; then
+            FLAGS+=(--skip-watch)
+          fi
+          # `--accept-new-host-keys` is required because a hosted runner starts with
+          # an empty known_hosts file; it still rejects changed host keys.
+          # `--yes` keeps the run non-interactive.
+          ./deploy/deploy.sh deploy/deploy.env "${FLAGS[@]}"

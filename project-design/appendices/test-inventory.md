@@ -844,35 +844,6 @@
 | `checkout-front/src/utils/redirect.ts` | 84 | 1 |
 | `checkout-front/src/utils/security/embedPolicy.ts` | 210 | 4 |
 | `checkout-front/src/utils/zReady.ts` | 140 | 5 |
-| `companion-app/node_modules/@capacitor/local-notifications/dist/esm/definitions.d.ts` | 1316 | 1 |
-| `companion-app/node_modules/@isaacs/nonrecursive-glob-match/dist/commonjs/index.d.ts` | 123 | 1 |
-| `companion-app/node_modules/@isaacs/nonrecursive-glob-match/dist/esm/index.d.ts` | 123 | 1 |
-| `companion-app/node_modules/@isaacs/nonrecursive-glob-match/src/index.ts` | 933 | 14 |
-| `companion-app/node_modules/@isaacs/nonrecursive-glob-match/src/numeric-range.ts` | 80 | 2 |
-| `companion-app/node_modules/@noble/ed25519/index.ts` | 1135 | 1 |
-| `companion-app/node_modules/@noble/hashes/src/eskdf.ts` | 266 | 2 |
-| `companion-app/node_modules/@types/chai/index.d.ts` | 2146 | 1 |
-| `companion-app/node_modules/@types/linkify-it/build/index.cjs.d.ts` | 179 | 1 |
-| `companion-app/node_modules/@types/node/assert.d.ts` | 1116 | 1 |
-| `companion-app/node_modules/@types/node/http.d.ts` | 2135 | 1 |
-| `companion-app/node_modules/@types/node/test.d.ts` | 2340 | 48 |
-| `companion-app/node_modules/@types/node/url.d.ts` | 1058 | 1 |
-| `companion-app/node_modules/ansi-regex/index.d.ts` | 38 | 2 |
-| `companion-app/node_modules/astral-regex/index.d.ts` | 29 | 2 |
-| `companion-app/node_modules/entities/src/encode.ts` | 338 | 1 |
-| `companion-app/node_modules/entities/src/escape.ts` | 188 | 3 |
-| `companion-app/node_modules/expect-type/dist/index.d.ts` | 947 | 1 |
-| `companion-app/node_modules/glob/src/ignore.ts` | 163 | 1 |
-| `companion-app/node_modules/glob/src/pattern.ts` | 287 | 2 |
-| `companion-app/node_modules/linkify-it/build/index.d.ts` | 237 | 2 |
-| `companion-app/node_modules/minimatch/dist/commonjs/index.d.ts` | 188 | 1 |
-| `companion-app/node_modules/minimatch/dist/esm/index.d.ts` | 188 | 1 |
-| `companion-app/node_modules/parse5/node_modules/entities/src/encode.ts` | 338 | 1 |
-| `companion-app/node_modules/parse5/node_modules/entities/src/escape.ts` | 175 | 3 |
-| `companion-app/node_modules/shebang-regex/index.d.ts` | 23 | 1 |
-| `companion-app/node_modules/typescript/lib/lib.es5.d.ts` | 4602 | 1 |
-| `companion-app/node_modules/vitest/dist/chunks/plugin.d.LRFSN46m.d.ts` | 4740 | 2 |
-| `companion-app/node_modules/vitest/dist/index.d.ts` | 1076 | 15 |
 | `companion-app/scripts/build-bundle.ts` | 343 | 3 |
 | `companion-app/scripts/release-content.ts` | 95 | 1 |
 | `companion-app/src/features/academy/labScoring.ts` | 308 | 1 |
@@ -973,6 +944,7 @@
 | `tests/unit/dark-overlay-colors.test.ts` | 16 | 1 |
 | `tests/unit/dispute-evidence.test.ts` | 101 | 7 |
 | `tests/unit/evolution-contracts.test.ts` | 278 | 8 |
+| `tests/unit/fresh-deploy-workflow.test.ts` | 43 | 4 |
 | `tests/unit/frontend-contracts.test.ts` | 140 | 6 |
 | `tests/unit/frontend-security-admin.test.ts` | 188 | 21 |
 | `tests/unit/frontend-security-checkout.test.ts` | 335 | 42 |
@@ -1003,5 +975,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **998**
-- Total literal test declarations: **6399**
+- Total files: **970**
+- Total literal test declarations: **6289**

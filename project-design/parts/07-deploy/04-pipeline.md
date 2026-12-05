@@ -38,6 +38,7 @@ code:
   - backend-rs/bins/core-rs/src/cli/admin.rs
   - backend-rs/bins/core-rs/src/cli/cases.rs
   - deploy/deploy.sh
+  - .github/workflows/fresh.yml
 design_sources:
   - design/03-deployment/smart_env_driven_deployment_engine_v3_plan.md
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
@@ -52,6 +53,7 @@ tests:
   - backend-rs/bins/pgctl/src/lab/**
   - backend-rs/bins/pgctl/src/stress/**
   - backend-rs/crates/pg-deploy-plan/tests/**
+  - tests/unit/fresh-deploy-workflow.test.ts
 gaps:
   - "Canary traffic weighted splits across multiple nodes remain future work; rolling restarts/handoffs apply across nodes sequentially or via HA groups."
   - "Migrations remain forward-only; database point-in-time recovery is owned by `backup-daemon-rs`."
@@ -402,6 +404,21 @@ pgctl watch --file pgctl.toml --samples samples.json
 pgctl rollback --to <version-commit> --dry-run
 ```
 
+### Manual GitHub Actions fresh deploy
+
+`.github/workflows/fresh.yml` (`Fresh deploy`) is a manual `workflow_dispatch` job for the dev/test server. It requires two repository secrets:
+
+- `DEPLOY_ENV` — the complete deployment `.env`; the workflow writes it to `deploy/deploy.env` (0600).
+- `SSH_KEY` — the target's passphrase-less private key; the workflow writes it to `~/.ssh/deploy_key` (0600) and appends `DEPLOY_SSH_KEY_PATH=~/.ssh/deploy_key` after the secret content, so it overrides a global key path in the secret (per-role `*_SSH_KEY_PATH` values still win). The key is validated with `ssh-keygen -y` before the deploy so an encrypted or malformed key fails immediately.
+
+The job installs Rust 1.100.1 (the workspace toolchain), Bun and `zstd`, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio` (pgctl builds every enabled portal), and runs:
+
+```bash
+./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes
+```
+
+`--accept-new-host-keys` is required on an ephemeral hosted runner (empty `known_hosts`; changed keys are still rejected) and `--yes` keeps the run non-interactive. Optional dispatch inputs `skip_preflight` and `skip_watch` add `--skip-preflight` / `--skip-watch`. A `fresh-deploy` concurrency group serialises runs because `--force-fresh` drops and recreates the databases after the engine's mandatory pre-wipe dump. The production guard is unchanged: a `DEPLOY_ENV=production` file still needs `--i-know-what-i-am-doing`. The job has `contents: read` and never prints secret values (only the env key names).
+
 ## 7. Status and deviations
 
 ### Implemented
@@ -438,9 +455,11 @@ cargo test -p pgctl --lib release
 cargo test -p pgctl --lib deploy
 cargo test -p pg-deploy-plan
 cargo test -p core-rs --lib migrate
+cd ../tests
+bunx vitest run unit/fresh-deploy-workflow.test.ts
 ```
 
-Covered: release build determinism, manifest/checksum validation, sidecar loading and release mismatch, handoff planning (changed services, restart classification, refusal cases), local handoff execution with fake runners, rollback selection and the schema guard, watch policy evaluation, unit rendering and credential lists. Not covered: a real multi-host install, a remote archive upload (only the lab harness), or a migration against a live database in CI.
+Covered: release build determinism, manifest/checksum validation, sidecar loading and release mismatch, handoff planning (changed services, restart classification, refusal cases), local handoff execution with fake runners, rollback selection and the schema guard, watch policy evaluation, unit rendering and credential lists, and the manual GitHub Actions fresh-deploy contract (manual-only trigger, secrets, flags and lockfile installs). Not covered: a real multi-host install, a remote archive upload (only the lab harness), or a migration against a live database in CI.
 
 ## 9. Source references
 
@@ -475,3 +494,4 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-04 (slow-link and redeploy optimization, verified 1134s): release archive ships eight deployable binaries and no longer includes the control-plane `pgctl`, so deploy-engine changes do not alter the archive; Stage 10 verifies an existing remote release tree against the local manifest and, when every deployed file matches, uploads only `manifest.json`/`sbom.json`; portal bundles and archives are content-addressed; uploads use 1 MiB chunks with restart-on-failure retries; force-fresh keeps package/TLS/config markers and invalidates only data-bearing PostgreSQL/audit plus the PgBouncer/Redis/object-storage/backup start/verify markers; Stage 15 uses 45 s checks and one reconnect/whole-host retry on transport failure; the final summary prints per-stage timings. Verified on the single-host test server: 19 min total, 17/17 checks, 14,880 attempts seeded.
 - 2026-12-05: **public admin edge allowlist.** `pg-deploy-plan::service_env` now renders `ADMIN_LAN_CIDRS` for `pg-admin-back` from `LAN_ALLOWED_CIDRS`; when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` it renders `0.0.0.0/0,::/0` so the public Nginx vhost (which has no CIDR allowlist) and the edge LAN guard agree. Before this, a verified public admin login still received `403 ADMIN_LAN_ONLY` from the edge default (loopback + RFC1918). An admin-only `--update` deployed the new config and a public login returned 200.
 - 2026-12-05: **core runtime secrets and sandbox proxy wiring.** `credentials_for_config` gives every core service the object-storage KEK (`object_storage_kek_keyring`) and, when Fake Rails is enabled, the control token (`FAKE_RAILS_CONTROL_TOKEN`). `systemd::credential_environment_lines` exports `OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring` and `FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN` (credential ids are uppercase, matching `LoadCredential`), and `core-rs` hydrates both from their `_PATH` values at startup before connecting the database or starting workers. `pg-deploy-plan::service_env` also renders `SANDBOX_CORE_BACK_URL(S)` on `pg-admin-back` from the planned sandbox service. Together these close live KYB content `503 STORAGE_OBJECT_UNAVAILABLE`, sandbox `503 SANDBOX_NODE_UNAVAILABLE` and sandbox Fake Rails `401 FAKE_RAILS_CONTROL_UNAUTHORIZED` after a normal deploy. Verified with `--update --only=core,sandbox,admin` (17/17 checks; KYB content 200; sandbox summaries 200, 100 Fake Rails accounts).
+- 2026-12-05: **manual GitHub Actions fresh deploy.** Added `.github/workflows/fresh.yml` (`Fresh deploy`, `workflow_dispatch` only): it writes `deploy/deploy.env` from the `DEPLOY_ENV` secret and `~/.ssh/deploy_key` from the `SSH_KEY` secret (both 0600, CRLF stripped, key validated with `ssh-keygen -y`), installs Rust 1.100.1, Bun and `zstd`, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio`, and runs `./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes`. Optional `skip_preflight` / `skip_watch` inputs map to the corresponding `pgctl up` flags; a `fresh-deploy` concurrency group serialises destructive runs; secrets are never echoed. The production `--i-know-what-i-am-doing` guard is unchanged.
