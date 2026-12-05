@@ -141,7 +141,7 @@ staging box that moves to another LAN keeps working), and when it is inside the 
   `/etc/postgresql/18/<cluster>/tls/`, `sslmode=verify-full&sslrootcert=…&sslcert=…&sslkey=…`;
 - PgBouncer (`pgbouncer-<host>`): `/etc/pgbouncer/tls/`, `server_tls_sslmode=verify-full`,
   `client_tls_sslmode=verify-full`;
-- Redis/Valkey (`redis-<host>`): `/etc/redis/tls/`, `tls-auth-clients yes`, `rediss://` clients;
+- Redis/Valkey (`redis-<host>`): `/etc/pg-redis/tls/`, `tls-auth-clients yes`, `rediss://` clients;
 - shared client certificates (`pg-client`, `audit-db-client`, `log-db-client`, `redis-client`,
   `wal-archive-client`, `backup-client`, `object-storage-client`);
 - guidance, including the negative test: a connection with the wrong CA must fail the handshake.

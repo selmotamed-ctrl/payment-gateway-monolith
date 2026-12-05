@@ -742,7 +742,7 @@
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
 | `backend-rs/bins/pgctl/src/pki/issue.rs` | 975 | 14 |
 | `backend-rs/bins/pgctl/src/pki/revocation.rs` | 703 | 7 |
-| `backend-rs/bins/pgctl/src/pki/storage.rs` | 594 | 4 |
+| `backend-rs/bins/pgctl/src/pki/storage.rs` | 605 | 4 |
 | `backend-rs/bins/pgctl/src/pki/timeutil.rs` | 101 | 3 |
 | `backend-rs/bins/pgctl/src/pki/verify.rs` | 1134 | 14 |
 | `backend-rs/bins/pgctl/src/preflight.rs` | 652 | 1 |

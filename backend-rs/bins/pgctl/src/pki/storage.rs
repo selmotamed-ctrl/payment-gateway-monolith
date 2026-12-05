@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use pg_deploy_config::{PgctlConfig, Role};
+use pg_deploy_plan::storage::redis::REDIS_TLS_DIR;
 use serde::Serialize;
 
 use crate::util::{expand_tilde, sanitize_component};
@@ -192,21 +193,21 @@ fn pgbouncer_install() -> BTreeMap<String, String> {
 
 fn redis_install() -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("directory".to_owned(), "/etc/redis/tls".to_owned()),
+        ("directory".to_owned(), REDIS_TLS_DIR.to_owned()),
         (
             "server_cert".to_owned(),
-            "/etc/redis/tls/server.crt".to_owned(),
+            format!("{REDIS_TLS_DIR}/server.crt"),
         ),
         (
             "server_key".to_owned(),
-            "/etc/redis/tls/server.key".to_owned(),
+            format!("{REDIS_TLS_DIR}/server.key"),
         ),
-        ("ca_file".to_owned(), "/etc/redis/tls/ca.crt".to_owned()),
+        ("ca_file".to_owned(), format!("{REDIS_TLS_DIR}/ca.crt")),
         (
             "ca_chain_file".to_owned(),
-            "/etc/redis/tls/ca-chain.crt".to_owned(),
+            format!("{REDIS_TLS_DIR}/ca-chain.crt"),
         ),
-        ("crl_file".to_owned(), "/etc/redis/tls/crl.pem".to_owned()),
+        ("crl_file".to_owned(), format!("{REDIS_TLS_DIR}/crl.pem")),
     ])
 }
 
@@ -421,7 +422,7 @@ pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> Sto
         "PostgreSQL and PgBouncer clients use sslmode=verify-full with sslrootcert pointing at ca-chain.crt and the pg-client certificate; never sslmode=no-verify outside the local dev loop.".to_owned(),
         "PostgreSQL: ssl_ca_file = ca-chain.crt, ssl_crl_file = crl.pem, hostssl rows use clientcert=verify-full; the server certificate is signed by the internal intermediate, not self-signed.".to_owned(),
         "PgBouncer: server_tls_sslmode = verify-full and client_tls_sslmode = verify-full with ca.crt, server.crt/server.key and crl.pem installed under /etc/pgbouncer/tls.".to_owned(),
-        "Redis/Valkey: tls-port with port 0, tls-auth-clients yes, tls-ca-cert-file ca-chain.crt, tls-cert-file/tls-key-file from /etc/redis/tls; clients use rediss:// with the redis-client certificate.".to_owned(),
+        "Redis/Valkey: tls-port with port 0, tls-auth-clients yes, tls-ca-cert-file ca-chain.crt, tls-cert-file/tls-key-file from /etc/pg-redis/tls; clients use rediss:// with the redis-client certificate.".to_owned(),
         "Negative check: a connection with the root CA removed, or with a certificate issued by another CA, must fail the handshake (TLS verification, not just encryption).".to_owned(),
     ];
     if !config.database.tls {
@@ -533,7 +534,17 @@ mod tests {
                 .install
                 .get("ca_chain_file")
                 .map(String::as_str),
-            Some("/etc/redis/tls/ca-chain.crt")
+            Some("/etc/pg-redis/tls/ca-chain.crt")
+        );
+        assert_eq!(
+            plan.redis[0].install.get("directory").map(String::as_str),
+            Some(REDIS_TLS_DIR),
+            "the PKI install directory must match the Redis provisioner"
+        );
+        assert_eq!(
+            plan.redis[0].install.get("server_cert").map(String::as_str),
+            Some("/etc/pg-redis/tls/server.crt"),
+            "the PKI install path must match pg_deploy_plan::storage::redis::REDIS_TLS_DIR"
         );
         assert!(postgres.client_settings.contains("sslmode=verify-full"));
         assert!(postgres.client_settings.contains("sslrootcert="));

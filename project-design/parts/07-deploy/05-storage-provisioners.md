@@ -248,7 +248,7 @@ pgctl db failover --file pgctl.toml --candidate db-3 [--execute]
 
 - `/etc/postgresql/18/<cluster>/conf.d/zz-pg-switch.conf`, `pg_hba.conf`, `tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`
 - `/etc/pgbouncer/pgbouncer.ini`, `/etc/pgbouncer/userlist.txt`, `/etc/systemd/system/pgbouncer.service.d/zz-pg-switch.conf`
-- `/etc/redis/redis.conf` and its drop-ins, `/etc/redis/tls/*`
+- `/etc/pg-redis/redis.conf` and its drop-ins, `/etc/pg-redis/tls/*`
 - `/etc/clamav/clamd.conf`
 - `/etc/pg-object-storage/object-storage.env`, `pg-object-storage-daemon.service`
 - `/etc/pg/minio/*`, `/etc/default/minio`

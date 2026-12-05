@@ -117,7 +117,7 @@ Server leaves require at least one DNS or IP SAN (`CertificateSpec::normalize`);
 
 The CA private key is never uploaded. A credential is re-uploaded when its digest changes, and the digest is folded into the step's convergence marker, so a rotated leaf re-runs the unit instead of being skipped as unchanged. An edge host never receives `DATABASE_URL`, `KMS_MASTER_KEY` or another host's key.
 
-Storage material is described by the storage TLS plan rather than by a hand-written copy table: PostgreSQL leaves install under `/etc/postgresql/18/<cluster>/tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`, PgBouncer under `/etc/pgbouncer/tls/`, Redis under `/etc/redis/tls/`. Client DSNs use `sslmode=verify-full&sslrootcert=<pki>/ca-chain.crt&sslcert=<pki>/<client>.crt&sslkey=<pki>/<client>.key`.
+Storage material is described by the storage TLS plan rather than by a hand-written copy table: PostgreSQL leaves install under `/etc/postgresql/18/<cluster>/tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`, PgBouncer under `/etc/pgbouncer/tls/`, Redis under `/etc/pg-redis/tls/`. Client DSNs use `sslmode=verify-full&sslrootcert=<pki>/ca-chain.crt&sslcert=<pki>/<client>.crt&sslkey=<pki>/<client>.key`.
 
 The file layout in the PKI directory is flat and stable:
 
