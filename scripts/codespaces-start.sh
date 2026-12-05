@@ -266,6 +266,7 @@ print_urls() {
   want checkout-front && printf '   Checkout portal   %s/pay/<linkKey>\n' "$(public_url $CHECKOUT_FRONT_PORT)"
   want fake-rails-front && printf '   Fake Rails portal %s   (user tester_admin)\n' "$(public_url $FAKE_RAILS_FRONT_PORT)"
   want admin-front && printf '   Admin portal      %s\n' "$(public_url $ADMIN_FRONT_PORT)"
+  return 0
 }
 
 cmd_stop() {
