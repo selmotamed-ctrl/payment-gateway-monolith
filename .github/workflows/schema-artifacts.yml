@@ -1,0 +1,77 @@
+name: Refresh schema artifacts
+
+# Manual, one-shot generator for the committed PostgreSQL artifacts:
+#   - backend-rs/db/schema-snapshot.sql
+#   - backend-rs/db/report-schema-catalog.json
+#   - backend-rs/crates/pg-types/src/generated/{enums,models,meta}.rs
+#
+# The normal CI gate compares those files with a migrated PostgreSQL 18 database. Run this
+# workflow after a migration or introspection change, review the diff, and let it push the
+# refreshed files. It never runs automatically.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: schema-artifacts
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend-rs
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: payment_gateway_monolith_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
+      EXECUTION_PLANE: LIVE
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rs
+      - name: Apply migrations
+        run: cargo run -p core-rs -- migrate deploy
+      - name: Regenerate the canonical schema snapshot and type metadata
+        run: |
+          cargo run -p core-rs -- schema snapshot
+          cargo run -p core-rs -- schema codegen --write-pg-types
+      - name: Commit and push when something changed
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git config user.name "schema-artifacts[bot]"
+          git config user.email "schema-artifacts@users.noreply.github.com"
+          git add backend-rs/db/schema-snapshot.sql \
+            backend-rs/db/report-schema-catalog.json \
+            backend-rs/crates/pg-types/src/generated
+          if git diff --cached --quiet; then
+            echo "Schema artifacts are already current."
+            exit 0
+          fi
+          git diff --cached --stat
+          git commit -m "chore(schema): refresh generated artifacts from a migrated PostgreSQL 18 database"
+          git push
