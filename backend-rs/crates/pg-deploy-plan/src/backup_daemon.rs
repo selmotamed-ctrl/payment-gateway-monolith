@@ -787,33 +787,31 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
     let audit_host = host_address(config, Role::AuditDb).unwrap_or_else(|| primary_host.clone());
     let owner_role = non_empty_or(&config.database.owner_role, "postgres");
     let replication_role = non_empty_or(&config.database.replication_role, owner_role);
+    let primary_db = config.database.name.as_str();
+    let audit_user = non_empty_or(&config.audit_database.user, "gw_audit_writer");
+    let audit_db = non_empty_or(&config.audit_database.name, "pg_audit_db");
+    let sslmode = if config.database.tls {
+        "verify-full"
+    } else {
+        "prefer"
+    };
     lines.push(format!("PG_PRIMARY_HOST={primary_host}"));
-    lines.push(format!("PG_PRIMARY_PORT={}", config.database.port));
+    lines.push(format!(
+        "PG_PRIMARY_PORT={port}",
+        port = config.database.port
+    ));
     lines.push(format!("PG_PRIMARY_USER={owner_role}"));
-    lines.push(format!("PG_PRIMARY_DB_NAME={}", config.database.name));
+    lines.push(format!("PG_PRIMARY_DB_NAME={primary_db}"));
     lines.push(format!("PG_AUDIT_HOST={audit_host}"));
-    lines.push(format!("PG_AUDIT_PORT={}", config.database.port));
-    lines.push(format!(
-        "PG_AUDIT_USER={}",
-        non_empty_or(&config.audit_database.user, "gw_audit_writer")
-    ));
-    lines.push(format!(
-        "PG_AUDIT_DB_NAME={}",
-        non_empty_or(&config.audit_database.name, "pg_audit_db")
-    ));
+    lines.push(format!("PG_AUDIT_PORT={port}", port = config.database.port));
+    lines.push(format!("PG_AUDIT_USER={audit_user}"));
+    lines.push(format!("PG_AUDIT_DB_NAME={audit_db}"));
     lines.push(format!("PG_REPLICATION_USER={replication_role}"));
-    lines.push(format!(
-        "PG_SSLMODE={}",
-        if config.database.tls {
-            "verify-full"
-        } else {
-            "prefer"
-        }
-    ));
+    lines.push(format!("PG_SSLMODE={sslmode}"));
     let replicas: Vec<String> = config
         .hosts_with_role(Role::PgReplica)
         .iter()
-        .filter_map(|host| host_address_of(*host))
+        .filter_map(|host| host_address_of(host))
         .collect();
     if !replicas.is_empty() {
         lines.push(format!("PG_REPLICA_NODES={}", replicas.join(",")));
@@ -906,7 +904,7 @@ fn host_address(config: &PgctlConfig, role: Role) -> Option<String> {
     config
         .hosts_with_role(role)
         .first()
-        .and_then(|host| host_address_of(*host))
+        .and_then(|host| host_address_of(host))
 }
 
 fn host_address_of(host: &pg_deploy_config::Host) -> Option<String> {
