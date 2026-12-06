@@ -78,7 +78,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 150 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 471 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 1032 | 8 |
+| `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 1112 | 9 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 708 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
@@ -193,7 +193,7 @@
 | `backend-rs/crates/pg-flow-engine/src/ports.rs` | 1267 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/schema.rs` | 884 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/selector.rs` | 904 | 10 |
-| `backend-rs/crates/pg-flow-engine/src/step.rs` | 1532 | 4 |
+| `backend-rs/crates/pg-flow-engine/src/step.rs` | 1552 | 5 |
 | `backend-rs/crates/pg-flow-engine/src/transform.rs` | 1717 | 8 |
 | `backend-rs/crates/pg-flow-engine/tests/adapters_db.rs` | 639 | 11 |
 | `backend-rs/crates/pg-flow-engine/tests/adapters_egress.rs` | 269 | 5 |
@@ -218,12 +218,12 @@
 | `backend-rs/crates/pg-gov-exec/src/templates.rs` | 698 | 7 |
 | `backend-rs/crates/pg-gov-exec/tests/cashout_netting_live.rs` | 514 | 5 |
 | `backend-rs/crates/pg-guard/src/aml.rs` | 1279 | 10 |
-| `backend-rs/crates/pg-guard/src/error.rs` | 273 | 3 |
+| `backend-rs/crates/pg-guard/src/error.rs` | 279 | 3 |
 | `backend-rs/crates/pg-guard/src/form.rs` | 664 | 8 |
 | `backend-rs/crates/pg-guard/src/jsregex.rs` | 649 | 5 |
 | `backend-rs/crates/pg-guard/src/merchant_screening.rs` | 819 | 5 |
 | `backend-rs/crates/pg-guard/src/money.rs` | 185 | 4 |
-| `backend-rs/crates/pg-guard/src/pipeline.rs` | 2749 | 11 |
+| `backend-rs/crates/pg-guard/src/pipeline.rs` | 2800 | 12 |
 | `backend-rs/crates/pg-guard/src/screening.rs` | 1401 | 16 |
 | `backend-rs/crates/pg-guard/src/velocity.rs` | 512 | 7 |
 | `backend-rs/crates/pg-guard/tests/golden_screening.rs` | 102 | 2 |
@@ -562,7 +562,7 @@
 | `backend-rs/bins/core-rs/src/routes/checkout/confirm_writes.rs` | 2750 | 20 |
 | `backend-rs/bins/core-rs/src/routes/checkout/fake_rails.rs` | 189 | 3 |
 | `backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs` | 2721 | 17 |
-| `backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs` | 2686 | 28 |
+| `backend-rs/bins/core-rs/src/routes/checkout/initiate_writes.rs` | 2694 | 28 |
 | `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` | 838 | 6 |
 | `backend-rs/bins/core-rs/src/routes/checkout/return_cooldown.rs` | 313 | 7 |
 | `backend-rs/bins/core-rs/src/routes/checkout/sse.rs` | 751 | 9 |
@@ -678,7 +678,7 @@
 | `backend-rs/bins/fake-rails-rs/src/money.rs` | 216 | 3 |
 | `backend-rs/bins/fake-rails-rs/src/net.rs` | 422 | 9 |
 | `backend-rs/bins/fake-rails-rs/src/portal.rs` | 2233 | 3 |
-| `backend-rs/bins/fake-rails-rs/src/rails.rs` | 1899 | 5 |
+| `backend-rs/bins/fake-rails-rs/src/rails.rs` | 1928 | 6 |
 | `backend-rs/bins/fake-rails-rs/src/redact.rs` | 172 | 3 |
 | `backend-rs/bins/fake-rails-rs/src/sdk.rs` | 189 | 3 |
 | `backend-rs/bins/fake-rails-rs/src/state.rs` | 187 | 3 |
@@ -710,6 +710,14 @@
 | `backend-rs/bins/merchant-edge/tests/mtls_handshake.rs` | 188 | 0 |
 | `backend-rs/bins/merchant-edge/tests/security_and_sandbox.rs` | 928 | 27 |
 | `backend-rs/bins/object-storage-daemon-rs/src/main.rs` | 941 | 13 |
+| `backend-rs/bins/pg-bench/src/config.rs` | 349 | 1 |
+| `backend-rs/bins/pg-bench/src/fixtures.rs` | 741 | 2 |
+| `backend-rs/bins/pg-bench/src/load.rs` | 677 | 1 |
+| `backend-rs/bins/pg-bench/src/main.rs` | 762 | 2 |
+| `backend-rs/bins/pg-bench/src/preflight.rs` | 367 | 2 |
+| `backend-rs/bins/pg-bench/src/report.rs` | 1339 | 5 |
+| `backend-rs/bins/pg-bench/src/sampler.rs` | 319 | 3 |
+| `backend-rs/bins/pg-bench/src/ssh.rs` | 165 | 1 |
 | `backend-rs/bins/pgctl/src/build.rs` | 428 | 1 |
 | `backend-rs/bins/pgctl/src/cli.rs` | 1561 | 3 |
 | `backend-rs/bins/pgctl/src/commands.rs` | 1027 | 16 |
@@ -981,5 +989,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **976**
-- Total literal test declarations: **6376**
+- Total files: **984**
+- Total literal test declarations: **6397**

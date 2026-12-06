@@ -195,11 +195,86 @@ certified baseline. An earlier attempt at 11:04 UTC (load average 14.5) failed w
 timeout on "500 sequential UoWs" (`7012 ms` measured, test bound 10 s) — a host-load artefact,
 fixed by re-running in the quieter window above.
 
+## BL-3 — live checkout stress (`pg-bench`, 2026-12-06)
+
+### Environment
+
+| Item | Value |
+| :--- | :--- |
+| Target | Single-host test deployment `102.203.203.96`, staging |
+| Hardware | 2 vCPU, 3,910 MiB RAM, PostgreSQL 18 + Valkey + Fake Rails SQLite + Live core + three edges co-located on the same box |
+| Generator | `pg-bench` run from the workstation over the public checkout/merchant TLS origins, ≈110 ms RTT |
+| Profile | `stress` (velocity rules disabled and the checkout/merchant edge limits raised for the run, both restored afterwards) |
+| Scenario | `checkout-e2e`: GET link page → POST `/initiate` (Edfali OTP rail) → POST confirm with the derived OTP |
+| Load shape | Closed loop: 4/8/16/32 concurrent workers, 15 s stages, 3 s warm-up, 6-link pool |
+| Run id | `pg-bench-stress-006` |
+
+Every journey creates a payment attempt and, on success, posts the double-entry ledger entries and settles through Fake Rails. Closed loop means each worker sends the next journey immediately after the previous one completes; completed journeys per second are the measured throughput. A request still in flight at the deadline is reported as `cutoff` (one per worker), not as an error.
+
+### Results
+
+| Concurrency | Achieved/s | Success | Failure | Cutoff | p50 ms | p95 ms | p99 ms | CPU avg/max | load/core | locks avg/max | Hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 4 | 2.73 | 41 | 0 | 4 | 1,355.3 | 1,699.4 | 1,913.2 | 80% / 84% | 0.88 | 0.0 / 0 | postgresql 56% |
+| 8 | 4.00 | 60 | 0 | 8 | 1,853.0 | 2,408.7 | 2,668.8 | 94% / 99% | 1.59 | 0.0 / 0 | postgresql 68% |
+| 16 | 4.80 | 72 | 0 | 16 | 2,949.4 | 3,905.8 | 4,059.5 | 98% / 99% | 2.85 | 2.0 / 7 | postgresql 74% |
+| 32 | 4.53 | 68 | 0 | 32 | 5,257.3 | 6,974.5 | 7,299.6 | 97% / 98% | 3.83 | 4.2 / 13 | postgresql 71% |
+
+- **Peak throughput: 4.80 journeys/s at concurrency 16.**
+- **CPU saturation begins at concurrency 8** (94% average, 99% peak). At 16 and 32 the host stays ~98% busy, completed throughput plateaus, then falls slightly as waiting locks climb.
+- **PostgreSQL is the hottest tier** (56% → 74% of one core), followed by PgBouncer (29%) and core (27%); the edges are only ~4–5%. Memory is stable at ~52%, DB connections at 7–8% of the limit.
+- **Network floor:** ~110 ms RTT × 3 requests = 330 ms. At concurrency 8 the raw p50 is 1,853 ms, so the server-side estimate is ~1,523 ms (network ≈ 18% of the journey). For a single page GET the network share is much higher (~72% at 0.2/s); the three-request checkout journey is dominated by server processing and queueing.
+- **Scaling projections (model-based):** 2× CPU ≈ 8.0 journeys/s; 4× CPU ≈ 16.0/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host ≈ +30% (5.2/s) by removing co-located CPU/disk contention. None is a measurement on larger hardware.
+- **Link-create validation:** 24/24 creates at p99 198 ms; cleanup revoked the token and cancelled all pending run links.
+
+### Server during the run
+
+| Metric | Value |
+| :--- | :--- |
+| Samples (1 Hz over SSH) | 33 |
+| CPU cores | 2 |
+| Max 1-minute load | 8.42 |
+| Max CPU busy | 99% |
+| Max iowait | 7% |
+| Min available memory | 1,858 MiB |
+| Max memory used | 52% |
+| Max PostgreSQL backends | 23 (8% of the limit) |
+| Max waiting locks | 13 |
+| Commits / rollbacks | 21,784 / 0 |
+| WAL bytes | 34,916,125 |
+| Deadlocks | 0 |
+
+### Interpretation
+
+- The capacity answer is the **resource saturation point**, not the absolute latency: the generator's network RTT inflates every journey, and the 2,500 ms payer SLO would flag a healthy 4/s run as “breached” on latency alone.
+- The box sustains ~4.0–4.8 checkout journeys/s before CPU is exhausted; at 32 workers throughput is already falling (4.53/s) as waiting locks rise (4.2 average, 13 peak). PostgreSQL is the first tier to watch, not the HTTP edges.
+- This is a **single-source, single-host lower bound**. It excludes a distributed client fleet, a sustained soak, a multi-node database, a separate Fake Rails host and Nginx-level concurrency beyond one generator.
+- The as-deployed policy is different: the checkout edge allows 120 pay requests per 60 s per source IP, with additional Nginx/Fake Rails limits. A single source IP cannot reach the stress knee without `--profile stress`; both numbers must be quoted together.
+
+### Secondary: open-loop latency curve
+
+The earlier open-loop run (`pg-bench-capacity-003`, 1/2/4/6/8 journeys/s offered for 10 s each) recorded p50 1,026 / 1,222 / 1,491 / 1,854 / 3,871 ms and p99 1,328 / 1,496 / 2,212 / 2,440 / 5,499 ms, all with 0 failures. It is useful as a payer-latency curve, but it is not the capacity knee: the open-loop queue can hide the throughput plateau, and absolute latency includes the network floor.
+
+### Cleanup evidence
+
+`fixtures.json` recorded all 7 velocity rules, the limiter backup paths and the run token. After the run: all 7 velocity rules were active again, `/etc/pg/pg-checkout-back/config.env` was back to `PAY_RATE_LIMIT_MAX=120`, no `*.pgbench.bak` files remained, both edge health endpoints returned 200, the run token was revoked, all pending run links were cancelled, and the state file was marked `cleaned`.
+
+### Reproduce
+
+```bash
+cd backend-rs
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env run \
+  --run-id bench-stress-001 --profile stress --scenario checkout-e2e --closed-loop \
+  --stages 4,8,16,32 --duration 15s --warmup 3s --links 6 --velocity relaxed
+```
+
+`run` executes `cleanup` automatically. If the process is killed, run `pg-bench cleanup --run reports/bench/<run-id>` before anything else.
+
 ## BL-3 … BL-9 availability
 
 | ID | Status | Reason |
 | :--- | :--- | :--- |
-| BL-3 checkout initiate/confirm | **not measured** | Requires a deployed lab (`pgctl lab checkout-stress` is not implemented yet; the TS gate needs SSH-reachable lab hosts). No lab host was available. |
+| BL-3 checkout initiate/confirm | **measured (single host, 2026-12-06)** | Closed-loop stress above: peak 4.80 journeys/s at concurrency 16, CPU saturated from concurrency 8 (94%), 0 failures; distributed clients, a sustained soak and a multi-host topology remain unmeasured. |
 | BL-4 edge overhead (`oha`) | **not measured** | `oha` is not installed on this host and no edge + stub-core listener was set up; a hand-written load client would not be comparable with the documented tool. |
 | BL-5 hot reads | **not measured** | Requires a running core + edge on a populated database and a load generator; the local stack is not under test here and `oha` is absent. |
 | BL-6 memory during BL-3/BL-5 | **not measured** | Depends on BL-3/BL-5. |
@@ -216,6 +291,7 @@ fixed by re-running in the quieter window above.
 | BL-1 | ledger posting, 32 posters | 632 posts/s, p95 170.2 ms | TODO | |
 | BL-1 | ledger posting, 128 posters | 581 posts/s, p95 796.7 ms, one P2028 error in each of runs 2 and 3 | TODO | |
 | BL-3 | edge proxy GET | TODO | TODO | |
+| BL-3 | checkout journey (page → initiate → confirm) | not measured | 4.80 journeys/s peak at concurrency 16; CPU saturated at concurrency 8 (2026-12-06) | `pg-bench`, closed loop, single host |
 | BL-4 | checkout initiate | TODO | TODO | |
 | BL-5 | admin list page | TODO | TODO | |
 | BL-7 | 5k SSE streams | TODO | TODO | |

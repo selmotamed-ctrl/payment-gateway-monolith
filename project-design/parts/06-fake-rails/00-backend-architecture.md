@@ -166,7 +166,7 @@ per second when idle; enabling auto-approval costs one partial-index lookup (1�
 
 - `GET /health`, `GET /hosted/health`;
 - `GET /sdk` (script list + SRI) and `GET /sdk/{moamalat-lightbox.js|mpgs-session.js}`;
-- `/rails/{gatewayCode}/...` — the 20-rail protocol dispatcher;
+- `GET /rails/{gatewayCode}` (the base-URL reachability probe; returns a 200 health payload with the gateway/rail code and collection modes) and `/rails/{gatewayCode}/...` — the 20-rail protocol dispatcher;
 - `/portal-api/...` — the tester portal (JSON/form/multipart-text body parsing);
 - `/control/...` — the Sandbox control plane (same handlers, control token instead of tester JWT).
 
@@ -228,6 +228,7 @@ With `METRICS_BIND`, a loopback Prometheus endpoint serves `pg_fake_rails_http_*
 | Group | Base path | Notes |
 | :--- | :--- | :--- |
 | Rail emulation | `/rails/:gatewayCode/*` | 20 descriptors/22 gateway codes + aliases. |
+| Rail health probe | `GET /rails/:gatewayCode` | 200 `{status,gateway,railCode,collectionModes}`; the core route-health base-URL probe uses it. |
 | SDK | `/sdk`, `/sdk/{script}` | Generated scripts and SRI. |
 | Tester portal | `/portal-api/*` | Tester JWT, hosted public subset, seeder token. |
 | Control plane | `/control/*` | Sandbox control token/signature. |
@@ -330,3 +331,4 @@ Coverage:
 - 2026-11-13: v2 stateful accounts, holds, clearing and control plane.
 - 2026-12-02: rewritten for `fake-rails-rs` (Rust/ntex): SQLite/rusqlite store, TLS listener, request signatures, redaction, auto-approval, metrics, real Rust tests and current gaps.
 - 2026-12-05: fixed the idle auto-approval CPU burn: early exit when no rail has a delay, scenario map preloaded once per tick, partial index for pending live rows, seeded historical rows excluded, capture failures no longer mark `PAID`, guarded status update, and a `(state, expires_at)` hold-sweep index (schema v3).
+- 2026-12-06: `GET /rails/{gatewayCode}` (and the equivalent empty path) now returns a 200 health payload. The route-health credential/base-URL probe GETs the configured gateway base URL; before this, every Fake Rails probe recorded a 404 and routes could never recover from `OPEN_BREAKER` on a Fake Rails test server. Other methods/paths are unchanged.

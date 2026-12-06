@@ -635,6 +635,12 @@ pub fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&output).into_owned()
 }
 
+/// A `GET /rails/<gateway>` (or the equivalent empty path) is the reachability probe;
+/// it must answer 200 before a payment endpoint is selected.
+fn is_gateway_health_request(method: &str, path: &str) -> bool {
+    method.eq_ignore_ascii_case("GET") && matches!(path, "" | "/")
+}
+
 fn match_route<'a>(
     routes: &'a [RailRoute],
     actual_codes: &[&str],
@@ -1273,6 +1279,21 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             format!("No emulated gateway '{}'", request.gateway_code),
         )
     })?;
+    // The gateway environment base URL (`<origin>/rails/<gateway>`) is what the
+    // credential/route-health probe GETs. It is not a payment endpoint, but a 200 here
+    // proves the emulated gateway is reachable; without it every route probe records a
+    // 404 and the route breaker can never recover on a Fake Rails test server.
+    if is_gateway_health_request(&request.method, &request.path) {
+        return Ok(RailResponse::json(
+            200,
+            json!({
+                "status": "ok",
+                "gateway": descriptor.gateway_code,
+                "railCode": descriptor.rail_code,
+                "collectionModes": descriptor.collection_modes,
+            }),
+        ));
+    }
     let table = route_table();
     // Gateway aliases (cbl_lypay -> ly_pay, evo_pay -> evopay) share the same code list.
     let codes: Vec<&str> = match descriptor.rail_code {
@@ -1856,6 +1877,14 @@ mod tests {
         assert_eq!(params.get("ref").map(String::as_str), Some("REF-1"));
         assert!(match_path("/status/:ref", "/status/REF-1/extra").is_none());
         assert!(match_path("/verify", "/confirm").is_none());
+    }
+
+    #[test]
+    fn the_gateway_base_url_is_a_health_probe_not_a_payment_endpoint() {
+        assert!(is_gateway_health_request("GET", "/"));
+        assert!(is_gateway_health_request("get", ""));
+        assert!(!is_gateway_health_request("POST", "/"));
+        assert!(!is_gateway_health_request("GET", "/verify"));
     }
 
     #[test]

@@ -197,6 +197,12 @@ impl From<sqlx::Error> for GuardError {
         if attempt_group_conflict {
             return Self::attempt_group_already_succeeded();
         }
+        tracing::error!(
+            sqlstate = ?sqlstate,
+            constraint = ?constraint,
+            error = %error,
+            "guard database error"
+        );
         let mut mapped = Self::new(500, "SERVER_ERROR", "Internal server error");
         mapped.sqlstate = sqlstate;
         mapped

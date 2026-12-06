@@ -1031,7 +1031,12 @@ impl StepExecutor {
         if normalized.is_empty() {
             return false;
         }
-        let declared = self.options.allowed_hosts.as_ref().is_some_and(|hosts| {
+        // `allowed_hosts: None` means the executor has no gateway-level host list and defers to
+        // the egress adapter's own allowlist. The scoped `fake_rails_hosts` list is still the
+        // authoritative restriction for the Fake Rails relaxation; without this `None` branch a
+        // test deployment's HTTP Fake Rails URL is always classified as a live endpoint and
+        // refused with `INSECURE_URL_BLOCKED`.
+        let declared = self.options.allowed_hosts.as_ref().is_none_or(|hosts| {
             hosts
                 .iter()
                 .map(|entry| {
@@ -1505,6 +1510,21 @@ mod tests {
             .await
             .expect_err("forbidden");
         assert_eq!(error.code, "VERIFY_MONEY_STEP_FORBIDDEN");
+    }
+
+    #[test]
+    fn a_fake_rails_host_is_scoped_even_without_a_gateway_host_list() {
+        let clock = Arc::new(FixedClock::at(1_700_000_000_000));
+        let rng = Arc::new(CounterRng::new(1));
+        let executor = StepExecutor::new(Arc::new(NeverEgress), clock, rng).with_options(
+            StepExecutorOptions {
+                allow_insecure_http: true,
+                fake_rails_hosts: vec!["102.203.203.96".to_owned()],
+                ..StepExecutorOptions::default()
+            },
+        );
+        assert!(executor.is_fake_rails_host("102.203.203.96"));
+        assert!(!executor.is_fake_rails_host("api.example.ly"));
     }
 
     #[test]

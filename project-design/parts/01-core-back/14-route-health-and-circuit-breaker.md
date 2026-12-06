@@ -77,6 +77,8 @@ A degraded route may carry only a stable cohort of payment links: `canary_select
 
 `RouteHealthProbeService` prefers the gateway's declared `CREDENTIAL_CHECK` flow and falls back to the authenticated base-URL probe. Probes are read-only and never update the credential-set verdict (`persist:false`). A route that requires a merchant-owned credential has no platform probe and is left to a person. Probe results are recorded in `route_health_probes`; consecutive successes recover `DEGRADED` (2) or `OPEN_BREAKER` (3). A probe failure while degraded/open opens the breaker. Probes continue while an override is active when the computed state is not healthy.
 
+The base-URL probe GETs the gateway environment's configured base URL. On a Fake Rails test deployment that URL is `<origin>/rails/<gateway>`, so Fake Rails must answer `GET /rails/<gateway>` with 200 (it returns a health payload); a 404 there is a probe failure and keeps every route open. The core also needs `FAKE_RAILS_ALLOWED_HOSTS` and, for a plain-HTTP endpoint, `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`, both rendered by `pg-deploy-plan::service_env`. This was the live root cause of all routes showing `OPEN_BREAKER` on 2026-12-06.
+
 ## 6. Admin overrides and maker-checker
 
 - Force `HEALTHY`: creates a `ROUTE_HEALTH_OVERRIDE` approval request. The checker authority and maker ≠ checker are enforced server-side. The payload carries state, reason, expiry and evidence.
@@ -121,3 +123,4 @@ The migration backfills computed health from effective health and `first_termina
 - 2026-11-16 — Route health automation and circuit breaker introduced (schema 40).
 - 2026-11-16 — Audit hardening: persisted canonical errors, health markers trigger, probe/policy fixes, override expiry reviews.
 - 2026-12-02 — Rewritten for the Rust implementation (`pg-workers::gateway_health`, `pg-domain-flow::visible_rails`), exact route authorities, worker controls and type-aware case references. Retired the `core-back/engine/routeHealth` paths.
+- 2026-12-06 — Live recovery root cause: the base-URL probe got a 404 from Fake Rails and the core had no Fake Rails HTTP/host allowlist, so every route stayed `OPEN_BREAKER`. Fake Rails now answers `GET /rails/<gateway>` with 200, `service_env` renders `FAKE_RAILS_ALLOWED_HOSTS`/`FAKE_RAILS_ALLOW_INSECURE_HTTP`, and the executor recognises a scoped HTTP Fake Rails host without a gateway host list.

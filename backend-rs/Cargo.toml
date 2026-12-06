@@ -40,6 +40,7 @@ members = [
   "bins/wal-fetch",
   "bins/object-storage-daemon-rs",
   "bins/pgctl",
+  "bins/pg-bench",
 ]
 
 [workspace.package]

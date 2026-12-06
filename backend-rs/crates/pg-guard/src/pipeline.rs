@@ -2066,6 +2066,34 @@ fn push_window_predicates(
     builder.push_bind(currency);
 }
 
+/// Append the `STRUCTURING` amount-band predicate.
+///
+/// This must not use [`sqlx::QueryBuilder::separated`]: that builder inserts the separator before
+/// every `push`/`push_bind` call, so a multi-part band predicate becomes
+/// `... >= OR $n OR ... < OR $m OR ...`. The manual `OR` keeps every band as one parenthesized
+/// predicate.
+fn push_amount_band_predicates(
+    builder: &mut QueryBuilder<Postgres>,
+    bands: &[crate::aml::AmountBand],
+) {
+    if bands.is_empty() {
+        return;
+    }
+    builder.push(" AND (");
+    for (index, band) in bands.iter().enumerate() {
+        if index > 0 {
+            builder.push(" OR ");
+        }
+        builder
+            .push("(COALESCE(total_charged_amount, requested_amount, 0) >= ")
+            .push_bind(band.lower)
+            .push(" AND COALESCE(total_charged_amount, requested_amount, 0) < ")
+            .push_bind(band.upper)
+            .push(")");
+    }
+    builder.push(")");
+}
+
 /// `collectWindowStats` (`repositories.ts:617-668`): count and total are one aggregate, and the
 /// individual amounts are loaded only inside the `STRUCTURING` bands, capped.
 async fn collect_aml_window_stats(
@@ -2097,17 +2125,7 @@ async fn collect_aml_window_stats(
                FROM payment_attempts WHERE ",
         );
         push_window_predicates(&mut builder, since, merchant_id, application_id, currency);
-        builder.push(" AND (");
-        let mut separated = builder.separated(" OR ");
-        for band in bands {
-            separated
-                .push("(COALESCE(total_charged_amount, requested_amount, 0) >= ")
-                .push_bind(band.lower)
-                .push(" AND COALESCE(total_charged_amount, requested_amount, 0) < ")
-                .push_bind(band.upper)
-                .push(")");
-        }
-        separated.push_unseparated(")");
+        push_amount_band_predicates(&mut builder, bands);
         builder
             .push(" LIMIT ")
             .push_bind(WINDOW_AMOUNTS_IN_BAND_CAP);
@@ -2457,6 +2475,7 @@ pub async fn resolve_route_for_rail(
 mod tests {
     use super::*;
     use crate::screening::MockScreeningProvider;
+    use sqlx::Execute;
 
     #[test]
     fn fail_closed_setting_parsing() {
@@ -2696,6 +2715,38 @@ mod tests {
         };
         let route = ResolvedRoute::from_pinned(&unpinned_mode, None);
         assert_eq!(route.mode, "OTP_PULL");
+    }
+
+    #[test]
+    fn amount_band_predicates_keep_each_band_as_one_or_operand() {
+        let mut builder =
+            QueryBuilder::<Postgres>::new("SELECT 1 FROM payment_attempts WHERE created_at >= ");
+        builder.push_bind(
+            NaiveDateTime::parse_from_str("2026-11-28 12:00:00", "%Y-%m-%d %H:%M:%S")
+                .expect("date"),
+        );
+        push_amount_band_predicates(
+            &mut builder,
+            &[
+                crate::aml::AmountBand {
+                    lower: Decimal::new(100, 0),
+                    upper: Decimal::new(200, 0),
+                },
+                crate::aml::AmountBand {
+                    lower: Decimal::new(300, 0),
+                    upper: Decimal::new(400, 0),
+                },
+            ],
+        );
+        let query = builder.build();
+        let sql = query.sql();
+        let sql = sql.as_str();
+        assert!(!sql.contains(">=  OR"), "{sql}");
+        assert_eq!(sql.matches(" OR ").count(), 1, "{sql}");
+        assert!(sql.contains(">= $2"), "{sql}");
+        assert!(sql.contains("< $3"), "{sql}");
+        assert!(sql.contains(">= $4"), "{sql}");
+        assert!(sql.contains("< $5"), "{sql}");
     }
 
     fn sample_pinned_route() -> PinnedRoute {

@@ -236,6 +236,45 @@ pub fn render_service_env_map(
                     "true".to_owned(),
                 );
             }
+            // The checkout egress adapter validates both the scheme and the host. A test
+            // deployment that serves Fake Rails on plain HTTP needs the explicit insecure
+            // switch and the same host allowlist the Fake Rails listener accepts, otherwise
+            // every initiate/confirm and every route-health credential probe is refused with
+            // "Only HTTPS endpoints are allowed" or a host-allowlist failure.
+            let fake_rails = &config.services.fake_rails;
+            let mut fake_rails_hosts = fake_rails.allowed_hosts.clone();
+            if fake_rails_hosts.is_empty() {
+                if let Some(authority) = fake_rails.public_base_url.split("://").nth(1) {
+                    if let Some(host) = authority.split('/').next() {
+                        let host = host
+                            .rsplit_once(':')
+                            .map_or(host, |(host, _port)| host)
+                            .trim();
+                        if !host.is_empty() {
+                            fake_rails_hosts.push(host.to_owned());
+                        }
+                    }
+                }
+            }
+            if !fake_rails_hosts.is_empty() {
+                env.insert(
+                    "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
+                    fake_rails_hosts.join(","),
+                );
+            }
+            let insecure_http = fake_rails
+                .public_base_url
+                .trim_start()
+                .starts_with("http://")
+                && (core.is_test_server
+                    || !config.is_production()
+                    || fake_rails.allow_in_production);
+            if insecure_http {
+                env.insert(
+                    "FAKE_RAILS_ALLOW_INSECURE_HTTP".to_owned(),
+                    "true".to_owned(),
+                );
+            }
             if let Some(fr) = plan
                 .services
                 .iter()
@@ -930,6 +969,47 @@ mod tests {
             env.get("FAKE_RAILS_CONTROL_URL").map(String::as_str),
             Some(expected.as_str()),
             "a co-located core must use loopback: Fake Rails binds 127.0.0.1 on its host"
+        );
+    }
+
+    #[test]
+    fn fake_rails_http_test_deployment_allows_insecure_egress_and_hosts() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Staging);
+        cfg.services.core.is_test_server = true;
+        cfg.services.fake_rails.enabled = true;
+        cfg.services.fake_rails.allow_in_production = true;
+        cfg.services.fake_rails.public_base_url = "http://10.0.0.20:8444".to_owned();
+        cfg.services.fake_rails.allowed_hosts =
+            vec!["10.0.0.20".to_owned(), "127.0.0.1".to_owned()];
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary, Role::FakeRails],
+            ..pg_deploy_config::Host::default()
+        }];
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-core-back").expect("core");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_ALLOW_INSECURE_HTTP")
+                .map(String::as_str),
+            Some("true"),
+            "the core egress must permit the HTTP Fake Rails test endpoint"
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_ALLOWED_HOSTS").map(String::as_str),
+            Some("10.0.0.20,127.0.0.1"),
+            "the core egress must know the same Fake Rails host allowlist"
         );
     }
 

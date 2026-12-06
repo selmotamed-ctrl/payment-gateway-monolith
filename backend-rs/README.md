@@ -27,7 +27,7 @@ crates/
   pg-deploy-config pg-deploy-plan
 bins/
   core-rs admin-edge merchant-edge checkout-edge fake-rails-rs backup-daemon-rs
-  wal-fetch object-storage-daemon-rs pgctl
+  wal-fetch object-storage-daemon-rs pgctl pg-bench
 tests/  golden-vectors/ (25 TS-generated files / 1,311 cases; route/error/env inventories)
 tools/  codegen, golden vectors, route inventory, parity harness
 db/     Prisma-compatible migration history (`core-rs migrate`)

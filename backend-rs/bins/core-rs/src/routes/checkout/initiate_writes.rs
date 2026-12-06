@@ -1747,8 +1747,16 @@ fn guard_api_error(error: pg_guard::GuardError) -> ApiError {
         code,
         message,
         details,
-        ..
+        sqlstate,
     } = error;
+    if status >= 500 {
+        tracing::error!(
+            status,
+            code = %code,
+            sqlstate = ?sqlstate,
+            "checkout guard refused with a server error"
+        );
+    }
     let mut mapped = ApiError::new(status, code, message);
     if let Some(details) = details {
         mapped = mapped.with_details(details);

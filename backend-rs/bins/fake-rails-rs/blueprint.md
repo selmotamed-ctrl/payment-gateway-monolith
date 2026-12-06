@@ -145,7 +145,7 @@ per second when idle; enabling auto-approval costs one partial-index lookup (1�
 
 - `GET /health`, `GET /hosted/health`;
 - `GET /sdk` (script list + SRI) and `GET /sdk/{moamalat-lightbox.js|mpgs-session.js}`;
-- `/rails/{gatewayCode}/...` — the 20-rail protocol dispatcher;
+- `GET /rails/{gatewayCode}` (the base-URL reachability probe; returns a 200 health payload with the gateway/rail code and collection modes) and `/rails/{gatewayCode}/...` — the 20-rail protocol dispatcher;
 - `/portal-api/...` — the tester portal (JSON/form/multipart-text body parsing);
 - `/control/...` — the Sandbox control plane (same handlers, control token instead of tester JWT).
 
@@ -207,6 +207,7 @@ With `METRICS_BIND`, a loopback Prometheus endpoint serves `pg_fake_rails_http_*
 | Group | Base path | Notes |
 | :--- | :--- | :--- |
 | Rail emulation | `/rails/:gatewayCode/*` | 20 descriptors/22 gateway codes + aliases. |
+| Rail health probe | `GET /rails/:gatewayCode` | 200 `{status,gateway,railCode,collectionModes}`; the core route-health base-URL probe uses it. |
 | SDK | `/sdk`, `/sdk/{script}` | Generated scripts and SRI. |
 | Tester portal | `/portal-api/*` | Tester JWT, hosted public subset, seeder token. |
 | Control plane | `/control/*` | Sandbox control token/signature. |
@@ -309,6 +310,7 @@ Coverage:
 - 2026-11-13: v2 stateful accounts, holds, clearing and control plane.
 - 2026-12-02: rewritten for `fake-rails-rs` (Rust/ntex): SQLite/rusqlite store, TLS listener, request signatures, redaction, auto-approval, metrics, real Rust tests and current gaps.
 - 2026-12-05: fixed the idle auto-approval CPU burn: early exit when no rail has a delay, scenario map preloaded once per tick, partial index for pending live rows, seeded historical rows excluded, capture failures no longer mark `PAID`, guarded status update, and a `(state, expires_at)` hold-sweep index (schema v3).
+- 2026-12-06: `GET /rails/{gatewayCode}` (and the equivalent empty path) now returns a 200 health payload. The route-health credential/base-URL probe GETs the configured gateway base URL; before this, every Fake Rails probe recorded a 404 and routes could never recover from `OPEN_BREAKER` on a Fake Rails test server. Other methods/paths are unchanged.
 
 ## Fake Rails Protocol Matrix
 
@@ -940,6 +942,8 @@ The integration is designed to make the platform work out of the box with the em
 
 **Environments.** `update_environments` loads every gateway version/environment, preserves the existing base-url keys (or uses `api`), sets every key to `${FAKE_RAILS_PUBLIC_BASE_URL}/rails/${gateway.code}`, unions `allowed_hosts` with the fake host, extra `FAKE_RAILS_ALLOWED_HOSTS`, `127.0.0.1` and `localhost`, and sets `enabled=true`.
 
+The base URL is also what the route-health base-URL probe GETs, so Fake Rails answers `GET /rails/<gateway>` (empty path) with a 200 health payload. Core must be allowed to reach it: `pg-deploy-plan::service_env` renders `FAKE_RAILS_ALLOWED_HOSTS` from the Fake Rails host list/base URL and, for a plain-HTTP test endpoint, `FAKE_RAILS_ALLOW_INSECURE_HTTP=true` (only when the core is a test server, the deployment is not production, or Fake Rails is explicitly allowed in production). The flow executor treats a host in `fake_rails_hosts` as a scoped Fake Rails target even when the pinned gateway version has no host list (`allowed_hosts: None` defers to the egress adapter); without that, a test deployment's HTTP Fake Rails URL was classified as a live endpoint and refused with `INSECURE_URL_BLOCKED`. Together these three changes are what let `edfali` and the other Fake Rails routes recover from `OPEN_BREAKER` and become visible to payers.
+
 **Widgets.** `update_widgets` loads widget definitions through their route/gateway. For `moamalat` and `mpgs` it sets `script_urls = [<browser base>/sdk/...]`, `script_sri_hashes = []` and `allowed_origins = [<browser base>]`. `FAKE_RAILS_BROWSER_BASE_URL` (default `FAKE_RAILS_PUBLIC_BASE_URL`) is the browser-facing origin, so core can call the emulator on a private address while a payer's browser loads the SDK from a forwarded URL.
 
 **Webhook channels.** `update_webhook_channels` scans `WEBHOOK` confirmation channels and assigns `pathToken = ${code}-webhook` to the first channel per gateway code. It does not change the channel's verification method, signature header, source-IP allowlist or crypto profile.
@@ -1180,3 +1184,4 @@ cargo run -p pgctl -- provision plan --file pgctl.toml --target nginx
 - 2026-11-03: initial canonical part (TypeScript `seedFakeRails.ts` + `deploy/`).
 - 2026-11-26: browser base URL, Live environment header, demo credential manifest, Codespaces smoke.
 - 2026-12-02: rewritten for `core-rs seed fake-rails` and `pgctl` deployment; route-key and webhook-path gaps closed; Sandbox host pinning, embedded-widget CSP block and remaining gateway/statement gaps recorded.
+- 2026-12-06: the core egress now receives the Fake Rails host allowlist and the HTTP opt-in from `pg-deploy-plan::service_env`; Fake Rails answers the base-URL probe with 200; and the flow executor recognises a `fake_rails_hosts` member when the gateway version has no host list. This is the route-recovery path on a plain-HTTP Fake Rails test deployment.

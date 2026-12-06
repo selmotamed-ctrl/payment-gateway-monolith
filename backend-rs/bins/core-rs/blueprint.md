@@ -814,6 +814,8 @@ The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD
 
 The PostgreSQL egress adapter resolves the pinned `gateway_auth`/`gateway_environments` row. `gateway_auth.env` is `TEXT`, so it compares as `a.env = $2::text`; `gateway_environments.env` is the `GatewayEnvironmentType` enum, so it must be cast with `e.env = $2::text::"GatewayEnvironmentType"`. Casting the auth side to the enum made every live inquiry fail with `operator does not exist: text = "GatewayEnvironmentType"` (found on the 102.203.203.96 test deployment and fixed 2026-12-03).
 
+A Fake Rails target gets a narrow, explicit relaxation: the executor treats a host as Fake Rails only when it appears in both the gateway version's host list (when one exists; `allowed_hosts: None` defers to the egress adapter) and the resolved `fake_rails_hosts` set (`ALLOW_FAKE_RAILS_HOSTS` + `FAKE_RAILS_ALLOWED_HOSTS`). Only that scoped target may use plain HTTP (`FAKE_RAILS_ALLOW_INSECURE_HTTP`) and a private address; every other host keeps the full HTTPS/public-address/allowlist policy. A test deployment whose gateway version has no host list previously misclassified its HTTP Fake Rails host as a live endpoint and refused every initiate/confirm with `INSECURE_URL_BLOCKED` (fixed 2026-12-06).
+
 `pg-egress` enforces one validated destination per call:
 
 1. URL syntax, length, no control characters, no backslash, no encoded separators, no `.`/`..` segments;
@@ -1043,6 +1045,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
+- 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.
 
 ## Double-Entry Ledger
 
@@ -1697,6 +1700,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.
+- 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
 
 ## Background Workers and Outboxes
 

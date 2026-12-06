@@ -3,11 +3,12 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-06
+verified_against: live-checkout-benchmark-2026-12-06
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
+  - backend-rs/bins/pg-bench/**
   - backend-rs/tools/allocator-bench
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
@@ -18,6 +19,7 @@ design_sources:
   - design/14-rust-port/08_verification_benchmarks_and_cutover.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
+  - backend-rs/bins/pg-bench
   - backend-rs/tools/allocator-bench
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
@@ -27,7 +29,9 @@ gaps:
   - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
   - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
   - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.
-  - BL-3 (checkout initiate/confirm), BL-4/5 (edge/hot reads), BL-6 (memory), BL-7 (SSE) and BL-9 (deploy outage) are not measured on Rust; `pgctl stress` exercises deploy convergence, not request throughput.
+  - `pg-bench` measures closed-loop stages from one source IP against one co-located host; a distributed agent fleet, a sustained (30-60 min) soak and a multi-host topology are not measured.
+  - The `stress`/`capacity` profiles require explicit, reversible fixture overrides (velocity rules disabled, edge limiter raised); the measured saturation point therefore describes server capacity, not the shipped per-IP rate policy.
+  - BL-4/5/6/7/9 (edge overhead, hot reads, memory, SSE, deploy outage) remain unmeasured on Rust; `pgctl stress` exercises deploy convergence, not request throughput.
   - No live replica failover, LSN-lag, deep-search or restore-duration benchmark exists.
   - Performance tests that remain in the tree have no absolute thresholds, so a 5-10x regression can pass.
 ---
@@ -76,7 +80,7 @@ It does not cover correctness suites (`testing.suites`), fixtures (`testing.fixt
 - Does not run the backup daemon, object storage, seeder volumes, search or the frontends.
 - Does not store a baseline, compare runs or fail on a timing regression.
 
-The name is historical: after the TypeScript retirement it is a release-mode integration run, not a benchmark. The only timed harness in the tree is the allocator project (§3.4); the deploy stress harness (§3.5) measures outage windows.
+The name is historical: after the TypeScript retirement it is a release-mode integration run, not a benchmark. The timed harnesses in the tree are the live journey generator `pg-bench` (§3.6), the allocator project (§3.4) and the deploy stress harness (§3.5), which measures outage windows.
 
 ### 3.2 Ledger/storage correctness under release mode
 
@@ -122,12 +126,72 @@ Decision: mimalloc is the allocator for the Rust port. The library crates stay a
 - `pgctl lab` resolves an intensity preset (`smoke`, `standard`, `stress`, `chaos`) with `target_tps`, `concurrency`, `durationSec`, `readSamples`, `backupTimeoutSec` and SLO thresholds, but its current gates are health/pgbouncer/redis/migrations/ledger/object-storage/TLS/backup-restore. No checkout/open-loop TPS gate is implemented.
 - Both are manual and credential-gated; no live run is recorded in this tree.
 
-### 3.6 What is not measured
+### 3.6 Live checkout journey harness (`pg-bench`)
+
+`backend-rs/bins/pg-bench` is the env-driven journey harness. It reads the same deployment `.env` contract as `pgctl` through `pg-deploy-config`, resolves the target URLs/services with `pg-deploy-plan`, and has five commands:
+
+| Command | What it does |
+| :--- | :--- |
+| `plan` | Prints the resolved hosts, services, ports, public/edge URLs, limits and the parsed connection targets without contacting the target. |
+| `preflight` | Proves core/edge/Fake Rails health, merchant login, the API token, a visible checkout, the database read path and the optional SSH/psql transport. It also measures the payer origin's pooled `/health` RTT (the network floor used in the report). |
+| `fixtures` | Creates a namespaced merchant API token and an external payment-link pool, optionally writes an expiring route-health override, relaxes velocity rules, loads a clean Fake Rails scenario and raises the two edge limiters. |
+| `run` | Executes the selected stages, samples the host/DB at 1 Hz over SSH, and writes the report. |
+| `cleanup` | Revokes the run token, cancels its still-pending links and restores every fixture mutation from `fixtures.json`; `run` calls it automatically on success or failure. |
+
+Scenarios are `checkout-page`, `checkout-initiate`, `checkout-confirm`, `checkout-e2e` (page → initiate → confirm), merchant `link-create` and `mixed`. The journey uses the seeded Edfali OTP rail; the OTP is derived from the gateway reference and confirmation only reaches `SUCCEEDED` after the guard pipeline (velocity, AML, screening, form), slot reservation, the double-entry posting and the Fake Rails response all succeed.
+
+Two runner modes:
+
+- **Open loop** (`--stages 1,2,4…`): a fixed offered rate per second. It is a latency/rate curve; requests still running at the stage deadline are aborted and counted as `dropped`.
+- **Closed loop** (`--closed-loop`): `--stages` are concurrency levels; each worker sends a journey back-to-back and the completed journeys per second are the measured throughput. This is the mode for **resource stress**: it shows the throughput plateau and the resource that saturates, without the open-loop queue hiding the limit. Requests in flight at the deadline are reported as `cutoff` (one per worker), not as errors.
+
+Every fixture mutation is explicit and reversible:
+
+| Flag | Effect | Cleanup |
+| :--- | :--- | :--- |
+| `--route-health=override` | Writes an expiring `HEALTHY` `rail_routes` override so an open breaker does not hide the capacity signal. | Deletes the override / restores the recorded previous row. |
+| `--velocity=relaxed` | Snapshots every `velocity_rules.active` and disables the active rules, because the seeded `END_CLIENT_IP` rule correctly blocks the 13th attempt from one IP in 15 minutes. | Restores each rule to its recorded state. |
+| `--fake-rails=clean` | Saves the Edfali scenario JSON and loads the clean preset (no faults/latency). | Restores the previous scenario JSON. |
+| `--raise-limits` (automatic in `--profile capacity` and `--profile stress`) | Backs up `/etc/pg/pg-checkout-back/config.env` and `/etc/pg/pg-merchant-back/config.env`, raises the pay/API/external limits and restarts the two stateless edges. | Restores both files byte-for-byte and restarts; a missing backup fails closed. |
+| always | The API token and links are namespaced to the run id and `fixtures.json` records the token id, links and overrides. | `pg-bench cleanup --run <dir>` revokes the token, cancels its still-pending links and restores the overrides; the state is marked `cleaned` so it cannot be reused. |
+
+`--profile as-deployed` measures the stack exactly as shipped. `--profile capacity` / `--profile stress` raise the limits; `stress` is the profile used with `--closed-loop`. The report does **not** use absolute latency as the capacity knee: every journey includes one network RTT per HTTP request. Latency is kept as a secondary payer view, with a measured network floor and a server-side estimate.
+
+The report contains:
+
+- **Results**: target/concurrency, completed rate, success/failure/cutoff, p50/p95/p99.
+- **Stress result**: max throughput, the first saturated stage, the limiting resource (CPU/memory/DB connections/lock waits/I/O/errors/plateau), per-tier CPU shares, the hottest tier, network floor versus raw and server-side p50, and remaining headroom.
+- **Scaling projection**: 2×/4× CPU, DB connections, lock contention, memory and split-tier scenarios, each with a basis and confidence, labelled as model-based projections.
+- **Resource use per stage**: CPU average/peak, load per core, memory used, DB connection usage, waiting locks average/peak, commits/s, WAL MB/s and the hottest tier.
+- **Latency (secondary)**: the 2,500 ms payer SLO view, clearly separated from capacity.
+- `stages.csv`, `resources.csv`, `samples.jsonl` and `fixtures.json` beside the Markdown/JSON report.
+
+The sampler reads cumulative `/proc/stat` counters, `/proc/net/dev`, memory, cgroup v2 `cpu.stat`/`memory.current` per service, and PostgreSQL counters (`pg_stat_activity`, `pg_locks`, `pg_stat_database`, `pg_stat_wal`, `max_connections`). It derives CPU busy/iowait between samples and per-service CPU shares; no Prometheus endpoint is required.
+
+Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB, PostgreSQL 18 + Valkey + Fake Rails + core + edges co-located; `--profile stress --closed-loop`, 6-link pool, 15 s stages, 3 s warm-up, ≈110 ms RTT):
+
+| Concurrency | Achieved/s | Success | Failure | p50 | p95 | p99 | CPU avg/max | load/core | locks avg/max | Hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 4 | 2.73 | 41 | 0 | 1,355 ms | 1,699 ms | 1,913 ms | 80% / 84% | 0.88 | 0.0 / 0 | postgresql 56% |
+| 8 | 4.00 | 60 | 0 | 1,853 ms | 2,409 ms | 2,669 ms | 94% / 99% | 1.59 | 0.0 / 0 | postgresql 68% |
+| 16 | 4.80 | 72 | 0 | 2,949 ms | 3,906 ms | 4,060 ms | 98% / 99% | 2.85 | 2.0 / 7 | postgresql 74% |
+| 32 | 4.53 | 68 | 0 | 5,257 ms | 6,975 ms | 7,300 ms | 97% / 98% | 3.83 | 4.2 / 13 | postgresql 71% |
+
+- **Peak throughput: 4.80 journeys/s at concurrency 16.**
+- **CPU saturation begins at concurrency 8** (94% average, 99% peak); at 16 and 32 the box is ~98% busy and completed throughput plateaus, then falls slightly as waiting locks climb.
+- **PostgreSQL is the hottest tier** (56% → 74% of one core), followed by PgBouncer (29%) and core (27%); edges are only ~4–5%. Memory is stable at ~52%, DB connections at ~7–8% of the limit.
+- **Network floor:** ~110 ms RTT × 3 requests = 330 ms. At concurrency 8 the raw p50 is 1,853 ms, so the server-side estimate is ~1,523 ms (network ≈ 18%). For a single-request page the network share is much higher (~72% in the 0.2/s probe); for the three-request checkout journey, server processing and queueing dominate.
+- **Scaling projections:** 2× CPU ≈ 8.0 journeys/s; 4× CPU ≈ 16.0/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host ≈ +30% (5.2/s) by removing co-located CPU/disk contention. These are projections, not measurements on larger hardware.
+- **Link-create validation:** 24/24 creates at p99 198 ms; cleanup revoked the token and cancelled all pending run links.
+
+The as-deployed policy is a separate number: the checkout edge allows 120 pay requests per 60 s per source IP, and Nginx/Fake Rails add their own limits. A single source IP cannot reach the stress knee without `--profile stress`; both numbers must be stated together. The result is also a single-host, single-generator lower bound: distributed clients, a sustained soak and a multi-node database remain unmeasured (GAP-093).
+
+### 3.7 What is not measured
 
 - **Rust ledger throughput/CPU per posting.** S1/S2 unmeasured.
-- **Checkout initiate/confirm open-loop TPS, conflicts and oversell.** No gate.
-- **Edge proxy overhead and hot reads.** No `oha`-style client or load generator.
-- **Memory growth during load.** No RSS/PSS sampling.
+- **Distributed/sustained checkout capacity.** `pg-bench` measures closed-loop stages from one source IP against one co-located host; no agent fleet, multi-hour soak, inbound-callback/list-read mix, oversell assertion or multi-host topology has run.
+- **Edge proxy overhead and hot reads.** `pg-bench` goes through the public edge but does not isolate edge-only overhead, and no `oha`-style hot-read client exists.
+- **Memory growth during load.** The sampler reports available host memory, not process RSS/PSS.
 - **SSE streams at 1k/5k.** No stream load test.
 - **Merchant webhook delivery throughput.** No receiver/load test.
 - **Deep search latency/relevance.** No trigram/index benchmark.
@@ -136,10 +200,10 @@ Decision: mimalloc is the allocator for the Rust port. The library crates stay a
 - **Synthetic seeder volume/runtime.**
 - **Frontend bundle/first-render/search-index budgets.**
 
-### 3.7 Strategy to add the missing benchmarks
+### 3.8 Strategy to add the missing benchmarks
 
 1. **Ledger load harness.** Port the historical `ledger-load` to a Rust binary (or `pgctl bench ledger`) that drives the production posting path at 1/8/32/128 posters, proves D1-D5 after every level, prints p50/p95/p99 and CPU/posting, and stores a JSON report with the host fingerprint. Acceptance: S1/S2 measured on the reference host and a documented hardware baseline.
-2. **Checkout/edge open loop.** A lab gate that mixes checkout initiate/confirm, inbound callbacks and list reads for 10-30 minutes at increasing concurrency; record achieved TPS, error rate, oversell checks, connection-pool saturation and PostgreSQL WAL/CPU.
+2. **Checkout/edge open loop.** Started: `pg-bench` (§3.6) now drives page/initiate/confirm and merchant link-create with reversible fixtures and a scaling report. Next: a distributed agent mode, a 30-60 minute soak, inbound-callback and list-read mixes, oversell/conflict assertions, and a CI run against a disposable lab so every release has a knee.
 3. **Volume dataset.** Seed at least 10 million attempts/journal lines and measure the hot list, dashboard, search and reconciliation queries at 10M and 100M rows.
 4. **Replica benchmark.** Real streaming replica: lag, `atLeastLsn` wait, fallback rate and failover duration under write load.
 5. **Restore drill timing.** Time a scratch restore from each backup target, including WAL replay, then run invariant, shard parity and audit-chain checks.
@@ -162,6 +226,10 @@ Every benchmark should emit a machine-readable JSON report and store it as a CI 
 | Item | Value |
 | :--- | :--- |
 | Runner | `scripts/run-benchmarks.sh` |
+| Journey load generator | `backend-rs/bins/pg-bench` (`plan`, `preflight`, `fixtures`, `run`, `cleanup`) |
+| Journey env input | the deployment `.env` parsed by `pg-deploy-config`; SSH/psql for fixtures and the host/DB sampler |
+| Journey scenarios | `checkout-page`, `checkout-initiate`, `checkout-confirm`, `checkout-e2e`, `link-create`, `mixed` |
+| Journey report | `reports/bench/<run-id>/{report.md,summary.json,stages.csv,resources.csv,samples.jsonl,fixtures.json}` |
 | Database URL inputs | `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL` |
 | Redis URL input | `STORAGE_TEST_REDIS_URL` |
 | Filter | `BENCHMARK_FILTER` |
@@ -193,15 +261,38 @@ cargo bench --no-default-features --features mimalloc -- --warm-up-time 1 --meas
 
 # Deploy stress (manual, real host)
 cd backend-rs && cargo run -p pgctl -- stress list
+
+# Resource stress: closed-loop concurrency levels, the capacity answer
+cd backend-rs
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env plan
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env preflight
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env run \
+  --run-id bench-stress-001 --profile stress --scenario checkout-e2e --closed-loop \
+  --stages 4,8,16,32 --duration 15s --warmup 3s --links 6 --velocity relaxed
+
+# Open-loop rate/latency curve (secondary; not the capacity knee)
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env run \
+  --run-id bench-rate-001 --profile capacity --scenario checkout-e2e \
+  --stages 1,2,4,6,8 --duration 10s --warmup 2s --links 6 --velocity relaxed
+
+# As-deployed policy, no capacity overrides
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env run \
+  --run-id bench-asdeployed-001 --profile as-deployed --scenario checkout-e2e \
+  --stages 0.5 --duration 60s --warmup 5s --links 3
+
+# Restore every fixture mutation if a run was killed before its cleanup
+cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
+  cleanup --run reports/bench/bench-001
 ```
 
-Run on an idle machine, record the printed values and compare with the previous run on the same hardware. Do not run benchmarks concurrently with DB test suites.
+`pg-bench` refuses to reuse a `fixtures.json` already marked `cleaned`. `--profile capacity`/`--profile stress` disable velocity rules and raise the checkout/merchant edge limits; `cleanup` restores the exact previous rule states and env files. Run on an idle machine, record the printed values and compare with the previous run on the same hardware. Do not run benchmarks concurrently with DB test suites.
 
 ## 7. Status and deviations
 
 ### Implemented
 
 - Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
+- `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 2.73/4.00/4.80/4.53 journeys/s at concurrency 4/8/16/32; peak 4.80/s at 16; CPU saturation at concurrency 8 (94%); PostgreSQL the hottest tier.
 - Allocator micro-benchmark and the mimalloc decision.
 - Deploy stress scenarios (unit-tested harness; manual live run).
 - Lab intensity presets with TPS/SLO fields.
@@ -209,25 +300,29 @@ Run on an idle machine, record the printed values and compare with the previous 
 ### Partial
 
 - The "benchmark" runner is a correctness suite.
+- `pg-bench` covers one source IP against one co-located host; distributed agents, a sustained soak and multi-host topologies are not built.
 - Lab intensity exists but the TPS gates are not implemented.
 - The historical TypeScript baseline is the only ledger throughput evidence.
 
 ### Missing / deferred
 
 - Rust ledger throughput/CPU harness (S1/S2).
-- Checkout/edge open-loop TPS, memory, SSE and webhook throughput.
+- Distributed checkout/edge capacity, memory/RSS, SSE and webhook throughput.
 - Replica, deep-search, restore-duration, seeder-volume and frontend budgets.
 
 ### Known bugs / risks
 
 - **False capacity claim:** 1,000+ TPS and sub-5 ms reads are not measured on Rust.
+- **As-deployed vs stress capacity:** the shipped velocity rules and edge limits cap a single source IP far below the measured saturation point; a report must state which overrides it used, and `stress`/`capacity` numbers must never be presented as the shipped per-IP policy.
 - **False green:** the runner exits successfully even when Redis tests skip.
 - **Regression blindness:** no stored baselines or statistical comparison.
 - **Misleading name:** `scripts/run-benchmarks.sh` no longer runs timed benchmarks.
 
 ## 8. Verification and tests
 
-The verification is the 2026-12-02 release-mode suite plus the allocator project. They were not re-run by this documentation task. A run must state whether PostgreSQL and Redis were available; without both, the result is a partial benchmark, not a capacity statement.
+The 2026-12-06 evidence is the live closed-loop stress run in §3.6 (`pg-bench --profile stress --scenario checkout-e2e --closed-loop --stages 4,8,16,32`): 2.73/4.00/4.80/4.53 journeys/s, peak 4.80/s at concurrency 16, CPU saturation from concurrency 8 (94% average, 99% peak), 0 failures, PostgreSQL the hottest tier, and cleanup restored 7/7 velocity rules, the original `PAY_RATE_LIMIT_MAX=120` env file, revoked the run token and cancelled all pending run links. The open-loop 1/2/4/6/8 curve was also recorded as the secondary latency view. `cargo test -p pg-bench` (17 tests) and `cargo clippy -p pg-bench --all-targets -- -D warnings` pass.
+
+The 2026-12-02 release-mode suite and the allocator project were not re-run by this documentation task. A run must state whether PostgreSQL and Redis were available; without both, the result is a partial benchmark, not a capacity statement.
 
 ## 9. Source references
 
@@ -241,6 +336,7 @@ The verification is the 2026-12-02 release-mode suite plus the allocator project
 
 - `scripts/run-benchmarks.sh`
 - `backend-rs/BENCHMARKS.md`
+- `backend-rs/bins/pg-bench/**` (`main`, `config`, `ssh`, `preflight`, `fixtures`, `load`, `sampler`, `report`)
 - `backend-rs/tools/allocator-bench/**`
 - `backend-rs/crates/pg-db/tests/live_pg.rs`
 - `backend-rs/crates/pg-ledger/tests/live_pg.rs`
@@ -255,3 +351,5 @@ The verification is the 2026-12-02 release-mode suite plus the allocator project
 
 - 2026-11-03: initial canonical part with the TypeScript storage benchmark matrix.
 - 2026-12-02: rewritten for the Rust tree; the release-mode integration runner, allocator decision, historical baseline and unmeasured Rust targets are now explicit.
+- 2026-12-06: added `pg-bench`: the env-driven checkout journey harness with reversible fixtures, 1 Hz host/DB sampling and a scaling report; recorded the live single-host knee (6 journeys/s stable, first breach at 8/s, 210/210 journeys successful) and documented the as-deployed per-IP limits.
+- 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 2.73/4.00/4.80/4.53 journeys/s at concurrency 4/8/16/32, peak 4.80/s at 16, CPU saturation at concurrency 8 (94%), PostgreSQL the hottest tier, and a confirmed throughput plateau.
