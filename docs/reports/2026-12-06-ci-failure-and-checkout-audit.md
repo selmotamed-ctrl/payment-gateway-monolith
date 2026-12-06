@@ -7,6 +7,11 @@ projection, AML indexes/caches") and the GitHub Actions run it triggered.
 
 GitHub Actions run **`47668145883`** (`CI`, `master`, `8a79c973`) completed with **failure**.
 
+The fix commit `79f444cb` was pushed as run **`47685762610`**; that run completed **success**
+(`design`, `tests-workspace`, `rust`, `ui`, the four frontend builds, both unit-test jobs,
+`uat-studio` and `codespaces` all green). The `rust` job passed the schema gates, the full
+`cargo nextest` suite and the doc tests.
+
 | Job | Job id | Failing step | Result |
 | :--- | ---: | :--- | :--- |
 | `tests-workspace` | `146140770375` | 6. Root Vitest suite | 2 failed / 632 passed (`unit/migrations-contracts.test.ts`) |
