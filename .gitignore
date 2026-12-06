@@ -16,6 +16,7 @@ deploy/*/
 **/*.p12
 **/*.pfx
 **/*.crt
+deploy/*.zip
 **/certs/
 **/.certs/
 deploy.env
