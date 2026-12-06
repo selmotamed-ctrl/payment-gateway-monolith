@@ -326,9 +326,10 @@ async fn load_gateway_timezone(pool: &PgPool) -> Result<String, ApiError> {
         .unwrap_or_else(|| DEFAULT_GATEWAY_TIMEZONE.to_owned()))
 }
 
-/// Cache of the route daily totals. The value is visibility-only (which rails are shown and how
-/// much of a daily cap is used), never the money authorization, so a one-second staleness is safe
-/// and avoids running the same day-wide aggregate for every checkout page read.
+/// Cache of the route daily totals. The value feeds route visibility and the daily-cap eligibility
+/// check, not the ledger balance, so a short staleness (default 1 s, `ROUTE_DAILY_TOTAL_CACHE_MS`)
+/// is accepted and avoids running the same day-wide aggregate for every checkout read. Set the
+/// TTL to 0 when a deployment requires an exact daily-cap boundary.
 struct DailyCacheEntry {
     key: String,
     fetched_at: Instant,
@@ -352,10 +353,16 @@ fn daily_cache_ttl() -> Duration {
     Duration::from_millis(millis)
 }
 
-/// The cache key changes at every UTC hour boundary, so a local midnight (which is not necessarily
-/// a UTC midnight) invalidates the entry even if a previous day's totals were fetched minutes ago.
+/// The cache key is the local business date, so the entry changes exactly at the gateway's local
+/// midnight even when the offset is not a whole hour (for example `Asia/Kolkata`, +05:30). A UTC
+/// hour boundary was close enough for `Africa/Tripoli` but left the previous day's totals cached
+/// for up to 30 minutes in a half-hour zone.
 fn daily_cache_key(now: DateTime<Utc>, timezone: &str) -> String {
-    format!("{timezone}:{}", now.timestamp() / 3_600)
+    let local_date = timezone
+        .parse::<chrono_tz::Tz>()
+        .map(|tz| now.with_timezone(&tz).date_naive())
+        .unwrap_or_else(|_| now.date_naive());
+    format!("{timezone}:{local_date}")
 }
 
 /// `sumSucceededAmountByRouteInWindow` with the window from `dayWindowInTimeZone`.
@@ -1316,27 +1323,33 @@ mod daily_cache_tests {
     use super::*;
 
     #[test]
-    fn the_cache_key_changes_at_the_hour_and_tracks_the_timezone() {
-        let now = DateTime::parse_from_rfc3339("2026-12-06T12:05:00Z")
-            .expect("date")
-            .with_timezone(&Utc);
-        let same_hour = DateTime::parse_from_rfc3339("2026-12-06T12:59:59Z")
-            .expect("date")
-            .with_timezone(&Utc);
-        let next_hour = DateTime::parse_from_rfc3339("2026-12-06T13:00:00Z")
-            .expect("date")
-            .with_timezone(&Utc);
+    fn the_cache_key_tracks_the_local_date_and_timezone() {
+        let at = |value: &str| {
+            DateTime::parse_from_rfc3339(value)
+                .expect("date")
+                .with_timezone(&Utc)
+        };
+        // Tripoli is UTC+2: local midnight is 22:00 UTC.
+        let before_midnight = at("2026-12-06T21:59:59Z");
+        let at_midnight = at("2026-12-06T22:00:00Z");
+        assert_ne!(
+            daily_cache_key(before_midnight, "Africa/Tripoli"),
+            daily_cache_key(at_midnight, "Africa/Tripoli"),
+            "the previous day's totals must not survive local midnight"
+        );
+        // Same local date across different UTC hours keeps the cache.
         assert_eq!(
-            daily_cache_key(now, "Africa/Tripoli"),
-            daily_cache_key(same_hour, "Africa/Tripoli")
+            daily_cache_key(at("2026-12-06T05:00:00Z"), "Africa/Tripoli"),
+            daily_cache_key(at("2026-12-06T20:00:00Z"), "Africa/Tripoli")
+        );
+        // A half-hour offset (Kolkata, +05:30) changes at 18:30 UTC, not at the hour.
+        assert_ne!(
+            daily_cache_key(at("2026-12-06T18:29:59Z"), "Asia/Kolkata"),
+            daily_cache_key(at("2026-12-06T18:30:00Z"), "Asia/Kolkata")
         );
         assert_ne!(
-            daily_cache_key(now, "Africa/Tripoli"),
-            daily_cache_key(next_hour, "Africa/Tripoli")
-        );
-        assert_ne!(
-            daily_cache_key(now, "Africa/Tripoli"),
-            daily_cache_key(now, "UTC")
+            daily_cache_key(before_midnight, "Africa/Tripoli"),
+            daily_cache_key(before_midnight, "UTC")
         );
     }
 }

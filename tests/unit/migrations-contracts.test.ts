@@ -12,24 +12,28 @@ const MIGRATION_NAMES = readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
+const LAST_MIGRATION = MIGRATION_NAMES.at(-1) as string;
 
 describe("Schema v48 migration contracts", () => {
-    test("59 ordered migrations exist and the SHA-256 manifest covers every file", () => {
-        expect(MIGRATION_NAMES).toHaveLength(59);
+    test("ordered migrations exist and the SHA-256 manifest covers every file", () => {
+        // Derive the expected count from the directory so adding a migration only requires
+        // updating the manifest and the Rust history; a hard-coded count made the 60th
+        // migration fail CI even though every manifest entry was correct.
+        expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(MIGRATION_NAMES.at(-1)).toBe("20261203100000_finalization_followups");
+        expect(LAST_MIGRATION).toBe("20261206150000_ledger_projection_shards_and_hot_indexes");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");
-        // 59 migrations + migration_lock.toml.
-        expect(manifest).toHaveLength(60);
+        // Every migration plus migration_lock.toml.
+        expect(manifest).toHaveLength(MIGRATION_NAMES.length + 1);
         const entries = new Map<string, string>();
         for (const line of manifest) {
             const match = /^([0-9a-f]{64}) {2}\.\/(.+)$/.exec(line);
             expect(match, `unparseable manifest line: ${line}`).not.toBeNull();
             entries.set((match as RegExpExecArray)[2], (match as RegExpExecArray)[1]);
         }
-        expect(entries.size).toBe(60);
+        expect(entries.size).toBe(MIGRATION_NAMES.length + 1);
         expect(entries.has("migration_lock.toml")).toBe(true);
 
         for (const name of MIGRATION_NAMES) {
@@ -107,15 +111,15 @@ describe("Schema v48 migration contracts", () => {
         }
     });
 
-    test("the boot schema gate, migration history test and generated metadata all pin 48/59", () => {
+    test("the boot schema gate, migration history test and generated metadata all pin schema 48", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
         expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 48;");
         expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 48;");
         expect(meta).toContain("assert_eq!(TABLES.len(), 153);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");
-        expect(history).toContain("59,");
-        expect(history).toContain('"20261203100000_finalization_followups"');
+        expect(history).toContain(`${MIGRATION_NAMES.length},`);
+        expect(history).toContain(`"${LAST_MIGRATION}"`);
 
         const schemaCheck = read("backend-rs/bins/core-rs/src/migrate/schema_check.rs");
         expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 153);");

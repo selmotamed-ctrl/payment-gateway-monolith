@@ -2288,7 +2288,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 ## Data Schema and Migrations
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-06
 
 ## 1. Purpose and scope
 
@@ -2300,7 +2300,7 @@ As-built:
 - **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
-- **525 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
+- **526 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
 
@@ -2327,12 +2327,12 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 | `backend-rs/db/migrations/**` | forward-only migration history (Prisma-shaped names/checksums) |
 | `backend-rs/db/migrations.sha256` | checksum manifest |
 | `backend-rs/db/schema-snapshot.sql` | canonical DDL snapshot; `core-rs schema snapshot --check` |
-| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (525) |
+| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (526) |
 | `backend-rs/db/lint-baseline.json` | allowed findings for the imported history (155) |
 | `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 153 table metadata entries, model structs and 131 enums generated from the live catalog |
 | `backend-rs/db/schema/introspected.rs` | read-only catalog introspection (`schema codegen`) |
 
-`core-rs schema codegen [--check] [--write-pg-types]` diffs the live catalog against the committed metadata; `schema snapshot --check` verifies the DDL snapshot; `schema check-sql-objects --strict` verifies every trigger/function/view/fingerprint. CI runs all three.
+`core-rs schema codegen [--check] [--write-pg-types]` diffs the live catalog against the committed metadata; `schema snapshot --check` verifies the DDL snapshot; `schema check-sql-objects --strict` verifies every trigger/function/view/fingerprint. CI runs all three. The snapshot normalizer drops auto-generated `<table>_<column>_not_null` constraint names (the `NOT NULL` keyword stays), because PostgreSQL 18 `pg_dump` emits those names for columns created with the table but not for columns added by `ALTER TABLE`, so the check must not depend on how a table was built.
 
 ### 3.2 Schema version and boot gate
 
@@ -2508,7 +2508,7 @@ Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base
 - Schema 48 with 60 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
-- SQL-only object fingerprints (525) and DDL snapshot/codegen gates.
+- SQL-only object fingerprints (526) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
 - Monthly journal partitions + worker, covering/BRIN/trigram indexes, insert autovacuum.
 - Balanced-entry trigger, append-only guards, maker-checker/slot/shard constraints, RLS roles.
@@ -3785,9 +3785,9 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 The deploy/CI gate runs:
 
-- `core-rs migrate lint` (59 migrations, 0 failing);
+- `core-rs migrate lint` (60 migrations, 0 failing);
 - `core-rs routes check` (653 mounted routes against `routes-policy.json`);
-- `core-rs schema check-sql-objects --strict` (525 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
+- `core-rs schema check-sql-objects --strict` (526 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
 

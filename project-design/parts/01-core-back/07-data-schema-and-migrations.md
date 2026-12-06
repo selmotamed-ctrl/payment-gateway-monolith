@@ -3,8 +3,8 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-06
+verified_against: checkout-optimization-audit-2026-12-06
 code:
   - backend-rs/db/migrations/**
   - backend-rs/db/migrations.sha256
@@ -32,7 +32,7 @@ gaps:
   - The migration history is forward-only; there are no down migrations. Recovery is restore/PITR or a new forward migration.
   - Schema 48 is the version constant; migrations 56–60 add tables/columns/indexes inside the 48 window without bumping the version, so the boot gate accepts the same `[47,48]` band for all of them.
   - Legacy tables use `timestamp(3)` without time zone; new/Evolution tables use `timestamptz(3)`. `core-rs schema list-naive-timestamps` reports the remaining naive columns by relation size.
-  - The SQL-only allowlist fingerprints 525 objects; a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
+  - The SQL-only allowlist fingerprints 526 objects; a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
   - The generated metadata/codegen is a parity bridge; there is no runtime Prisma client.
 ---
 
@@ -48,7 +48,7 @@ As-built:
 - **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
-- **525 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
+- **526 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
 
@@ -75,12 +75,12 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 | `backend-rs/db/migrations/**` | forward-only migration history (Prisma-shaped names/checksums) |
 | `backend-rs/db/migrations.sha256` | checksum manifest |
 | `backend-rs/db/schema-snapshot.sql` | canonical DDL snapshot; `core-rs schema snapshot --check` |
-| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (525) |
+| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (526) |
 | `backend-rs/db/lint-baseline.json` | allowed findings for the imported history (155) |
 | `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 153 table metadata entries, model structs and 131 enums generated from the live catalog |
 | `backend-rs/db/schema/introspected.rs` | read-only catalog introspection (`schema codegen`) |
 
-`core-rs schema codegen [--check] [--write-pg-types]` diffs the live catalog against the committed metadata; `schema snapshot --check` verifies the DDL snapshot; `schema check-sql-objects --strict` verifies every trigger/function/view/fingerprint. CI runs all three.
+`core-rs schema codegen [--check] [--write-pg-types]` diffs the live catalog against the committed metadata; `schema snapshot --check` verifies the DDL snapshot; `schema check-sql-objects --strict` verifies every trigger/function/view/fingerprint. CI runs all three. The snapshot normalizer drops auto-generated `<table>_<column>_not_null` constraint names (the `NOT NULL` keyword stays), because PostgreSQL 18 `pg_dump` emits those names for columns created with the table but not for columns added by `ALTER TABLE`, so the check must not depend on how a table was built.
 
 ### 3.2 Schema version and boot gate
 
@@ -256,7 +256,7 @@ Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base
 - Schema 48 with 60 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
-- SQL-only object fingerprints (525) and DDL snapshot/codegen gates.
+- SQL-only object fingerprints (526) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
 - Monthly journal partitions + worker, covering/BRIN/trigram indexes, insert autovacuum.
 - Balanced-entry trigger, append-only guards, maker-checker/slot/shard constraints, RLS roles.

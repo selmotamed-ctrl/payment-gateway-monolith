@@ -2727,23 +2727,23 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.audit_outbox_v2_default (
-    id uuid DEFAULT uuidv7() CONSTRAINT audit_outbox_v2_id_not_null NOT NULL,
-    seq bigint CONSTRAINT audit_outbox_v2_seq_not_null NOT NULL,
-    actor_id uuid CONSTRAINT audit_outbox_v2_actor_id_not_null NOT NULL,
+    id uuid DEFAULT uuidv7() NOT NULL,
+    seq bigint NOT NULL,
+    actor_id uuid NOT NULL,
     actor_email text,
-    role text CONSTRAINT audit_outbox_v2_role_not_null NOT NULL,
-    action text CONSTRAINT audit_outbox_v2_action_not_null NOT NULL,
-    entity_type text CONSTRAINT audit_outbox_v2_entity_type_not_null NOT NULL,
-    entity_id text CONSTRAINT audit_outbox_v2_entity_id_not_null NOT NULL,
+    role text NOT NULL,
+    action text NOT NULL,
+    entity_type text NOT NULL,
+    entity_id text NOT NULL,
     merchant_id uuid,
     approval_request_id uuid,
     request_id text,
     client_ip text,
     user_agent text,
-    before_json jsonb CONSTRAINT audit_outbox_v2_before_json_not_null NOT NULL,
-    after_json jsonb CONSTRAINT audit_outbox_v2_after_json_not_null NOT NULL,
+    before_json jsonb NOT NULL,
+    after_json jsonb NOT NULL,
     shipped_at timestamp(3) with time zone,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT audit_outbox_v2_created_at_not_null NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
 )
 WITH (autovacuum_vacuum_scale_factor='0.01', fillfactor='80');
 
@@ -2804,16 +2804,16 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.background_jobs_v2_default (
-    id bigint CONSTRAINT background_jobs_v2_id_not_null NOT NULL,
-    job_type text CONSTRAINT background_jobs_v2_job_type_not_null NOT NULL,
-    payload_json jsonb CONSTRAINT background_jobs_v2_payload_json_not_null NOT NULL,
-    state text DEFAULT 'PENDING'::text CONSTRAINT background_jobs_v2_state_not_null NOT NULL,
-    attempts integer DEFAULT 0 CONSTRAINT background_jobs_v2_attempts_not_null NOT NULL,
-    available_at timestamp(3) with time zone DEFAULT now() CONSTRAINT background_jobs_v2_available_at_not_null NOT NULL,
+    id bigint NOT NULL,
+    job_type text NOT NULL,
+    payload_json jsonb NOT NULL,
+    state text DEFAULT 'PENDING'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    available_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     completed_at timestamp(3) with time zone,
     last_error text,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT background_jobs_v2_created_at_not_null NOT NULL,
-    updated_at timestamp(3) with time zone DEFAULT now() CONSTRAINT background_jobs_v2_updated_at_not_null NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL
 )
 WITH (autovacuum_vacuum_scale_factor='0.01', fillfactor='80');
 
@@ -3613,16 +3613,16 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.inbound_events_v2_default (
-    id bigint CONSTRAINT inbound_events_v2_id_not_null NOT NULL,
-    gateway_code text CONSTRAINT inbound_events_v2_gateway_code_not_null NOT NULL,
-    dedupe_key text CONSTRAINT inbound_events_v2_dedupe_key_not_null NOT NULL,
-    headers_json jsonb DEFAULT '{}'::jsonb CONSTRAINT inbound_events_v2_headers_json_not_null NOT NULL,
-    raw_body bytea CONSTRAINT inbound_events_v2_raw_body_not_null NOT NULL,
-    signature_verified boolean DEFAULT false CONSTRAINT inbound_events_v2_signature_verified_not_null NOT NULL,
-    status text DEFAULT 'RECEIVED'::text CONSTRAINT inbound_events_v2_status_not_null NOT NULL,
+    id bigint NOT NULL,
+    gateway_code text NOT NULL,
+    dedupe_key text NOT NULL,
+    headers_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    raw_body bytea NOT NULL,
+    signature_verified boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'RECEIVED'::text NOT NULL,
     processed_at timestamp(3) with time zone,
     last_error text,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT inbound_events_v2_created_at_not_null NOT NULL,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     claimed_at timestamp(3) with time zone,
     claimed_by text
 )
@@ -3836,8 +3836,8 @@ CREATE TABLE public.journal_lines_2023_01 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3855,8 +3855,8 @@ CREATE TABLE public.journal_lines_2023_02 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3874,8 +3874,8 @@ CREATE TABLE public.journal_lines_2023_03 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3893,8 +3893,8 @@ CREATE TABLE public.journal_lines_2023_04 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3912,8 +3912,8 @@ CREATE TABLE public.journal_lines_2023_05 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3931,8 +3931,8 @@ CREATE TABLE public.journal_lines_2023_06 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3950,8 +3950,8 @@ CREATE TABLE public.journal_lines_2023_07 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3969,8 +3969,8 @@ CREATE TABLE public.journal_lines_2023_08 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -3988,8 +3988,8 @@ CREATE TABLE public.journal_lines_2023_09 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4007,8 +4007,8 @@ CREATE TABLE public.journal_lines_2023_10 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4026,8 +4026,8 @@ CREATE TABLE public.journal_lines_2023_11 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4045,8 +4045,8 @@ CREATE TABLE public.journal_lines_2023_12 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4064,8 +4064,8 @@ CREATE TABLE public.journal_lines_2024_01 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4083,8 +4083,8 @@ CREATE TABLE public.journal_lines_2024_02 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4102,8 +4102,8 @@ CREATE TABLE public.journal_lines_2024_03 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4121,8 +4121,8 @@ CREATE TABLE public.journal_lines_2024_04 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4140,8 +4140,8 @@ CREATE TABLE public.journal_lines_2024_05 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4159,8 +4159,8 @@ CREATE TABLE public.journal_lines_2024_06 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4178,8 +4178,8 @@ CREATE TABLE public.journal_lines_2024_07 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4197,8 +4197,8 @@ CREATE TABLE public.journal_lines_2024_08 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4216,8 +4216,8 @@ CREATE TABLE public.journal_lines_2024_09 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4235,8 +4235,8 @@ CREATE TABLE public.journal_lines_2024_10 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4254,8 +4254,8 @@ CREATE TABLE public.journal_lines_2024_11 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4273,8 +4273,8 @@ CREATE TABLE public.journal_lines_2024_12 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4292,8 +4292,8 @@ CREATE TABLE public.journal_lines_2025_01 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4311,8 +4311,8 @@ CREATE TABLE public.journal_lines_2025_02 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4330,8 +4330,8 @@ CREATE TABLE public.journal_lines_2025_03 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4349,8 +4349,8 @@ CREATE TABLE public.journal_lines_2025_04 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4368,8 +4368,8 @@ CREATE TABLE public.journal_lines_2025_05 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4387,8 +4387,8 @@ CREATE TABLE public.journal_lines_2025_06 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4406,8 +4406,8 @@ CREATE TABLE public.journal_lines_2025_07 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4425,8 +4425,8 @@ CREATE TABLE public.journal_lines_2025_08 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4444,8 +4444,8 @@ CREATE TABLE public.journal_lines_2025_09 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4463,8 +4463,8 @@ CREATE TABLE public.journal_lines_2025_10 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4482,8 +4482,8 @@ CREATE TABLE public.journal_lines_2025_11 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4501,8 +4501,8 @@ CREATE TABLE public.journal_lines_2025_12 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4520,8 +4520,8 @@ CREATE TABLE public.journal_lines_2026_01 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4539,8 +4539,8 @@ CREATE TABLE public.journal_lines_2026_02 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4558,8 +4558,8 @@ CREATE TABLE public.journal_lines_2026_03 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4577,8 +4577,8 @@ CREATE TABLE public.journal_lines_2026_04 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4596,8 +4596,8 @@ CREATE TABLE public.journal_lines_2026_05 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4615,8 +4615,8 @@ CREATE TABLE public.journal_lines_2026_06 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4634,8 +4634,8 @@ CREATE TABLE public.journal_lines_2026_07 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4653,8 +4653,8 @@ CREATE TABLE public.journal_lines_2026_08 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4672,8 +4672,8 @@ CREATE TABLE public.journal_lines_2026_09 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4691,8 +4691,8 @@ CREATE TABLE public.journal_lines_2026_10 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4710,8 +4710,8 @@ CREATE TABLE public.journal_lines_2026_11 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4729,8 +4729,8 @@ CREATE TABLE public.journal_lines_2026_12 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4748,8 +4748,8 @@ CREATE TABLE public.journal_lines_2027_01 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4767,8 +4767,8 @@ CREATE TABLE public.journal_lines_2027_02 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4786,8 +4786,8 @@ CREATE TABLE public.journal_lines_2027_03 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4805,8 +4805,8 @@ CREATE TABLE public.journal_lines_2027_04 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4824,8 +4824,8 @@ CREATE TABLE public.journal_lines_2027_05 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4843,8 +4843,8 @@ CREATE TABLE public.journal_lines_2027_06 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4862,8 +4862,8 @@ CREATE TABLE public.journal_lines_2027_07 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4881,8 +4881,8 @@ CREATE TABLE public.journal_lines_2027_08 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4900,8 +4900,8 @@ CREATE TABLE public.journal_lines_2027_09 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4919,8 +4919,8 @@ CREATE TABLE public.journal_lines_2027_10 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4938,8 +4938,8 @@ CREATE TABLE public.journal_lines_2027_11 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4957,8 +4957,8 @@ CREATE TABLE public.journal_lines_2027_12 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4976,8 +4976,8 @@ CREATE TABLE public.journal_lines_2028_01 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -4995,8 +4995,8 @@ CREATE TABLE public.journal_lines_2028_02 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5014,8 +5014,8 @@ CREATE TABLE public.journal_lines_2028_03 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5033,8 +5033,8 @@ CREATE TABLE public.journal_lines_2028_04 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5052,8 +5052,8 @@ CREATE TABLE public.journal_lines_2028_05 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5071,8 +5071,8 @@ CREATE TABLE public.journal_lines_2028_06 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5090,8 +5090,8 @@ CREATE TABLE public.journal_lines_2028_07 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5109,8 +5109,8 @@ CREATE TABLE public.journal_lines_2028_08 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5128,8 +5128,8 @@ CREATE TABLE public.journal_lines_2028_09 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5147,8 +5147,8 @@ CREATE TABLE public.journal_lines_2028_10 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5166,8 +5166,8 @@ CREATE TABLE public.journal_lines_2028_11 (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5228,8 +5228,8 @@ CREATE TABLE public.journal_lines_default (
     updated_at timestamp(3) without time zone CONSTRAINT journal_lines_updated_at_not_null1 NOT NULL,
     amount numeric(18,4) CONSTRAINT journal_lines_amount_not_null1 NOT NULL,
     direction public."JournalDirection" CONSTRAINT journal_lines_direction_not_null1 NOT NULL,
-    shard_id smallint CONSTRAINT journal_lines_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_shard_seq_not_null NOT NULL,
+    shard_id smallint NOT NULL,
+    shard_seq bigint NOT NULL,
     CONSTRAINT journal_lines_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 )
@@ -5240,14 +5240,14 @@ WITH (fillfactor='100', autovacuum_vacuum_insert_scale_factor='0.01', autovacuum
 --
 
 CREATE TABLE public.journal_lines_v2_2026_12 (
-    id uuid DEFAULT uuidv7() CONSTRAINT journal_lines_v2_id_not_null NOT NULL,
-    entry_id uuid CONSTRAINT journal_lines_v2_entry_id_not_null NOT NULL,
-    gl_account_id uuid CONSTRAINT journal_lines_v2_gl_account_id_not_null NOT NULL,
-    direction public."JournalDirection" CONSTRAINT journal_lines_v2_direction_not_null NOT NULL,
-    amount numeric(18,4) CONSTRAINT journal_lines_v2_amount_not_null NOT NULL,
-    shard_id smallint DEFAULT 0 CONSTRAINT journal_lines_v2_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_v2_shard_seq_not_null NOT NULL,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT journal_lines_v2_created_at_not_null NOT NULL,
+    id uuid DEFAULT uuidv7() NOT NULL,
+    entry_id uuid NOT NULL,
+    gl_account_id uuid NOT NULL,
+    direction public."JournalDirection" NOT NULL,
+    amount numeric(18,4) NOT NULL,
+    shard_id smallint DEFAULT 0 NOT NULL,
+    shard_seq bigint NOT NULL,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     CONSTRAINT journal_lines_v2_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_v2_shard_seq_positive CHECK ((shard_seq > 0))
 );
@@ -5257,14 +5257,14 @@ CREATE TABLE public.journal_lines_v2_2026_12 (
 --
 
 CREATE TABLE public.journal_lines_v2_2027_01 (
-    id uuid DEFAULT uuidv7() CONSTRAINT journal_lines_v2_id_not_null NOT NULL,
-    entry_id uuid CONSTRAINT journal_lines_v2_entry_id_not_null NOT NULL,
-    gl_account_id uuid CONSTRAINT journal_lines_v2_gl_account_id_not_null NOT NULL,
-    direction public."JournalDirection" CONSTRAINT journal_lines_v2_direction_not_null NOT NULL,
-    amount numeric(18,4) CONSTRAINT journal_lines_v2_amount_not_null NOT NULL,
-    shard_id smallint DEFAULT 0 CONSTRAINT journal_lines_v2_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_v2_shard_seq_not_null NOT NULL,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT journal_lines_v2_created_at_not_null NOT NULL,
+    id uuid DEFAULT uuidv7() NOT NULL,
+    entry_id uuid NOT NULL,
+    gl_account_id uuid NOT NULL,
+    direction public."JournalDirection" NOT NULL,
+    amount numeric(18,4) NOT NULL,
+    shard_id smallint DEFAULT 0 NOT NULL,
+    shard_seq bigint NOT NULL,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     CONSTRAINT journal_lines_v2_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_v2_shard_seq_positive CHECK ((shard_seq > 0))
 );
@@ -5274,14 +5274,14 @@ CREATE TABLE public.journal_lines_v2_2027_01 (
 --
 
 CREATE TABLE public.journal_lines_v2_default (
-    id uuid DEFAULT uuidv7() CONSTRAINT journal_lines_v2_id_not_null NOT NULL,
-    entry_id uuid CONSTRAINT journal_lines_v2_entry_id_not_null NOT NULL,
-    gl_account_id uuid CONSTRAINT journal_lines_v2_gl_account_id_not_null NOT NULL,
-    direction public."JournalDirection" CONSTRAINT journal_lines_v2_direction_not_null NOT NULL,
-    amount numeric(18,4) CONSTRAINT journal_lines_v2_amount_not_null NOT NULL,
-    shard_id smallint DEFAULT 0 CONSTRAINT journal_lines_v2_shard_id_not_null NOT NULL,
-    shard_seq bigint CONSTRAINT journal_lines_v2_shard_seq_not_null NOT NULL,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT journal_lines_v2_created_at_not_null NOT NULL,
+    id uuid DEFAULT uuidv7() NOT NULL,
+    entry_id uuid NOT NULL,
+    gl_account_id uuid NOT NULL,
+    direction public."JournalDirection" NOT NULL,
+    amount numeric(18,4) NOT NULL,
+    shard_id smallint DEFAULT 0 NOT NULL,
+    shard_seq bigint NOT NULL,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
     CONSTRAINT journal_lines_v2_amount_positive CHECK ((amount > (0)::numeric)),
     CONSTRAINT journal_lines_v2_shard_seq_positive CHECK ((shard_seq > 0))
 );
@@ -5419,13 +5419,13 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.merchant_events_default (
-    id bigint CONSTRAINT merchant_events_id_not_null NOT NULL,
-    merchant_id uuid CONSTRAINT merchant_events_merchant_id_not_null NOT NULL,
+    id bigint NOT NULL,
+    merchant_id uuid NOT NULL,
     application_id uuid,
-    event_type text CONSTRAINT merchant_events_event_type_not_null NOT NULL,
-    schema_version text DEFAULT '1.0'::text CONSTRAINT merchant_events_schema_version_not_null NOT NULL,
-    payload_json jsonb CONSTRAINT merchant_events_payload_json_not_null NOT NULL,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT merchant_events_created_at_not_null NOT NULL
+    event_type text NOT NULL,
+    schema_version text DEFAULT '1.0'::text NOT NULL,
+    payload_json jsonb NOT NULL,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -5610,15 +5610,15 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.merchant_webhook_deliveries_v2_default (
-    id bigint CONSTRAINT merchant_webhook_deliveries_v2_id_not_null NOT NULL,
-    endpoint_id uuid CONSTRAINT merchant_webhook_deliveries_v2_endpoint_id_not_null NOT NULL,
-    merchant_id uuid CONSTRAINT merchant_webhook_deliveries_v2_merchant_id_not_null NOT NULL,
-    event_type text CONSTRAINT merchant_webhook_deliveries_v2_event_type_not_null NOT NULL,
-    payload_json jsonb CONSTRAINT merchant_webhook_deliveries_v2_payload_json_not_null NOT NULL,
-    status text DEFAULT 'PENDING'::text CONSTRAINT merchant_webhook_deliveries_v2_status_not_null NOT NULL,
-    attempts integer DEFAULT 0 CONSTRAINT merchant_webhook_deliveries_v2_attempts_not_null NOT NULL,
+    id bigint NOT NULL,
+    endpoint_id uuid NOT NULL,
+    merchant_id uuid NOT NULL,
+    event_type text NOT NULL,
+    payload_json jsonb NOT NULL,
+    status text DEFAULT 'PENDING'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
     delivered_at timestamp(3) with time zone,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT merchant_webhook_deliveries_v2_created_at_not_null NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
 )
 WITH (autovacuum_vacuum_scale_factor='0.01', fillfactor='80');
 
@@ -5801,16 +5801,16 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.notifications_v2_default (
-    id bigint CONSTRAINT notifications_v2_id_not_null NOT NULL,
-    channel text CONSTRAINT notifications_v2_channel_not_null NOT NULL,
+    id bigint NOT NULL,
+    channel text NOT NULL,
     merchant_id uuid,
-    recipient text CONSTRAINT notifications_v2_recipient_not_null NOT NULL,
-    template_code text CONSTRAINT notifications_v2_template_code_not_null NOT NULL,
-    payload_json jsonb CONSTRAINT notifications_v2_payload_json_not_null NOT NULL,
-    status text DEFAULT 'QUEUED'::text CONSTRAINT notifications_v2_status_not_null NOT NULL,
-    attempts integer DEFAULT 0 CONSTRAINT notifications_v2_attempts_not_null NOT NULL,
+    recipient text NOT NULL,
+    template_code text NOT NULL,
+    payload_json jsonb NOT NULL,
+    status text DEFAULT 'QUEUED'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
     sent_at timestamp(3) with time zone,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT notifications_v2_created_at_not_null NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
 )
 WITH (autovacuum_vacuum_scale_factor='0.01', fillfactor='80');
 
@@ -6004,18 +6004,18 @@ PARTITION BY RANGE (created_at);
 --
 
 CREATE TABLE public.outbox_events_v2_default (
-    id bigint CONSTRAINT outbox_events_v2_id_not_null NOT NULL,
-    topic text CONSTRAINT outbox_events_v2_topic_not_null NOT NULL,
-    aggregate_type text CONSTRAINT outbox_events_v2_aggregate_type_not_null NOT NULL,
-    aggregate_id text CONSTRAINT outbox_events_v2_aggregate_id_not_null NOT NULL,
+    id bigint NOT NULL,
+    topic text NOT NULL,
+    aggregate_type text NOT NULL,
+    aggregate_id text NOT NULL,
     merchant_id uuid,
-    payload_json jsonb CONSTRAINT outbox_events_v2_payload_json_not_null NOT NULL,
+    payload_json jsonb NOT NULL,
     published_at timestamp(3) with time zone,
-    attempts integer DEFAULT 0 CONSTRAINT outbox_events_v2_attempts_not_null NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
     last_error text,
     next_retry_at timestamp(3) with time zone,
     parked_at timestamp(3) with time zone,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT outbox_events_v2_created_at_not_null NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
 )
 WITH (autovacuum_vacuum_scale_factor='0.01', fillfactor='80');
 
@@ -6144,18 +6144,18 @@ PARTITION BY RANGE (terminal_at);
 --
 
 CREATE TABLE public.payment_attempts_archive_default (
-    id uuid CONSTRAINT payment_attempts_archive_id_not_null NOT NULL,
-    merchant_id uuid CONSTRAINT payment_attempts_archive_merchant_id_not_null NOT NULL,
+    id uuid NOT NULL,
+    merchant_id uuid NOT NULL,
     application_id uuid,
     link_id uuid,
     gateway_id uuid,
-    status text CONSTRAINT payment_attempts_archive_status_not_null NOT NULL,
-    currency text CONSTRAINT payment_attempts_archive_currency_not_null NOT NULL,
-    requested_amount numeric(18,4) CONSTRAINT payment_attempts_archive_requested_amount_not_null NOT NULL,
-    total_charged_amount numeric(18,4) CONSTRAINT payment_attempts_archive_total_charged_amount_not_null NOT NULL,
-    created_at timestamp(3) with time zone CONSTRAINT payment_attempts_archive_created_at_not_null NOT NULL,
-    terminal_at timestamp(3) with time zone CONSTRAINT payment_attempts_archive_terminal_at_not_null NOT NULL,
-    archived_at timestamp(3) with time zone DEFAULT now() CONSTRAINT payment_attempts_archive_archived_at_not_null NOT NULL
+    status text NOT NULL,
+    currency text NOT NULL,
+    requested_amount numeric(18,4) NOT NULL,
+    total_charged_amount numeric(18,4) NOT NULL,
+    created_at timestamp(3) with time zone NOT NULL,
+    terminal_at timestamp(3) with time zone NOT NULL,
+    archived_at timestamp(3) with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -6790,7 +6790,7 @@ CREATE TABLE public.rm_ledger_daily_balances (
     net_balance numeric(18,4) DEFAULT 0 NOT NULL,
     line_count bigint DEFAULT 0 NOT NULL,
     updated_at timestamp(3) with time zone DEFAULT now() NOT NULL,
-    shard_id smallint DEFAULT 0 CONSTRAINT rm_ledger_daily_balances_shards_shard_id_not_null NOT NULL,
+    shard_id smallint DEFAULT 0 NOT NULL,
     CONSTRAINT rm_ledger_daily_balances_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 );
 

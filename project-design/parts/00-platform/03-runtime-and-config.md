@@ -4,7 +4,7 @@ title: Runtime and Configuration
 status: implemented
 confidence: high
 last_verified: 2026-12-06
-verified_against: system-finalization-2026-12-02
+verified_against: checkout-optimization-audit-2026-12-06
 code:
   - backend-rs/bins/core-rs/src/main.rs
   - backend-rs/bins/core-rs/src/config.rs
@@ -107,6 +107,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 - `PG_POOL_CONNECT_TIMEOUT_MS`, `PG_STATEMENT_CACHE`; the replica lag ceiling (2,000 ms) and the `x-pg-min-lsn` wait (250 ms, capped at 1,000 ms) are compiled defaults in `pg-db`, not env keys.
 - `STORAGE_LOG_BUFFER_MAX`, `STORAGE_LOG_FLUSH_INTERVAL_MS`, `STORAGE_OUTBOX_RETENTION_MS`, `STORAGE_AUDIT_OUTBOX_RETENTION_MS`.
 - `STORAGE_SHARD_COUNT` (initial width of system GL accounts, 1..256), `BASE_CURRENCY` (default `LYD`), `LEDGER_STRICT_CONTEXT`.
+- `ROUTE_DAILY_TOTAL_CACHE_MS` (default 1,000; `0` disables) bounds how long the checkout route daily-total aggregate (rail visibility and daily-cap eligibility) may be reused; `AML_WINDOW_CACHE_MS` (default 1,000; `0` disables) does the same for the 24-hour AML merchant/application/currency window. Both are process-local and never cache a ledger balance.
 - Merchant report limits (`MERCHANT_REPORT_EXECUTE_PER_HOUR`, `MERCHANT_REPORT_VERIFY_PER_HOUR`, `MERCHANT_REPORT_DAILY_DB_TIME_MS`); the 50-code/20-version Studio quotas are compiled constants.
 
 #### mTLS, sessions and Vault
@@ -317,7 +318,7 @@ cargo run -p core-rs -- seed base
 cargo run -p core-rs -- serve
 ```
 
-`migrate deploy` applies the 59 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
+`migrate deploy` applies the 60 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
 
 ### 6.2 Configure storage
 

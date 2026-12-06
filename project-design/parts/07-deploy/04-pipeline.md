@@ -258,7 +258,7 @@ The handoff (`release/handoff.rs`, `pg-deploy-plan::systemd`):
 
 Migrations are part of the release tree and are applied by the Rust runtime, not by `pgctl`:
 
-- `core-rs migrate deploy` applies the Prisma-compatible migrations under `share/db/migrations` (schema 48, 59 migrations at the time of writing) through the session-safe owner URL (PgBouncer `pgw_session` alias or a direct primary), never the transaction pool.
+- `core-rs migrate deploy` applies the Prisma-compatible migrations under `share/db/migrations` (schema 48, 60 migrations at the time of writing) through the session-safe owner URL (PgBouncer `pgw_session` alias or a direct primary), never the transaction pool.
 - `core-rs migrate lint` checks the migration set; `core-rs migrate status` reports applied/pending; `core-rs migrate resolve`/`reset` handle a failed or reset database.
 - `core-rs schema snapshot --check`, `schema codegen --check` and `schema check-sql-objects --strict` keep the SQL-only objects and the report catalog in sync with the migrations.
 

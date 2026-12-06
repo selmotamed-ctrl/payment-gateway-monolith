@@ -1768,11 +1768,38 @@ fn strip_schema_query_param(url: &str) -> String {
     parsed.to_string()
 }
 
+/// Remove the auto-generated name of a `NOT NULL` constraint from a `pg_dump` column line.
+///
+/// PostgreSQL 18 catalogues `NOT NULL` constraints and `pg_dump` may or may not print their
+/// generated `<table>_<column>_not_null` names, depending on the minor version and on whether the
+/// column was created with the table or added later. The name is not semantically meaningful, and
+/// keeping it makes `schema snapshot --check` fail after a benign table swap (for example a
+/// development shim that created the table under a temporary name and renamed it). The `NOT NULL`
+/// keyword itself is preserved.
+fn strip_auto_not_null_constraint(line: &str) -> String {
+    let Some(index) = line.find(" CONSTRAINT ") else {
+        return line.to_owned();
+    };
+    let rest = &line[index + " CONSTRAINT ".len()..];
+    let Some(name_end) = rest.find(' ') else {
+        return line.to_owned();
+    };
+    let name = rest[..name_end].trim_matches('"');
+    if !name.ends_with("_not_null") {
+        return line.to_owned();
+    }
+    let tail = &rest[name_end..];
+    if !tail.starts_with(" NOT NULL") {
+        return line.to_owned();
+    }
+    format!("{}{}", &line[..index], tail)
+}
+
 pub(crate) fn normalize_pg_dump(raw: &str) -> String {
     let mut out = Vec::new();
     let mut prev_blank = false;
     for line in raw.lines() {
-        let trimmed_end = line.trim_end();
+        let trimmed_end = strip_auto_not_null_constraint(line.trim_end());
         if trimmed_end.starts_with("-- Dumped from database version")
             || trimmed_end.starts_with("-- Dumped by pg_dump version")
             || trimmed_end.starts_with("\\restrict ")
@@ -2252,6 +2279,24 @@ mod tests {
         assert!(first.contains("labels: &[\"PENDING\", \"ACTIVE\"]"));
         // The Prisma model comes first; the database-internal table follows.
         assert!(first.find("table: \"merchants\"") < first.find("table: \"schema_versions\""));
+    }
+
+    #[test]
+    fn the_snapshot_ignores_auto_generated_not_null_constraint_names() {
+        let named = "    shard_id smallint DEFAULT 0 CONSTRAINT rm_ledger_daily_balances_shards_shard_id_not_null NOT NULL,";
+        let plain = "    shard_id smallint DEFAULT 0 NOT NULL,";
+        assert_eq!(normalize_pg_dump(named), normalize_pg_dump(plain));
+        assert_eq!(
+            normalize_pg_dump(named),
+            "    shard_id smallint DEFAULT 0 NOT NULL,\n"
+        );
+
+        // A constraint that is not an auto-generated NOT NULL constraint keeps its name.
+        let check =
+            "    CONSTRAINT rm_ledger_daily_balances_shard_id_range CHECK ((shard_id < 256))";
+        assert!(
+            normalize_pg_dump(check).contains("CONSTRAINT rm_ledger_daily_balances_shard_id_range")
+        );
     }
 
     #[test]

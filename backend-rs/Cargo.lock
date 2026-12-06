@@ -1012,6 +1012,7 @@ dependencies = [
  "bcrypt",
  "bigdecimal",
  "chrono",
+ "chrono-tz",
  "clap",
  "futures-util",
  "mimalloc",

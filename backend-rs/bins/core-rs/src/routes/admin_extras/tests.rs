@@ -573,18 +573,54 @@ async fn asset_content_decrypts_the_shared_vault() {
     }
 }
 
+/// Create a dedicated merchant for the KYB content tests.
+///
+/// Selecting `SELECT id FROM merchants LIMIT 1` attached the test document to a merchant created
+/// by another test (the admin merchant-360 fixture). That test then failed to delete its merchant
+/// while this document existed, and the cleanup order raced under the parallel suite. A dedicated
+/// row has no other references and is removed with the document.
+async fn create_kyb_test_merchant(pool: &sqlx::PgPool) -> Option<Uuid> {
+    let merchant = Uuid::new_v4();
+    let unique = Uuid::new_v4().simple().to_string();
+    let result = sqlx::query(
+        "INSERT INTO merchants \
+         (id, updated_at, legal_name, trade_name, display_name, status, kyb_status, risk_tier, \
+          onboarding_channel, country, contact_email, contact_phone, tax_id, registration_no, \
+          activated_at, next_kyb_review_at, negative_balance_ceiling, \
+          commission_receivable_ceiling, payout_bank_details_json) \
+         VALUES ($1, now(), $2, $2, $2, 'ACTIVE', 'VERIFIED', 'HIGH', 'SELF_SERVICE', 'LY', \
+          $3, '+218910000000', $4, $5, now(), now() + interval '20 days', 0, 1000.0000, \
+          '{\"bank\":\"Test Bank\"}'::jsonb)",
+    )
+    .bind(merchant)
+    .bind(format!("KYB {unique} Legal"))
+    .bind(format!("{unique}@merchant.test"))
+    .bind(format!("TAX-{unique}"))
+    .bind(format!("REG-{unique}"))
+    .execute(pool)
+    .await;
+    match result {
+        Ok(_) => Some(merchant),
+        Err(error) => {
+            eprintln!("SKIP: cannot create the KYB test merchant: {error}");
+            None
+        }
+    }
+}
+
+async fn delete_kyb_test_merchant(pool: &sqlx::PgPool, merchant: Uuid) {
+    let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(merchant)
+        .execute(pool)
+        .await;
+}
+
 #[tokio::test]
 async fn kyb_content_refuses_an_unscanned_document() {
     let Some(state) = state_or_skip().await else {
         return;
     };
-    let merchant: Option<Uuid> = sqlx::query_scalar("SELECT id FROM merchants LIMIT 1")
-        .fetch_optional(&state.pools.main)
-        .await
-        .ok()
-        .flatten();
-    let Some(merchant) = merchant else {
-        eprintln!("SKIP: the test database has no merchant");
+    let Some(merchant) = create_kyb_test_merchant(&state.pools.main).await else {
         return;
     };
     let document = Uuid::new_v4();
@@ -627,6 +663,7 @@ async fn kyb_content_refuses_an_unscanned_document() {
         .execute(&state.pools.main)
         .await
         .expect("cleanup kyb");
+    delete_kyb_test_merchant(&state.pools.main, merchant).await;
 }
 
 #[tokio::test]
@@ -637,13 +674,7 @@ async fn kyb_content_decodes_a_clean_document_without_a_join_request() {
     let Some(state) = state_or_skip().await else {
         return;
     };
-    let merchant: Option<Uuid> = sqlx::query_scalar("SELECT id FROM merchants LIMIT 1")
-        .fetch_optional(&state.pools.main)
-        .await
-        .ok()
-        .flatten();
-    let Some(merchant) = merchant else {
-        eprintln!("SKIP: the test database has no merchant");
+    let Some(merchant) = create_kyb_test_merchant(&state.pools.main).await else {
         return;
     };
     let document = Uuid::new_v4();
@@ -675,6 +706,7 @@ async fn kyb_content_decodes_a_clean_document_without_a_join_request() {
         .execute(&state.pools.main)
         .await
         .expect("cleanup kyb");
+    delete_kyb_test_merchant(&state.pools.main, merchant).await;
     assert_eq!(response.status, 404, "{}", response.body);
     assert_eq!(response.body["code"], "KIB_DOCUMENT_CONTENT_MISSING");
 }

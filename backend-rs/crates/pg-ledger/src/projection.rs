@@ -14,8 +14,9 @@
 //!
 //! Sharding: the projection is keyed by `(balance_date, gl_account_id, currency, shard_id)`, the
 //! same routing shard as the journal line. A hot account no longer serialises every posting on one
-//! row. The `rm_ledger_daily_balances` view sums the shards back to the original
-//! `(date, account, currency)` grain, so report/reconciliation readers keep the old shape.
+//! row. The `rm_ledger_daily_balances_summary` view sums the shards back to the original
+//! `(date, account, currency)` grain, so report/reconciliation readers keep the old shape; readers
+//! that query the base table directly must group by the original grain (or use the summary view).
 
 #![forbid(unsafe_code)]
 
