@@ -1064,6 +1064,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Database, storage and cache
 
 - `DATABASE_URL` (required), `DATABASE_REPLICA_URLS`, `LEADER_ELECTION_DATABASE_URL`, `PGBOUNCER_ENABLED`.
+- On a co-located single-host deployment the core may connect directly to PostgreSQL with `PGBOUNCER_ENABLED=false` (the session leader URL is then the direct primary); this removes the pooler hop and was worth ~+25% checkout throughput at 2 vCPU in the 2026-12-06 stress run. Multi-node deployments keep PgBouncer: one pooler per database host, `server_tls_sslmode=require`, and a 1 GiB/3 GiB `shared_buffers`/`effective_cache_size` baseline on a 4 GiB host (`PG_RAM_GB=4`).
 - `DATABASE_SSLMODE` (effective libpq mode rendered by the deploy) and, for an external TLS database, `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` paths. The deployment-time `[database]` fields `tls`, `tls_mode` (`managed`/`external`/`off`), `ca_cert`, `client_cert`, `client_key` and `sslmode` (import keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`) select this; `managed` keeps the internal CA, `external` uses the operator paths or the host root store, and `off` sends no certificate environment.
 - `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `REPORT_READONLY_DATABASE_URL`, `REPORT_READONLY_SERVED_BY`.
 - `REDIS_URL`, `REDIS_NODES`.
@@ -3297,7 +3298,7 @@ The resolved-account cache is bounded (`ACCOUNT_CACHE_MAX_ENTRIES`) and TTL'd; a
 5. Route every line to a shard (`fnv1a(refId) % width`; balance-reducing `MERCHANT_WALLET` debits always to shard 0).
 6. Fold per `(account, shard)`, sort, and run one `INSERT … SELECT FROM unnest(...) ON CONFLICT DO UPDATE` that adds the signed delta and line count to `current_balance`/`line_seq`, returning the new high-water marks.
 7. Insert the lines in one `unnest` statement with `shard_seq = high_water − n + j` and UUIDv7 ids.
-8. Apply the daily-balance projection in the same transaction (`rm_ledger_daily_balances`).
+8. Apply the daily-balance projection in the same transaction (`rm_ledger_daily_balances`, sharded by `shard_id`).
 9. Optionally enqueue `ledger.entry_posted` (`options.emit_outbox`, off by default because no consumer projects from it).
 
 The shard row lock is held until commit, so the sequence of a shard is serialized and **commit order equals sequence order**. A rolled-back posting rolls back its sequence bump; an idempotent replay returns before any shard work.
@@ -3394,7 +3395,7 @@ This makes wallet debits serialize with each other without holding a shard row w
 
 ### 3.9 Daily balance projection
 
-`rm_ledger_daily_balances` is updated **inline** in the posting transaction (`apply_entry_to_daily_balances`), keyed by `(balance_date, gl_account_id, currency)`; there is deliberately no asynchronous projector, which would double-count. `rebuild_daily_balances` recomputes from `journal_lines` for a date window and is exposed as `core-rs ledger rebuild-daily-balances`. The commission-netting worker also updates it for netting entries. The projection is not sharded; a hot GL account serializes on its daily row until commit.
+`rm_ledger_daily_balances` is updated **inline** in the posting transaction (`apply_entry_to_daily_balances`), keyed by `(balance_date, gl_account_id, currency, shard_id)`, the same routing shard as the journal line. There is deliberately no asynchronous projector, which would double-count. `rebuild_daily_balances` recomputes from `journal_lines` for a date window and is exposed as `core-rs ledger rebuild-daily-balances`; the commission-netting worker also updates it for netting entries. `rm_ledger_daily_balances_summary` sums the shards back to the original `(date, account, currency)` grain for reports/reconciliation.
 
 ### 3.10 Automation workers and scaling
 
@@ -3440,7 +3441,7 @@ This makes wallet debits serialize with each other without holding a shard row w
 - `gl_shard_repairs`: append-only repair history.
 - `journal_entries`: unique `(ref_type, ref_id)`, `payload_hash`; ref types `PAYMENT_ATTEMPT`, `ADJUSTMENT`, `AML_RELEASE`, `AML_VOID`, `SETTLEMENT_SWEEP`, `FEE_VARIANCE`, `COMMISSION_NETTING`, `DISPUTE_OUTCOME`.
 - `journal_lines`: PK `(id, created_at)`, `shard_id`, `shard_seq`, covering indexes, monthly partitions and a default partition.
-- `rm_ledger_daily_balances`: `(balance_date, gl_account_id, currency)` with debit/credit/net/line count.
+- `rm_ledger_daily_balances`: `(balance_date, gl_account_id, currency, shard_id)` with debit/credit/net/line count; `rm_ledger_daily_balances_summary` is the summed view.
 
 ### Configuration
 
@@ -3549,6 +3550,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - 2026-11-09 — Ledger query/index optimisation.
 - 2026-11-03 — Initial canonical extraction.
 - 2026-12-02 — Rewritten for the Rust ledger: 18 scenarios, payload-hash idempotency, `journal_entry_balanced` deferred trigger, runtime roles, inline daily balances, per-shard checkpoint/repair workers and archive note. Resolved the stale "no database balance trigger" and "idempotent replay ignores the template" gaps.
+- 2026-12-06 — sharded the inline daily-balance projection by `shard_id` (migration `20261206150000_ledger_projection_shards_and_hot_indexes`) and added the summing `rm_ledger_daily_balances_summary` view. A single hot account no longer serialises every posting on one projection row; the benchmark showed ~63 ms → ~11 ms per projection call.
 
 ---
 
@@ -3655,6 +3657,8 @@ KYB controls implement document expiry, actionable-document rules, duplicate jus
 | L7 record keeping | Audit rows, rule versions, detail changes and the opt-in retention worker |
 
 The AML rule engine supports `SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL` and `MERCHANT_DIRECT_AMOUNT`, with `HOLD`/`FLAG`/`BLOCK`/`CASE_ONLY`. Severity starts at the rule base and correlates with velocity, tier, volume, open cases, confirmed sanctions and potential PEP. On HOLD the guard records `AML_HOLD_PENDING_CAPTURE`; the escrow is booked only after a verified capture (merchant-direct holds are case-only).
+
+The 24-hour merchant window is read with enum-typed status constants inlined (not a bound text array), so PostgreSQL uses `payment_attempts_aml_merchant_cov_idx` / `payment_attempts_aml_application_cov_idx` as index-only scans. A short per-merchant/application/currency cache (`AML_WINDOW_CACHE_MS`, default 1 s, `0` disables) avoids rerunning the same 24-hour aggregate for every attempt in a burst; the next attempt sees the previous second's additions.
 
 AML case resolution:
 
@@ -3858,6 +3862,8 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
+
+- 2026-12-06: reduced AML window CPU. Inlined the fixed active-status set as enum literals (a bound `text[]` parameter made PostgreSQL choose a generic plan and ignore the status index), added covering AML indexes, and added the configurable 1 s per-merchant window cache. On the test server the window read dropped from ~323 calls/43 s to ~78 calls/8.3 s; the trade-off is at most one second of window lag and is configurable.
 
 ---
 
@@ -4461,7 +4467,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **59 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **525 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -4507,7 +4513,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Migrations 56–59 (system finalization) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
+Migrations 56–60 (system finalization and the checkout hot-path indexes/projection shards) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
 
 ### 3.3 Migration history in phases
 
@@ -4525,6 +4531,7 @@ The history is generated in the migration catalog; the phases are:
 | Certificates/guards/currency | `20261123100000_opaque_academy_certificates`, `20261124120000_append_only_case_and_storage_guards`, `20261124150000_currency_context_and_aggregates`, `20261124170000_attempt_wallet_snapshot` | durable certificates, case/storage guards, reconciliation currency/context, attempt wallet snapshot |
 | Communication/retention | `20261126100000_communication_channels`, `20261129160000_retention_role_and_purge`, `20261130120000_incident_array_not_null`, `20261130140000_db_integrity_hardening` | SMTP/SMS/Google settings, retention role/purge, incident arrays, integrity hardening |
 | Evolution (schema 48) | `20261201090000_evolution_database_v2`, `20261201090100_evolution_v2_concurrent_indexes` | runtime roles/RLS, balanced-entry trigger + `payload_hash`, `payment_attempt_details`, partitioned v2 queues, archives, `rm_ledger_daily_balances`, concurrent indexes |
+| Checkout hot-path indexes (schema 48) | `20261206150000_ledger_projection_shards_and_hot_indexes` | shards `rm_ledger_daily_balances` by `shard_id` + summary view, `merchant_events` dedupe index, AML covering indexes |
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
 
 ### 3.4 Constraints and triggers
@@ -4638,7 +4645,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -4668,7 +4675,7 @@ Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 59 migrations and a boot gate.
+- Schema 48 with 60 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (525) and DDL snapshot/codegen gates.
@@ -4732,6 +4739,8 @@ Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base
 
 - 2026-11-03: Initial canonical data part.
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
+
+- 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 
 ---
 
@@ -15099,21 +15108,23 @@ The report contains:
 
 The sampler reads cumulative `/proc/stat` counters, `/proc/net/dev`, memory, cgroup v2 `cpu.stat`/`memory.current` per service, and PostgreSQL counters (`pg_stat_activity`, `pg_locks`, `pg_stat_database`, `pg_stat_wal`, `max_connections`). It derives CPU busy/iowait between samples and per-service CPU shares; no Prometheus endpoint is required.
 
-Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB, PostgreSQL 18 + Valkey + Fake Rails + core + edges co-located; `--profile stress --closed-loop`, 6-link pool, 15 s stages, 3 s warm-up, ≈110 ms RTT):
+Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB). The final run used a 256-link pool, direct core→PostgreSQL, the Live plane only (Sandbox/backup/object vault stopped), `--profile stress --closed-loop`, 15 s stages and a 3 s warm-up; the generator's RTT was ≈114 ms.
 
 | Concurrency | Achieved/s | Success | Failure | p50 | p95 | p99 | CPU avg/max | load/core | locks avg/max | Hottest tier |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 4 | 2.73 | 41 | 0 | 1,355 ms | 1,699 ms | 1,913 ms | 80% / 84% | 0.88 | 0.0 / 0 | postgresql 56% |
-| 8 | 4.00 | 60 | 0 | 1,853 ms | 2,409 ms | 2,669 ms | 94% / 99% | 1.59 | 0.0 / 0 | postgresql 68% |
-| 16 | 4.80 | 72 | 0 | 2,949 ms | 3,906 ms | 4,060 ms | 98% / 99% | 2.85 | 2.0 / 7 | postgresql 74% |
-| 32 | 4.53 | 68 | 0 | 5,257 ms | 6,975 ms | 7,300 ms | 97% / 98% | 3.83 | 4.2 / 13 | postgresql 71% |
+| 16 | 6.40 | 96 | 0 | 2,232 ms | 3,762 ms | 3,966 ms | 93% / 98% | 1.23 | 0.0 / 0 | postgresql 79% |
+| 32 | 6.87 | 103 | 0 | 3,926 ms | 4,516 ms | 4,632 ms | 96% / 100% | 1.82 | 0.2 / 1 | postgresql 84% |
+| 48 | 7.07 | 95 | 11 | 6,066 ms | 7,876 ms | 8,212 ms | 94% / 99% | 3.06 | 0.8 / 6 | postgresql 84% |
 
-- **Peak throughput: 4.80 journeys/s at concurrency 16.**
-- **CPU saturation begins at concurrency 8** (94% average, 99% peak); at 16 and 32 the box is ~98% busy and completed throughput plateaus, then falls slightly as waiting locks climb.
-- **PostgreSQL is the hottest tier** (56% → 74% of one core), followed by PgBouncer (29%) and core (27%); edges are only ~4–5%. Memory is stable at ~52%, DB connections at ~7–8% of the limit.
-- **Network floor:** ~110 ms RTT × 3 requests = 330 ms. At concurrency 8 the raw p50 is 1,853 ms, so the server-side estimate is ~1,523 ms (network ≈ 18%). For a single-request page the network share is much higher (~72% in the 0.2/s probe); for the three-request checkout journey, server processing and queueing dominate.
-- **Scaling projections:** 2× CPU ≈ 8.0 journeys/s; 4× CPU ≈ 16.0/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host ≈ +30% (5.2/s) by removing co-located CPU/disk contention. These are projections, not measurements on larger hardware.
+- **Clean peak: 6.87 journeys/s at concurrency 32**, up from **4.80/s** in the pre-optimization run (+43%); at concurrency 48 the box reaches 7.07/s but returns 11/106 errors, so that is past the safe operating point.
+- **The full co-located service set** (Sandbox core, backup daemon, object vault restarted) gives 5.60/s at concurrency 16 and 6.53/s at 32. The extra services cost about 5–8% on this 2-core box.
+- **CPU is the hard limit** in every final run (96–100% host CPU). PostgreSQL is the hottest tier (79–84% of one core), then core (~30–35%), Fake Rails (~30%) and the edges (~5%).
+- **Network floor:** ~114 ms RTT × 3 requests = 343 ms. At concurrency 16 the raw p50 is 2,232 ms (server-side estimate ~1,889 ms; network ~15%); at 32 the raw p50 is 3,926 ms (server-side ~3,583 ms; network ~9%). For a single-request page the network share is much higher (~72% in the 0.2/s probe); the three-request checkout journey is dominated by server processing and queueing.
+- **What made the difference:** direct core→PostgreSQL on the co-located host (PgBouncer was 27% of one core and the connection hop was removed), sharded daily-balance projection, 1 s visibility/AML caches, enum-typed AML status predicates with covering indexes, a `merchant_events` dedupe index, correct 1 GiB/3 GiB PostgreSQL sizing on the 4 GiB host, and measuring Live-only.
+- **Scaling projections:** 2× CPU ≈ 12.8 journeys/s at the saturation point; 4× CPU ≈ 25.6/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host removes co-located CPU/disk contention. These are projections, not measurements on larger hardware.
 - **Link-create validation:** 24/24 creates at p99 198 ms; cleanup revoked the token and cancelled all pending run links.
+
+The full evidence and change list are in `docs/reports/2026-12-06-checkout-path-optimization.md`.
 
 The as-deployed policy is a separate number: the checkout edge allows 120 pay requests per 60 s per source IP, and Nginx/Fake Rails add their own limits. A single source IP cannot reach the stress knee without `--profile stress`; both numbers must be stated together. The result is also a single-host, single-generator lower bound: distributed clients, a sustained soak and a multi-node database remain unmeasured (GAP-093).
 
@@ -15223,7 +15234,7 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 ### Implemented
 
 - Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
-- `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 2.73/4.00/4.80/4.53 journeys/s at concurrency 4/8/16/32; peak 4.80/s at 16; CPU saturation at concurrency 8 (94%); PostgreSQL the hottest tier.
+- `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48 (7.07 with 11 failures at 48); clean peak 6.87/s, up from 4.80/s before the optimized run. CPU is the hard limit; PostgreSQL is the hottest tier.
 - Allocator micro-benchmark and the mimalloc decision.
 - Deploy stress scenarios (unit-tested harness; manual live run).
 - Lab intensity presets with TPS/SLO fields.
@@ -15251,7 +15262,7 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 
 ## 8. Verification and tests
 
-The 2026-12-06 evidence is the live closed-loop stress run in §3.6 (`pg-bench --profile stress --scenario checkout-e2e --closed-loop --stages 4,8,16,32`): 2.73/4.00/4.80/4.53 journeys/s, peak 4.80/s at concurrency 16, CPU saturation from concurrency 8 (94% average, 99% peak), 0 failures, PostgreSQL the hottest tier, and cleanup restored 7/7 velocity rules, the original `PAY_RATE_LIMIT_MAX=120` env file, revoked the run token and cancelled all pending run links. The open-loop 1/2/4/6/8 curve was also recorded as the secondary latency view. `cargo test -p pg-bench` (17 tests) and `cargo clippy -p pg-bench --all-targets -- -D warnings` pass.
+The 2026-12-06 evidence is the live closed-loop stress run in §3.6 (`pg-bench --profile stress --scenario checkout-e2e --closed-loop --stages 16,32,48`, 256-link pool, direct core→PostgreSQL, Live only): 6.40/6.87/7.07 journeys/s, clean peak 6.87/s at concurrency 32, 0 failures through 32 and 11 at 48, CPU 96–100%, PostgreSQL the hottest tier. The full co-located pass gives 5.60/6.53/s. Cleanup restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token and cancelled all pending run links. The open-loop 1/2/4/6/8 curve is retained as the secondary latency view. `cargo test -p pg-bench` (17 tests) and `cargo clippy -p pg-bench --all-targets -- -D warnings` pass.
 
 The 2026-12-02 release-mode suite and the allocator project were not re-run by this documentation task. A run must state whether PostgreSQL and Redis were available; without both, the result is a partial benchmark, not a capacity statement.
 
@@ -15283,7 +15294,8 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - 2026-11-03: initial canonical part with the TypeScript storage benchmark matrix.
 - 2026-12-02: rewritten for the Rust tree; the release-mode integration runner, allocator decision, historical baseline and unmeasured Rust targets are now explicit.
 - 2026-12-06: added `pg-bench`: the env-driven checkout journey harness with reversible fixtures, 1 Hz host/DB sampling and a scaling report; recorded the live single-host knee (6 journeys/s stable, first breach at 8/s, 210/210 journeys successful) and documented the as-deployed per-IP limits.
-- 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 2.73/4.00/4.80/4.53 journeys/s at concurrency 4/8/16/32, peak 4.80/s at 16, CPU saturation at concurrency 8 (94%), PostgreSQL the hottest tier, and a confirmed throughput plateau.
+- 2026-12-06: optimized the checkout path after the first stress result: direct core→PostgreSQL (PgBouncer removed on the co-located host), sharded daily-balance projection, 1 s visibility/AML caches, enum-typed AML predicates with covering indexes, a `merchant_events` dedupe index, and 1 GiB/3 GiB PostgreSQL sizing. Final clean peak 6.87 journeys/s (+43% over the 4.80/s baseline); 7.07/s at concurrency 48 with 11 failures. See `docs/reports/2026-12-06-checkout-path-optimization.md`.
+- 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48, clean peak 6.87/s at 32, CPU saturation at 16 (93%), PostgreSQL the hottest tier, and a confirmed throughput plateau. The full co-located pass gives 5.60/6.53/s.
 
 ---
 

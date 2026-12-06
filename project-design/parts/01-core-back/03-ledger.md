@@ -134,7 +134,7 @@ The resolved-account cache is bounded (`ACCOUNT_CACHE_MAX_ENTRIES`) and TTL'd; a
 5. Route every line to a shard (`fnv1a(refId) % width`; balance-reducing `MERCHANT_WALLET` debits always to shard 0).
 6. Fold per `(account, shard)`, sort, and run one `INSERT … SELECT FROM unnest(...) ON CONFLICT DO UPDATE` that adds the signed delta and line count to `current_balance`/`line_seq`, returning the new high-water marks.
 7. Insert the lines in one `unnest` statement with `shard_seq = high_water − n + j` and UUIDv7 ids.
-8. Apply the daily-balance projection in the same transaction (`rm_ledger_daily_balances`).
+8. Apply the daily-balance projection in the same transaction (`rm_ledger_daily_balances`, sharded by `shard_id`).
 9. Optionally enqueue `ledger.entry_posted` (`options.emit_outbox`, off by default because no consumer projects from it).
 
 The shard row lock is held until commit, so the sequence of a shard is serialized and **commit order equals sequence order**. A rolled-back posting rolls back its sequence bump; an idempotent replay returns before any shard work.
@@ -231,7 +231,7 @@ This makes wallet debits serialize with each other without holding a shard row w
 
 ### 3.9 Daily balance projection
 
-`rm_ledger_daily_balances` is updated **inline** in the posting transaction (`apply_entry_to_daily_balances`), keyed by `(balance_date, gl_account_id, currency)`; there is deliberately no asynchronous projector, which would double-count. `rebuild_daily_balances` recomputes from `journal_lines` for a date window and is exposed as `core-rs ledger rebuild-daily-balances`. The commission-netting worker also updates it for netting entries. The projection is not sharded; a hot GL account serializes on its daily row until commit.
+`rm_ledger_daily_balances` is updated **inline** in the posting transaction (`apply_entry_to_daily_balances`), keyed by `(balance_date, gl_account_id, currency, shard_id)`, the same routing shard as the journal line. There is deliberately no asynchronous projector, which would double-count. `rebuild_daily_balances` recomputes from `journal_lines` for a date window and is exposed as `core-rs ledger rebuild-daily-balances`; the commission-netting worker also updates it for netting entries. `rm_ledger_daily_balances_summary` sums the shards back to the original `(date, account, currency)` grain for reports/reconciliation.
 
 ### 3.10 Automation workers and scaling
 
@@ -277,7 +277,7 @@ This makes wallet debits serialize with each other without holding a shard row w
 - `gl_shard_repairs`: append-only repair history.
 - `journal_entries`: unique `(ref_type, ref_id)`, `payload_hash`; ref types `PAYMENT_ATTEMPT`, `ADJUSTMENT`, `AML_RELEASE`, `AML_VOID`, `SETTLEMENT_SWEEP`, `FEE_VARIANCE`, `COMMISSION_NETTING`, `DISPUTE_OUTCOME`.
 - `journal_lines`: PK `(id, created_at)`, `shard_id`, `shard_seq`, covering indexes, monthly partitions and a default partition.
-- `rm_ledger_daily_balances`: `(balance_date, gl_account_id, currency)` with debit/credit/net/line count.
+- `rm_ledger_daily_balances`: `(balance_date, gl_account_id, currency, shard_id)` with debit/credit/net/line count; `rm_ledger_daily_balances_summary` is the summed view.
 
 ### Configuration
 
@@ -386,3 +386,4 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - 2026-11-09 — Ledger query/index optimisation.
 - 2026-11-03 — Initial canonical extraction.
 - 2026-12-02 — Rewritten for the Rust ledger: 18 scenarios, payload-hash idempotency, `journal_entry_balanced` deferred trigger, runtime roles, inline daily balances, per-shard checkpoint/repair workers and archive note. Resolved the stale "no database balance trigger" and "idempotent replay ignores the template" gaps.
+- 2026-12-06 — sharded the inline daily-balance projection by `shard_id` (migration `20261206150000_ledger_projection_shards_and_hot_indexes`) and added the summing `rm_ledger_daily_balances_summary` view. A single hot account no longer serialises every posting on one projection row; the benchmark showed ~63 ms → ~11 ms per projection call.

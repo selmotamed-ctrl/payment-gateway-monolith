@@ -223,7 +223,7 @@
 | `backend-rs/crates/pg-guard/src/jsregex.rs` | 649 | 5 |
 | `backend-rs/crates/pg-guard/src/merchant_screening.rs` | 819 | 5 |
 | `backend-rs/crates/pg-guard/src/money.rs` | 185 | 4 |
-| `backend-rs/crates/pg-guard/src/pipeline.rs` | 2800 | 12 |
+| `backend-rs/crates/pg-guard/src/pipeline.rs` | 2925 | 14 |
 | `backend-rs/crates/pg-guard/src/screening.rs` | 1401 | 16 |
 | `backend-rs/crates/pg-guard/src/velocity.rs` | 512 | 7 |
 | `backend-rs/crates/pg-guard/tests/golden_screening.rs` | 102 | 2 |
@@ -244,7 +244,7 @@
 | `backend-rs/crates/pg-ledger/src/accounts.rs` | 685 | 8 |
 | `backend-rs/crates/pg-ledger/src/error.rs` | 186 | 2 |
 | `backend-rs/crates/pg-ledger/src/poster.rs` | 626 | 2 |
-| `backend-rs/crates/pg-ledger/src/projection.rs` | 188 | 2 |
+| `backend-rs/crates/pg-ledger/src/projection.rs` | 192 | 2 |
 | `backend-rs/crates/pg-ledger/src/reads.rs` | 695 | 7 |
 | `backend-rs/crates/pg-ledger/src/repair.rs` | 628 | 13 |
 | `backend-rs/crates/pg-ledger/src/template.rs` | 444 | 4 |
@@ -323,7 +323,7 @@
 | `backend-rs/crates/pg-types/src/cursor.rs` | 94 | 3 |
 | `backend-rs/crates/pg-types/src/generated/enums.rs` | 8123 | 132 |
 | `backend-rs/crates/pg-types/src/generated/meta.rs` | 1432 | 2 |
-| `backend-rs/crates/pg-types/src/generated/models.rs` | 4551 | 2 |
+| `backend-rs/crates/pg-types/src/generated/models.rs` | 4553 | 2 |
 | `backend-rs/crates/pg-types/src/ids.rs` | 93 | 2 |
 | `backend-rs/crates/pg-types/src/js_number.rs` | 56 | 1 |
 | `backend-rs/crates/pg-types/src/json_order.rs` | 83 | 2 |
@@ -567,7 +567,7 @@
 | `backend-rs/bins/core-rs/src/routes/checkout/return_cooldown.rs` | 313 | 7 |
 | `backend-rs/bins/core-rs/src/routes/checkout/sse.rs` | 751 | 9 |
 | `backend-rs/bins/core-rs/src/routes/checkout/tests.rs` | 1003 | 14 |
-| `backend-rs/bins/core-rs/src/routes/checkout/visible_rails.rs` | 1256 | 8 |
+| `backend-rs/bins/core-rs/src/routes/checkout/visible_rails.rs` | 1343 | 9 |
 | `backend-rs/bins/core-rs/src/routes/common.rs` | 895 | 13 |
 | `backend-rs/bins/core-rs/src/routes/fake_rails_control.rs` | 838 | 4 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account.rs` | 2461 | 6 |
@@ -711,7 +711,7 @@
 | `backend-rs/bins/merchant-edge/tests/security_and_sandbox.rs` | 928 | 27 |
 | `backend-rs/bins/object-storage-daemon-rs/src/main.rs` | 941 | 13 |
 | `backend-rs/bins/pg-bench/src/config.rs` | 349 | 1 |
-| `backend-rs/bins/pg-bench/src/fixtures.rs` | 741 | 2 |
+| `backend-rs/bins/pg-bench/src/fixtures.rs` | 745 | 2 |
 | `backend-rs/bins/pg-bench/src/load.rs` | 677 | 1 |
 | `backend-rs/bins/pg-bench/src/main.rs` | 762 | 2 |
 | `backend-rs/bins/pg-bench/src/preflight.rs` | 367 | 2 |
@@ -990,4 +990,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **984**
-- Total literal test declarations: **6397**
+- Total literal test declarations: **6400**

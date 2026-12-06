@@ -100,6 +100,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Database, storage and cache
 
 - `DATABASE_URL` (required), `DATABASE_REPLICA_URLS`, `LEADER_ELECTION_DATABASE_URL`, `PGBOUNCER_ENABLED`.
+- On a co-located single-host deployment the core may connect directly to PostgreSQL with `PGBOUNCER_ENABLED=false` (the session leader URL is then the direct primary); this removes the pooler hop and was worth ~+25% checkout throughput at 2 vCPU in the 2026-12-06 stress run. Multi-node deployments keep PgBouncer: one pooler per database host, `server_tls_sslmode=require`, and a 1 GiB/3 GiB `shared_buffers`/`effective_cache_size` baseline on a 4 GiB host (`PG_RAM_GB=4`).
 - `DATABASE_SSLMODE` (effective libpq mode rendered by the deploy) and, for an external TLS database, `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` paths. The deployment-time `[database]` fields `tls`, `tls_mode` (`managed`/`external`/`off`), `ca_cert`, `client_cert`, `client_key` and `sslmode` (import keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`) select this; `managed` keeps the internal CA, `external` uses the operator paths or the host root store, and `off` sends no certificate environment.
 - `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `REPORT_READONLY_DATABASE_URL`, `REPORT_READONLY_SERVED_BY`.
 - `REDIS_URL`, `REDIS_NODES`.

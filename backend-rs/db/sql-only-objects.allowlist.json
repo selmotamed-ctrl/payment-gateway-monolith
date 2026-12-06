@@ -2626,6 +2626,11 @@
       "kind": "VIEW",
       "name": "journal_lines_all",
       "fingerprint": "ecddc20294b5586447dbde510d6015ef"
+    },
+    {
+      "kind": "VIEW",
+      "name": "rm_ledger_daily_balances_summary",
+      "fingerprint": "9eb15a5bb4181f628ae6022156af31fb"
     }
   ]
 }

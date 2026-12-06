@@ -4251,6 +4251,8 @@ pub struct RmLedgerDailyBalance {
     pub lineCount: i64,
     #[sqlx(rename = "updated_at")]
     pub updatedAt: chrono::DateTime<chrono::Utc>,
+    #[sqlx(rename = "shard_id")]
+    pub shardId: i32,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]

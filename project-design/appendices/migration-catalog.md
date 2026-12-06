@@ -63,3 +63,4 @@
 | `20261202100000_gateway_wire_logs` | 30 | F3: Gateway HTTP wire logs (PII-redacted) + regulatory report correction lineage. |
 | `20261203090000_system_finalization_runtime` | 46 | ============================================================================ |
 | `20261203100000_finalization_followups` | 53 | pgw:no-transaction |
+| `20261206150000_ledger_projection_shards_and_hot_indexes` | 94 | pgw:no-transaction |

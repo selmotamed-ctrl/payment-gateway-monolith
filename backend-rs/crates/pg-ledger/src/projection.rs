@@ -12,11 +12,10 @@
 //! [`rebuild_daily_balances`] recomputes the projection from `journal_lines` (backfill, or repair
 //! after a projection bug) and is exposed as `core-rs ledger rebuild-daily-balances`.
 //!
-//! Contention note: the projection is keyed by `(balance_date, gl_account_id, currency)`, so every
-//! posting against a hot GL account (e.g. the platform fee account) upserts the same row for the
-//! day and serialises on its row lock until commit — the projection is not sharded like
-//! `gl_account_shards`. This is acceptable at current volumes; if it becomes the bottleneck the
-//! read model should gain a `shard_id` key component (summed on read).
+//! Sharding: the projection is keyed by `(balance_date, gl_account_id, currency, shard_id)`, the
+//! same routing shard as the journal line. A hot account no longer serialises every posting on one
+//! row. The `rm_ledger_daily_balances` view sums the shards back to the original
+//! `(date, account, currency)` grain, so report/reconciliation readers keep the old shape.
 
 #![forbid(unsafe_code)]
 
@@ -29,10 +28,11 @@ use crate::LedgerError;
 
 /// Upsert of one entry's lines into the projection, bucketed by the entry's UTC date.
 const APPLY_ENTRY_SQL: &str = "INSERT INTO rm_ledger_daily_balances
-     (balance_date, gl_account_id, currency, debit_total, credit_total, net_balance, line_count)
+     (balance_date, gl_account_id, currency, shard_id, debit_total, credit_total, net_balance, line_count)
  SELECT je.created_at::date AS balance_date,
         jl.gl_account_id,
         ga.currency,
+        jl.shard_id,
         COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE 0 END), 0),
         COALESCE(SUM(CASE WHEN jl.direction::text = 'CREDIT' THEN jl.amount ELSE 0 END), 0),
         COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE -jl.amount END), 0),
@@ -41,9 +41,9 @@ const APPLY_ENTRY_SQL: &str = "INSERT INTO rm_ledger_daily_balances
    JOIN journal_entries je ON je.id = jl.entry_id
    JOIN gl_accounts ga ON ga.id = jl.gl_account_id
   WHERE jl.entry_id = $1::uuid
-  GROUP BY je.created_at::date, jl.gl_account_id, ga.currency
-  ORDER BY jl.gl_account_id, ga.currency
- ON CONFLICT (balance_date, gl_account_id, currency) DO UPDATE
+  GROUP BY je.created_at::date, jl.gl_account_id, ga.currency, jl.shard_id
+  ORDER BY jl.gl_account_id, ga.currency, jl.shard_id
+ ON CONFLICT (balance_date, gl_account_id, currency, shard_id) DO UPDATE
    SET debit_total  = rm_ledger_daily_balances.debit_total  + EXCLUDED.debit_total,
        credit_total = rm_ledger_daily_balances.credit_total + EXCLUDED.credit_total,
        net_balance  = rm_ledger_daily_balances.net_balance  + EXCLUDED.net_balance,
@@ -52,10 +52,11 @@ const APPLY_ENTRY_SQL: &str = "INSERT INTO rm_ledger_daily_balances
 
 /// Full recompute of the projection for an inclusive date window (`$1`/`$2` NULL = unbounded).
 const REBUILD_INSERT_SQL: &str = "INSERT INTO rm_ledger_daily_balances
-     (balance_date, gl_account_id, currency, debit_total, credit_total, net_balance, line_count)
+     (balance_date, gl_account_id, currency, shard_id, debit_total, credit_total, net_balance, line_count)
  SELECT je.created_at::date,
         jl.gl_account_id,
         ga.currency,
+        jl.shard_id,
         COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE 0 END), 0),
         COALESCE(SUM(CASE WHEN jl.direction::text = 'CREDIT' THEN jl.amount ELSE 0 END), 0),
         COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE -jl.amount END), 0),
@@ -67,7 +68,7 @@ const REBUILD_INSERT_SQL: &str = "INSERT INTO rm_ledger_daily_balances
     AND ($2::date IS NULL OR je.created_at < ($2::date + 1))
     AND ($1::date IS NULL OR jl.created_at >= ($1::date - 1))
     AND ($2::date IS NULL OR jl.created_at < ($2::date + 2))
-  GROUP BY je.created_at::date, jl.gl_account_id, ga.currency";
+  GROUP BY je.created_at::date, jl.gl_account_id, ga.currency, jl.shard_id";
 
 /// Whether the projection table exists (older schemas, minimal test databases).
 async fn projection_exists(conn: &mut PgConnection) -> Result<bool, LedgerError> {
@@ -165,9 +166,12 @@ mod tests {
     fn the_projection_statements_bucket_by_entry_date_and_account() {
         for sql in [APPLY_ENTRY_SQL, REBUILD_INSERT_SQL] {
             assert!(sql.contains("je.created_at::date"));
-            assert!(sql.contains("GROUP BY je.created_at::date, jl.gl_account_id, ga.currency"));
+            assert!(sql.contains(
+                "GROUP BY je.created_at::date, jl.gl_account_id, ga.currency, jl.shard_id"
+            ));
         }
-        assert!(APPLY_ENTRY_SQL.contains("ON CONFLICT (balance_date, gl_account_id, currency)"));
+        assert!(APPLY_ENTRY_SQL
+            .contains("ON CONFLICT (balance_date, gl_account_id, currency, shard_id)"));
         assert!(!REBUILD_INSERT_SQL.contains("ON CONFLICT"));
     }
 

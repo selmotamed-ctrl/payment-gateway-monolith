@@ -6789,8 +6789,26 @@ CREATE TABLE public.rm_ledger_daily_balances (
     credit_total numeric(18,4) DEFAULT 0 NOT NULL,
     net_balance numeric(18,4) DEFAULT 0 NOT NULL,
     line_count bigint DEFAULT 0 NOT NULL,
-    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL
+    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    shard_id smallint DEFAULT 0 CONSTRAINT rm_ledger_daily_balances_shards_shard_id_not_null NOT NULL,
+    CONSTRAINT rm_ledger_daily_balances_shard_id_range CHECK (((shard_id >= 0) AND (shard_id < 256)))
 );
+
+--
+-- Name: rm_ledger_daily_balances_summary; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.rm_ledger_daily_balances_summary AS
+ SELECT balance_date,
+    gl_account_id,
+    currency,
+    sum(debit_total) AS debit_total,
+    sum(credit_total) AS credit_total,
+    sum(net_balance) AS net_balance,
+    (sum(line_count))::bigint AS line_count,
+    max(updated_at) AS updated_at
+   FROM public.rm_ledger_daily_balances
+  GROUP BY balance_date, gl_account_id, currency;
 
 --
 -- Name: rm_merchant_daily_stats; Type: TABLE; Schema: public; Owner: -
@@ -9336,7 +9354,7 @@ ALTER TABLE ONLY public.retry_policies
 --
 
 ALTER TABLE ONLY public.rm_ledger_daily_balances
-    ADD CONSTRAINT rm_ledger_daily_balances_pkey PRIMARY KEY (balance_date, gl_account_id, currency);
+    ADD CONSTRAINT rm_ledger_daily_balances_pkey PRIMARY KEY (balance_date, gl_account_id, currency, shard_id);
 
 --
 -- Name: rm_merchant_daily_stats rm_merchant_daily_stats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -12553,6 +12571,12 @@ CREATE INDEX kyb_revalidation_requests_status_due_at_idx ON public.kyb_revalidat
 CREATE UNIQUE INDEX manual_instructions_rail_id_key ON public.manual_instructions USING btree (rail_id);
 
 --
+-- Name: merchant_events_default_dedupe_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX merchant_events_default_dedupe_idx ON public.merchant_events_default USING btree (event_type, ((payload_json ->> 'id'::text)), created_at);
+
+--
 -- Name: merchant_events_merchant_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12965,6 +12989,18 @@ CREATE INDEX payment_attempts_active_expiry_partial_idx ON public.payment_attemp
 --
 
 CREATE INDEX payment_attempts_active_poll_partial_idx ON public.payment_attempts USING btree (next_check_at) INCLUDE (id, status, route_id) WHERE ((next_check_at IS NOT NULL) AND (terminal_at IS NULL));
+
+--
+-- Name: payment_attempts_aml_application_cov_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_aml_application_cov_idx ON public.payment_attempts USING btree (application_id, created_at) INCLUDE (status, merchant_id, currency, total_charged_amount, requested_amount);
+
+--
+-- Name: payment_attempts_aml_merchant_cov_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_aml_merchant_cov_idx ON public.payment_attempts USING btree (merchant_id, status, created_at) INCLUDE (application_id, currency, total_charged_amount, requested_amount);
 
 --
 -- Name: payment_attempts_application_id_created_at_idx; Type: INDEX; Schema: public; Owner: -

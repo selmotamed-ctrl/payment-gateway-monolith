@@ -5,7 +5,7 @@
 - Models: **153**
 - Enums: **131**
 - Schema version: **48**
-- Migrations: **59**
+- Migrations: **60**
 
 ## Models
 
@@ -358,3 +358,4 @@
 - `20261202100000_gateway_wire_logs`
 - `20261203090000_system_finalization_runtime`
 - `20261203100000_finalization_followups`
+- `20261206150000_ledger_projection_shards_and_hot_indexes`

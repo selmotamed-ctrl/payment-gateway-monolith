@@ -18,6 +18,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -324,12 +326,57 @@ async fn load_gateway_timezone(pool: &PgPool) -> Result<String, ApiError> {
         .unwrap_or_else(|| DEFAULT_GATEWAY_TIMEZONE.to_owned()))
 }
 
+/// Cache of the route daily totals. The value is visibility-only (which rails are shown and how
+/// much of a daily cap is used), never the money authorization, so a one-second staleness is safe
+/// and avoids running the same day-wide aggregate for every checkout page read.
+struct DailyCacheEntry {
+    key: String,
+    fetched_at: Instant,
+    totals: HashMap<Uuid, Decimal>,
+}
+
+static DAILY_CACHE: OnceLock<Mutex<Option<DailyCacheEntry>>> = OnceLock::new();
+
+fn daily_cache() -> &'static Mutex<Option<DailyCacheEntry>> {
+    DAILY_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn daily_cache_ttl() -> Duration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("ROUTE_DAILY_TOTAL_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(1_000)
+    });
+    Duration::from_millis(millis)
+}
+
+/// The cache key changes at every UTC hour boundary, so a local midnight (which is not necessarily
+/// a UTC midnight) invalidates the entry even if a previous day's totals were fetched minutes ago.
+fn daily_cache_key(now: DateTime<Utc>, timezone: &str) -> String {
+    format!("{timezone}:{}", now.timestamp() / 3_600)
+}
+
 /// `sumSucceededAmountByRouteInWindow` with the window from `dayWindowInTimeZone`.
 async fn load_daily_processed(
     pool: &PgPool,
     now: DateTime<Utc>,
     timezone: &str,
 ) -> Result<HashMap<Uuid, Decimal>, ApiError> {
+    let ttl = daily_cache_ttl();
+    let key = daily_cache_key(now, timezone);
+    if !ttl.is_zero() {
+        let guard = daily_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.as_ref() {
+            if cached.key == key && cached.fetched_at.elapsed() < ttl {
+                return Ok(cached.totals.clone());
+            }
+        }
+    }
+
     let rows = sqlx::query(
         "SELECT route_id,
                 SUM(total_charged_amount) AS processed_amount
@@ -353,6 +400,16 @@ async fn load_daily_processed(
         let route_id = read_uuid(&row, "route_id")?;
         let amount = read_opt_decimal(&row, "processed_amount")?.unwrap_or_default();
         totals.insert(route_id, amount);
+    }
+    if !ttl.is_zero() {
+        let mut guard = daily_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(DailyCacheEntry {
+            key,
+            fetched_at: Instant::now(),
+            totals: totals.clone(),
+        });
     }
     Ok(totals)
 }
@@ -1251,5 +1308,35 @@ mod tests {
             "end": "2026-11-28T12:00:00.000Z"
         }]);
         assert!(!maintenance_window_active(Some(&after), now));
+    }
+}
+
+#[cfg(test)]
+mod daily_cache_tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_key_changes_at_the_hour_and_tracks_the_timezone() {
+        let now = DateTime::parse_from_rfc3339("2026-12-06T12:05:00Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        let same_hour = DateTime::parse_from_rfc3339("2026-12-06T12:59:59Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        let next_hour = DateTime::parse_from_rfc3339("2026-12-06T13:00:00Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        assert_eq!(
+            daily_cache_key(now, "Africa/Tripoli"),
+            daily_cache_key(same_hour, "Africa/Tripoli")
+        );
+        assert_ne!(
+            daily_cache_key(now, "Africa/Tripoli"),
+            daily_cache_key(next_hour, "Africa/Tripoli")
+        );
+        assert_ne!(
+            daily_cache_key(now, "Africa/Tripoli"),
+            daily_cache_key(now, "UTC")
+        );
     }
 }

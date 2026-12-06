@@ -140,6 +140,8 @@ KYB controls implement document expiry, actionable-document rules, duplicate jus
 
 The AML rule engine supports `SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL` and `MERCHANT_DIRECT_AMOUNT`, with `HOLD`/`FLAG`/`BLOCK`/`CASE_ONLY`. Severity starts at the rule base and correlates with velocity, tier, volume, open cases, confirmed sanctions and potential PEP. On HOLD the guard records `AML_HOLD_PENDING_CAPTURE`; the escrow is booked only after a verified capture (merchant-direct holds are case-only).
 
+The 24-hour merchant window is read with enum-typed status constants inlined (not a bound text array), so PostgreSQL uses `payment_attempts_aml_merchant_cov_idx` / `payment_attempts_aml_application_cov_idx` as index-only scans. A short per-merchant/application/currency cache (`AML_WINDOW_CACHE_MS`, default 1 s, `0` disables) avoids rerunning the same 24-hour aggregate for every attempt in a burst; the next attempt sees the previous second's additions.
+
 AML case resolution:
 
 - `RELEASE`: requires the verified-capture escrow; posts the release, sets `SUCCEEDED`, clears the hold substatus and commits the slot.
@@ -342,3 +344,5 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
+
+- 2026-12-06: reduced AML window CPU. Inlined the fixed active-status set as enum literals (a bound `text[]` parameter made PostgreSQL choose a generic plan and ignore the status index), added covering AML indexes, and added the configurable 1 s per-merchant window cache. On the test server the window read dropped from ~323 calls/43 s to ~78 calls/8.3 s; the trade-off is at most one second of window lag and is configurable.

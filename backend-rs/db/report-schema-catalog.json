@@ -12956,6 +12956,12 @@
           "column": "updated_at",
           "type": "datetime",
           "nullable": false
+        },
+        {
+          "name": "shardId",
+          "column": "shard_id",
+          "type": "int",
+          "nullable": false
         }
       ]
     },

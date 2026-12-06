@@ -202,73 +202,58 @@ fixed by re-running in the quieter window above.
 | Item | Value |
 | :--- | :--- |
 | Target | Single-host test deployment `102.203.203.96`, staging |
-| Hardware | 2 vCPU, 3,910 MiB RAM, PostgreSQL 18 + Valkey + Fake Rails SQLite + Live core + three edges co-located on the same box |
-| Generator | `pg-bench` run from the workstation over the public checkout/merchant TLS origins, ≈110 ms RTT |
-| Profile | `stress` (velocity rules disabled and the checkout/merchant edge limits raised for the run, both restored afterwards) |
-| Scenario | `checkout-e2e`: GET link page → POST `/initiate` (Edfali OTP rail) → POST confirm with the derived OTP |
-| Load shape | Closed loop: 4/8/16/32 concurrent workers, 15 s stages, 3 s warm-up, 6-link pool |
-| Run id | `pg-bench-stress-006` |
-
-Every journey creates a payment attempt and, on success, posts the double-entry ledger entries and settles through Fake Rails. Closed loop means each worker sends the next journey immediately after the previous one completes; completed journeys per second are the measured throughput. A request still in flight at the deadline is reported as `cutoff` (one per worker), not as an error.
+| Hardware | 2 vCPU, 3,910 MiB RAM, PostgreSQL 18 + Valkey + Fake Rails SQLite + Live core + three edges co-located |
+| Generator | `pg-bench` from the workstation over the public checkout/merchant TLS origins, ≈114 ms RTT |
+| Profile | `stress` (velocity rules disabled and edge limits raised for the run, both restored) |
+| Scenario | `checkout-e2e`: GET link page → POST `/initiate` (Edfali OTP) → POST confirm |
+| Load shape | Closed loop, 256-link pool, 15 s stages, 3 s warm-up; final run Live-only (Sandbox/backup/object vault stopped) |
+| Run id | `pg-bench-links256` |
 
 ### Results
 
-| Concurrency | Achieved/s | Success | Failure | Cutoff | p50 ms | p95 ms | p99 ms | CPU avg/max | load/core | locks avg/max | Hottest tier |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 4 | 2.73 | 41 | 0 | 4 | 1,355.3 | 1,699.4 | 1,913.2 | 80% / 84% | 0.88 | 0.0 / 0 | postgresql 56% |
-| 8 | 4.00 | 60 | 0 | 8 | 1,853.0 | 2,408.7 | 2,668.8 | 94% / 99% | 1.59 | 0.0 / 0 | postgresql 68% |
-| 16 | 4.80 | 72 | 0 | 16 | 2,949.4 | 3,905.8 | 4,059.5 | 98% / 99% | 2.85 | 2.0 / 7 | postgresql 74% |
-| 32 | 4.53 | 68 | 0 | 32 | 5,257.3 | 6,974.5 | 7,299.6 | 97% / 98% | 3.83 | 4.2 / 13 | postgresql 71% |
+| Concurrency | Achieved/s | Success | Failure | p50 ms | p95 ms | p99 ms | CPU avg/max | load/core | locks avg/max | Hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 16 | 6.40 | 96 | 0 | 2,232 | 3,762 | 3,966 | 93% / 98% | 1.23 | 0.0 / 0 | postgresql 79% |
+| 32 | **6.87** | 103 | 0 | 3,926 | 4,516 | 4,632 | 96% / 100% | 1.82 | 0.2 / 1 | postgresql 84% |
+| 48 | 7.07 | 95 | 11 | 6,066 | 7,876 | 8,212 | 94% / 99% | 3.06 | 0.8 / 6 | postgresql 84% |
 
-- **Peak throughput: 4.80 journeys/s at concurrency 16.**
-- **CPU saturation begins at concurrency 8** (94% average, 99% peak). At 16 and 32 the host stays ~98% busy, completed throughput plateaus, then falls slightly as waiting locks climb.
-- **PostgreSQL is the hottest tier** (56% → 74% of one core), followed by PgBouncer (29%) and core (27%); the edges are only ~4–5%. Memory is stable at ~52%, DB connections at 7–8% of the limit.
-- **Network floor:** ~110 ms RTT × 3 requests = 330 ms. At concurrency 8 the raw p50 is 1,853 ms, so the server-side estimate is ~1,523 ms (network ≈ 18% of the journey). For a single page GET the network share is much higher (~72% at 0.2/s); the three-request checkout journey is dominated by server processing and queueing.
-- **Scaling projections (model-based):** 2× CPU ≈ 8.0 journeys/s; 4× CPU ≈ 16.0/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host ≈ +30% (5.2/s) by removing co-located CPU/disk contention. None is a measurement on larger hardware.
-- **Link-create validation:** 24/24 creates at p99 198 ms; cleanup revoked the token and cancelled all pending run links.
+- **Clean peak: 6.87 journeys/s at concurrency 32**, up from **4.80/s** in the pre-optimization run (+43%).
+- At concurrency 48 the box reaches 7.07/s but starts returning errors (11/106), so it is past the safe operating point.
+- **Full co-located service set** (Sandbox core, backup daemon, object vault running): 5.60/s at concurrency 16 and 6.53/s at 32. The extra services cost 5–8%.
+- **CPU is the hard limit**: 96–100% host CPU; PostgreSQL 79–84% of one core, core 30–35%, Fake Rails ~30%, edges ~5%.
+- **Network floor:** 114 ms × 3 requests = 343 ms. At concurrency 16 the raw p50 is 2,232 ms (server-side ~1,889 ms; network ~15%). For a single page GET the network share is much higher (~72% at 0.2/s).
 
-### Server during the run
+### What changed
 
-| Metric | Value |
-| :--- | :--- |
-| Samples (1 Hz over SSH) | 33 |
-| CPU cores | 2 |
-| Max 1-minute load | 8.42 |
-| Max CPU busy | 99% |
-| Max iowait | 7% |
-| Min available memory | 1,858 MiB |
-| Max memory used | 52% |
-| Max PostgreSQL backends | 23 (8% of the limit) |
-| Max waiting locks | 13 |
-| Commits / rollbacks | 21,784 / 0 |
-| WAL bytes | 34,916,125 |
-| Deadlocks | 0 |
+1. Direct core→PostgreSQL on the co-located host (`PGBOUNCER_ENABLED=false`); PgBouncer was 27% of one core and the hop removal lifted the peak from ~5.5 to ~6.9/s.
+2. Sharded `rm_ledger_daily_balances` by `shard_id`; the 63 ms-per-posting hot row is gone. The `rm_ledger_daily_balances_summary` view keeps the old reporting grain.
+3. A 1 s visibility cache for route daily totals (640 calls/36.5 s → 61/5.9 s).
+4. AML covering indexes, inline enum status literals and a 1 s per-merchant window cache (323 calls/43 s → 78/8.3 s).
+5. `merchant_events` dedupe expression index (~20 ms → ~1 ms per event).
+6. PostgreSQL sizing corrected to 1 GiB shared buffers / 3 GiB effective cache / 8 MB work_mem / 150 connections on the 4 GiB host (was 8 GiB/24 GiB/32 MB/300).
+7. Live-only footprint measured; the unused Sandbox/backup/object-vault services cost 5–8% CPU.
 
-### Interpretation
-
-- The capacity answer is the **resource saturation point**, not the absolute latency: the generator's network RTT inflates every journey, and the 2,500 ms payer SLO would flag a healthy 4/s run as “breached” on latency alone.
-- The box sustains ~4.0–4.8 checkout journeys/s before CPU is exhausted; at 32 workers throughput is already falling (4.53/s) as waiting locks rise (4.2 average, 13 peak). PostgreSQL is the first tier to watch, not the HTTP edges.
-- This is a **single-source, single-host lower bound**. It excludes a distributed client fleet, a sustained soak, a multi-node database, a separate Fake Rails host and Nginx-level concurrency beyond one generator.
-- The as-deployed policy is different: the checkout edge allows 120 pay requests per 60 s per source IP, with additional Nginx/Fake Rails limits. A single source IP cannot reach the stress knee without `--profile stress`; both numbers must be quoted together.
-
-### Secondary: open-loop latency curve
-
-The earlier open-loop run (`pg-bench-capacity-003`, 1/2/4/6/8 journeys/s offered for 10 s each) recorded p50 1,026 / 1,222 / 1,491 / 1,854 / 3,871 ms and p99 1,328 / 1,496 / 2,212 / 2,440 / 5,499 ms, all with 0 failures. It is useful as a payer-latency curve, but it is not the capacity knee: the open-loop queue can hide the throughput plateau, and absolute latency includes the network floor.
+The detailed before/after profile and the safe next steps (Fake Rails CPU, per-line journal trigger, AML bucket summary, popular-link slot lock) are in `docs/reports/2026-12-06-checkout-path-optimization.md`.
 
 ### Cleanup evidence
 
-`fixtures.json` recorded all 7 velocity rules, the limiter backup paths and the run token. After the run: all 7 velocity rules were active again, `/etc/pg/pg-checkout-back/config.env` was back to `PAY_RATE_LIMIT_MAX=120`, no `*.pgbench.bak` files remained, both edge health endpoints returned 200, the run token was revoked, all pending run links were cancelled, and the state file was marked `cleaned`.
+After the final run: all 7 velocity rules active, `PAY_RATE_LIMIT_MAX=120`, `API_RATE_LIMIT_MAX=300`, `EXTERNAL_RATE_LIMIT_MAX=120`, 0 unrevoked `pg-bench` tokens, 0 pending `pg-bench` links, both edges healthy, and the fixture state marked `cleaned`.
 
 ### Reproduce
 
 ```bash
 cd backend-rs
-cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env run \
-  --run-id bench-stress-001 --profile stress --scenario checkout-e2e --closed-loop \
-  --stages 4,8,16,32 --duration 15s --warmup 3s --links 6 --velocity relaxed
+./target/release/pg-bench --env ../deploy/pg-dev/deploy.env fixtures \
+  --run-id bench-final --out /tmp/pg-bench-final --links 256 --link-sleep-ms 20 \
+  --velocity relaxed --raise-limits --route-health override
+./target/release/pg-bench --env ../deploy/pg-dev/deploy.env run \
+  --fixtures-dir /tmp/pg-bench-final --scenario checkout-e2e \
+  --stages 16,32,48 --duration 15s --warmup 3s --closed-loop
+./target/release/pg-bench --env ../deploy/pg-dev/deploy.env cleanup --run /tmp/pg-bench-final
 ```
 
-`run` executes `cleanup` automatically. If the process is killed, run `pg-bench cleanup --run reports/bench/<run-id>` before anything else.
+`run` executes `cleanup` automatically when it created the fixtures; with `--fixtures-dir` run the
+cleanup command explicitly.
 
 ## BL-3 … BL-9 availability
 

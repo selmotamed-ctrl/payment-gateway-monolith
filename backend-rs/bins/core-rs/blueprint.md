@@ -1144,7 +1144,7 @@ The resolved-account cache is bounded (`ACCOUNT_CACHE_MAX_ENTRIES`) and TTL'd; a
 5. Route every line to a shard (`fnv1a(refId) % width`; balance-reducing `MERCHANT_WALLET` debits always to shard 0).
 6. Fold per `(account, shard)`, sort, and run one `INSERT … SELECT FROM unnest(...) ON CONFLICT DO UPDATE` that adds the signed delta and line count to `current_balance`/`line_seq`, returning the new high-water marks.
 7. Insert the lines in one `unnest` statement with `shard_seq = high_water − n + j` and UUIDv7 ids.
-8. Apply the daily-balance projection in the same transaction (`rm_ledger_daily_balances`).
+8. Apply the daily-balance projection in the same transaction (`rm_ledger_daily_balances`, sharded by `shard_id`).
 9. Optionally enqueue `ledger.entry_posted` (`options.emit_outbox`, off by default because no consumer projects from it).
 
 The shard row lock is held until commit, so the sequence of a shard is serialized and **commit order equals sequence order**. A rolled-back posting rolls back its sequence bump; an idempotent replay returns before any shard work.
@@ -1241,7 +1241,7 @@ This makes wallet debits serialize with each other without holding a shard row w
 
 ### 3.9 Daily balance projection
 
-`rm_ledger_daily_balances` is updated **inline** in the posting transaction (`apply_entry_to_daily_balances`), keyed by `(balance_date, gl_account_id, currency)`; there is deliberately no asynchronous projector, which would double-count. `rebuild_daily_balances` recomputes from `journal_lines` for a date window and is exposed as `core-rs ledger rebuild-daily-balances`. The commission-netting worker also updates it for netting entries. The projection is not sharded; a hot GL account serializes on its daily row until commit.
+`rm_ledger_daily_balances` is updated **inline** in the posting transaction (`apply_entry_to_daily_balances`), keyed by `(balance_date, gl_account_id, currency, shard_id)`, the same routing shard as the journal line. There is deliberately no asynchronous projector, which would double-count. `rebuild_daily_balances` recomputes from `journal_lines` for a date window and is exposed as `core-rs ledger rebuild-daily-balances`; the commission-netting worker also updates it for netting entries. `rm_ledger_daily_balances_summary` sums the shards back to the original `(date, account, currency)` grain for reports/reconciliation.
 
 ### 3.10 Automation workers and scaling
 
@@ -1287,7 +1287,7 @@ This makes wallet debits serialize with each other without holding a shard row w
 - `gl_shard_repairs`: append-only repair history.
 - `journal_entries`: unique `(ref_type, ref_id)`, `payload_hash`; ref types `PAYMENT_ATTEMPT`, `ADJUSTMENT`, `AML_RELEASE`, `AML_VOID`, `SETTLEMENT_SWEEP`, `FEE_VARIANCE`, `COMMISSION_NETTING`, `DISPUTE_OUTCOME`.
 - `journal_lines`: PK `(id, created_at)`, `shard_id`, `shard_seq`, covering indexes, monthly partitions and a default partition.
-- `rm_ledger_daily_balances`: `(balance_date, gl_account_id, currency)` with debit/credit/net/line count.
+- `rm_ledger_daily_balances`: `(balance_date, gl_account_id, currency, shard_id)` with debit/credit/net/line count; `rm_ledger_daily_balances_summary` is the summed view.
 
 ### Configuration
 
@@ -1396,6 +1396,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 - 2026-11-09 — Ledger query/index optimisation.
 - 2026-11-03 — Initial canonical extraction.
 - 2026-12-02 — Rewritten for the Rust ledger: 18 scenarios, payload-hash idempotency, `journal_entry_balanced` deferred trigger, runtime roles, inline daily balances, per-shard checkpoint/repair workers and archive note. Resolved the stale "no database balance trigger" and "idempotent replay ignores the template" gaps.
+- 2026-12-06 — sharded the inline daily-balance projection by `shard_id` (migration `20261206150000_ledger_projection_shards_and_hot_indexes`) and added the summing `rm_ledger_daily_balances_summary` view. A single hot account no longer serialises every posting on one projection row; the benchmark showed ~63 ms → ~11 ms per projection call.
 
 ## Governance and Compliance
 
@@ -1498,6 +1499,8 @@ KYB controls implement document expiry, actionable-document rules, duplicate jus
 | L7 record keeping | Audit rows, rule versions, detail changes and the opt-in retention worker |
 
 The AML rule engine supports `SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL` and `MERCHANT_DIRECT_AMOUNT`, with `HOLD`/`FLAG`/`BLOCK`/`CASE_ONLY`. Severity starts at the rule base and correlates with velocity, tier, volume, open cases, confirmed sanctions and potential PEP. On HOLD the guard records `AML_HOLD_PENDING_CAPTURE`; the escrow is booked only after a verified capture (merchant-direct holds are case-only).
+
+The 24-hour merchant window is read with enum-typed status constants inlined (not a bound text array), so PostgreSQL uses `payment_attempts_aml_merchant_cov_idx` / `payment_attempts_aml_application_cov_idx` as index-only scans. A short per-merchant/application/currency cache (`AML_WINDOW_CACHE_MS`, default 1 s, `0` disables) avoids rerunning the same 24-hour aggregate for every attempt in a burst; the next attempt sees the previous second's additions.
 
 AML case resolution:
 
@@ -1701,6 +1704,8 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
+
+- 2026-12-06: reduced AML window CPU. Inlined the fixed active-status set as enum literals (a bound `text[]` parameter made PostgreSQL choose a generic plan and ignore the status index), added covering AML indexes, and added the configurable 1 s per-merchant window cache. On the test server the window read dropped from ~323 calls/43 s to ~78 calls/8.3 s; the trade-off is at most one second of window lag and is configurable.
 
 ## Background Workers and Outboxes
 
@@ -2292,7 +2297,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **59 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **525 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -2338,7 +2343,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Migrations 56–59 (system finalization) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
+Migrations 56–60 (system finalization and the checkout hot-path indexes/projection shards) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
 
 ### 3.3 Migration history in phases
 
@@ -2356,6 +2361,7 @@ The history is generated in the migration catalog; the phases are:
 | Certificates/guards/currency | `20261123100000_opaque_academy_certificates`, `20261124120000_append_only_case_and_storage_guards`, `20261124150000_currency_context_and_aggregates`, `20261124170000_attempt_wallet_snapshot` | durable certificates, case/storage guards, reconciliation currency/context, attempt wallet snapshot |
 | Communication/retention | `20261126100000_communication_channels`, `20261129160000_retention_role_and_purge`, `20261130120000_incident_array_not_null`, `20261130140000_db_integrity_hardening` | SMTP/SMS/Google settings, retention role/purge, incident arrays, integrity hardening |
 | Evolution (schema 48) | `20261201090000_evolution_database_v2`, `20261201090100_evolution_v2_concurrent_indexes` | runtime roles/RLS, balanced-entry trigger + `payload_hash`, `payment_attempt_details`, partitioned v2 queues, archives, `rm_ledger_daily_balances`, concurrent indexes |
+| Checkout hot-path indexes (schema 48) | `20261206150000_ledger_projection_shards_and_hot_indexes` | shards `rm_ledger_daily_balances` by `shard_id` + summary view, `merchant_events` dedupe index, AML covering indexes |
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
 
 ### 3.4 Constraints and triggers
@@ -2469,7 +2475,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -2499,7 +2505,7 @@ Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 59 migrations and a boot gate.
+- Schema 48 with 60 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (525) and DDL snapshot/codegen gates.
@@ -2563,6 +2569,8 @@ Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base
 
 - 2026-11-03: Initial canonical data part.
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
+
+- 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 
 ## Global Search
 

@@ -408,6 +408,10 @@ async fn apply_limit_override(ssh: &SshTarget) -> Result<LimitOverride> {
 for svc in pg-checkout-back pg-merchant-back; do
   f=/etc/pg/$svc/config.env
   [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+  if [ -f "$f.pgbench.bak" ]; then
+    echo "a previous limit override is still active at $f.pgbench.bak; run cleanup first" >&2
+    exit 1
+  fi
   cp -p "$f" "$f.pgbench.bak"
 done
 f=/etc/pg/pg-checkout-back/config.env

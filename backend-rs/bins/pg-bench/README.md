@@ -83,8 +83,10 @@ network floor (RTT × requests per journey) and a server-side p50/p95/p99 estima
 is a projection from the measured resource point, not a measurement on larger hardware.
 
 Recorded 2026-12-06 on the 2 vCPU / 3.9 GB single-host test deployment: closed-loop concurrency
-4/8/16/32 gave 2.73/4.00/4.80/4.53 journeys/s, peak 4.80/s at concurrency 16, CPU saturation from
-concurrency 8 (94%), PostgreSQL the hottest tier, and a confirmed throughput plateau.
+16/32/48 gave 6.40/6.87/7.07 journeys/s (11 failures at 48), clean peak 6.87/s at concurrency 32,
+CPU 96–100%, PostgreSQL the hottest tier. The full co-located pass is 5.60/6.53/s. The
+pre-optimization baseline was 4.80/s at concurrency 16. See
+`docs/reports/2026-12-06-checkout-path-optimization.md`.
 
 ## Safety rules
 

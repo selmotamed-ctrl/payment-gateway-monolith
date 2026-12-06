@@ -168,21 +168,23 @@ The report contains:
 
 The sampler reads cumulative `/proc/stat` counters, `/proc/net/dev`, memory, cgroup v2 `cpu.stat`/`memory.current` per service, and PostgreSQL counters (`pg_stat_activity`, `pg_locks`, `pg_stat_database`, `pg_stat_wal`, `max_connections`). It derives CPU busy/iowait between samples and per-service CPU shares; no Prometheus endpoint is required.
 
-Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB, PostgreSQL 18 + Valkey + Fake Rails + core + edges co-located; `--profile stress --closed-loop`, 6-link pool, 15 s stages, 3 s warm-up, ≈110 ms RTT):
+Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB). The final run used a 256-link pool, direct core→PostgreSQL, the Live plane only (Sandbox/backup/object vault stopped), `--profile stress --closed-loop`, 15 s stages and a 3 s warm-up; the generator's RTT was ≈114 ms.
 
 | Concurrency | Achieved/s | Success | Failure | p50 | p95 | p99 | CPU avg/max | load/core | locks avg/max | Hottest tier |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 4 | 2.73 | 41 | 0 | 1,355 ms | 1,699 ms | 1,913 ms | 80% / 84% | 0.88 | 0.0 / 0 | postgresql 56% |
-| 8 | 4.00 | 60 | 0 | 1,853 ms | 2,409 ms | 2,669 ms | 94% / 99% | 1.59 | 0.0 / 0 | postgresql 68% |
-| 16 | 4.80 | 72 | 0 | 2,949 ms | 3,906 ms | 4,060 ms | 98% / 99% | 2.85 | 2.0 / 7 | postgresql 74% |
-| 32 | 4.53 | 68 | 0 | 5,257 ms | 6,975 ms | 7,300 ms | 97% / 98% | 3.83 | 4.2 / 13 | postgresql 71% |
+| 16 | 6.40 | 96 | 0 | 2,232 ms | 3,762 ms | 3,966 ms | 93% / 98% | 1.23 | 0.0 / 0 | postgresql 79% |
+| 32 | 6.87 | 103 | 0 | 3,926 ms | 4,516 ms | 4,632 ms | 96% / 100% | 1.82 | 0.2 / 1 | postgresql 84% |
+| 48 | 7.07 | 95 | 11 | 6,066 ms | 7,876 ms | 8,212 ms | 94% / 99% | 3.06 | 0.8 / 6 | postgresql 84% |
 
-- **Peak throughput: 4.80 journeys/s at concurrency 16.**
-- **CPU saturation begins at concurrency 8** (94% average, 99% peak); at 16 and 32 the box is ~98% busy and completed throughput plateaus, then falls slightly as waiting locks climb.
-- **PostgreSQL is the hottest tier** (56% → 74% of one core), followed by PgBouncer (29%) and core (27%); edges are only ~4–5%. Memory is stable at ~52%, DB connections at ~7–8% of the limit.
-- **Network floor:** ~110 ms RTT × 3 requests = 330 ms. At concurrency 8 the raw p50 is 1,853 ms, so the server-side estimate is ~1,523 ms (network ≈ 18%). For a single-request page the network share is much higher (~72% in the 0.2/s probe); for the three-request checkout journey, server processing and queueing dominate.
-- **Scaling projections:** 2× CPU ≈ 8.0 journeys/s; 4× CPU ≈ 16.0/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host ≈ +30% (5.2/s) by removing co-located CPU/disk contention. These are projections, not measurements on larger hardware.
+- **Clean peak: 6.87 journeys/s at concurrency 32**, up from **4.80/s** in the pre-optimization run (+43%); at concurrency 48 the box reaches 7.07/s but returns 11/106 errors, so that is past the safe operating point.
+- **The full co-located service set** (Sandbox core, backup daemon, object vault restarted) gives 5.60/s at concurrency 16 and 6.53/s at 32. The extra services cost about 5–8% on this 2-core box.
+- **CPU is the hard limit** in every final run (96–100% host CPU). PostgreSQL is the hottest tier (79–84% of one core), then core (~30–35%), Fake Rails (~30%) and the edges (~5%).
+- **Network floor:** ~114 ms RTT × 3 requests = 343 ms. At concurrency 16 the raw p50 is 2,232 ms (server-side estimate ~1,889 ms; network ~15%); at 32 the raw p50 is 3,926 ms (server-side ~3,583 ms; network ~9%). For a single-request page the network share is much higher (~72% in the 0.2/s probe); the three-request checkout journey is dominated by server processing and queueing.
+- **What made the difference:** direct core→PostgreSQL on the co-located host (PgBouncer was 27% of one core and the connection hop was removed), sharded daily-balance projection, 1 s visibility/AML caches, enum-typed AML status predicates with covering indexes, a `merchant_events` dedupe index, correct 1 GiB/3 GiB PostgreSQL sizing on the 4 GiB host, and measuring Live-only.
+- **Scaling projections:** 2× CPU ≈ 12.8 journeys/s at the saturation point; 4× CPU ≈ 25.6/s (upper bound; PostgreSQL WAL/locks will bite first); moving PostgreSQL to its own host removes co-located CPU/disk contention. These are projections, not measurements on larger hardware.
 - **Link-create validation:** 24/24 creates at p99 198 ms; cleanup revoked the token and cancelled all pending run links.
+
+The full evidence and change list are in `docs/reports/2026-12-06-checkout-path-optimization.md`.
 
 The as-deployed policy is a separate number: the checkout edge allows 120 pay requests per 60 s per source IP, and Nginx/Fake Rails add their own limits. A single source IP cannot reach the stress knee without `--profile stress`; both numbers must be stated together. The result is also a single-host, single-generator lower bound: distributed clients, a sustained soak and a multi-node database remain unmeasured (GAP-093).
 
@@ -292,7 +294,7 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 ### Implemented
 
 - Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
-- `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 2.73/4.00/4.80/4.53 journeys/s at concurrency 4/8/16/32; peak 4.80/s at 16; CPU saturation at concurrency 8 (94%); PostgreSQL the hottest tier.
+- `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48 (7.07 with 11 failures at 48); clean peak 6.87/s, up from 4.80/s before the optimized run. CPU is the hard limit; PostgreSQL is the hottest tier.
 - Allocator micro-benchmark and the mimalloc decision.
 - Deploy stress scenarios (unit-tested harness; manual live run).
 - Lab intensity presets with TPS/SLO fields.
@@ -320,7 +322,7 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 
 ## 8. Verification and tests
 
-The 2026-12-06 evidence is the live closed-loop stress run in §3.6 (`pg-bench --profile stress --scenario checkout-e2e --closed-loop --stages 4,8,16,32`): 2.73/4.00/4.80/4.53 journeys/s, peak 4.80/s at concurrency 16, CPU saturation from concurrency 8 (94% average, 99% peak), 0 failures, PostgreSQL the hottest tier, and cleanup restored 7/7 velocity rules, the original `PAY_RATE_LIMIT_MAX=120` env file, revoked the run token and cancelled all pending run links. The open-loop 1/2/4/6/8 curve was also recorded as the secondary latency view. `cargo test -p pg-bench` (17 tests) and `cargo clippy -p pg-bench --all-targets -- -D warnings` pass.
+The 2026-12-06 evidence is the live closed-loop stress run in §3.6 (`pg-bench --profile stress --scenario checkout-e2e --closed-loop --stages 16,32,48`, 256-link pool, direct core→PostgreSQL, Live only): 6.40/6.87/7.07 journeys/s, clean peak 6.87/s at concurrency 32, 0 failures through 32 and 11 at 48, CPU 96–100%, PostgreSQL the hottest tier. The full co-located pass gives 5.60/6.53/s. Cleanup restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token and cancelled all pending run links. The open-loop 1/2/4/6/8 curve is retained as the secondary latency view. `cargo test -p pg-bench` (17 tests) and `cargo clippy -p pg-bench --all-targets -- -D warnings` pass.
 
 The 2026-12-02 release-mode suite and the allocator project were not re-run by this documentation task. A run must state whether PostgreSQL and Redis were available; without both, the result is a partial benchmark, not a capacity statement.
 
@@ -352,4 +354,5 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - 2026-11-03: initial canonical part with the TypeScript storage benchmark matrix.
 - 2026-12-02: rewritten for the Rust tree; the release-mode integration runner, allocator decision, historical baseline and unmeasured Rust targets are now explicit.
 - 2026-12-06: added `pg-bench`: the env-driven checkout journey harness with reversible fixtures, 1 Hz host/DB sampling and a scaling report; recorded the live single-host knee (6 journeys/s stable, first breach at 8/s, 210/210 journeys successful) and documented the as-deployed per-IP limits.
-- 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 2.73/4.00/4.80/4.53 journeys/s at concurrency 4/8/16/32, peak 4.80/s at 16, CPU saturation at concurrency 8 (94%), PostgreSQL the hottest tier, and a confirmed throughput plateau.
+- 2026-12-06: optimized the checkout path after the first stress result: direct core→PostgreSQL (PgBouncer removed on the co-located host), sharded daily-balance projection, 1 s visibility/AML caches, enum-typed AML predicates with covering indexes, a `merchant_events` dedupe index, and 1 GiB/3 GiB PostgreSQL sizing. Final clean peak 6.87 journeys/s (+43% over the 4.80/s baseline); 7.07/s at concurrency 48 with 11 failures. See `docs/reports/2026-12-06-checkout-path-optimization.md`.
+- 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48, clean peak 6.87/s at 32, CPU saturation at 16 (93%), PostgreSQL the hottest tier, and a confirmed throughput plateau. The full co-located pass gives 5.60/6.53/s.

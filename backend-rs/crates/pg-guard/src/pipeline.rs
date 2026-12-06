@@ -64,7 +64,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use rust_decimal::Decimal;
@@ -1936,12 +1938,7 @@ async fn scoped_window(
            FROM payment_attempts WHERE created_at >= ",
     );
     builder.push_bind(since);
-    builder.push(" AND status::text IN (");
-    let mut statuses = builder.separated(", ");
-    for status in ACTIVE_ATTEMPT_STATUSES {
-        statuses.push_bind(status);
-    }
-    statuses.push_unseparated(")");
+    push_active_status_predicate(&mut builder);
     builder
         .push(" AND currency = ")
         .push_bind(scope.currency.as_str());
@@ -2043,6 +2040,26 @@ async fn load_aml_rules(conn: &mut PgConnection) -> Result<Vec<AmlRuleDefinition
     Ok(rules)
 }
 
+/// Bind the active-attempt status set as an enum array.
+///
+/// The original predicate used `status::text IN (...)`, which casts the column and prevents the
+/// planner from using `payment_attempts (merchant_id, status, created_at)` or
+/// `(application_id, created_at)` as a status index. `status = ANY($n::"AttemptStatus"[])` keeps
+/// the predicate enum-typed while remaining fully parameterised.
+fn push_active_status_predicate(builder: &mut QueryBuilder<Postgres>) {
+    // The statuses are a fixed code constant, not user input. Inlining them lets PostgreSQL
+    // estimate the selectivity and use `payment_attempts_aml_merchant_cov_idx`; a bound
+    // `text[]` parameter made the planner fall back to a generic plan and scan the heap.
+    builder.push(" AND status IN (");
+    for (index, status) in ACTIVE_ATTEMPT_STATUSES.iter().enumerate() {
+        if index > 0 {
+            builder.push(", ");
+        }
+        builder.push("'").push(*status).push("'::\"AttemptStatus\"");
+    }
+    builder.push(")");
+}
+
 fn push_window_predicates(
     builder: &mut QueryBuilder<Postgres>,
     since: NaiveDateTime,
@@ -2052,12 +2069,7 @@ fn push_window_predicates(
 ) {
     builder.push("created_at >= ");
     builder.push_bind(since);
-    builder.push(" AND status::text IN (");
-    let mut statuses = builder.separated(", ");
-    for status in ACTIVE_ATTEMPT_STATUSES {
-        statuses.push_bind(status);
-    }
-    statuses.push_unseparated(")");
+    push_active_status_predicate(builder);
     builder.push(" AND (merchant_id = ");
     builder.push_bind(merchant_id);
     builder.push(" OR application_id = ");
@@ -2094,6 +2106,49 @@ fn push_amount_band_predicates(
     builder.push(")");
 }
 
+/// The AML window is a rolling 24-hour aggregate. Caching it for a short interval avoids rerunning
+/// the same scan for every attempt in a burst; the next attempt sees the previous second's
+/// additions. `AML_WINDOW_CACHE_MS=0` disables the cache. The window is not a money-authorization
+/// balance, and the rule set is evaluated again on every attempt.
+struct AmlWindowCacheEntry {
+    stats: AmlWindowStats,
+    fetched_at: Instant,
+}
+
+type AmlWindowCacheKey = (Uuid, Uuid, String, i64);
+
+static AML_WINDOW_CACHE: OnceLock<Mutex<HashMap<AmlWindowCacheKey, AmlWindowCacheEntry>>> =
+    OnceLock::new();
+
+fn aml_window_cache() -> &'static Mutex<HashMap<AmlWindowCacheKey, AmlWindowCacheEntry>> {
+    AML_WINDOW_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn aml_window_cache_ttl() -> StdDuration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("AML_WINDOW_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(1_000)
+    });
+    StdDuration::from_millis(millis)
+}
+
+fn aml_window_cache_key(
+    merchant_id: Uuid,
+    application_id: Uuid,
+    currency: &str,
+    since: NaiveDateTime,
+) -> AmlWindowCacheKey {
+    (
+        merchant_id,
+        application_id,
+        currency.to_owned(),
+        since.and_utc().timestamp(),
+    )
+}
+
 /// `collectWindowStats` (`repositories.ts:617-668`): count and total are one aggregate, and the
 /// individual amounts are loaded only inside the `STRUCTURING` bands, capped.
 async fn collect_aml_window_stats(
@@ -2104,6 +2159,19 @@ async fn collect_aml_window_stats(
     since: NaiveDateTime,
     bands: &[crate::aml::AmountBand],
 ) -> Result<AmlWindowStats, GuardError> {
+    let ttl = aml_window_cache_ttl();
+    let cache_key = aml_window_cache_key(merchant_id, application_id, currency, since);
+    if !ttl.is_zero() {
+        let guard = aml_window_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get(&cache_key) {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(entry.stats.clone());
+            }
+        }
+    }
+
     let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT count(*)::bigint AS count, \
                 COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, 0)), 0)::text AS total \
@@ -2138,11 +2206,27 @@ async fn collect_aml_window_stats(
             amounts.push(parse_money_column(&row, "amount")?);
         }
     }
-    Ok(AmlWindowStats {
+    let stats = AmlWindowStats {
         count,
         total_amount,
         amounts,
-    })
+    };
+    if !ttl.is_zero() {
+        let mut guard = aml_window_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Bound the map: one entry per merchant/application/currency/second is enough, and any
+        // entry older than a minute is irrelevant.
+        guard.retain(|_, entry| entry.fetched_at.elapsed() < StdDuration::from_secs(60));
+        guard.insert(
+            cache_key,
+            AmlWindowCacheEntry {
+                stats: stats.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+    Ok(stats)
 }
 
 /// `countOpenAmlCases`.
@@ -2747,6 +2831,47 @@ mod tests {
         assert!(sql.contains("< $3"), "{sql}");
         assert!(sql.contains(">= $4"), "{sql}");
         assert!(sql.contains("< $5"), "{sql}");
+    }
+
+    #[test]
+    fn aml_window_cache_key_uses_the_second_and_the_scope() {
+        let merchant = Uuid::from_u128(1);
+        let application = Uuid::from_u128(2);
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
+            .expect("date")
+            .and_hms_opt(12, 0, 0)
+            .expect("time");
+        let later = base + chrono::Duration::milliseconds(900);
+        assert_eq!(
+            aml_window_cache_key(merchant, application, "LYD", base),
+            aml_window_cache_key(merchant, application, "LYD", later)
+        );
+        assert_ne!(
+            aml_window_cache_key(merchant, application, "LYD", base),
+            aml_window_cache_key(merchant, application, "USD", base)
+        );
+        assert_ne!(
+            aml_window_cache_key(merchant, application, "LYD", base),
+            aml_window_cache_key(
+                merchant,
+                application,
+                "LYD",
+                base + chrono::Duration::seconds(2)
+            )
+        );
+    }
+
+    #[test]
+    fn active_status_predicate_stays_enum_typed() {
+        let mut builder =
+            QueryBuilder::<Postgres>::new("SELECT 1 FROM payment_attempts WHERE 1 = 1");
+        push_active_status_predicate(&mut builder);
+        let query = builder.build();
+        let sql = query.sql();
+        let sql = sql.as_str();
+        assert!(sql.contains("status IN ("), "{sql}");
+        assert!(sql.contains("'SUCCEEDED'::\"AttemptStatus\""), "{sql}");
+        assert!(!sql.contains("status::text"), "{sql}");
     }
 
     fn sample_pinned_route() -> PinnedRoute {

@@ -30,7 +30,7 @@ tests:
   - backend-rs/crates/pg-ledger/tests/live_pg.rs
 gaps:
   - The migration history is forward-only; there are no down migrations. Recovery is restore/PITR or a new forward migration.
-  - Schema 48 is the version constant; migrations 56–59 add tables/columns/indexes inside the 48 window without bumping the version, so the boot gate accepts the same `[47,48]` band for all of them.
+  - Schema 48 is the version constant; migrations 56–60 add tables/columns/indexes inside the 48 window without bumping the version, so the boot gate accepts the same `[47,48]` band for all of them.
   - Legacy tables use `timestamp(3)` without time zone; new/Evolution tables use `timestamptz(3)`. `core-rs schema list-naive-timestamps` reports the remaining naive columns by relation size.
   - The SQL-only allowlist fingerprints 525 objects; a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
   - The generated metadata/codegen is a parity bridge; there is no runtime Prisma client.
@@ -45,7 +45,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **59 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **525 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -91,7 +91,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Migrations 56–59 (system finalization) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
+Migrations 56–60 (system finalization and the checkout hot-path indexes/projection shards) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
 
 ### 3.3 Migration history in phases
 
@@ -109,6 +109,7 @@ The history is generated in the migration catalog; the phases are:
 | Certificates/guards/currency | `20261123100000_opaque_academy_certificates`, `20261124120000_append_only_case_and_storage_guards`, `20261124150000_currency_context_and_aggregates`, `20261124170000_attempt_wallet_snapshot` | durable certificates, case/storage guards, reconciliation currency/context, attempt wallet snapshot |
 | Communication/retention | `20261126100000_communication_channels`, `20261129160000_retention_role_and_purge`, `20261130120000_incident_array_not_null`, `20261130140000_db_integrity_hardening` | SMTP/SMS/Google settings, retention role/purge, incident arrays, integrity hardening |
 | Evolution (schema 48) | `20261201090000_evolution_database_v2`, `20261201090100_evolution_v2_concurrent_indexes` | runtime roles/RLS, balanced-entry trigger + `payload_hash`, `payment_attempt_details`, partitioned v2 queues, archives, `rm_ledger_daily_balances`, concurrent indexes |
+| Checkout hot-path indexes (schema 48) | `20261206150000_ledger_projection_shards_and_hot_indexes` | shards `rm_ledger_daily_balances` by `shard_id` + summary view, `merchant_events` dedupe index, AML covering indexes |
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
 
 ### 3.4 Constraints and triggers
@@ -222,7 +223,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -252,7 +253,7 @@ Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 59 migrations and a boot gate.
+- Schema 48 with 60 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (525) and DDL snapshot/codegen gates.
@@ -316,3 +317,5 @@ Fresh install: `migrate deploy` runs the 59 migrations in order, then `seed base
 
 - 2026-11-03: Initial canonical data part.
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
+
+- 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
