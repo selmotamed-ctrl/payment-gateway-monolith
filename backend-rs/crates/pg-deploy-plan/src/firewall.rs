@@ -80,18 +80,25 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
         let mut warnings = Vec::new();
         let mut rules = Vec::new();
 
-        // SSH: management allowlist. An empty allowlist is a warning, not a silent `any`.
-        let management = cidrs(&config.network.lan_allowlist);
+        // SSH: dedicated management allowlist, falling back to `lan_allowlist` for historical
+        // documents. An empty allowlist is a warning, not a silent `any`.
+        let management_list = if config.network.ssh_allowlist.is_empty() {
+            &config.network.lan_allowlist
+        } else {
+            &config.network.ssh_allowlist
+        };
+        let management = cidrs(management_list);
+        let lan = cidrs(&config.network.lan_allowlist);
         if management.is_empty() {
             warnings.push(format!(
-                "{}: network.lan_allowlist is empty; SSH is open to any source",
+                "{}: network.ssh_allowlist and network.lan_allowlist are empty; SSH is open to any source",
                 host.name
             ));
             rules.push(FirewallRule {
                 port: host.ssh_port,
                 proto: Proto::Tcp,
                 from: Vec::new(),
-                comment: "ssh (unrestricted: lan_allowlist is empty)".to_owned(),
+                comment: "ssh (unrestricted: no management allowlist)".to_owned(),
             });
         } else {
             rules.push(FirewallRule {
@@ -159,7 +166,7 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                     } else {
                         push(
                             admin.nginx_port,
-                            management.clone(),
+                            lan.clone(),
                             "admin portal from the LAN allowlist",
                         );
                     }
@@ -173,7 +180,7 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                         if lan_port > 0 {
                             push(
                                 lan_port,
-                                management.clone(),
+                                lan.clone(),
                                 "merchant LAN portal from LAN allowlist",
                             );
                         }
@@ -188,7 +195,7 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                         if lan_port > 0 {
                             push(
                                 lan_port,
-                                management.clone(),
+                                lan.clone(),
                                 "checkout LAN portal from LAN allowlist",
                             );
                         }
@@ -200,9 +207,22 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                     push(port, local.clone(), "fake-rails-back from local nginx");
                     push(
                         config.services.fake_rails.nginx_port,
-                        management.clone(),
+                        lan.clone(),
                         "fake rails tester portal from the LAN allowlist",
                     );
+                    // A remote core reaches /control through the internal-TLS vhost one port
+                    // above the tester portal. Without this rule nftables drops the handshake.
+                    if config
+                        .hosts
+                        .iter()
+                        .any(|core| core.has_role(Role::Core) && core.name != host.name)
+                    {
+                        push(
+                            crate::fake_rails::control_port(config),
+                            core_sources.clone(),
+                            "fake rails /control proxy from core hosts",
+                        );
+                    }
                 }
                 Role::Db | Role::PgPrimary | Role::PgReplica => {
                     let port = planned_port(&desired, &host.name, "pg-postgres-primary")
@@ -266,17 +286,17 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
             if is_monitor {
                 push(
                     obs.prometheus.port,
-                    management.clone(),
+                    lan.clone(),
                     "Prometheus UI from LAN allowlist",
                 );
                 push(
                     obs.alertmanager.port,
-                    management.clone(),
+                    lan.clone(),
                     "Alertmanager UI from LAN allowlist",
                 );
                 push(
                     obs.grafana.port,
-                    management.clone(),
+                    lan.clone(),
                     "Grafana dashboard from LAN allowlist",
                 );
             }
@@ -321,7 +341,7 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
             if on_host {
                 push(
                     config.uat_studio.nginx_port,
-                    management.clone(),
+                    lan.clone(),
                     "UAT Studio from LAN allowlist",
                 );
             }
@@ -329,7 +349,7 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
         if !config.is_production() && config.mail_sink.enabled && host.roles.contains(&Role::Core) {
             push(
                 config.mail_sink.http_port,
-                management.clone(),
+                lan.clone(),
                 "local mail sink web inbox from LAN allowlist",
             );
         }
@@ -586,6 +606,24 @@ mod tests {
     }
 
     #[test]
+    fn ssh_allowlist_is_independent_from_the_lan_allowlist() {
+        let mut config = config();
+        config.network.ssh_allowlist = vec!["192.0.2.10/32".to_owned()];
+        let plan = &plan_firewall(&config)[0];
+        assert!(
+            plan.ruleset
+                .contains("tcp dport 22 ip saddr { 192.0.2.10/32 } accept"),
+            "{}",
+            plan.ruleset
+        );
+        assert!(
+            plan.ruleset.contains("10.0.0.0/24"),
+            "the LAN vhosts must keep using the LAN allowlist: {}",
+            plan.ruleset
+        );
+    }
+
+    #[test]
     fn every_host_gets_a_complete_default_drop_ruleset() {
         let plans = plan_firewall(&config());
         assert_eq!(plans.len(), 5);
@@ -657,6 +695,48 @@ mod tests {
         assert!(admin
             .ruleset
             .contains("tcp dport 8443 ip saddr { 10.0.0.0/24 }"));
+    }
+
+    #[test]
+    fn remote_fake_rails_control_is_open_only_to_core_hosts() {
+        let mut cfg = config();
+        cfg.services.fake_rails.enabled = true;
+        cfg.hosts
+            .push(host("rails-1", &[Role::FakeRails], "10.0.0.60", None));
+        let plans = plan_firewall(&cfg);
+        let rails = plans
+            .iter()
+            .find(|plan| plan.host == "rails-1")
+            .expect("rails host");
+        assert!(
+            rails
+                .ruleset
+                .contains("tcp dport 8445 ip saddr { 10.0.0.11/32 }"),
+            "{}",
+            rails.ruleset
+        );
+        assert!(
+            !rails.ruleset.contains("tcp dport 8445 accept"),
+            "the control proxy must never be open to any source: {}",
+            rails.ruleset
+        );
+
+        // A co-located-only Fake Rails host needs no control-proxy rule at all.
+        let mut local = cfg.clone();
+        local.hosts.retain(|host| host.name != "core-1");
+        local
+            .hosts
+            .iter_mut()
+            .find(|host| host.name == "rails-1")
+            .expect("rails host")
+            .roles
+            .push(Role::Core);
+        let local_plan = plan_firewall(&local);
+        let local_rails = local_plan
+            .iter()
+            .find(|plan| plan.host == "rails-1")
+            .expect("local rails host");
+        assert!(!local_rails.ruleset.contains("tcp dport 8445"));
     }
 
     #[test]

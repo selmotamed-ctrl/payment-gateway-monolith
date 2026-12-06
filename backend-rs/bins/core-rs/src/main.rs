@@ -147,6 +147,9 @@ fn hydrate_secret(name: &str) {
 fn hydrate_runtime_secrets() {
     hydrate_secret("OBJECT_STORAGE_KEK_KEYRING");
     hydrate_secret("FAKE_RAILS_CONTROL_TOKEN");
+    hydrate_secret("SMTP_PASSWORD");
+    hydrate_secret("SMS_WEBHOOK_SECRET");
+    hydrate_secret("GOOGLE_CLIENT_SECRET");
 }
 
 #[ntex::main(name = "core-rs", signals = false)]

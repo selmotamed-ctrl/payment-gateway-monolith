@@ -168,6 +168,10 @@ fn tls_plan_has_cert_paths_and_hostssl_only_hba() {
     assert!(!text.contains("host all"));
     assert!(!text.contains("host     all"));
     assert!(text.contains("clientcert=verify-ca"));
+    // The audit/log tiers share the primary cluster in this fixture; their owner/writer roles
+    // must be admitted for remote core/backup sources, not only through loopback.
+    assert!(text.contains("gw_audit_writer"), "{text}");
+    assert!(text.contains("gw_log_writer"), "{text}");
     let pgbouncer = plan_storage(
         &config(),
         &overrides(),

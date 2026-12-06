@@ -62,6 +62,7 @@ http = "1"
 
 # TLS / X.509
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 rustls-pemfile = "2.2"
 rustls-pki-types = "1.16"
 x509-parser = "0.18.1"

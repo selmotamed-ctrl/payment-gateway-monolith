@@ -3,7 +3,7 @@ id: deploy.codespaces
 title: GitHub Codespaces and One-Command Local Launcher
 status: partial
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-05
 verified_against: rust-deploy-engine-pgctl+working-tree
 code:
   - .devcontainer/devcontainer.json
@@ -29,6 +29,7 @@ tests:
   - backend-rs/bins/pgctl/src/commands_local.rs
   - backend-rs/bins/core-rs/tests/**
   - .github/workflows/ci.yml
+  - tests/unit/codespaces-workflow.test.ts
 gaps:
   - "The dev container (image build, compose services, port forwarding) is statically validated in CI; it has not been exercised inside a real GitHub Codespace by the authors of this part (TRACKER GAP-079)."
   - "Only the OTP-pull rails (Edfali, Sadad) were verified end to end through the launcher; the other seeded rails may still have contract drift (TRACKER GAP-080)."
@@ -73,7 +74,9 @@ The compose environment points `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATAB
 
 ### 3.2 Launcher (`scripts/codespaces-start.sh`)
 
-Commands: `start [core|merchant-demo|full] [--rebuild]`, `stop`, `status`, `urls`, `credentials`, `logs <service>`, `smoke`, `reset-db --yes-delete-dev-database`.
+Commands: `start [core|merchant-demo|full] [--detach] [--rebuild]`, `stop`, `status`, `urls`, `credentials`, `logs <service>`, `smoke`, `reset-db --yes-delete-dev-database`.
+
+`--detach` is what non-interactive callers (CI) use: `pgctl local up` is a foreground supervisor that only returns on Ctrl-C/SIGTERM, so the launcher starts it with `nohup`, records its pid in `.local/codespaces/pids/pgctl-local-up.pid`, waits up to `CODESPACES_READY_TIMEOUT` seconds (default 180) for core's mTLS `/health`, and returns. `stop` sends SIGTERM to that supervisor first (it stops its children), then runs `pgctl local down` for leftovers and stops the portals.
 
 | Profile | Services |
 | :--- | :--- |
@@ -90,7 +93,7 @@ Start sequence:
 5. `core-rs migrate deploy` on the Live and Sandbox databases (the Sandbox URL carries the plane option);
 6. guarded `core-rs seed base` on both databases, `core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `core-rs seed fake-rails`;
 7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
-8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`.
+8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`; with `--detach` the supervisor runs in the background (log `.local/codespaces/logs/pgctl-local-up.log`) and the launcher returns once core answers its mTLS health endpoint.
 
 **Ports** (schema defaults): core 4000, sandbox core 4005, admin-edge 4101, merchant-edge 4102, checkout-edge 4103, Fake Rails 4104, portals 5101-5104 (preview).
 
@@ -127,6 +130,7 @@ The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLA
 
 - `scripts/deploy-localhost.sh` refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`; the Codespaces launcher is development-only by construction (loopback, generated secrets).
 - Before starting, every port in the chosen profile is checked; a foreign listener stops the run with a clear message instead of an `EADDRINUSE` crash after seeding.
+- `--detach` only returns when `https://127.0.0.1:<core port>/health` answers 200 with the generated client certificate; a supervisor that exits early or a core that never becomes ready fails the command with the supervisor log path. A detached supervisor is recognised (and only then signalled) by both its pid file and a `pgctl local up` command line, so a recycled pid is never killed.
 - A pid file is trusted only while the process runs in that service's workspace directory (or matches its binary), so a recycled pid is never signalled.
 - Service logs live under `.local/codespaces/logs/`; pids under `.local/codespaces/pids/`.
 - Changing key material after seeding is refused: `.local/codespaces/kms.fingerprint` records the key identity, and a database with data but no matching key stops the launcher with instructions to restore the secrets or reset.
@@ -141,6 +145,7 @@ The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLA
 | `SANDBOX_DB_NAME` | launcher | Sandbox database (default `<DB_NAME>_sandbox`). |
 | `CODESPACES_SECRETS_FILE` / `LOCAL_SECRETS_FILE` | launcher / deploy-localhost | Secret store override. |
 | `PGCTL_CONFIG` | launcher | Generated `pgctl.toml` (default `.local/codespaces/pgctl.toml`, copied from `backend-rs/pgctl.dev.toml.example`). |
+| `CODESPACES_READY_TIMEOUT` | launcher (`--detach`) | Seconds the detached start waits for core's mTLS `/health` before failing (default 180). |
 | `PGCTL_SECRETS_FILE` | `pgctl local up` | Resolves `secret:<name>`; set to the launcher's `secrets.env`. |
 | `PGCTL_LOCAL_BIN_DIR`, `PGCTL_LOCAL_STATE_DIR`, `PGCTL_LOCAL_READY_TIMEOUT_MS`, `PGCTL_LOCAL_STOP_TIMEOUT_MS` | `pgctl local` | Binary/state roots and timeouts. |
 | `REDIS_URL` | core | Optional cache/velocity store (compose sets `redis://redis:6379`). |
@@ -154,6 +159,7 @@ Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 
 ```bash
 ./scripts/codespaces-start.sh               # start (merchant-demo)
 ./scripts/codespaces-start.sh start full    # admin + every portal
+./scripts/codespaces-start.sh start core --detach  # background start (CI, non-interactive)
 ./scripts/codespaces-start.sh smoke         # 17 real HTTP checks incl. mTLS and a Sandbox payment
 ./scripts/codespaces-start.sh credentials   # development logins
 ./scripts/codespaces-start.sh stop
@@ -164,7 +170,7 @@ The smoke test (`scripts/codespaces-smoke.ts`) checks edge/daemon health, the th
 
 Codespaces stop after inactivity: processes die, the PostgreSQL volume and `.local/` survive; run the start command again. Deleting the Codespace deletes both.
 
-CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the compose file, boots the `core` profile against a PostgreSQL 18 service, proves `core-rs` rejects a client without a certificate, and runs the start command twice to prove idempotence.
+CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the compose file, boots the `core` profile **detached** against a PostgreSQL 18 service, proves `core-rs` rejects a client without a certificate and accepts a generated client certificate, then starts it a second time and verifies the base seed marker is unchanged and core is still healthy (idempotence without reseeding). The stop step runs with `if: always()` so a failed check never leaves a supervisor behind.
 
 ## 7. Status and deviations
 
@@ -188,7 +194,6 @@ CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the
 ### Known risks
 
 - `merchant-demo` has no object vault, so KYB uploads, dispute evidence and report asset bundles need `full` or the real deploy stack.
-- A fresh launcher run stops at `admin dev-users` until the script's `--unscoped` flag is replaced by `DEV_MERCHANT_UNSCOPED=true` (see the gaps).
 - The Fake Rails SDK has no SRI hash and the checkout embed policy only exempts loopback HTTP, so an embedded widget from a forwarded HTTPS Codespace origin is rejected; OTP-pull/redirect rails are unaffected.
 - The generated `pgctl.toml` is a copy of `pgctl.dev.toml.example`; editing it changes only the local run, not the deployed document.
 - The launcher builds Rust binaries with the host toolchain; a missing `cargo` fails before anything starts.
@@ -200,7 +205,7 @@ bash -n scripts/codespaces-start.sh scripts/deploy-localhost.sh .devcontainer/po
 ./scripts/codespaces-start.sh smoke
 ```
 
-CI parses the devcontainer/compose files, boots the `core` profile, runs the smoke test and the idempotence check. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
+CI parses the devcontainer/compose files, boots the `core` profile detached, proves mTLS in both directions, checks the second start reuses the base seed and keeps core healthy, and stops the stack. `tests/unit/codespaces-workflow.test.ts` pins the CI contract (detached boot, both mTLS probes, seed-marker check, `if: always()` stop) and the launcher's `--detach`/supervisor-stop implementation. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
 
 ## 9. Source references
 
@@ -226,3 +231,4 @@ CI parses the devcontainer/compose files, boots the `core` profile, runs the smo
 
 - 2026-11-26: initial canonical part (Bun/PM2 launcher).
 - 2026-12-02: rewritten for the Rust stack (`core-rs`, `pgctl pki dev`, `pgctl local up`); the launcher no longer starts Bun backends with `bun run`.
+- 2026-12-05: added `--detach` and fixed the CI `codespaces` job. `pgctl local up` supervises in the foreground, so the job's bare `start core` blocked until the 30-minute job timeout and the mTLS/idempotence steps never ran. `--detach` starts the supervisor with `nohup`, waits for core's mTLS health endpoint, and `stop` terminates the supervisor before `pgctl local down`; the CI job now proves mTLS in both directions and checks the base seed marker before and after the second start.

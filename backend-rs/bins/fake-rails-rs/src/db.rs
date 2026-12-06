@@ -209,7 +209,13 @@ fn migrate_legacy_schema(connection: &mut Connection) -> ApiResult<()> {
             ))?;
         }
     }
-    connection.execute_batch("UPDATE fake_schema_version SET version = 2 WHERE version < 2")?;
+    // `schema.sql` already inserts 3 on a fresh store; for an existing store it adds the new row
+    // beside the old one, so drop the older versions before normalising instead of colliding on
+    // the primary key.
+    connection.execute_batch(
+        "DELETE FROM fake_schema_version WHERE version < 3;
+         INSERT OR IGNORE INTO fake_schema_version (version) VALUES (3);",
+    )?;
     Ok(())
 }
 

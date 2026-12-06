@@ -345,6 +345,23 @@ pub fn parse_replica_nodes(value: &str) -> Vec<ReplicaEndpoint> {
             Some((id, rest)) => (id.to_owned(), rest),
             None => (entry.to_owned(), entry),
         };
+        // Bracketed IPv6 (`[2001:db8::1]:5433`) must be parsed before the generic colon split;
+        // otherwise the address is split into many pieces and misread.
+        if let Some(rest) = without_node_id.strip_prefix('[') {
+            if let Some((host, tail)) = rest.split_once(']') {
+                if !host.is_empty() {
+                    entries.push(ReplicaEndpoint {
+                        id,
+                        host: host.to_owned(),
+                        port: tail
+                            .strip_prefix(':')
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(5432),
+                    });
+                }
+                continue;
+            }
+        }
         let pieces: Vec<&str> = without_node_id.split(':').collect();
         if pieces.len() >= 4 {
             let host = pieces[2].to_owned();
@@ -943,6 +960,11 @@ mod tests {
         assert_eq!(nodes[0].host, "10.0.0.1");
         assert_eq!(nodes[1].port, 5433);
         assert_eq!(nodes[2].host, "plain");
+
+        let ipv6 = parse_replica_nodes("node1@[2001:db8::1]:6543");
+        assert_eq!(ipv6.len(), 1);
+        assert_eq!(ipv6[0].host, "2001:db8::1");
+        assert_eq!(ipv6[0].port, 6543);
     }
 
     fn config_with_redis(url: &str) -> Config {

@@ -19,6 +19,8 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use pg_deploy_config::{PgctlConfig, Role};
+use pg_deploy_plan::storage::redis::sentinel_targets;
+use pg_deploy_plan::storage::{SentinelMode, StorageSettings, Topology};
 use serde::{Deserialize, Serialize};
 
 use crate::util::sanitize_component;
@@ -562,6 +564,29 @@ pub fn topology_specs(config: &PgctlConfig, leaf_days: u16) -> Vec<CertificateSp
         }
     }
 
+    // Patroni and etcd authenticate both peers and clients with a serverAuth+clientAuth leaf.
+    // One leaf per database node is installed as `server.crt/key` in both TLS directories by
+    // `pgctl provision --target postgres`.
+    let storage = pg_deploy_plan::StorageSettings::from_config(config);
+    if storage.postgres.ha == pg_deploy_plan::storage::HaMode::Patroni {
+        let mut db_hosts: Vec<&pg_deploy_config::Host> = config
+            .hosts
+            .iter()
+            .filter(|host| host.has_role(Role::PgPrimary) || host.has_role(Role::PgReplica))
+            .collect();
+        db_hosts.sort_by(|left, right| left.name.cmp(&right.name));
+        for host in db_hosts {
+            push_spec(
+                &mut specs,
+                storage_server_spec("patroni", host, &["patroni", "server", "client"], leaf_days),
+            );
+            push_spec(
+                &mut specs,
+                storage_server_spec("etcd", host, &["etcd", "server", "client"], leaf_days),
+            );
+        }
+    }
+
     let redis_hosts: Vec<&pg_deploy_config::Host> = config
         .hosts
         .iter()
@@ -580,6 +605,29 @@ pub fn topology_specs(config: &PgctlConfig, leaf_days: u16) -> Vec<CertificateSp
                 &mut specs,
                 storage_server_spec("redis", host, &["redis", "server"], leaf_days),
             );
+        }
+    }
+
+    // Sentinel listeners get their own server identity. Reusing the Redis data-host key would
+    // copy that private key to every Sentinel machine and give it the wrong SANs.
+    let storage = StorageSettings::from_config(config);
+    let topology = Topology::from_config(config);
+    if storage.redis.enabled && storage.redis.ha == SentinelMode::Sentinel {
+        for target in sentinel_targets(&storage.redis, &topology, config) {
+            let Some(host_name) = target.host.as_deref() else {
+                continue;
+            };
+            if let Some(host) = config.hosts.iter().find(|host| host.name == host_name) {
+                push_spec(
+                    &mut specs,
+                    storage_server_spec(
+                        "redis-sentinel",
+                        host,
+                        &["redis", "sentinel", "server"],
+                        leaf_days,
+                    ),
+                );
+            }
         }
     }
 
@@ -667,7 +715,7 @@ fn external_storage_spec(
 /// `server_tls_cert_file`, as the *client* to PostgreSQL (`clientcert=verify-ca`), so it needs both
 /// EKUs. PostgreSQL and Redis leaves stay server-only.
 fn storage_kind(prefix: &str) -> CertKind {
-    if prefix == "pgbouncer" {
+    if matches!(prefix, "pgbouncer" | "patroni" | "etcd") {
         CertKind::ServerClient
     } else {
         CertKind::Server
@@ -745,6 +793,49 @@ mod tests {
             roles: roles.to_vec(),
             ..Host::default()
         }
+    }
+
+    #[test]
+    fn patroni_topology_adds_server_client_patroni_and_etcd_leaves() {
+        let mut config = config_with(vec![
+            host("db-1", "10.0.0.21", &[Role::PgPrimary]),
+            host("db-2", "10.0.0.22", &[Role::PgReplica]),
+        ]);
+        config.database.mode = pg_deploy_config::DatabaseMode::Managed;
+        config.storage.postgres.ha = Some(pg_deploy_config::HaMode::Patroni);
+
+        let specs = topology_specs(&config, 90);
+        for (name, cn, ip) in [
+            ("patroni-db-1", "db-1", "10.0.0.21"),
+            ("patroni-db-2", "db-2", "10.0.0.22"),
+        ] {
+            let spec = specs
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(spec.kind, CertKind::ServerClient);
+            assert_eq!(spec.cn, cn);
+            assert!(spec.ip_sans.iter().any(|san| san == ip), "{name}: {spec:?}");
+            assert!(spec.roles.iter().any(|role| role == "patroni"));
+        }
+        for (name, cn, ip) in [
+            ("etcd-db-1", "db-1", "10.0.0.21"),
+            ("etcd-db-2", "db-2", "10.0.0.22"),
+        ] {
+            let spec = specs
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(spec.kind, CertKind::ServerClient);
+            assert_eq!(spec.cn, cn);
+            assert!(spec.ip_sans.iter().any(|san| san == ip), "{name}: {spec:?}");
+            assert!(spec.roles.iter().any(|role| role == "etcd"));
+        }
+
+        config.storage.postgres.ha = Some(pg_deploy_config::HaMode::None);
+        let plain = topology_specs(&config, 90);
+        assert!(!plain.iter().any(|spec| spec.name.starts_with("patroni-")));
+        assert!(!plain.iter().any(|spec| spec.name.starts_with("etcd-")));
     }
 
     #[test]

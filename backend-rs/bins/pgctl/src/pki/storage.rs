@@ -13,8 +13,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pg_deploy_config::{PgctlConfig, Role};
-use pg_deploy_plan::storage::redis::REDIS_TLS_DIR;
+use pg_deploy_config::{DatabaseTlsMode, PgctlConfig, Role};
+use pg_deploy_plan::storage::redis::{sentinel_targets, REDIS_TLS_DIR};
+use pg_deploy_plan::storage::{SentinelMode, StorageSettings, Topology};
 use serde::Serialize;
 
 use crate::util::{expand_tilde, sanitize_component};
@@ -28,13 +29,14 @@ pub const PLAN_SECTION: &str = "storage-tls";
 /// One storage server endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StorageEndpoint {
-    /// Host name (node id, or the external host for an operator-managed server).
+    /// Host name (node id, external host, or the plan id of a Sentinel instance).
     pub host: String,
     /// Listener port.
     pub port: u16,
     /// Certificate name (`postgres-db-1`).
     pub certificate: String,
-    /// Whether `pgctl` provisions this server (false for an external database host).
+    /// Whether `pgctl` provisions this server (false for an external database host or a Sentinel
+    /// entry that matches no `[[hosts]]` node).
     pub managed: bool,
     /// Local certificate path (operator host / PKI directory).
     pub server_cert: String,
@@ -90,6 +92,13 @@ pub struct StorageTlsPlan {
     pub pgbouncer: Vec<StorageEndpoint>,
     /// Redis / Valkey listeners.
     pub redis: Vec<StorageEndpoint>,
+    /// Sentinel listeners when `storage.redis.ha = "sentinel"`. Each Sentinel host must receive
+    /// the same CA, server leaf and `redis-client` leaf as the Redis data host.
+    pub sentinels: Vec<StorageEndpoint>,
+    /// Patroni REST/listener endpoints when `storage.postgres.ha = "patroni"` and TLS is on.
+    pub patroni: Vec<StorageEndpoint>,
+    /// etcd client/peer listeners when `storage.postgres.ha = "patroni"` and TLS is on.
+    pub etcd: Vec<StorageEndpoint>,
     /// Client certificates used by storage links.
     pub clients: Vec<StorageClient>,
     /// Operational guidance for the D5 provisioners and client configuration.
@@ -100,7 +109,12 @@ impl StorageTlsPlan {
     /// Number of server endpoints in the section.
     #[must_use]
     pub fn endpoint_count(&self) -> usize {
-        self.postgres.len() + self.pgbouncer.len() + self.redis.len()
+        self.postgres.len()
+            + self.pgbouncer.len()
+            + self.redis.len()
+            + self.sentinels.len()
+            + self.patroni.len()
+            + self.etcd.len()
     }
 
     /// Whether there is anything to report.
@@ -191,6 +205,23 @@ fn pgbouncer_install() -> BTreeMap<String, String> {
     ])
 }
 
+fn patroni_install(tls_dir: &str) -> BTreeMap<String, String> {
+    tls_install(tls_dir)
+}
+
+fn etcd_install(tls_dir: &str) -> BTreeMap<String, String> {
+    tls_install(tls_dir)
+}
+
+fn tls_install(tls_dir: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("server_cert".to_owned(), format!("{tls_dir}/server.crt")),
+        ("server_key".to_owned(), format!("{tls_dir}/server.key")),
+        ("ca_file".to_owned(), format!("{tls_dir}/ca.crt")),
+        ("crl_file".to_owned(), format!("{tls_dir}/crl.pem")),
+    ])
+}
+
 fn redis_install() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("directory".to_owned(), REDIS_TLS_DIR.to_owned()),
@@ -208,6 +239,16 @@ fn redis_install() -> BTreeMap<String, String> {
             format!("{REDIS_TLS_DIR}/ca-chain.crt"),
         ),
         ("crl_file".to_owned(), format!("{REDIS_TLS_DIR}/crl.pem")),
+        // Every Redis and Sentinel host presents this leaf to `tls-auth-clients yes` listeners
+        // (the provisioner's own probes do too); it is never the CA alone.
+        (
+            "client_cert".to_owned(),
+            format!("{REDIS_TLS_DIR}/client.crt"),
+        ),
+        (
+            "client_key".to_owned(),
+            format!("{REDIS_TLS_DIR}/client.key"),
+        ),
     ])
 }
 
@@ -249,6 +290,7 @@ pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> Sto
     let mut postgres = Vec::new();
     let mut pgbouncer = Vec::new();
     let mut redis = Vec::new();
+    let mut sentinels = Vec::new();
 
     let mut pg_hosts: Vec<&pg_deploy_config::Host> = config
         .hosts
@@ -400,12 +442,113 @@ pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> Sto
         }
     }
 
+    // Sentinel listeners reuse the Redis server leaf (its SANs cover the Redis data host, not the
+    // Sentinel host) and present `redis-client` to the Redis listener; every probe that talks to
+    // the Sentinel needs the same client leaf because the Sentinel listener also runs
+    // `tls-auth-clients yes`. Deliver the material to every selected Sentinel host so a separate
+    // machine does not fail at `verify-tls-material` with only the CA.
+    let storage_settings = StorageSettings::from_config(config);
+    let topology = Topology::from_config(config);
+    if storage_settings.redis.enabled
+        && storage_settings.redis.ha == SentinelMode::Sentinel
+        && !topology.redis.is_empty()
+    {
+        for target in sentinel_targets(&storage_settings.redis, &topology, config) {
+            let Some(host_name) = target.host.as_deref() else {
+                // Raw address with no matching `[[hosts]]` node: the plan warning already says
+                // the executor cannot deliver material there.
+                continue;
+            };
+            let Some(spec) = spec_for("redis-sentinel", host_name) else {
+                continue;
+            };
+            let install = redis_install();
+            let settings = format!(
+                "Sentinel {} at {}:{} (hosts[] node {host_name}); TLS with ca-chain.crt, the \
+                 per-Sentinel server leaf for the listener and redis-client for the apply/monitor probes",
+                target.id, target.bind_ip, target.port
+            );
+            sentinels.push(endpoint(
+                &paths,
+                spec,
+                EndpointRequest {
+                    host: &target.id,
+                    port: target.port,
+                    managed: true,
+                    install,
+                    client_name: "redis-client",
+                    client_settings: settings,
+                },
+            ));
+        }
+    }
+
+    // Patroni and etcd authenticate peers and clients with the same internal-CA leaf. Each
+    // database node's leaf is installed as server.crt/server.key in both TLS directories; the
+    // `verify-tls-material` step in the Patroni plan checks exactly these four files.
+    let mut patroni = Vec::new();
+    let mut etcd = Vec::new();
+    if storage_settings.postgres.ha == pg_deploy_plan::storage::HaMode::Patroni
+        && pg_deploy_plan::storage::patroni::tls_enabled(&storage_settings)
+    {
+        let mut db_hosts: Vec<&pg_deploy_config::Host> = config
+            .hosts
+            .iter()
+            .filter(|host| host.has_role(Role::PgPrimary) || host.has_role(Role::PgReplica))
+            .collect();
+        db_hosts.sort_by(|left, right| left.name.cmp(&right.name));
+        for host in db_hosts {
+            if let Some(spec) = spec_for("patroni", &host.name) {
+                let install = patroni_install(&storage_settings.patroni.tls_dir());
+                let settings = format!(
+                    "https://{}:{} (Patroni REST; TLS with ca.crt and server.crt/key from {})",
+                    host.peer_address(),
+                    storage_settings.patroni.restapi_port,
+                    storage_settings.patroni.tls_dir()
+                );
+                patroni.push(endpoint(
+                    &paths,
+                    spec,
+                    EndpointRequest {
+                        host: &host.name,
+                        port: storage_settings.patroni.restapi_port,
+                        managed: true,
+                        install,
+                        client_name: &spec.name,
+                        client_settings: settings,
+                    },
+                ));
+            }
+            if let Some(spec) = spec_for("etcd", &host.name) {
+                let install = etcd_install(&storage_settings.patroni.etcd_tls_dir());
+                let settings = format!(
+                    "https://{}:{} (etcd client/peer; TLS with ca.crt and server.crt/key from {})",
+                    host.peer_address(),
+                    storage_settings.patroni.etcd_client_port,
+                    storage_settings.patroni.etcd_tls_dir()
+                );
+                etcd.push(endpoint(
+                    &paths,
+                    spec,
+                    EndpointRequest {
+                        host: &host.name,
+                        port: storage_settings.patroni.etcd_client_port,
+                        managed: true,
+                        install,
+                        client_name: &spec.name,
+                        client_settings: settings,
+                    },
+                ));
+            }
+        }
+    }
+
     let mut clients = Vec::new();
     for (name, used_by) in [
         ("pg-client", vec!["core", "backup", "migrations"]),
         ("audit-db-client", vec!["core-audit-writer"]),
         ("log-db-client", vec!["core-log-writer"]),
-        ("redis-client", vec!["core", "workers"]),
+        ("redis-client", vec!["core", "workers", "sentinel"]),
         ("wal-archive-client", vec!["postgres archive_command"]),
         ("backup-client", vec!["backup control"]),
         ("object-storage-client", vec!["core", "backup"]),
@@ -423,11 +566,13 @@ pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> Sto
         "PostgreSQL: ssl_ca_file = ca-chain.crt, ssl_crl_file = crl.pem, hostssl rows use clientcert=verify-full; the server certificate is signed by the internal intermediate, not self-signed.".to_owned(),
         "PgBouncer: server_tls_sslmode = verify-full and client_tls_sslmode = verify-full with ca.crt, server.crt/server.key and crl.pem installed under /etc/pgbouncer/tls.".to_owned(),
         "Redis/Valkey: tls-port with port 0, tls-auth-clients yes, tls-ca-cert-file ca-chain.crt, tls-cert-file/tls-key-file from /etc/pg-redis/tls; clients use rediss:// with the redis-client certificate.".to_owned(),
+        "Redis Sentinel: every Sentinel host (storage.redis.sentinel_hosts, matched to a [[hosts]] node by name/address) receives ca.crt, its own redis-sentinel-<host> server leaf with the Sentinel host SANs and the redis-client leaf under /etc/pg-redis/tls. The apply and monitor probes present redis-client because the Sentinel listener runs tls-auth-clients yes; the listener uses the per-Sentinel server leaf.".to_owned(),
+        "Patroni/etcd: each database node receives a patroni-<host> and etcd-<host> server-client leaf; --target postgres installs them as server.crt/server.key plus ca.crt/crl.pem under /etc/patroni/tls and /etc/etcd/tls. etcd peer and client auth both use the same leaf.".to_owned(),
         "Negative check: a connection with the root CA removed, or with a certificate issued by another CA, must fail the handshake (TLS verification, not just encryption).".to_owned(),
     ];
-    if !config.database.tls {
+    if config.database.effective_tls_mode() == DatabaseTlsMode::Off {
         guidance.push(
-            "database.tls is false: a managed PostgreSQL cluster is hostssl-only in this design; set [database].tls = true before applying."
+            "database TLS is off: a managed PostgreSQL cluster is hostssl-only in this design; set [database].tls = true (tls_mode = \"managed\") or tls_mode = \"external\" with operator TLS before applying."
                 .to_owned(),
         );
     }
@@ -459,6 +604,9 @@ pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> Sto
         postgres,
         pgbouncer,
         redis,
+        sentinels,
+        patroni,
+        etcd,
         clients,
         guidance,
     }
@@ -494,6 +642,101 @@ mod tests {
         config.database.tls = true;
         config.redis.enabled = true;
         config.redis.tls = true;
+        config
+    }
+
+    fn patroni_config() -> PgctlConfig {
+        let mut config = config();
+        config.hosts = vec![
+            Host {
+                name: "db-1".to_owned(),
+                address: "10.0.0.21".to_owned(),
+                private_ip: "10.0.0.21".to_owned(),
+                roles: vec![Role::PgPrimary],
+                ..Host::default()
+            },
+            Host {
+                name: "db-2".to_owned(),
+                address: "10.0.0.22".to_owned(),
+                private_ip: "10.0.0.22".to_owned(),
+                roles: vec![Role::PgReplica],
+                ..Host::default()
+            },
+            Host {
+                name: "db-3".to_owned(),
+                address: "10.0.0.23".to_owned(),
+                private_ip: "10.0.0.23".to_owned(),
+                roles: vec![Role::PgReplica],
+                ..Host::default()
+            },
+        ];
+        config.database.pgbouncer = false;
+        config.redis.enabled = false;
+        config.storage.postgres.ha = Some(pg_deploy_config::HaMode::Patroni);
+        config
+    }
+
+    #[test]
+    fn patroni_tls_plan_lists_the_rest_and_etcd_directories() {
+        let plan = plan_for_config(&patroni_config(), None);
+        assert_eq!(plan.postgres.len(), 3);
+        assert_eq!(plan.patroni.len(), 3);
+        assert_eq!(plan.etcd.len(), 3);
+        assert_eq!(plan.endpoint_count(), 9);
+        let patroni = plan
+            .patroni
+            .iter()
+            .find(|endpoint| endpoint.host == "db-1")
+            .expect("patroni db-1");
+        assert_eq!(patroni.certificate, "patroni-db-1");
+        assert_eq!(
+            patroni.install.get("server_cert").map(String::as_str),
+            Some("/etc/patroni/tls/server.crt")
+        );
+        assert_eq!(
+            patroni.install.get("ca_file").map(String::as_str),
+            Some("/etc/patroni/tls/ca.crt")
+        );
+        assert_eq!(
+            patroni.install.get("crl_file").map(String::as_str),
+            Some("/etc/patroni/tls/crl.pem")
+        );
+        let etcd = plan
+            .etcd
+            .iter()
+            .find(|endpoint| endpoint.host == "db-1")
+            .expect("etcd db-1");
+        assert_eq!(etcd.certificate, "etcd-db-1");
+        assert_eq!(
+            etcd.install.get("server_cert").map(String::as_str),
+            Some("/etc/etcd/tls/server.crt")
+        );
+        assert_eq!(
+            etcd.install.get("server_key").map(String::as_str),
+            Some("/etc/etcd/tls/server.key")
+        );
+    }
+
+    fn sentinel_config() -> PgctlConfig {
+        let mut config = config();
+        for (name, address, private_ip) in [
+            ("ha-a", "10.0.0.41", "10.0.0.41"),
+            ("ha-b", "10.0.0.42", "10.0.0.42"),
+            ("ha-c", "10.0.0.43", "10.1.0.43"),
+        ] {
+            config.hosts.push(Host {
+                name: name.to_owned(),
+                address: address.to_owned(),
+                private_ip: private_ip.to_owned(),
+                ..Host::default()
+            });
+        }
+        config.storage.redis.ha = Some(SentinelMode::Sentinel);
+        config.storage.redis.sentinel_hosts = Some(vec![
+            "ha-a:26379".to_owned(),
+            "10.0.0.42".to_owned(),
+            "ha-c".to_owned(),
+        ]);
         config
     }
 
@@ -600,5 +843,150 @@ mod tests {
             "/tmp/pki-test/postgres-db-1.crt"
         );
         assert!(plan.postgres[0].client_cert.ends_with("/pg-client.crt"));
+    }
+
+    #[test]
+    fn every_separate_sentinel_host_gets_the_redis_client_leaf() {
+        let plan = plan_for_config(&sentinel_config(), None);
+        assert_eq!(plan.redis.len(), 1);
+        assert_eq!(plan.sentinels.len(), 3);
+        assert_eq!(
+            plan.endpoint_count(),
+            6,
+            "one PostgreSQL, one PgBouncer, one Redis and three Sentinel endpoints"
+        );
+
+        // The data host carries the leaf too, for the PING/ACL probes.
+        let data = &plan.redis[0];
+        assert_eq!(
+            data.install.get("client_cert").map(String::as_str),
+            Some("/etc/pg-redis/tls/client.crt")
+        );
+        assert_eq!(
+            data.install.get("client_key").map(String::as_str),
+            Some("/etc/pg-redis/tls/client.key")
+        );
+
+        for (index, sentinel) in plan.sentinels.iter().enumerate() {
+            let node = format!("sentinel-{}", index + 1);
+            let host = ["ha-a", "ha-b", "ha-c"][index];
+            assert_eq!(sentinel.host, node);
+            assert!(
+                sentinel.managed,
+                "{node} resolved to a hosts[] node, so apply can deliver material"
+            );
+            assert!(
+                sentinel
+                    .client_settings
+                    .contains(&format!("hosts[] node {host}")),
+                "{}",
+                sentinel.client_settings
+            );
+            // The Sentinel listener runs tls-auth-clients yes and its probes use redis-client.
+            assert_eq!(sentinel.client_cert, "/etc/pg/pki/redis-client.crt");
+            assert_eq!(sentinel.client_key, "/etc/pg/pki/redis-client.key");
+            assert_eq!(
+                sentinel.certificate,
+                format!("redis-sentinel-{host}"),
+                "each Sentinel listener gets its own server leaf"
+            );
+            assert_eq!(
+                sentinel.server_cert,
+                format!("/etc/pg/pki/redis-sentinel-{host}.crt")
+            );
+            assert_eq!(
+                sentinel.install.get("directory").map(String::as_str),
+                Some(REDIS_TLS_DIR)
+            );
+            assert_eq!(
+                sentinel.install.get("client_cert").map(String::as_str),
+                Some("/etc/pg-redis/tls/client.crt"),
+                "the provisioner installs the client leaf under the same Redis TLS path"
+            );
+            assert_eq!(
+                sentinel.install.get("client_key").map(String::as_str),
+                Some("/etc/pg-redis/tls/client.key")
+            );
+            assert_eq!(
+                sentinel.install.get("server_cert").map(String::as_str),
+                Some("/etc/pg-redis/tls/server.crt")
+            );
+        }
+        assert!(plan.clients.iter().any(|client| {
+            client.name == "redis-client" && client.used_by.iter().any(|user| user == "sentinel")
+        }));
+        assert!(plan
+            .guidance
+            .iter()
+            .any(|line| line.contains("Redis Sentinel") && line.contains("redis-client")));
+    }
+
+    #[test]
+    fn an_unresolved_sentinel_endpoint_is_not_issued() {
+        let mut config = sentinel_config();
+        config.storage.redis.sentinel_hosts = Some(vec![
+            "10.9.9.1".to_owned(),
+            "10.9.9.2".to_owned(),
+            "10.9.9.3".to_owned(),
+        ]);
+        let plan = plan_for_config(&config, None);
+        assert!(
+            plan.sentinels.is_empty(),
+            "an entry outside hosts[] has no per-Sentinel certificate to issue"
+        );
+    }
+
+    #[test]
+    fn a_missing_redis_client_leaf_fails_closed_before_apply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = sentinel_config();
+        config.tls.pki_dir = dir.path().display().to_string();
+        for name in [
+            "ca-chain.crt",
+            "crl.pem",
+            "redis-redis-1.crt",
+            "redis-redis-1.key",
+            "redis-sentinel-ha-a.crt",
+            "redis-sentinel-ha-a.key",
+            "redis-sentinel-ha-b.crt",
+            "redis-sentinel-ha-b.key",
+            "redis-sentinel-ha-c.crt",
+            "redis-sentinel-ha-c.key",
+            "redis-client.crt",
+        ] {
+            std::fs::write(dir.path().join(name), format!("fixture-{name}")).expect("write");
+        }
+
+        let error = crate::commands_provision::build_storage_tls_bindings(
+            &config,
+            None,
+            pg_deploy_plan::storage::ProvisionTarget::Redis,
+        )
+        .expect_err("redis-client.key is missing");
+        assert!(error.contains("redis-client.key"), "{error}");
+        assert!(error.contains("pgctl pki issue"), "{error}");
+
+        // With the leaf present every Sentinel host is bound, not only the data host.
+        std::fs::write(dir.path().join("redis-client.key"), "fixture-key").expect("write");
+        let bindings = crate::commands_provision::build_storage_tls_bindings(
+            &config,
+            None,
+            pg_deploy_plan::storage::ProvisionTarget::Redis,
+        )
+        .expect("bindings");
+        for index in 1..=3 {
+            assert!(
+                bindings.contains_key(&format!("sentinel-{index}")),
+                "missing sentinel-{index} binding: {bindings:?}"
+            );
+        }
+        let client_key = bindings["sentinel-1"]
+            .iter()
+            .flat_map(|binding| binding.credentials.iter())
+            .find(|credential| credential.id == "redis-client-key")
+            .expect("sentinel redis-client-key binding");
+        assert_eq!(client_key.path, "/etc/pg-redis/tls/client.key");
+        assert_eq!(client_key.mode, 0o600);
+        assert_eq!(client_key.data, b"fixture-key".to_vec());
     }
 }

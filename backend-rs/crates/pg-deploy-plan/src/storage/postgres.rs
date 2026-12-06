@@ -200,6 +200,24 @@ pub fn plan_postgres(
     let replication_sources = replication_sources(settings, topology, &mut host_findings);
     plan.findings.append(&mut host_findings);
 
+    // When the audit/log databases share the primary cluster, their writer roles must be
+    // admitted for remote core/backup sources. The owner roles are deliberately not added:
+    // migrations use the loopback `all all` rule, and a remote owner rule would grant a
+    // powerful role access to every database on the primary.
+    let shares_primary =
+        |tier: &HostRef| tier.private_ip == primary.private_ip && tier.port == primary.port;
+    let mut extra_roles: Vec<String> = Vec::new();
+    if let Some(audit) = &topology.audit {
+        if shares_primary(audit) {
+            extra_roles.push(settings.audit.writer_role.clone());
+        }
+    }
+    if let Some(log) = &topology.log {
+        if shares_primary(log) {
+            extra_roles.push(settings.log.writer_role.clone());
+        }
+    }
+
     let primary_steps = primary_steps(
         settings,
         &primary_cluster,
@@ -208,6 +226,7 @@ pub fn plan_postgres(
         &replication_sources,
         &replica_slots,
         &sync_names,
+        &extra_roles,
         mode,
     );
     plan.hosts.push(ProvisionHost {
@@ -320,6 +339,7 @@ fn primary_steps(
     replication_sources: &[String],
     replicas: &[(String, String)],
     sync_names: &[String],
+    extra_roles: &[String],
     mode: ProvisionMode,
 ) -> Vec<ProvisionStep> {
     let postgres = &settings.postgres;
@@ -417,6 +437,20 @@ fn primary_steps(
         RestartPolicy::Reload,
         Vec::new(),
     ));
+    let mut hba_text = pg_hba(
+        postgres,
+        app_sources,
+        replication_sources,
+        settings.pgbouncer.enabled,
+    );
+    for source in app_sources {
+        let mask = if source.contains(':') { "128" } else { "32" };
+        for role in extra_roles {
+            hba_text.push_str(&format!(
+                "hostssl all             {role:<15} {source}/{mask}            scram-sha-256 clientcert=verify-ca\n"
+            ));
+        }
+    }
     steps.push(file_step(
         "pg-hba",
         "write hostssl-only pg_hba.conf",
@@ -425,12 +459,7 @@ fn primary_steps(
         0o640,
         "postgres",
         "postgres",
-        pg_hba(
-            postgres,
-            app_sources,
-            replication_sources,
-            settings.pgbouncer.enabled,
-        ),
+        hba_text,
         RestartPolicy::Reload,
         Vec::new(),
     ));

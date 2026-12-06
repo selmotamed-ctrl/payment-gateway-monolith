@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pg_deploy_config::{Host, KnownHostsPolicy, PgctlConfig, Role};
 use pg_deploy_plan::plan;
+use pg_deploy_plan::systemd::credentials_for;
 use pg_deploy_plan::telemetry::{parse_telemetry, probe_script, CgroupVersion, HostTelemetry};
 use serde::Serialize;
 
@@ -82,6 +83,7 @@ pub fn run(cli: &Cli, args: &PreflightArgs) -> Report {
         args.known_hosts.as_deref(),
         &args.sudo_password_env,
         None,
+        false,
     );
     render_report(cli, &loaded, &report)
 }
@@ -95,6 +97,7 @@ pub fn evaluate_preflight(
     known_hosts_path: Option<&Path>,
     sudo_password_env: &str,
     host_key_policy_override: Option<KnownHostsPolicy>,
+    pki_rotation_requested: bool,
 ) -> PreflightReport {
     let mut findings = Vec::new();
     let mut telemetry = BTreeMap::new();
@@ -141,6 +144,7 @@ pub fn evaluate_preflight(
         });
 
         let expected_ports = collect_host_ports(&loaded.config);
+        let desired = plan(&loaded.config);
         let pg_data_dir = loaded
             .config
             .database
@@ -205,6 +209,28 @@ pub fn evaluate_preflight(
                 continue;
             }
 
+            // A deploy must never silently replace the target's internal CA: that invalidates
+            // every existing service/client certificate. Compare the control host's CA with the
+            // CA installed for a service on this host before any mutation.
+            if let Some(service) = desired.services.iter().find(|service| {
+                service.host == host.name
+                    && credentials_for(&service.name)
+                        .iter()
+                        .any(|credential| credential.id == "tls-ca")
+            }) {
+                let remote_ca = read_remote_ca(&mut runner, &service.name);
+                let local_ca = std::fs::read_to_string(
+                    Path::new(&loaded.config.tls.pki_dir).join("internal-ca.crt"),
+                )
+                .ok();
+                findings.extend(check_pki_identity(
+                    local_ca.as_deref(),
+                    remote_ca.as_deref(),
+                    pki_rotation_requested,
+                    &host.name,
+                ));
+            }
+
             let script = probe_script(&ports, pg_data_dir);
             let stdout = match runner.run_privileged_checked(&script, Duration::from_secs(30)) {
                 Ok(s) => s,
@@ -246,6 +272,96 @@ pub fn evaluate_preflight(
         findings,
         passed,
     }
+}
+
+/// Read the internal CA installed for one service on a target host.
+pub(crate) fn read_remote_ca(runner: &mut RemoteRunner, service: &str) -> Option<String> {
+    let path = format!("/etc/pg/credentials/{service}/internal-ca.crt");
+    let quoted = pg_deploy_plan::storage::render::shell_quote(&path);
+    runner
+        .run_privileged_checked(
+            &format!("if test -f {quoted}; then cat {quoted}; fi"),
+            Duration::from_secs(15),
+        )
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Compare the control host's internal CA with the CA installed on a target.
+///
+/// A `None` remote CA means the target has no internal PKI yet (a fresh host). A missing or
+/// different local CA is an error unless the operator explicitly requested certificate rotation;
+/// deploying silently would invalidate every existing client certificate.
+#[must_use]
+pub fn check_pki_identity(
+    local_ca: Option<&str>,
+    remote_ca: Option<&str>,
+    rotation_requested: bool,
+    host: &str,
+) -> Vec<PreflightFinding> {
+    let normalize = |value: &str| value.replace("\r\n", "\n").trim().to_owned();
+    let Some(remote) = remote_ca.map(normalize).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let local = local_ca.map(normalize).filter(|value| !value.is_empty());
+    if local.as_deref() == Some(remote.as_str()) {
+        return Vec::new();
+    }
+
+    let remote_sha = crate::util::sha256_bytes(remote.as_bytes());
+    let local_sha = local
+        .as_deref()
+        .map(|value| crate::util::sha256_bytes(value.as_bytes()));
+    let short = |value: &str| value.chars().take(12).collect::<String>();
+    let remote_id = short(&remote_sha);
+    let local_id = local_sha
+        .as_deref()
+        .map(short)
+        .unwrap_or_else(|| "none".to_owned());
+
+    if rotation_requested {
+        return vec![PreflightFinding {
+            phase: "P3",
+            severity: PreflightSeverity::Warning,
+            code: "PKI_ROTATION_REQUESTED",
+            host: host.to_owned(),
+            message: format!(
+                "--rotate-certs will replace the target internal CA (target sha256 {remote_id}, control {local_id}); every existing client certificate will be reissued"
+            ),
+            remediation: None,
+        }];
+    }
+
+    if local.is_none() {
+        return vec![PreflightFinding {
+            phase: "P3",
+            severity: PreflightSeverity::Error,
+            code: "PKI_LOCAL_MISSING",
+            host: host.to_owned(),
+            message: format!(
+                "target already has an internal CA (sha256 {remote_id}) but the control host has none; a deploy would rotate it and break existing certificates"
+            ),
+            remediation: Some(
+                "restore the matching PKI (set TLS_PKI_DIR to the directory holding internal-ca.crt) or run `pgctl up ... --rotate-certs` to rotate intentionally"
+                    .to_owned(),
+            ),
+        }];
+    }
+
+    vec![PreflightFinding {
+        phase: "P3",
+        severity: PreflightSeverity::Error,
+        code: "PKI_TARGET_MISMATCH",
+        host: host.to_owned(),
+        message: format!(
+            "target internal CA (sha256 {remote_id}) does not match the control host (sha256 {local_id}); a deploy would replace every certificate"
+        ),
+        remediation: Some(
+            "restore the matching PKI (set TLS_PKI_DIR to the directory holding internal-ca.crt) or run `pgctl up ... --rotate-certs` to rotate intentionally"
+                .to_owned(),
+        ),
+    }]
 }
 
 /// Evaluate pure telemetry rules against a host's assigned roles.
@@ -631,7 +747,15 @@ mod tests {
             state_root: std::path::PathBuf::from(".pgctl-state/pre"),
             source_sha256: Some(compiled.source_sha256),
         };
-        let report = evaluate_preflight(&loaded, false, false, None, "PGCTL_SUDO_PASSWORD", None);
+        let report = evaluate_preflight(
+            &loaded,
+            false,
+            false,
+            None,
+            "PGCTL_SUDO_PASSWORD",
+            None,
+            false,
+        );
         assert!(report.passed, "{:?}", report.findings);
 
         // Telemetry rule should catch unmanaged port conflict
@@ -652,5 +776,30 @@ mod tests {
             });
         evaluate_host_telemetry(&loaded.config, &loaded.config.hosts[0], &tel, &mut findings);
         assert!(findings.iter().any(|f| f.code == "UNMANAGED_PORT_CONFLICT"));
+    }
+
+    #[test]
+    fn pki_identity_blocks_a_silent_ca_rotation() {
+        let remote = "-----BEGIN CERTIFICATE-----\nremote\n-----END CERTIFICATE-----\n";
+        let other = "-----BEGIN CERTIFICATE-----\nother\n-----END CERTIFICATE-----\n";
+
+        assert!(check_pki_identity(None, None, false, "h").is_empty());
+        assert!(check_pki_identity(Some(remote), Some(remote), false, "h").is_empty());
+        assert!(check_pki_identity(Some(remote), None, false, "h").is_empty());
+
+        let missing = check_pki_identity(None, Some(remote), false, "h");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, "PKI_LOCAL_MISSING");
+        assert_eq!(missing[0].severity, PreflightSeverity::Error);
+
+        let mismatch = check_pki_identity(Some(other), Some(remote), false, "h");
+        assert_eq!(mismatch.len(), 1);
+        assert_eq!(mismatch[0].code, "PKI_TARGET_MISMATCH");
+        assert_eq!(mismatch[0].severity, PreflightSeverity::Error);
+
+        let rotated = check_pki_identity(Some(other), Some(remote), true, "h");
+        assert_eq!(rotated.len(), 1);
+        assert_eq!(rotated[0].code, "PKI_ROTATION_REQUESTED");
+        assert_eq!(rotated[0].severity, PreflightSeverity::Warning);
     }
 }

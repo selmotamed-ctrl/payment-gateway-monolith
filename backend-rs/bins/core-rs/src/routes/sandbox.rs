@@ -28,9 +28,9 @@
 //!   Prisma's `Decimal` constructor throws a 500 for the same input.
 //! - **DEV-SANDBOX-02:** a staff `?merchantId=` that is not a UUID answers
 //!   `400 SANDBOX_MERCHANT_REQUIRED` instead of Prisma's 500.
-//! - **DEV-SANDBOX-03:** the Fake Rails control client is local to this module (GET only) and
-//!   plain HTTP/1.1, like [`crate::routes::checkout`]'s private client; the write helpers arrive with
-//!   the P7 write routes.
+//! - **DEV-SANDBOX-03:** the Fake Rails control client is the shared [`crate::routes::fake_rails_control`]
+//!   transport (loopback HTTP for a co-located emulator, internal-TLS mTLS for a remote one); the
+//!   read helpers live in `sandbox/control.rs` and the write helpers in `sandbox/writes.rs`.
 //! - **DEV-SANDBOX-04:** a malformed `:walletId`/`:attemptId`/`:tokenId` answers the route's 404
 //!   (`SANDBOX_WALLET_NOT_FOUND`, `PAYMENT_ATTEMPT_NOT_FOUND`, `SANDBOX_TOKEN_NOT_FOUND`);
 //!   `:merchantId`/`:applicationId`/`:linkId` use the TS `parseOrThrow`/`findFirst` behaviour (400

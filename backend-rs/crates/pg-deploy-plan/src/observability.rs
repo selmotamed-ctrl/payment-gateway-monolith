@@ -1626,7 +1626,16 @@ pub fn render_grafana_dashboard(settings: &ObservabilitySettings) -> String {
     // (title, kind, expr, unit, x, y, w, h)
     #[allow(clippy::type_complexity)]
     let specs: [(&str, &str, &str, &str, u32, u32, u32, u32); 10] = [
-        ("Core scrape", "stat", "min(up{job=~\"pg-core.*\"})", "short", 0, 0, 8, 4),
+        (
+            "Core scrape",
+            "stat",
+            "min(up{job=~\"pg-core.*\"})",
+            "short",
+            0,
+            0,
+            8,
+            4,
+        ),
         (
             "Core request rate",
             "timeseries",

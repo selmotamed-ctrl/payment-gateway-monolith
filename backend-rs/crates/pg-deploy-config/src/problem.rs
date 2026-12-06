@@ -155,6 +155,11 @@ pub mod codes {
     // Production guards.
     pub const PRODUCTION_REQUIRES_TLS: &str = "PRODUCTION_REQUIRES_TLS";
     pub const FAKE_RAILS_PRODUCTION_GUARD_BLOCKED: &str = "FAKE_RAILS_PRODUCTION_GUARD_BLOCKED";
+    /// Fake Rails is enabled on a host with no core service; its control API binds loopback.
+    pub const FAKE_RAILS_CONTROL_REQUIRES_CORE: &str = "FAKE_RAILS_CONTROL_REQUIRES_CORE";
+    /// A remote Fake Rails host is allowed only when the internal-TLS `/control/` proxy can be
+    /// rendered; the synthetic seeder still speaks plain HTTP to the tester vhost only.
+    pub const FAKE_RAILS_REMOTE_SEED_UNSUPPORTED: &str = "FAKE_RAILS_REMOTE_SEED_UNSUPPORTED";
     pub const SEED_PRODUCTION_GUARD: &str = "SEED_PRODUCTION_GUARD";
     pub const OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN: &str =
         "OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN";
@@ -175,6 +180,8 @@ pub mod codes {
     pub const INVALID_DOMAIN: &str = "INVALID_DOMAIN";
     pub const CERT_SAN_MISMATCH: &str = "CERT_SAN_MISMATCH";
     pub const INVALID_CIDR: &str = "INVALID_CIDR";
+    /// The dedicated SSH allowlist permits every IPv4/IPv6 source.
+    pub const SSH_WORLD_OPEN: &str = "SSH_WORLD_OPEN";
     pub const INVALID_CORS_ORIGIN: &str = "INVALID_CORS_ORIGIN";
     pub const CORE_BACK_URL_INVALID: &str = "CORE_BACK_URL_INVALID";
 

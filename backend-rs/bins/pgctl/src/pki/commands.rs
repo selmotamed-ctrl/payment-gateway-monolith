@@ -1092,6 +1092,7 @@ fn run_storage(cli: &Cli, args: &PkiStorageArgs) -> Result<Report> {
         ("PostgreSQL", &plan.postgres),
         ("PgBouncer", &plan.pgbouncer),
         ("Redis", &plan.redis),
+        ("Sentinel", &plan.sentinels),
     ] {
         if endpoints.is_empty() {
             continue;
@@ -1104,7 +1105,7 @@ fn run_storage(cli: &Cli, args: &PkiStorageArgs) -> Result<Report> {
             ));
             human.push(format!("    SANs: {}", endpoint.sans.join(" ")));
             human.push(format!(
-                "    install: server.crt={} server.key={} ca={} crl={}",
+                "    install: server.crt={} server.key={} ca={} crl={} client.crt={} client.key={}",
                 endpoint
                     .install
                     .get("server_cert")
@@ -1115,13 +1116,21 @@ fn run_storage(cli: &Cli, args: &PkiStorageArgs) -> Result<Report> {
                     .map_or("-", String::as_str),
                 endpoint.install.get("ca_file").map_or("-", String::as_str),
                 endpoint.install.get("crl_file").map_or("-", String::as_str),
+                endpoint
+                    .install
+                    .get("client_cert")
+                    .map_or("-", String::as_str),
+                endpoint
+                    .install
+                    .get("client_key")
+                    .map_or("-", String::as_str),
             ));
             human.push(format!("    client: {}", endpoint.client_settings));
         }
     }
     if plan.is_empty() {
         human.push(
-            "no PostgreSQL/PgBouncer/Redis server is planned; the certificates appear once the roles exist"
+            "no PostgreSQL/PgBouncer/Redis/Sentinel server is planned; the certificates appear once the roles exist"
                 .to_owned(),
         );
     }

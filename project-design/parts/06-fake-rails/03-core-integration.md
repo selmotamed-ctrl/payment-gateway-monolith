@@ -165,7 +165,7 @@ Validation refuses a disabled-but-required Fake Rails role when the Sandbox plan
 
 `pg-deploy-plan::systemd` gives the unit the internal CA plus the `FAKE_RAILS_JWT_SECRET` and `FAKE_RAILS_SEEDER_TOKEN` systemd credentials, the SQLite writable directory and no database URL; the tester password and control token are delivered through the deploy secret store/`pgctl local up` environment (`fake_rails_*` credential mappings).
 
-The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost (core reaches the backend through `FAKE_RAILS_CONTROL_URL` or the configured public base). Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
+The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost. A co-located core reaches it on loopback; with a remote Fake Rails host the deployment adds a separate internal-TLS `fake-rails-control` vhost (`nginx_port + 1`, `ssl_verify_client on`) that proxies only `/control/` and is source-restricted to the core hosts, and the core presents the `fake-rails-client` leaf. Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
 
 ### 3.6 Embedded widget, CSP and SRI
 

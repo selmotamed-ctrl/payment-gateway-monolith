@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use pg_deploy_config::{PgctlConfig, Role};
+use pg_deploy_config::{DatabaseTlsMode, PgctlConfig, Role};
 
 /// Remote directory holding the root-only per-role client leaves (shared with provisioning).
 pub const DB_ROLE_CLIENT_DIR: &str = "/etc/pg/credentials/pg-client";
@@ -59,12 +59,30 @@ fn encode(value: &str) -> String {
     out
 }
 
-fn ssl_query(config: &PgctlConfig) -> &'static str {
-    if config.database.tls {
-        "?sslmode=verify-full"
-    } else {
-        "?sslmode=prefer"
+/// libpq query string for the configured database TLS posture.
+///
+/// Managed clusters keep `?sslmode=verify-full` and the internal `PGSSLROOTCERT`/`PGSSLCERT`/
+/// `PGSSLKEY` credentials. External TLS appends the operator's CA/certificate/key paths to the URL
+/// so sqlx applies them per connection, and uses the configured `sslmode` (defaulting to
+/// `verify-full` with a CA, else `require`). `off` keeps the historical `prefer`.
+fn ssl_query(config: &PgctlConfig) -> String {
+    let database = &config.database;
+    let mut query = format!("?sslmode={}", database.effective_sslmode());
+    if database.effective_tls_mode() == DatabaseTlsMode::External {
+        for (key, value) in [
+            ("sslrootcert", database.ca_cert.as_deref()),
+            ("sslcert", database.client_cert.as_deref()),
+            ("sslkey", database.client_key.as_deref()),
+        ] {
+            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                query.push('&');
+                query.push_str(key);
+                query.push('=');
+                query.push_str(&encode(value));
+            }
+        }
     }
+    query
 }
 
 /// True when `host_name` carries a PostgreSQL role (the service then talks to loopback, which the
@@ -221,7 +239,7 @@ pub fn runtime_credentials(
                 &host,
                 port,
                 &transaction_db,
-                query,
+                &query,
             ),
         );
         if let Some(leader) = database
@@ -241,7 +259,7 @@ pub fn runtime_credentials(
                     &host,
                     port,
                     &session_db,
-                    query,
+                    &query,
                 ),
             );
         }
@@ -262,7 +280,7 @@ pub fn runtime_credentials(
                         &audit_host,
                         database.port,
                         &audit.name,
-                        query,
+                        &query,
                     ),
                 );
             }
@@ -279,7 +297,7 @@ pub fn runtime_credentials(
                         &log_host,
                         database.port,
                         &log.name,
-                        query,
+                        &query,
                     ),
                 );
             }
@@ -355,7 +373,7 @@ pub fn migration_env(
         query_buf = format!("{base_query}&options=-c%20app.execution_plane%3DSANDBOX");
         query_buf.as_str()
     } else {
-        base_query
+        base_query.as_str()
     };
     let name = if sandbox {
         config.sandbox.db_name.clone()
@@ -381,19 +399,36 @@ pub fn migration_env(
         // `MTLS_REQUIRED=true` through their own unit environment.
         ("MTLS_REQUIRED".to_owned(), "false".to_owned()),
     ];
-    if database.tls {
-        env.push((
-            "PGSSLROOTCERT".to_owned(),
-            format!("{DB_ROLE_CLIENT_DIR}/ca-chain.crt"),
-        ));
-        env.push((
-            "PGSSLCERT".to_owned(),
-            format!("{DB_ROLE_CLIENT_DIR}/{}.crt", database.owner_role),
-        ));
-        env.push((
-            "PGSSLKEY".to_owned(),
-            format!("{DB_ROLE_CLIENT_DIR}/{}.key", database.owner_role),
-        ));
+    match database.effective_tls_mode() {
+        // Managed clusters use the pgctl-issued CA and the role leaf installed by storage
+        // provisioning (CN = role). External TLS uses the operator's material, never the internal
+        // CA; `off` exports nothing.
+        DatabaseTlsMode::Managed => {
+            env.push((
+                "PGSSLROOTCERT".to_owned(),
+                format!("{DB_ROLE_CLIENT_DIR}/ca-chain.crt"),
+            ));
+            env.push((
+                "PGSSLCERT".to_owned(),
+                format!("{DB_ROLE_CLIENT_DIR}/{}.crt", database.owner_role),
+            ));
+            env.push((
+                "PGSSLKEY".to_owned(),
+                format!("{DB_ROLE_CLIENT_DIR}/{}.key", database.owner_role),
+            ));
+        }
+        DatabaseTlsMode::External => {
+            for (key, value) in [
+                ("PGSSLROOTCERT", database.ca_cert.as_deref()),
+                ("PGSSLCERT", database.client_cert.as_deref()),
+                ("PGSSLKEY", database.client_key.as_deref()),
+            ] {
+                if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                    env.push((key.to_owned(), value.to_owned()));
+                }
+            }
+        }
+        DatabaseTlsMode::Off => {}
     }
     if !sandbox {
         // The audit/log schemas are migrated by their tier owner (`pgw_owner`), which the storage
@@ -430,7 +465,7 @@ pub fn migration_env(
                     &tier_db_host,
                     database.port,
                     &tier.database,
-                    base_query,
+                    &base_query,
                 ),
             ));
         }
@@ -459,7 +494,7 @@ pub const STDIN_ENV_PRELUDE: &str = "while IFS= read -r __pgctl_line && [ -n \"$
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_deploy_config::{Environment, Host};
+    use pg_deploy_config::{DatabaseMode, DatabaseTlsMode, Environment, Host};
 
     fn config() -> PgctlConfig {
         let mut config = PgctlConfig::new(Environment::Staging);
@@ -521,6 +556,70 @@ mod tests {
         assert!(!sandbox["DATABASE_URL"].contains("options="));
         assert!(!sandbox.contains_key("AUDIT_DATABASE_URL"));
         assert_eq!(sandbox["REDIS_URL"], "redis://core:redis@127.0.0.1:6379/1");
+    }
+
+    #[test]
+    fn external_tls_uses_operator_ssl_material_not_the_internal_ca() {
+        let mut config = config();
+        config.database.mode = DatabaseMode::External;
+        config.database.tls = true;
+        config.database.tls_mode = Some(DatabaseTlsMode::External);
+        config.database.ca_cert = Some("/etc/pg/external/ca.crt".to_owned());
+        config.database.client_cert = Some("/etc/pg/external/client.crt".to_owned());
+        config.database.client_key = Some("/etc/pg/external/client.key".to_owned());
+        config.database.sslmode = Some("verify-ca".to_owned());
+
+        let urls = runtime_credentials(&config, "pg-core-back", "main", &secrets()).expect("urls");
+        let url = &urls["DATABASE_URL"];
+        assert!(url.contains("sslmode=verify-ca"), "{url}");
+        assert!(
+            url.contains("sslrootcert=%2Fetc%2Fpg%2Fexternal%2Fca.crt"),
+            "{url}"
+        );
+        assert!(
+            url.contains("sslcert=%2Fetc%2Fpg%2Fexternal%2Fclient.crt"),
+            "{url}"
+        );
+        assert!(
+            url.contains("sslkey=%2Fetc%2Fpg%2Fexternal%2Fclient.key"),
+            "{url}"
+        );
+
+        let env = migration_env(&config, "main", false, &secrets()).expect("env");
+        let map: BTreeMap<_, _> = env.into_iter().collect();
+        assert_eq!(map["PGSSLROOTCERT"], "/etc/pg/external/ca.crt");
+        assert_eq!(map["PGSSLCERT"], "/etc/pg/external/client.crt");
+        assert_eq!(map["PGSSLKEY"], "/etc/pg/external/client.key");
+        assert!(!map["PGSSLROOTCERT"].contains("pg-client"));
+
+        // verify-full without an operator CA uses the host root store and never the internal CA.
+        config.database.ca_cert = None;
+        config.database.client_cert = None;
+        config.database.client_key = None;
+        config.database.sslmode = Some("verify-full".to_owned());
+        let urls = runtime_credentials(&config, "pg-core-back", "main", &secrets()).expect("urls");
+        assert_eq!(
+            urls["DATABASE_URL"].split('?').nth(1),
+            Some("sslmode=verify-full")
+        );
+        let env = migration_env(&config, "main", false, &secrets()).expect("env");
+        assert!(!env.iter().any(|(key, _)| key == "PGSSLROOTCERT"));
+    }
+
+    #[test]
+    fn disabled_tls_keeps_opportunistic_sslmode_and_no_certificate_paths() {
+        let mut config = config();
+        config.database.tls = false;
+        config.database.tls_mode = Some(DatabaseTlsMode::Off);
+
+        let urls = runtime_credentials(&config, "pg-core-back", "main", &secrets()).expect("urls");
+        assert!(
+            urls["DATABASE_URL"].ends_with("?sslmode=prefer"),
+            "{}",
+            urls["DATABASE_URL"]
+        );
+        let env = migration_env(&config, "main", false, &secrets()).expect("env");
+        assert!(!env.iter().any(|(key, _)| key.starts_with("PGSSL")));
     }
 
     #[test]

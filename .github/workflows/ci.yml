@@ -205,6 +205,8 @@ jobs:
 
   # One-command Codespaces launcher: validate the dev container files and boot the Rust `core`
   # profile (PostgreSQL 18, mTLS certificates, migrations, seeds, core-rs over mTLS).
+  # `--detach` is required: `pgctl local up` is a foreground supervisor, so a bare
+  # `start core` would block this job until its timeout instead of returning.
   codespaces:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -247,18 +249,31 @@ jobs:
       - name: Compose file is valid
         run: docker compose -f .devcontainer/docker-compose.yml config -q
       - name: Boot the core profile
-        run: ./scripts/codespaces-start.sh start core
-      - name: core-rs rejects a client without a certificate (mTLS enforced)
+        run: ./scripts/codespaces-start.sh start core --detach
+      - name: core-rs enforces mTLS (client certificate required)
         run: |
           if curl -ksf --max-time 5 https://127.0.0.1:4000/health >/dev/null; then
             echo "::error::core-rs answered a request that carried no client certificate"; exit 1
           fi
-          echo "rejected as expected"
+          curl -ksf --max-time 5 \
+            --cert .local/certs/admin-back-client.crt \
+            --key .local/certs/admin-back-client.key \
+            https://127.0.0.1:4000/health >/dev/null
+          echo "rejected without a certificate; accepted with the dev client certificate"
       - name: Second start is idempotent (no reseed, no reset)
-        run: ./scripts/codespaces-start.sh start core
+        run: |
+          before="$(stat -c %Y .local/codespaces/seed.done)"
+          ./scripts/codespaces-start.sh start core --detach
+          after="$(stat -c %Y .local/codespaces/seed.done)"
+          test "$before" = "$after"
+          curl -ksf --max-time 5 \
+            --cert .local/certs/admin-back-client.crt \
+            --key .local/certs/admin-back-client.key \
+            https://127.0.0.1:4000/health >/dev/null
+          echo "second start exited 0, reused the seed and kept core healthy"
       - name: Stop
         if: always()
         run: ./scripts/codespaces-start.sh stop
       - name: Service logs on failure
-        if: failure()
+        if: failure() || cancelled()
         run: tail -n 120 .local/codespaces/logs/*.log .local/pgctl/logs/*.log || true

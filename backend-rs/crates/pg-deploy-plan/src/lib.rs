@@ -25,6 +25,7 @@
 pub mod backup_daemon;
 pub mod bootstrap;
 pub mod diff;
+pub mod fake_rails;
 pub mod firewall;
 pub mod metrics;
 pub mod minio;
@@ -44,6 +45,10 @@ pub mod verify;
 
 pub use backup_daemon::{plan_backup_daemon, BackupDaemonPlan};
 pub use diff::{plan_diff, ChangeKind, PlanDiff, RestartPlan, ServiceDiff, ServiceView};
+pub use fake_rails::{
+    control_port as fake_rails_control_port, remote_control_for_host,
+    remote_topology as fake_rails_remote_topology,
+};
 pub use firewall::{
     parse_rule_ports, plan_firewall, render_ruleset, FirewallPlan, FirewallRule, Proto,
     FIREWALL_TABLE, MANAGED_MARKER,
@@ -162,7 +167,10 @@ pub fn credentials_for_config(
                 "redis-client.key",
             ));
         }
-        if composable && config.database.tls && config.database.is_managed() {
+        if composable
+            && config.database.effective_tls_mode() == pg_deploy_config::DatabaseTlsMode::Managed
+            && config.database.is_managed()
+        {
             let role = config
                 .database
                 .app_role
@@ -232,6 +240,45 @@ pub fn credentials_for_config(
                 service_name,
                 "fake_rails_control_token",
             ));
+        }
+        if fake_rails::remote_topology(config) {
+            // A remote Fake Rails host exposes /control only through the internal-TLS Nginx
+            // vhost with `ssl_verify_client on`. The co-located path is loopback plain HTTP and
+            // deliberately receives no extra material.
+            credentials.push(Credential::new(
+                "fake-rails-client-cert",
+                service_name,
+                "fake-rails-client.crt",
+            ));
+            credentials.push(Credential::new(
+                "fake-rails-client-key",
+                service_name,
+                "fake-rails-client.key",
+            ));
+        }
+        // Communication bootstrap secrets are read from the process environment on first run.
+        // Deliver them through LoadCredential so an authenticated SMTP/SMS/Google setup does not
+        // depend on an operator re-entering the secrets after the deploy.
+        for (reference, id, file) in [
+            (
+                config.communication.smtp.password.as_deref(),
+                "SMTP_PASSWORD",
+                "smtp_password",
+            ),
+            (
+                config.communication.sms.webhook_secret.as_deref(),
+                "SMS_WEBHOOK_SECRET",
+                "sms_webhook_secret",
+            ),
+            (
+                config.communication.google.client_secret.as_deref(),
+                "GOOGLE_CLIENT_SECRET",
+                "google_client_secret",
+            ),
+        ] {
+            if reference.is_some_and(|value| !value.trim().is_empty()) {
+                credentials.push(Credential::new(id, service_name, file));
+            }
         }
         if config
             .services
@@ -314,6 +361,66 @@ mod tests {
     }
 
     #[test]
+    fn remote_fake_rails_adds_the_client_leaf_and_environment_to_every_core() {
+        let mut config = example();
+        config.services.fake_rails.enabled = true;
+        config.hosts.push(Host {
+            name: "rails-1".to_owned(),
+            address: "10.0.0.40".to_owned(),
+            private_ip: "10.0.0.40".to_owned(),
+            roles: vec![Role::FakeRails],
+            ..Host::default()
+        });
+        let credentials = credentials_for_config(&config, "pg-core-back");
+        assert!(credentials
+            .iter()
+            .any(|credential| credential.id == "fake-rails-client-cert"));
+        assert!(credentials
+            .iter()
+            .any(|credential| credential.id == "fake-rails-client-key"));
+
+        let desired = plan(&config);
+        let service = desired.service("pg-core-back").expect("core service");
+        let unit = render_systemd_unit_with_options(
+            service,
+            &UnitOptions {
+                credentials: Some(credentials.as_slice()),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(
+            unit.contains("Environment=FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains(
+                "Environment=FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert"
+            ),
+            "{unit}"
+        );
+    }
+
+    #[test]
+    fn a_colocated_only_fake_rails_adds_no_control_credentials() {
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.hosts = vec![Host {
+            name: "app-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::FakeRails],
+            ..Host::default()
+        }];
+        config.database.mode = pg_deploy_config::DatabaseMode::Managed;
+        config.database.host = Some("10.0.0.21".to_owned());
+        config.database.tls = true;
+        config.services.fake_rails.enabled = true;
+        let credentials = credentials_for_config(&config, "pg-core-back");
+        assert!(!credentials
+            .iter()
+            .any(|credential| credential.id == "fake-rails-client-cert"));
+    }
+
+    #[test]
     fn configured_kms_keyring_adds_a_second_core_credential() {
         let mut config = example();
         let plain = credentials_for_config(&config, "pg-core-back");
@@ -371,6 +478,45 @@ mod tests {
                 )),
             "edges never receive the core key ring or session seed"
         );
+    }
+
+    #[test]
+    fn communication_secrets_are_delivered_when_configured() {
+        let mut config = example();
+        config.communication.smtp.password = Some("secret:SMTP_PASSWORD".to_owned());
+        config.communication.sms.webhook_secret = Some("secret:SMS_WEBHOOK_SECRET".to_owned());
+        config.communication.google.client_secret = Some("secret:GOOGLE_CLIENT_SECRET".to_owned());
+        let credentials = credentials_for_config(&config, "pg-core-back");
+        for id in [
+            "SMTP_PASSWORD",
+            "SMS_WEBHOOK_SECRET",
+            "GOOGLE_CLIENT_SECRET",
+        ] {
+            assert!(
+                credentials.iter().any(|credential| credential.id == id),
+                "missing {id}"
+            );
+        }
+        let desired = plan(&config);
+        let service = desired.service("pg-core-back").expect("core service");
+        let unit = render_systemd_unit_with_options(
+            service,
+            &UnitOptions {
+                credentials: Some(credentials.as_slice()),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(unit.contains("LoadCredential=SMTP_PASSWORD:"), "{unit}");
+        assert!(
+            unit.contains("Environment=SMTP_PASSWORD_PATH=%d/smtp_password"),
+            "{unit}"
+        );
+
+        let plain = credentials_for_config(&example(), "pg-core-back");
+        assert!(!plain.iter().any(|credential| matches!(
+            credential.id.as_str(),
+            "SMTP_PASSWORD" | "SMS_WEBHOOK_SECRET" | "GOOGLE_CLIENT_SECRET"
+        )));
     }
 
     #[test]

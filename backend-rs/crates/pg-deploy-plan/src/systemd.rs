@@ -659,6 +659,24 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
                 "Environment=FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN\n",
             );
         }
+        if has("tls-ca") && has("fake-rails-client-cert") && has("fake-rails-client-key") {
+            lines.push_str("Environment=FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca\n");
+            lines.push_str(
+                "Environment=FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert\n",
+            );
+            lines.push_str(
+                "Environment=FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key\n",
+            );
+        }
+        if has("SMTP_PASSWORD") {
+            lines.push_str("Environment=SMTP_PASSWORD_PATH=%d/smtp_password\n");
+        }
+        if has("SMS_WEBHOOK_SECRET") {
+            lines.push_str("Environment=SMS_WEBHOOK_SECRET_PATH=%d/sms_webhook_secret\n");
+        }
+        if has("GOOGLE_CLIENT_SECRET") {
+            lines.push_str("Environment=GOOGLE_CLIENT_SECRET_PATH=%d/google_client_secret\n");
+        }
     } else if service_name.starts_with("pg-admin-back")
         || service_name.starts_with("pg-merchant-back")
         || service_name.starts_with("pg-checkout-back")

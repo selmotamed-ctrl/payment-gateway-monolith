@@ -22,6 +22,7 @@ path = "src/main.rs"
 ntex.workspace = true
 ntex-tls.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -73,3 +74,7 @@ pg-domain-comms.workspace = true
 pg-domain-gov.workspace = true
 pg-domain-recon.workspace = true
 mimalloc = { workspace = true, optional = true }
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true

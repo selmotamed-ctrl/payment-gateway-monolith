@@ -26,7 +26,7 @@
 use serde::Serialize;
 
 use pg_deploy_config::validate::is_secret_reference;
-use pg_deploy_config::{BackupEngine, PgctlConfig, Role};
+use pg_deploy_config::{BackupEngine, DatabaseTlsMode, PgctlConfig, Role};
 
 use crate::metrics::metrics_bind_for;
 use crate::storage::model::{
@@ -315,7 +315,9 @@ pub fn credentials(config: &PgctlConfig, service_name: &str) -> Vec<Credential> 
     // A managed cluster's `pg_hba.conf` requires the matching client leaf (CN = role) on the
     // owner line. The daemon connects as the owner role, so it presents that leaf too; the audit
     // writer rule is `verify-ca`, which accepts the same CA-signed certificate.
-    if config.database.is_managed() && config.database.tls {
+    if config.database.is_managed()
+        && config.database.effective_tls_mode() == DatabaseTlsMode::Managed
+    {
         let owner = db_role_leaf(&config.database.owner_role);
         credentials.push(Credential::new(
             "db-owner-cert",
@@ -762,6 +764,14 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
         format!("BACKUP_COMPRESSION={}", backup.compression.as_str()),
         format!("BACKUP_DAEMON_PORT={port}"),
         format!("BACKUP_DAEMON_BIND_HOST={bind_host}"),
+        format!(
+            "BACKUP_ALLOW_INSECURE_HTTP={}",
+            if backup.allow_insecure_http {
+                "true"
+            } else {
+                "false"
+            }
+        ),
         format!("BACKUP_CATALOG_PATH={}", backup.catalog_path),
         format!("BACKUP_LOCAL_REPO_DIR={}", backup.local_repo),
         format!("BACKUP_SCRATCH_DIR={}", backup.scratch_dir),
@@ -805,11 +815,7 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
     let primary_db = config.database.name.as_str();
     let audit_user = non_empty_or(&config.audit_database.user, "gw_audit_writer");
     let audit_db = non_empty_or(&config.audit_database.name, "pg_audit_db");
-    let sslmode = if config.database.tls {
-        "verify-full"
-    } else {
-        "prefer"
-    };
+    let sslmode = config.database.effective_sslmode();
     lines.push(format!("PG_PRIMARY_HOST={primary_host}"));
     lines.push(format!(
         "PG_PRIMARY_PORT={port}",
@@ -823,10 +829,32 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
     lines.push(format!("PG_AUDIT_DB_NAME={audit_db}"));
     lines.push(format!("PG_REPLICATION_USER={replication_role}"));
     lines.push(format!("PG_SSLMODE={sslmode}"));
+    // External TLS uses the operator's material; managed TLS gets the internal CA and the role
+    // leaves through LoadCredential exports in the launcher. `off` adds nothing.
+    if config.database.effective_tls_mode() == DatabaseTlsMode::External {
+        for (key, value) in [
+            ("PGSSLROOTCERT", config.database.ca_cert.as_deref()),
+            ("PGSSLCERT", config.database.client_cert.as_deref()),
+            ("PGSSLKEY", config.database.client_key.as_deref()),
+        ] {
+            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                lines.push(format!("{key}={value}"));
+            }
+        }
+    }
+    let replica_port = config.database.port;
     let replicas: Vec<String> = config
         .hosts_with_role(Role::PgReplica)
         .iter()
-        .filter_map(|host| host_address_of(host))
+        .filter_map(|host| {
+            let address = host_address_of(host)?;
+            let address = if address.contains(':') {
+                format!("[{address}]")
+            } else {
+                address
+            };
+            Some(format!("{address}:{replica_port}"))
+        })
         .collect();
     if !replicas.is_empty() {
         lines.push(format!("PG_REPLICA_NODES={}", replicas.join(",")));
@@ -985,18 +1013,52 @@ pub fn render_launcher_script() -> String {
     render_launcher_script_with_s3(false)
 }
 
-/// Launcher for one document: adds the S3 exports when the daemon is configured for S3.
+/// Launcher for one document: adds the S3 exports when the daemon is configured for S3 and uses
+/// the document's database TLS posture for the libpq certificate environment.
 #[must_use]
 pub fn render_launcher_script_for(config: &PgctlConfig) -> String {
-    render_launcher_script_with_s3(s3_credentials_enabled(config))
+    render_launcher_script_for_with_s3(config, s3_credentials_enabled(config))
 }
 
-/// Launcher with an explicit S3 switch.
+/// Launcher for one document with an explicit S3 switch (used by `pgctl service install`).
+#[must_use]
+pub fn render_launcher_script_for_with_s3(config: &PgctlConfig, s3: bool) -> String {
+    render_launcher_script_for_tls(s3, &database_tls_exports(&config.database))
+}
+
+/// The libpq certificate exports for one TLS posture.
 ///
-/// Every value is read from `$CREDENTIALS_DIRECTORY` at process start; the launcher file, the
-/// unit and the environment file never carry a secret.
+/// Managed clusters point at the internal `tls-ca` credential and the owner leaf. External TLS and
+/// `off` export nothing here: the non-secret daemon environment carries the operator's absolute
+/// certificate paths, and the launcher must not overwrite them (or the operator's own `PGSSL*`
+/// environment) with the internal CA.
+fn database_tls_exports(database: &pg_deploy_config::Database) -> String {
+    match database.effective_tls_mode() {
+        DatabaseTlsMode::Managed => "export PGSSLROOTCERT=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/db-owner-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/db-owner-key\" ]; then\n\
+  export PGSSLCERT=\"$CREDENTIALS_DIRECTORY/db-owner-cert\"\n\
+  export PGSSLKEY=\"$CREDENTIALS_DIRECTORY/db-owner-key\"\n\
+fi\n"
+        .to_owned(),
+        DatabaseTlsMode::External | DatabaseTlsMode::Off => String::new(),
+    }
+}
+
+/// Launcher with an explicit S3 switch (no document): keeps the managed TLS exports so the
+/// historical `pgctl service install` path is unchanged.
 #[must_use]
 pub fn render_launcher_script_with_s3(s3: bool) -> String {
+    render_launcher_script_for_tls(
+        s3,
+        "export PGSSLROOTCERT=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
+if [ -r \"$CREDENTIALS_DIRECTORY/db-owner-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/db-owner-key\" ]; then\n\
+  export PGSSLCERT=\"$CREDENTIALS_DIRECTORY/db-owner-cert\"\n\
+  export PGSSLKEY=\"$CREDENTIALS_DIRECTORY/db-owner-key\"\n\
+fi\n",
+    )
+}
+
+fn render_launcher_script_for_tls(s3: bool, tls_exports: &str) -> String {
     let s3_exports = if s3 {
         format!(
             "export BACKUP_PRIMARY_S3_ACCESS_KEY=\"$(cat \"$CREDENTIALS_DIRECTORY/{S3_ACCESS_KEY_CREDENTIAL_ID}\")\"\n\
@@ -1017,11 +1079,7 @@ export BACKUP_ENCRYPTION_KEY_HEX=\"$(cat \"$CREDENTIALS_DIRECTORY/backup-key\")\
 export BACKUP_DAEMON_CERT_PATH=\"$CREDENTIALS_DIRECTORY/tls-server-cert\"\n\
 export BACKUP_DAEMON_KEY_PATH=\"$CREDENTIALS_DIRECTORY/tls-server-key\"\n\
 export BACKUP_DAEMON_CA_CERT_PATH=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
-export PGSSLROOTCERT=\"$CREDENTIALS_DIRECTORY/tls-ca\"\n\
-if [ -r \"$CREDENTIALS_DIRECTORY/db-owner-cert\" ] && [ -r \"$CREDENTIALS_DIRECTORY/db-owner-key\" ]; then\n\
-  export PGSSLCERT=\"$CREDENTIALS_DIRECTORY/db-owner-cert\"\n\
-  export PGSSLKEY=\"$CREDENTIALS_DIRECTORY/db-owner-key\"\n\
-fi\n\
+{tls_exports}\
 for pair in pg-primary-password:PG_PRIMARY_PASSWORD pg-replication-password:PG_REPLICATION_PASSWORD pg-audit-password:PG_AUDIT_PASSWORD; do\n\
   file=\"${{pair%%:*}}\"; key=\"${{pair#*:}}\"\n\
   if [ -r \"$CREDENTIALS_DIRECTORY/$file\" ]; then\n\
@@ -1264,6 +1322,48 @@ mod tests {
             "{env}"
         );
         assert!(!env.to_ascii_lowercase().contains("password"), "{env}");
+    }
+
+    #[test]
+    fn external_tls_uses_operator_material_and_never_the_internal_ca() {
+        let mut config = config_with_backup_host();
+        config.database.mode = pg_deploy_config::DatabaseMode::External;
+        config.database.tls = true;
+        config.database.tls_mode = Some(DatabaseTlsMode::External);
+        config.database.ca_cert = Some("/etc/pg/external/ca.crt".to_owned());
+        config.database.client_cert = Some("/etc/pg/external/client.crt".to_owned());
+        config.database.client_key = Some("/etc/pg/external/client.key".to_owned());
+        config.database.sslmode = Some("verify-ca".to_owned());
+
+        let env = render_env_file(&config, 4090);
+        assert!(env.contains("PG_SSLMODE=verify-ca"), "{env}");
+        assert!(
+            env.contains("PGSSLROOTCERT=/etc/pg/external/ca.crt"),
+            "{env}"
+        );
+        assert!(
+            env.contains("PGSSLCERT=/etc/pg/external/client.crt"),
+            "{env}"
+        );
+        assert!(
+            env.contains("PGSSLKEY=/etc/pg/external/client.key"),
+            "{env}"
+        );
+
+        let launcher = render_launcher_script_for(&config);
+        assert!(!launcher.contains("PGSSLROOTCERT"), "{launcher}");
+        assert!(!launcher.contains("db-owner-cert"), "{launcher}");
+        assert!(
+            !launcher.contains("PGSSLCERT") && !launcher.contains("PGSSLKEY"),
+            "{launcher}"
+        );
+
+        // Managed TLS still exports the internal CA and the owner leaf.
+        config.database.tls_mode = Some(DatabaseTlsMode::Managed);
+        config.database.mode = pg_deploy_config::DatabaseMode::Managed;
+        let launcher = render_launcher_script_for(&config);
+        assert!(launcher.contains("PGSSLROOTCERT=\"$CREDENTIALS_DIRECTORY/tls-ca\""));
+        assert!(launcher.contains("db-owner-cert"));
     }
 
     #[test]
@@ -1592,13 +1692,38 @@ mod tests {
     }
 
     #[test]
+    fn replica_nodes_include_the_configured_port_and_bracket_ipv6() {
+        let mut config = config_with_backup_host();
+        config.database.port = 5433;
+        config.hosts.push(pg_deploy_config::Host {
+            name: "replica-1".to_owned(),
+            address: "10.0.0.70".to_owned(),
+            private_ip: "10.0.0.70".to_owned(),
+            roles: vec![Role::PgReplica],
+            ..pg_deploy_config::Host::default()
+        });
+        let env = render_env_file(&config, 4090);
+        assert!(env.contains("PG_REPLICA_NODES=10.0.0.70:5433"), "{env}");
+
+        config.hosts.last_mut().expect("replica").private_ip = "2001:db8::70".to_owned();
+        let env = render_env_file(&config, 4090);
+        assert!(
+            env.contains("PG_REPLICA_NODES=[2001:db8::70]:5433"),
+            "{env}"
+        );
+    }
+
+    #[test]
     fn env_file_matches_the_unit_and_exports_the_daemon_keys() {
-        let config = config_with_backup_host();
+        let mut config = config_with_backup_host();
         let env = render_env_file(&config, 4090);
         assert!(env.contains("BACKUP_ENGINE_MODE=pg-native"));
         assert!(env.contains("BACKUP_COMPRESSION=zstd"));
         assert!(env.contains("BACKUP_LOCAL_REPO_DIR=/var/lib/pg-backup/repo"));
         assert!(env.contains("BACKUP_DAEMON_BIND_HOST=10.0.0.60"));
+        assert!(env.contains("BACKUP_ALLOW_INSECURE_HTTP=false"));
+        config.backup.allow_insecure_http = true;
+        assert!(render_env_file(&config, 4090).contains("BACKUP_ALLOW_INSECURE_HTTP=true"));
         assert!(env.contains("BACKUP_RETENTION_FULL_COUNT=8"));
         assert!(env.contains("BACKUP_FULL_CRON="));
         assert!(!env.to_ascii_lowercase().contains("encryption_key"));

@@ -109,6 +109,8 @@ pub fn package_install_script(
     }
     if is_arch {
         pkgs.push("chrony".to_owned());
+        // The pre-migration backup trigger parses the daemon JSON with python3.
+        pkgs.push("python".to_owned());
         let joined = pkgs.join(" ");
         format!(
             "set -e\n\
@@ -120,6 +122,8 @@ pub fn package_install_script(
         )
     } else {
         pkgs.push("chrony".to_owned());
+        // The pre-migration backup trigger parses the daemon JSON with python3.
+        pkgs.push("python3".to_owned());
         if has_uat {
             pkgs.push("unzip".to_owned());
         }
@@ -506,5 +510,18 @@ mod tests {
         cfg.deployment.environment = Environment::Staging;
         let unit = uat_studio_unit(&cfg).expect("unit");
         assert!(unit.contains("User=pguat"));
+    }
+
+    #[test]
+    fn base_packages_include_python_for_the_pre_migration_trigger() {
+        let host = Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.10".to_owned(),
+            private_ip: "10.0.0.10".to_owned(),
+            roles: vec![Role::Core],
+            ..Host::default()
+        };
+        assert!(package_install_script("ubuntu", &host, false, false).contains("python3"));
+        assert!(package_install_script("arch", &host, false, false).contains("python"));
     }
 }

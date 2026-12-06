@@ -212,6 +212,34 @@ impl DatabaseMode {
     }
 }
 
+/// PostgreSQL client TLS posture (`[database].tls_mode`, `DATABASE_TLS_MODE`).
+///
+/// `managed` keeps the internal CA and `verify-full` of a pgctl-provisioned cluster. `external`
+/// uses operator-supplied CA/client material (or the host root store) and never reads the internal
+/// PKI. `off` disables TLS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DatabaseTlsMode {
+    /// pgctl internal CA, `verify-full` and the per-role client leaf (managed cluster default).
+    #[default]
+    Managed,
+    /// Operator-managed PKI: configured certificates or the host root store.
+    External,
+    /// Plaintext/opportunistic TLS (loopback or a trusted network).
+    Off,
+}
+
+impl DatabaseTlsMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::External => "external",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// TLS posture for the public vhosts. Port of `SSL_MODES` plus `mtls` for internal-only boxes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -1047,7 +1075,24 @@ pub struct Database {
     /// PgBouncer prepared-statement cache (`PGBOUNCER_MAX_PREPARED_STATEMENTS`).
     pub pgbouncer_max_prepared_statements: u16,
     /// TLS to PostgreSQL/PgBouncer. A managed cluster is `hostssl`-only, so this must be `true`.
+    /// Kept for compatibility: `true` means [`DatabaseTlsMode::Managed`] unless `tls_mode` is set.
     pub tls: bool,
+    /// Explicit client TLS posture (`DATABASE_TLS_MODE`). `None` derives from [`Self::tls`]:
+    /// `true` -> `managed`, `false` -> `off` (the historical behaviour).
+    pub tls_mode: Option<DatabaseTlsMode>,
+    /// Operator CA bundle for `external` TLS: an absolute path on the connecting hosts
+    /// (`DATABASE_CA_CERT`). Ignored in `managed` mode and unused when the host root store is used.
+    pub ca_cert: Option<String>,
+    /// Operator client certificate for `external` mTLS: an absolute host path
+    /// (`DATABASE_CLIENT_CERT`). Requires [`Self::client_key`].
+    pub client_cert: Option<String>,
+    /// Operator client private key for `external` mTLS: an absolute host path
+    /// (`DATABASE_CLIENT_KEY`). Requires [`Self::client_cert`].
+    pub client_key: Option<String>,
+    /// Explicit libpq `sslmode` (`DATABASE_SSL_MODE`/`PG_SSL_MODE`): `disable`, `allow`, `prefer`,
+    /// `require`, `verify-ca` or `verify-full`. `None` derives it from the effective TLS mode:
+    /// managed `verify-full`; external `verify-full` with a CA else `require`; off `prefer`.
+    pub sslmode: Option<String>,
     /// Legacy `DB_MANAGE_VIA_SSH` flag (an externally managed server reached over SSH).
     pub legacy_manage_via_ssh: bool,
     /// Explicit session-safe endpoint (`LEADER_ELECTION_DATABASE_URL`): a `secret:<name>` reference
@@ -1093,6 +1138,11 @@ impl Default for Database {
             pgbouncer_max_client_conn: 2_000,
             pgbouncer_max_prepared_statements: 256,
             tls: false,
+            tls_mode: None,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+            sslmode: None,
             legacy_manage_via_ssh: true,
             leader_election_url: None,
             pg_version: "18".to_owned(),
@@ -1111,6 +1161,45 @@ impl Database {
     #[must_use]
     pub fn is_managed(&self) -> bool {
         self.mode.is_managed()
+    }
+
+    /// Effective client TLS posture: an explicit `tls_mode`, else the legacy `tls` boolean.
+    #[must_use]
+    pub fn effective_tls_mode(&self) -> DatabaseTlsMode {
+        self.tls_mode.unwrap_or(if self.tls {
+            DatabaseTlsMode::Managed
+        } else {
+            DatabaseTlsMode::Off
+        })
+    }
+
+    /// True when the client link carries TLS (any mode except [`DatabaseTlsMode::Off`]).
+    #[must_use]
+    pub fn tls_enabled(&self) -> bool {
+        self.effective_tls_mode() != DatabaseTlsMode::Off
+    }
+
+    /// Effective libpq `sslmode` used by runtime URLs, migrations and the backup daemon.
+    #[must_use]
+    pub fn effective_sslmode(&self) -> &str {
+        if let Some(mode) = self
+            .sslmode
+            .as_deref()
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty())
+        {
+            return mode;
+        }
+        let has_ca = self
+            .ca_cert
+            .as_deref()
+            .is_some_and(|ca| !ca.trim().is_empty());
+        match self.effective_tls_mode() {
+            DatabaseTlsMode::Managed => "verify-full",
+            DatabaseTlsMode::External if has_ca => "verify-full",
+            DatabaseTlsMode::External => "require",
+            DatabaseTlsMode::Off => "prefer",
+        }
     }
 
     /// The application role actually used: the app role when its password is configured, else the
@@ -1658,6 +1747,9 @@ pub struct Network {
     pub cors_origins: Vec<String>,
     /// LAN allowlist for admin/merchant/checkout LAN vhosts (TS `LAN_ALLOWED_CIDRS`).
     pub lan_allowlist: Vec<String>,
+    /// SSH management allowlist (TS `SSH_ALLOWED_CIDRS`). Empty falls back to `lan_allowlist`
+    /// for backward compatibility.
+    pub ssh_allowlist: Vec<String>,
     /// Explicit edge -> core upstream list (must be `https://`).
     pub core_back_urls: Vec<String>,
     /// Explicit edge -> sandbox core upstream list.
@@ -1676,6 +1768,7 @@ impl Default for Network {
                 "172.16.0.0/12".to_owned(),
                 "192.168.0.0/16".to_owned(),
             ],
+            ssh_allowlist: Vec::new(),
             core_back_urls: Vec::new(),
             sandbox_core_back_urls: Vec::new(),
         }
@@ -2376,6 +2469,31 @@ mod tests {
         assert_eq!(config.tls.mode, TlsMode::Certbot);
         assert_eq!(config.seed.profile, SeedProfile::Compact);
         assert!(PgctlConfig::default().is_production());
+    }
+
+    #[test]
+    fn database_tls_mode_defaults_to_managed_for_the_legacy_tls_boolean() {
+        let mut database = Database::default();
+        assert_eq!(database.effective_tls_mode(), DatabaseTlsMode::Off);
+        assert!(!database.tls_enabled());
+        assert_eq!(database.effective_sslmode(), "prefer");
+
+        database.tls = true;
+        assert_eq!(database.effective_tls_mode(), DatabaseTlsMode::Managed);
+        assert!(database.tls_enabled());
+        assert_eq!(database.effective_sslmode(), "verify-full");
+
+        database.tls_mode = Some(DatabaseTlsMode::External);
+        assert_eq!(database.effective_sslmode(), "require");
+        database.ca_cert = Some("/etc/pg/external/ca.crt".to_owned());
+        assert_eq!(database.effective_sslmode(), "verify-full");
+        database.sslmode = Some("verify-ca".to_owned());
+        assert_eq!(database.effective_sslmode(), "verify-ca");
+
+        database.tls_mode = Some(DatabaseTlsMode::Off);
+        database.sslmode = None;
+        assert!(!database.tls_enabled());
+        assert_eq!(database.effective_sslmode(), "prefer");
     }
 
     #[test]

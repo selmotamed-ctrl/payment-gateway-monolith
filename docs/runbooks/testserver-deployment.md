@@ -125,6 +125,31 @@ Critical secret values inside `secrets.env`/`deploy.env.testserver.local`:
 The `pgctl pki dev` CA and the object/backup keys are **not** in the database dump; back them
 up separately.
 
+## GitHub Actions deploys and PKI
+
+The fresh workflow runs on an ephemeral runner. The internal CA is long-lived state, so the
+workflow restores it from the repository secret `DEPLOY_PKI_TAR` and fails closed at preflight if
+the target already has a different CA. Do not generate a new CA per run: that invalidates every
+existing client certificate and the next deploy with the old local PKI fails with
+`invalid peer certificate: BadSignature`.
+
+Create or refresh the secret from the operator PKI:
+
+```bash
+./scripts/pki-export-secret.sh deploy/pki --out /tmp/pki.b64
+# GitHub -> Settings -> Secrets and variables -> Actions -> DEPLOY_PKI_TAR
+# paste the single line, then remove /tmp/pki.b64
+```
+
+`rotate_certs=true` on the workflow is the only intentional way to replace the CA; it reissues
+every leaf and should be used only for recovery. The workflow also forces
+`AUTO_GENERATE_MISSING_SECRETS=false`, so KMS/KEK/backup/database keys must be present in
+`DEPLOY_ENV`; otherwise the run stops before mutation instead of creating keys that die with the
+runner.
+
+`deploy/deploy.env.testserver.local` is operator-local: it is untracked and mode 0600. If an older
+copy was ever committed, treat every secret in it as exposed and rotate it.
+
 ## Test accounts
 
 All use the password supplied in the deployment request. Admin accounts have `COMPLIANCE`/`MLRO`

@@ -43,7 +43,7 @@ use std::net::IpAddr;
 use serde::Serialize;
 
 use pg_deploy_config::{
-    is_cidr, is_fqdn, is_safe_abs_path, validate, ConfigProblem, PgctlConfig, TlsMode,
+    is_cidr, is_fqdn, is_safe_abs_path, validate, ConfigProblem, PgctlConfig, Role, TlsMode,
 };
 
 use crate::plan::{plan, slug, Plan, PlannedHost, PlannedService};
@@ -95,6 +95,12 @@ pub const CHECKOUT_MAX_BODY_SIZE: &str = "10m";
 /// Upload body limit for Fake Payment Rails (matches `nginx.fakerails.conf.tpl`).
 pub const FAKE_RAILS_MAX_BODY_SIZE: &str = "25m";
 
+/// Internal TLS material directory of the Fake Rails `/control/` proxy.
+pub const FAKE_RAILS_CONTROL_DIR: &str = "/etc/pg/fake-rails-control";
+
+/// Server name of the internal `/control/` proxy vhost.
+pub const FAKE_RAILS_CONTROL_SERVER_NAME: &str = "fake-rails-control.internal";
+
 /// TLS protocols allowed on every TLS-terminating vhost.
 pub const MODERN_TLS_PROTOCOLS: &str = "TLSv1.2 TLSv1.3";
 
@@ -122,6 +128,8 @@ pub mod codes {
     pub const INVALID_PATH: &str = "PROVISION_NGINX_INVALID_PATH";
     /// An allowlist CIDR is invalid.
     pub const INVALID_CIDR: &str = "PROVISION_NGINX_INVALID_CIDR";
+    /// A remote core host has no literal IP to allow on the internal `/control` vhost.
+    pub const INVALID_ADDRESS: &str = "PROVISION_NGINX_INVALID_ADDRESS";
     /// All edge portals and Fake Rails are disabled; no Nginx sites are planned.
     pub const DISABLED: &str = "PROVISION_NGINX_DISABLED";
     /// Certbot renewal units are skipped because no vhost uses `tls.mode = "certbot"`.
@@ -146,6 +154,8 @@ pub enum NginxSiteKind {
     CheckoutLan,
     /// Optional Fake Payment Rails tester portal + emulated gateway APIs on 8444 (`nginx.fakerails.conf.tpl`).
     FakeRails,
+    /// Internal-TLS `/control/` proxy for a remote core (`ssl_verify_client on`).
+    FakeRailsControl,
 }
 
 impl NginxSiteKind {
@@ -159,6 +169,7 @@ impl NginxSiteKind {
             Self::CheckoutPublic => "checkout-public",
             Self::CheckoutLan => "checkout-lan",
             Self::FakeRails => "fake-rails",
+            Self::FakeRailsControl => "fake-rails-control",
         }
     }
 
@@ -169,7 +180,7 @@ impl NginxSiteKind {
             Self::AdminLan => "admin",
             Self::MerchantPublic | Self::MerchantLan => "merchant",
             Self::CheckoutPublic | Self::CheckoutLan => "checkout",
-            Self::FakeRails => "fake-rails",
+            Self::FakeRails | Self::FakeRailsControl => "fake-rails",
         }
     }
 
@@ -186,7 +197,7 @@ impl NginxSiteKind {
             Self::AdminLan => ADMIN_MAX_BODY_SIZE,
             Self::MerchantPublic | Self::MerchantLan => MERCHANT_MAX_BODY_SIZE,
             Self::CheckoutPublic | Self::CheckoutLan => CHECKOUT_MAX_BODY_SIZE,
-            Self::FakeRails => FAKE_RAILS_MAX_BODY_SIZE,
+            Self::FakeRails | Self::FakeRailsControl => FAKE_RAILS_MAX_BODY_SIZE,
         }
     }
 
@@ -213,6 +224,7 @@ impl NginxSiteKind {
             Self::CheckoutPublic => "pg_checkout_req",
             Self::CheckoutLan => "pg_checkoutlan_req",
             Self::FakeRails => "pg_fakerails_req",
+            Self::FakeRailsControl => "pg_fakerails_ctl_req",
         }
     }
 
@@ -220,7 +232,7 @@ impl NginxSiteKind {
     #[must_use]
     fn rate_limit_params(self) -> (&'static str, u32) {
         match self {
-            Self::FakeRails => ("20r/s", 40),
+            Self::FakeRails | Self::FakeRailsControl => ("20r/s", 40),
             _ => ("50r/s", 100),
         }
     }
@@ -1042,7 +1054,152 @@ fn plan_fake_rails_sites(
             .entry(host.name.clone())
             .or_default()
             .push(site);
+
+        // A core on another host cannot reach the loopback control listener. Publish a dedicated
+        // internal-TLS `/control/` vhost with `ssl_verify_client on`; the co-located path keeps
+        // the plain loopback URL and gets no extra listener.
+        let mut remote_core_ips = Vec::new();
+        for core in config
+            .hosts
+            .iter()
+            .filter(|core| core.has_role(Role::Core) && core.name != host.name)
+        {
+            let address = core.peer_address();
+            if let Ok(ip) = address.parse::<IpAddr>() {
+                let cidr = match ip {
+                    IpAddr::V4(_) => format!("{address}/32"),
+                    IpAddr::V6(_) => format!("{address}/128"),
+                };
+                if !remote_core_ips.contains(&cidr) {
+                    remote_core_ips.push(cidr);
+                }
+            } else {
+                findings.push(ProvisionFinding::error(
+                    codes::INVALID_ADDRESS,
+                    format!("hosts[{}].private_ip", core.name),
+                    format!(
+                        "remote Fake Rails control needs a literal core IP; '{address}' is not one"
+                    ),
+                ));
+            }
+        }
+        if !remote_core_ips.is_empty() {
+            let mut control_allow = vec!["127.0.0.1/32".to_owned(), "::1/128".to_owned()];
+            control_allow.extend(remote_core_ips);
+            let control_port = crate::fake_rails::control_port(config);
+            let control_upstream_name = "pg_fake_rails_control".to_owned();
+            let control_cert = format!("{FAKE_RAILS_CONTROL_DIR}/server.crt");
+            let control_key = format!("{FAKE_RAILS_CONTROL_DIR}/server.key");
+            let rendered_control = render_fake_rails_control_vhost(&FakeRailsControlInput {
+                server_name: FAKE_RAILS_CONTROL_SERVER_NAME,
+                listen_port: control_port,
+                cert_path: &control_cert,
+                key_path: &control_key,
+                ca_path: &format!("{FAKE_RAILS_CONTROL_DIR}/ca.crt"),
+                upstream_name: &control_upstream_name,
+                upstream_servers: &upstreams,
+                allowed_cidrs: &control_allow,
+            });
+            let control_site = build_site_record(SiteRecordInput {
+                kind: NginxSiteKind::FakeRailsControl,
+                host: host.name.clone(),
+                server_name: FAKE_RAILS_CONTROL_SERVER_NAME.to_owned(),
+                listen_port: control_port,
+                http_port: control_port,
+                https_port: control_port,
+                ssl: true,
+                tls_mode: TlsMode::Custom,
+                lan_only: true,
+                cert_path: Some(control_cert),
+                key_path: Some(control_key),
+                static_root: fake_rails.remote_dir.clone(),
+                upstream_name: control_upstream_name,
+                upstream_servers: upstreams.clone(),
+                rendered_config: rendered_control,
+            });
+            sites_by_host
+                .entry(host.name.clone())
+                .or_default()
+                .push(control_site);
+        }
     }
+}
+
+/// Render the internal-TLS `/control/` proxy used by a remote core.
+struct FakeRailsControlInput<'a> {
+    server_name: &'a str,
+    listen_port: u16,
+    cert_path: &'a str,
+    key_path: &'a str,
+    ca_path: &'a str,
+    upstream_name: &'a str,
+    upstream_servers: &'a [String],
+    allowed_cidrs: &'a [String],
+}
+
+fn render_fake_rails_control_vhost(input: &FakeRailsControlInput<'_>) -> String {
+    let kind = NginxSiteKind::FakeRailsControl;
+    let zone = kind.rate_limit_zone();
+    let (_, burst) = kind.rate_limit_params();
+    let mut out = String::with_capacity(2200);
+    write_upstream_and_rate_zone(&mut out, kind, input.upstream_name, input.upstream_servers);
+
+    let _ = writeln!(
+        out,
+        "# Fake Rails control plane for a remote core: internal TLS + required client certificate."
+    );
+    let _ = writeln!(out, "server {{");
+    let _ = writeln!(out, "    listen {} ssl;", input.listen_port);
+    let _ = writeln!(out, "    listen [::]:{} ssl;", input.listen_port);
+    let _ = writeln!(out, "    http2 on;");
+    let _ = writeln!(out, "    server_name {};", input.server_name);
+    let _ = writeln!(out, "    server_tokens off;");
+    let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
+    let _ = writeln!(out, "    limit_req_status 429;");
+    let _ = writeln!(out);
+    write_allow_rules(&mut out, input.allowed_cidrs);
+    let _ = writeln!(out);
+    write_tls_directives(
+        &mut out,
+        input.cert_path,
+        input.key_path,
+        false,
+        false,
+        false,
+    );
+    let _ = writeln!(out, "    ssl_client_certificate {};", input.ca_path);
+    let _ = writeln!(out, "    ssl_verify_client on;");
+    let _ = writeln!(out, "    ssl_verify_depth 2;");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    add_header X-Content-Type-Options \"nosniff\" always;"
+    );
+    let _ = writeln!(out, "    client_max_body_size {FAKE_RAILS_MAX_BODY_SIZE};");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /health {{");
+    let _ = writeln!(out, "        default_type text/plain;");
+    let _ = writeln!(out, "        return 200 \"ok\\n\";");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location /control/ {{");
+    let _ = writeln!(out, "        proxy_pass http://{};", input.upstream_name);
+    let _ = writeln!(out, "        proxy_http_version 1.1;");
+    let _ = writeln!(out, "        proxy_set_header Host 127.0.0.1;");
+    let _ = writeln!(out, "        proxy_set_header X-Real-IP $remote_addr;");
+    let _ = writeln!(
+        out,
+        "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+    );
+    let _ = writeln!(out, "        proxy_set_header X-Forwarded-Proto $scheme;");
+    let _ = writeln!(out, "        proxy_read_timeout 60s;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location / {{");
+    let _ = writeln!(out, "        return 404;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    out
 }
 
 /// Resolve TLS certificate and key paths for a public vhost, emitting findings when invalid.
@@ -1473,7 +1630,7 @@ fn write_sse_location(out: &mut String, kind: NginxSiteKind, upstream_name: &str
             let _ = writeln!(out, "        chunked_transfer_encoding on;");
             let _ = writeln!(out, "    }}");
         }
-        NginxSiteKind::AdminLan | NginxSiteKind::FakeRails => {}
+        NginxSiteKind::AdminLan | NginxSiteKind::FakeRails | NginxSiteKind::FakeRailsControl => {}
     }
 }
 
@@ -2171,6 +2328,27 @@ PGACME\n\
         ));
     }
 
+    // 3c. A remote Fake Rails core reaches /control through this vhost. The certificate, key and
+    // client leaf are uploaded by `pgctl provision --target nginx` (credential binding); fail
+    // closed here if a previous apply left them missing.
+    if sites
+        .iter()
+        .any(|site| site.site == NginxSiteKind::FakeRailsControl)
+    {
+        steps.push(verify_step(
+            "fake-rails-control-tls",
+            "verify the internal-TLS /control certificate, CA and client leaf",
+            format!(
+                "test -s {FAKE_RAILS_CONTROL_DIR}/server.crt \
+                 && test -s {FAKE_RAILS_CONTROL_DIR}/server.key \
+                 && test -s {FAKE_RAILS_CONTROL_DIR}/ca.crt \
+                 && test -s {FAKE_RAILS_CONTROL_DIR}/client.crt \
+                 && test -s {FAKE_RAILS_CONTROL_DIR}/client.key"
+            ),
+            VerifyExpect::ExitZero,
+        ));
+    }
+
     // 4. Write each rendered vhost config file.
     let mut combined_configs = String::new();
     let mut enable_script = String::from("set -eu\n");
@@ -2302,6 +2480,24 @@ fi
     for site in sites {
         let slug = site.site.as_str();
         let host_header = shell_quote(&format!("Host: {}", site.server_name));
+        if site.site == NginxSiteKind::FakeRailsControl {
+            steps.push(verify_step(
+                "verify-https-fake-rails-control",
+                format!(
+                    "HTTPS /control vhost responds on 127.0.0.1:{} with the client certificate",
+                    site.https_port
+                ),
+                format!(
+                    "curl -fsS --max-time 10 --cacert {FAKE_RAILS_CONTROL_DIR}/ca.crt \
+                     --cert {FAKE_RAILS_CONTROL_DIR}/client.crt \
+                     --key {FAKE_RAILS_CONTROL_DIR}/client.key \
+                     -H {host_header} https://127.0.0.1:{}/health -o /dev/null",
+                    site.https_port
+                ),
+                VerifyExpect::ExitZero,
+            ));
+            continue;
+        }
         if site.ssl {
             let url = format!("https://127.0.0.1:{}/", site.https_port);
             steps.push(verify_step(
@@ -2470,7 +2666,7 @@ mod tests {
             host("admin-1", "10.0.0.30", vec![Role::Admin]),
             host("merchant-1", "10.0.0.40", vec![Role::Merchant]),
             host("checkout-1", "10.0.0.50", vec![Role::Checkout]),
-            host("rails-1", "10.0.0.60", vec![Role::FakeRails]),
+            host("rails-1", "10.0.0.60", vec![Role::Core, Role::FakeRails]),
         ];
         config.services.edges.merchant.public_host = Some("merchant.dev.local".to_owned());
         config.services.edges.checkout.public_host = Some("pay.dev.local".to_owned());
@@ -2615,6 +2811,50 @@ mod tests {
         )));
         // Self-signed LAN admin cert must not enable OCSP stapling.
         assert!(!admin.rendered_config.contains("ssl_stapling on;"));
+    }
+
+    #[test]
+    fn a_remote_core_gets_an_internal_tls_control_vhost() {
+        let mut config = dev_config_with_fake_rails();
+        config
+            .hosts
+            .iter_mut()
+            .find(|host| host.name == "rails-1")
+            .expect("rails host")
+            .roles = vec![Role::FakeRails];
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        let control = plan
+            .site(NginxSiteKind::FakeRailsControl)
+            .expect("control vhost");
+        let expected_port = config.services.fake_rails.nginx_port + 1;
+        assert_eq!(control.listen_port, expected_port);
+        assert!(control.ssl);
+        assert_eq!(control.tls_mode, TlsMode::Custom);
+        assert!(control.rendered_config.contains("ssl_verify_client on;"));
+        assert!(control
+            .rendered_config
+            .contains("ssl_client_certificate /etc/pg/fake-rails-control/ca.crt;"));
+        assert!(control
+            .rendered_config
+            .contains("proxy_pass http://pg_fake_rails_control;"));
+        assert!(control.rendered_config.contains("allow 10.0.0.11/32;"));
+        assert!(!control.rendered_config.contains("location /sdk/"));
+        assert!(control.rendered_config.contains("location /control/"));
+    }
+
+    #[test]
+    fn a_colocated_only_plan_gets_no_control_vhost() {
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.hosts = vec![host(
+            "app-1",
+            "10.0.0.11",
+            vec![Role::Core, Role::FakeRails],
+        )];
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        assert!(plan.site(NginxSiteKind::FakeRails).is_some());
+        assert!(plan.site(NginxSiteKind::FakeRailsControl).is_none());
     }
 
     #[test]

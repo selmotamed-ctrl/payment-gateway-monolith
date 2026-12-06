@@ -48,6 +48,12 @@ CREATE INDEX IF NOT EXISTS idx_fake_tx_our_ref ON fake_transactions(gateway_code
 CREATE INDEX IF NOT EXISTS idx_fake_tx_created ON fake_transactions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_fake_tx_status ON fake_transactions(rail_code, status);
 CREATE INDEX IF NOT EXISTS idx_fake_tx_provider ON fake_transactions(provider_reference);
+-- Schema v3: the 1 s auto-approval scheduler must never full-scan the table. The predicate
+-- matches `run_auto_approval_tick` exactly, and excludes the synthetic historical rows that the
+-- scheduler must not touch.
+CREATE INDEX IF NOT EXISTS idx_fake_tx_pending_created
+  ON fake_transactions(created_at)
+  WHERE status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0;
 
 CREATE TABLE IF NOT EXISTS fake_step_events (
   id TEXT PRIMARY KEY,
@@ -155,6 +161,7 @@ CREATE TABLE IF NOT EXISTS fake_account_holds (
 );
 
 CREATE INDEX IF NOT EXISTS idx_fake_holds_account ON fake_account_holds(account_id, state);
+CREATE INDEX IF NOT EXISTS idx_fake_holds_state_expires ON fake_account_holds(state, expires_at);
 
 CREATE TABLE IF NOT EXISTS fake_account_movements (
   id TEXT PRIMARY KEY,
@@ -216,4 +223,4 @@ CREATE TABLE IF NOT EXISTS fake_account_resets (
 CREATE TABLE IF NOT EXISTS fake_schema_version (
   version INTEGER PRIMARY KEY
 );
-INSERT OR IGNORE INTO fake_schema_version (version) VALUES (2);
+INSERT OR IGNORE INTO fake_schema_version (version) VALUES (3);

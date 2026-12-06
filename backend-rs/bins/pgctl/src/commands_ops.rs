@@ -309,9 +309,9 @@ pub fn backup_daemon_extra_steps(
     port: u16,
 ) -> Vec<Step> {
     use pg_deploy_plan::backup_daemon::{
-        render_dirs_script, render_env_file, render_launcher_script_with_s3,
-        render_service_account_script_for, render_unit_dropin, ENV_PATH, LAUNCHER_PATH,
-        SERVICE_USER, UNIT_DROPIN_DIR, UNIT_DROPIN_PATH,
+        render_dirs_script, render_env_file, render_launcher_script_for_with_s3,
+        render_launcher_script_with_s3, render_service_account_script_for, render_unit_dropin,
+        ENV_PATH, LAUNCHER_PATH, SERVICE_USER, UNIT_DROPIN_DIR, UNIT_DROPIN_PATH,
     };
     let launcher_dir = LAUNCHER_PATH
         .rsplit_once('/')
@@ -353,7 +353,11 @@ pub fn backup_daemon_extra_steps(
         format!("upload {LAUNCHER_PATH} (credential-loading launcher)"),
         LAUNCHER_PATH.to_owned(),
         0o755,
-        render_launcher_script_with_s3(s3).into_bytes(),
+        match config {
+            Some(config) => render_launcher_script_for_with_s3(config, s3),
+            None => render_launcher_script_with_s3(s3),
+        }
+        .into_bytes(),
     ));
     steps.push(Step::upload(
         "upload-unit-dropin",

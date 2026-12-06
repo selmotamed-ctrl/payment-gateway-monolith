@@ -105,6 +105,9 @@ pub mod report_engine;
 pub mod report_writes;
 pub mod wallets;
 
+#[cfg(test)]
+mod scope_guard;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};

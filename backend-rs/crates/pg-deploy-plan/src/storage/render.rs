@@ -816,7 +816,7 @@ pub fn sentinel_conf(
     ));
     if settings.tls {
         text.push_str(&format!(
-            "port 0\ntls-port {sentinel_port}\ntls-cert-file {tls_dir}/server.crt\ntls-key-file {tls_dir}/server.key\ntls-ca-cert-file {tls_dir}/ca.crt\ntls-auth-clients yes\ntls-replication yes\n"
+            "port 0\ntls-port {sentinel_port}\ntls-cert-file {tls_dir}/server.crt\ntls-key-file {tls_dir}/server.key\ntls-ca-cert-file {tls_dir}/ca.crt\ntls-auth-clients yes\ntls-replication yes\n# Sentinel is a TLS client to the Redis instances; present the redis-client leaf, not the\n# listener leaf, so the ACL identity and the certificate identity stay separate.\ntls-client-cert-file {tls_dir}/client.crt\ntls-client-key-file {tls_dir}/client.key\n"
         ));
     } else {
         text.push_str(&format!("port {sentinel_port}\n"));
@@ -1423,6 +1423,9 @@ mod tests {
         );
         assert!(text.contains("sentinel monitor pg-redis 10.0.0.40 6379 2"));
         assert!(text.contains("sentinel auth-pass pg-redis {{secret:redis_core_password}}"));
+        assert!(text.contains("tls-auth-clients yes"));
+        assert!(text.contains("tls-client-cert-file /etc/pg-redis/tls/client.crt"));
+        assert!(text.contains("tls-client-key-file /etc/pg-redis/tls/client.key"));
         assert!(sentinel_unit(RedisEngine::Valkey, 1).contains("valkey-server"));
         assert!(sentinel_unit(RedisEngine::Redis, 1).contains("redis-server"));
         let loopback = sentinel_conf(

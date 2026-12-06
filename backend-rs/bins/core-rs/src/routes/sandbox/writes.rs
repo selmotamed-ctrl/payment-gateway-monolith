@@ -105,6 +105,7 @@ use uuid::Uuid;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 
 use crate::routes::common::{json_body, json_ok, json_response};
+use crate::routes::fake_rails_control::ControlEndpoint;
 use crate::routes::sandbox::control::{encode_component, ControlClient};
 use crate::routes::sandbox::support::{
     assert_control_access, ensure_merchant_envelope, ensure_plane, header_value, money,
@@ -376,78 +377,20 @@ pub fn routes() -> Vec<MountedRoute> {
 // Fake Rails v2 control-plane write client
 // ---------------------------------------------------------------------------------------------
 
-/// Default control endpoint (`FakeRailsControlClient.controlBaseUrl`).
-const FAKE_RAILS_DEFAULT_BASE: &str = "http://127.0.0.1:4104";
-/// The TS `AbortController` budget.
-const FAKE_RAILS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// A bounded response buffer.
-const FAKE_RAILS_MAX_RESPONSE: usize = 8 * 1024 * 1024;
-
 /// The write half of `FakeRailsControlClient`: POST/PUT/PATCH with a JSON body.
 ///
-/// Base URL, token, error mapping and timeout are identical to the GET client in
-/// [`crate::routes::sandbox::control`]; the emulator's control plane is plain HTTP on the private
-/// network, so this speaks HTTP/1.1 over `tokio::net::TcpStream`. No `Debug` implementation: the
-/// struct carries the control token.
+/// The shared [`ControlEndpoint`] owns the transport (plain HTTP for a co-located emulator, or
+/// internal-TLS HTTPS for a remote one), the token, the 10 s timeout, the response cap and the TS
+/// error mapping; this wrapper only adds the write methods. No `Debug` implementation: the struct
+/// carries the control token.
 struct FakeRailsWriteClient {
-    base: String,
-    base_path: String,
-    host_header: String,
-    host: String,
-    port: u16,
-    token: Option<String>,
+    endpoint: ControlEndpoint,
 }
 
 impl FakeRailsWriteClient {
     fn from_env() -> Self {
-        let configured = std::env::var("FAKE_RAILS_CONTROL_URL")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                std::env::var("FAKE_RAILS_PUBLIC_BASE_URL")
-                    .ok()
-                    .filter(|value| !value.trim().is_empty())
-            })
-            .unwrap_or_else(|| FAKE_RAILS_DEFAULT_BASE.to_owned());
-        let token = std::env::var("FAKE_RAILS_CONTROL_TOKEN")
-            .ok()
-            .filter(|value| !value.is_empty());
-        Self::parse(&configured, token)
-    }
-
-    fn parse(base: &str, token: Option<String>) -> Self {
-        let base = base.trim().trim_end_matches('/').to_owned();
-        match url::Url::parse(&base) {
-            Ok(parsed)
-                if parsed.scheme() == "http"
-                    && parsed.host_str().is_some()
-                    && parsed.port_or_known_default().is_some() =>
-            {
-                let host = parsed.host_str().unwrap_or_default().to_owned();
-                let port = parsed.port_or_known_default().unwrap_or(80);
-                let host_header = if port == 80 {
-                    host.clone()
-                } else {
-                    format!("{host}:{port}")
-                };
-                let base_path = parsed.path().trim_end_matches('/').to_owned();
-                Self {
-                    base,
-                    base_path,
-                    host_header,
-                    host,
-                    port,
-                    token,
-                }
-            }
-            _ => Self {
-                base,
-                base_path: String::new(),
-                host_header: String::new(),
-                host: String::new(),
-                port: 0,
-                token,
-            },
+        Self {
+            endpoint: ControlEndpoint::from_env(),
         }
     }
 
@@ -457,41 +400,7 @@ impl FakeRailsWriteClient {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
-        let payload = body.map(|value| value.to_string().into_bytes());
-        let (status, raw) = self.send(method, path, payload.as_deref()).await?;
-        let value: Value = if raw.is_empty() {
-            Value::Object(Map::new())
-        } else {
-            serde_json::from_slice(&raw).map_err(|_| {
-                ApiError::new(
-                    502,
-                    "FAKE_RAILS_UNAVAILABLE",
-                    "The Fake Rails emulator is unreachable: invalid JSON body",
-                )
-            })?
-        };
-        if (200..300).contains(&status) {
-            return Ok(value);
-        }
-        let code = value
-            .get("code")
-            .and_then(Value::as_str)
-            .or_else(|| value.get("error").and_then(Value::as_str))
-            .unwrap_or("FAKE_RAILS_CONTROL_ERROR")
-            .to_owned();
-        let message = value
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Fake Rails answered {status}"));
-        let mapped = if status == 404 {
-            404
-        } else if status >= 500 {
-            502
-        } else {
-            status
-        };
-        Err(ApiError::new(mapped, code, message))
+        self.endpoint.request_json(method, path, body).await
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
@@ -505,157 +414,6 @@ impl FakeRailsWriteClient {
     async fn patch(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         self.request("PATCH", path, Some(body)).await
     }
-
-    async fn send(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&[u8]>,
-    ) -> Result<(u16, Vec<u8>), ApiError> {
-        if self.host.is_empty() || self.port == 0 {
-            return Err(ApiError::new(
-                502,
-                "FAKE_RAILS_UNAVAILABLE",
-                format!(
-                    "The Fake Rails emulator is unreachable: unsupported control URL '{}'",
-                    self.base
-                ),
-            ));
-        }
-        let target = format!("{}/control{path}", self.base_path);
-        let mut request = format!(
-            "{method} {target} HTTP/1.1\r\nHost: {host}\r\naccept: application/json\r\n\
-             connection: close\r\n",
-            host = self.host_header
-        );
-        if let Some(bytes) = body {
-            request.push_str("content-type: application/json\r\n");
-            request.push_str(&format!("content-length: {}\r\n", bytes.len()));
-        }
-        if let Some(token) = &self.token {
-            let token = token.replace(['\r', '\n'], "");
-            request.push_str(&format!("x-fake-rails-control-token: {token}\r\n"));
-        }
-        request.push_str("\r\n");
-        let mut request_bytes = request.into_bytes();
-        if let Some(bytes) = body {
-            request_bytes.extend_from_slice(bytes);
-        }
-
-        let exchange = async {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port))
-                .await
-                .map_err(fake_rails_transport_error)?;
-            stream
-                .write_all(&request_bytes)
-                .await
-                .map_err(fake_rails_transport_error)?;
-            stream.flush().await.map_err(fake_rails_transport_error)?;
-            let mut buffer = Vec::new();
-            let mut chunk = [0_u8; 16 * 1024];
-            loop {
-                let read = stream
-                    .read(&mut chunk)
-                    .await
-                    .map_err(fake_rails_transport_error)?;
-                if read == 0 {
-                    break;
-                }
-                buffer.extend_from_slice(&chunk[..read]);
-                if buffer.len() > FAKE_RAILS_MAX_RESPONSE {
-                    return Err(ApiError::new(
-                        502,
-                        "FAKE_RAILS_UNAVAILABLE",
-                        "The Fake Rails emulator answered more than the 8 MiB response cap",
-                    ));
-                }
-            }
-            parse_fake_rails_response(&buffer)
-        };
-        tokio::time::timeout(FAKE_RAILS_TIMEOUT, exchange)
-            .await
-            .map_err(|_| {
-                ApiError::new(
-                    502,
-                    "FAKE_RAILS_UNAVAILABLE",
-                    "The Fake Rails emulator is unreachable: request timed out",
-                )
-            })?
-    }
-}
-
-fn fake_rails_transport_error(error: std::io::Error) -> ApiError {
-    ApiError::new(
-        502,
-        "FAKE_RAILS_UNAVAILABLE",
-        format!("The Fake Rails emulator is unreachable: {error}"),
-    )
-}
-
-fn parse_fake_rails_response(raw: &[u8]) -> Result<(u16, Vec<u8>), ApiError> {
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| {
-            ApiError::new(
-                502,
-                "FAKE_RAILS_UNAVAILABLE",
-                "The Fake Rails emulator is unreachable: malformed HTTP response",
-            )
-        })?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or_default();
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| {
-            ApiError::new(
-                502,
-                "FAKE_RAILS_UNAVAILABLE",
-                "The Fake Rails emulator is unreachable: malformed status line",
-            )
-        })?;
-    let mut headers: HashMap<String, String> = HashMap::new();
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-        }
-    }
-    let body = &raw[split + 4..];
-    let chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked {
-        decode_fake_rails_chunked(body)?
-    } else {
-        body.to_vec()
-    };
-    Ok((status, body))
-}
-
-fn decode_fake_rails_chunked(mut body: &[u8]) -> Result<Vec<u8>, ApiError> {
-    let mut decoded = Vec::new();
-    while let Some(line_end) = body.windows(2).position(|window| window == b"\r\n") {
-        let size_text = String::from_utf8_lossy(&body[..line_end]);
-        let size = usize::from_str_radix(size_text.trim(), 16).unwrap_or(0);
-        body = &body[line_end + 2..];
-        if size == 0 {
-            break;
-        }
-        if body.len() < size {
-            return Err(ApiError::new(
-                502,
-                "FAKE_RAILS_UNAVAILABLE",
-                "The Fake Rails emulator is unreachable: truncated chunked response",
-            ));
-        }
-        decoded.extend_from_slice(&body[..size]);
-        body = &body[(size + 2).min(body.len())..];
-    }
-    Ok(decoded)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2555,7 +2313,7 @@ async fn execute_cashout_on(
             return Ok(CashExecution {
                 status: "SKIPPED",
                 journal_entry_id: None,
-            })
+            });
         }
         CashoutTransition::Conflict { .. } => return Err(conflict_cashout(&state_text)),
         CashoutTransition::Applied { .. } => {}
@@ -4304,7 +4062,7 @@ async fn assert_merchant_account(
             Some(owner) if owner != merchant_id => {
                 return Err(fake_account_forbidden(
                     "The test account belongs to another merchant",
-                ))
+                ));
             }
             Some(_) => {}
         }
@@ -5822,14 +5580,14 @@ fn parse_statement_rows(
                 400,
                 "XLSX_PARSER_UNAVAILABLE",
                 "XLSX statement parsing requires a registered XLSX parser adapter",
-            ))
+            ));
         }
         other => {
             return Err(ApiError::new(
                 400,
                 "STATEMENT_PARSE_FAILED",
                 format!("Unknown statement format '{other}'"),
-            ))
+            ));
         }
     };
     records
@@ -6889,11 +6647,8 @@ mod tests {
             .position(|statement| statement.starts_with("DELETE FROM wallets"))
             .expect("wallets are reset");
         assert!(attempts < wallets);
-        assert!(
-            RESET_MERCHANT_STATEMENTS
-                .iter()
-                .any(|statement| statement
-                    .contains("UPDATE gl_accounts SET credential_set_id = NULL"))
-        );
+        assert!(RESET_MERCHANT_STATEMENTS.iter().any(|statement| {
+            statement.contains("UPDATE gl_accounts SET credential_set_id = NULL")
+        }));
     }
 }

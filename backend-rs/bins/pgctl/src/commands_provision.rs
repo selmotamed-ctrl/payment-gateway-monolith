@@ -11,14 +11,14 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pg_deploy_config::PgctlConfig;
-use pg_deploy_plan::storage::redis::REDIS_TLS_DIR;
 use pg_deploy_plan::storage::{
-    load_storage_file, plan_storage, ProvisionMode, ProvisionPlan, ProvisionTarget,
+    load_storage_file, plan_storage, ProvisionHost, ProvisionMode, ProvisionPlan, ProvisionTarget,
+    StepKind,
 };
 
 use crate::cli::{Cli, ProvisionApplyArgs, ProvisionCommand, ProvisionExecArgs, ProvisionPlanArgs};
@@ -205,7 +205,40 @@ fn execute(
         stderr.push(format!("wrote {}", out.display()));
     }
     if execute {
-        let bindings = build_storage_tls_bindings(&loaded.config, Some(&plan), target);
+        // Precondition order: the secret store is checked before certificate material, matching
+        // `execute_plan_with_bindings` (which repeats both checks). A missing `--secrets` is
+        // therefore reported first and a missing leaf second.
+        let refs = plan_secret_refs(&plan);
+        let secrets = match load_secrets(&effective_exec, &refs) {
+            Ok(secrets) => secrets,
+            Err(message) => {
+                return Report {
+                    exit: EXIT_PRECONDITION,
+                    stdout: vec![json],
+                    stderr: vec![redact::redact_line(&message)],
+                }
+            }
+        };
+        if let Err(error) = ensure_secrets(&refs, &secrets) {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: vec![json],
+                stderr: vec![error.to_string(), "nothing was changed".to_owned()],
+            };
+        }
+        let bindings = match build_storage_tls_bindings(&loaded.config, Some(&plan), target) {
+            Ok(bindings) => bindings,
+            Err(message) => {
+                return Report {
+                    exit: EXIT_PRECONDITION,
+                    stdout: vec![json],
+                    stderr: vec![
+                        redact::redact_line(&message),
+                        "nothing was changed".to_owned(),
+                    ],
+                }
+            }
+        };
         return execute_plan_with_bindings(
             &plan,
             &loaded.config,
@@ -224,30 +257,23 @@ fn execute(
     }
 }
 
-/// Converge every host of the plan, in order, stopping at the first failure.
+/// Resolve a planned host to a `[[hosts]]` node.
 ///
-/// `target_label` is the canonical `--target` spelling used in the operator summary. The generic
-/// [`ProvisionPlan`] carries the real [`ProvisionTarget`] for every plan, so the executor derives
-/// the marker directory from it and two targets on one host never share markers.
-pub(crate) fn execute_plan(
-    plan: &ProvisionPlan,
-    config: &PgctlConfig,
-    args: &ProvisionExecArgs,
-    cli: &Cli,
-    plan_json: String,
-    stderr: Vec<String>,
-    target_label: &str,
-) -> Report {
-    execute_plan_with_bindings(
-        plan,
-        config,
-        args,
-        cli,
-        plan_json,
-        stderr,
-        target_label,
-        &BTreeMap::new(),
-    )
+/// The node name is the primary key. Sentinel instances are planned as `sentinel-N` while running
+/// on a node that carries another name (or no role at all), so the SSH, private and public
+/// addresses are the fallback: the plan created that address and the executor must not reject a
+/// topology the planner accepted.
+fn find_configured_host<'a>(
+    config: &'a PgctlConfig,
+    planned: &ProvisionHost,
+) -> Option<&'a pg_deploy_config::Host> {
+    config.hosts.iter().find(|candidate| {
+        candidate.name == planned.id
+            || (!planned.address.is_empty()
+                && (candidate.address == planned.address
+                    || candidate.private_ip == planned.address
+                    || candidate.public_ip == planned.address))
+    })
 }
 
 /// Converge every host of the plan, uploading bound credentials before their steps.
@@ -318,14 +344,10 @@ pub(crate) fn execute_plan_with_bindings(
 
     let mut reports: Vec<HostReport> = Vec::new();
     for host_plan in &plan.hosts {
-        let Some(host) = config
-            .hosts
-            .iter()
-            .find(|candidate| candidate.name == host_plan.id)
-        else {
+        let Some(host) = find_configured_host(config, host_plan) else {
             stderr.push(format!(
-                "host '{}' in the provision plan is not in pgctl.toml hosts[]",
-                host_plan.id
+                "host '{}' ({}) in the provision plan is not in pgctl.toml hosts[]",
+                host_plan.id, host_plan.address
             ));
             return Report {
                 exit: EXIT_FAILURE,
@@ -789,29 +811,68 @@ pub(crate) fn apply_all_filtered(
     }
 }
 
-/// Bind PKI certificates (`ca.crt`, `server.crt`, `server.key`, `crl.pem`) from the control host's
-/// local PKI directory into `Postgres`, `Pgbouncer`, `Redis`, `AuditLog` apply runs so target
-/// `verify-tls-material` succeeds on fresh machines without shipping CA private keys.
+/// Bind PKI certificates (`ca.crt`, `server.crt`, `server.key`, `crl.pem`, and the
+/// `redis-client` leaf) from the control host's local PKI directory into `Postgres`, `Pgbouncer`,
+/// `Redis` and `AuditLog` apply runs so target `verify-tls-material` succeeds on fresh machines
+/// without shipping CA private keys.
+///
+/// Redis resolves to the data host plus every Sentinel host (see
+/// [`pg_deploy_plan::storage::redis::sentinel_targets`]). `tls-auth-clients yes` rejects a
+/// certificate-less client, so each of those hosts receives `client.crt`/`client.key` beside the
+/// CA and the listener leaf; a missing local file stops the run before the first SSH connection.
 pub(crate) fn build_storage_tls_bindings(
     config: &PgctlConfig,
     plan: Option<&ProvisionPlan>,
     target: ProvisionTarget,
-) -> BTreeMap<String, Vec<CredentialBinding>> {
+) -> Result<BTreeMap<String, Vec<CredentialBinding>>, String> {
     let mut out: BTreeMap<String, Vec<CredentialBinding>> = BTreeMap::new();
     let tls_plan = crate::pki::storage::plan_for_config(config, None);
-    let endpoints: &[crate::pki::storage::StorageEndpoint] = match target {
-        ProvisionTarget::Postgres | ProvisionTarget::AuditLog => &tls_plan.postgres,
-        ProvisionTarget::Pgbouncer => &tls_plan.pgbouncer,
-        ProvisionTarget::Redis => &tls_plan.redis,
+    let patroni = pg_deploy_plan::StorageSettings::from_config(config)
+        .postgres
+        .ha
+        == pg_deploy_plan::storage::HaMode::Patroni;
+    let mut endpoints: Vec<&crate::pki::storage::StorageEndpoint> = match target {
+        // Patroni owns the PostgreSQL data/TLS directories; the plain PostgreSQL plan is skipped
+        // in this mode, so only the per-node Patroni/etcd leaves are installed.
+        ProvisionTarget::Postgres if patroni => tls_plan
+            .patroni
+            .iter()
+            .chain(tls_plan.etcd.iter())
+            .collect(),
+        ProvisionTarget::Postgres => tls_plan.postgres.iter().collect(),
+        ProvisionTarget::AuditLog => tls_plan.postgres.iter().collect(),
+        ProvisionTarget::Pgbouncer => tls_plan.pgbouncer.iter().collect(),
+        ProvisionTarget::Redis => tls_plan
+            .redis
+            .iter()
+            .chain(tls_plan.sentinels.iter())
+            .collect(),
         ProvisionTarget::Clamav
         | ProvisionTarget::ObjectStorage
         | ProvisionTarget::Minio
         | ProvisionTarget::BackupDaemon
         | ProvisionTarget::Nginx
-        | ProvisionTarget::Observability => return out,
+        | ProvisionTarget::Observability => return Ok(out),
     };
+    endpoints.retain(|endpoint| endpoint.managed);
+    // Only a host whose plan actually installs TLS material needs it. This keeps a plaintext
+    // Redis dev deployment (no `verify-tls-material` step) applicable, while every TLS host and
+    // every Sentinel instance (its plan always verifies the material) is covered.
+    if let Some(plan) = plan {
+        let tls_hosts: BTreeSet<&str> = plan
+            .hosts
+            .iter()
+            .filter(|host| {
+                host.steps
+                    .iter()
+                    .any(|step| step.kind == StepKind::TlsMaterial)
+            })
+            .map(|host| host.id.as_str())
+            .collect();
+        endpoints.retain(|endpoint| tls_hosts.contains(endpoint.host.as_str()));
+    }
 
-    for ep in endpoints.iter().filter(|e| e.managed) {
+    for ep in endpoints {
         let pairs = [
             // Client leaves are signed by the intermediate and do not send it, so the server's
             // `ssl_ca_file`/`client_tls_ca_file` must hold the full chain (root + intermediate).
@@ -822,10 +883,15 @@ pub(crate) fn build_storage_tls_bindings(
         ];
         // When `plan` specifies concrete PostgreSQL cluster directories (e.g. `main`, `audit`,
         // `log`, `replica_*`), upload TLS material to every planned cluster directory on that host.
-        let mut target_dirs: Vec<Option<String>> = if matches!(
-            target,
-            ProvisionTarget::Postgres | ProvisionTarget::AuditLog
-        ) {
+        // Patroni/etcd leaves have their own per-host install directories (`/etc/patroni/tls`,
+        // `/etc/etcd/tls`); do not rewrite them into the PostgreSQL cluster directory.
+        let is_patroni =
+            ep.certificate.starts_with("patroni-") || ep.certificate.starts_with("etcd-");
+        let mut target_dirs: Vec<Option<String>> = if !is_patroni
+            && matches!(
+                target,
+                ProvisionTarget::Postgres | ProvisionTarget::AuditLog
+            ) {
             plan.map(|p| {
                 p.hosts
                     .iter()
@@ -863,14 +929,12 @@ pub(crate) fn build_storage_tls_bindings(
                     }
                     None => default_remote.clone(),
                 };
-                if let Ok(bytes) = std::fs::read(crate::util::expand_tilde(Path::new(local_path))) {
-                    creds.push(ResolvedCredential {
-                        id: id.to_owned(),
-                        path: remote_path,
-                        mode,
-                        data: bytes,
-                    });
-                }
+                creds.push(ResolvedCredential {
+                    id: id.to_owned(),
+                    path: remote_path,
+                    mode,
+                    data: read_pki_file(local_path, id)?,
+                });
             }
         }
         if !creds.is_empty() {
@@ -878,37 +942,40 @@ pub(crate) fn build_storage_tls_bindings(
                 .or_default()
                 .push(CredentialBinding::new(&["verify-tls-material"], creds));
         }
-        // `tls-auth-clients yes` also applies to the provisioner's own redis-cli PING and ACL
-        // checks. Upload the redis-client leaf beside the server material so those checks can
-        // present a certificate instead of being rejected with "peer did not return a certificate".
-        let redis_client = if target == ProvisionTarget::Redis {
-            tls_plan.clients.iter().find(|c| c.name == "redis-client")
-        } else {
-            None
-        };
-        if let Some(client) = redis_client {
+        // `tls-auth-clients yes` also applies to the provisioner's own redis-cli PING, ACL and
+        // Sentinel monitor checks. Upload the redis-client leaf beside the server material on the
+        // data host AND every Sentinel host so those checks can present a certificate instead of
+        // being rejected with "peer did not return a certificate".
+        if target == ProvisionTarget::Redis {
             let mut client_creds = Vec::new();
-            for (id, local_path, file, mode) in [
-                ("redis-client-cert", &client.cert, "client.crt", 0o644u32),
-                ("redis-client-key", &client.key, "client.key", 0o600u32),
+            for (id, local_path, install_key, mode) in [
+                (
+                    "redis-client-cert",
+                    &ep.client_cert,
+                    "client_cert",
+                    0o644u32,
+                ),
+                ("redis-client-key", &ep.client_key, "client_key", 0o600u32),
             ] {
-                if let Ok(bytes) = std::fs::read(crate::util::expand_tilde(Path::new(local_path))) {
-                    client_creds.push(ResolvedCredential {
-                        id: id.to_owned(),
-                        path: format!("{REDIS_TLS_DIR}/{file}"),
-                        mode,
-                        data: bytes,
-                    });
-                }
-            }
-            if !client_creds.is_empty() {
-                out.entry(ep.host.clone())
-                    .or_default()
-                    .push(CredentialBinding::new(
-                        &["verify-tls-material"],
-                        client_creds,
+                let Some(remote_path) = ep.install.get(install_key) else {
+                    return Err(format!(
+                        "{}: the storage TLS plan has no {install_key} install path for the redis-client leaf",
+                        ep.host
                     ));
+                };
+                client_creds.push(ResolvedCredential {
+                    id: id.to_owned(),
+                    path: remote_path.clone(),
+                    mode,
+                    data: read_pki_file(local_path, id)?,
+                });
             }
+            out.entry(ep.host.clone())
+                .or_default()
+                .push(CredentialBinding::new(
+                    &["verify-tls-material"],
+                    client_creds,
+                ));
         }
         // The pooler login checks authenticate as the owner/app roles; `client_tls_sslmode =
         // verify-full` and the owner's `clientcert=verify-full` need the role leaf (CN = role).
@@ -928,7 +995,15 @@ pub(crate) fn build_storage_tls_bindings(
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// Read one local PKI file for upload. Fail closed: a missing leaf is reported by path and the
+/// documented issue command, and no later step or host runs.
+fn read_pki_file(local_path: &str, credential: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(crate::util::expand_tilde(Path::new(local_path))).map_err(|error| {
+        format!("credential {credential} needs {local_path}: {error} (run `pgctl pki issue` first)")
+    })
 }
 
 /// Remote directory of the per-role PostgreSQL client leaves used by provisioning checks.
@@ -1096,6 +1171,67 @@ mode = "managed"
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("pgctl.toml"), document()).expect("document");
         dir
+    }
+
+    #[test]
+    fn patroni_bindings_use_the_patroni_and_etcd_tls_directories() {
+        use pg_deploy_config::{DatabaseMode, Environment, HaMode, Host, Role};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+        for name in [
+            "internal-ca.crt",
+            "ca-chain.crt",
+            "crl.pem",
+            "postgres-db-1.crt",
+            "postgres-db-1.key",
+            "patroni-db-1.crt",
+            "patroni-db-1.key",
+            "etcd-db-1.crt",
+            "etcd-db-1.key",
+        ] {
+            std::fs::write(pki.join(name), name.as_bytes()).expect("pki file");
+        }
+        let mut config = PgctlConfig::new(Environment::Development);
+        config.tls.pki_dir = pki.display().to_string();
+        config.database.mode = DatabaseMode::Managed;
+        config.database.host = Some("10.0.0.21".to_owned());
+        config.database.tls = true;
+        config.database.pgbouncer = false;
+        config.redis.enabled = false;
+        config.storage.postgres.ha = Some(HaMode::Patroni);
+        config.hosts = vec![Host {
+            name: "db-1".to_owned(),
+            address: "10.0.0.21".to_owned(),
+            private_ip: "10.0.0.21".to_owned(),
+            roles: vec![Role::PgPrimary],
+            ..Host::default()
+        }];
+
+        let plan = plan_storage(
+            &config,
+            &config.storage,
+            ProvisionTarget::Postgres,
+            ProvisionMode::Update,
+        );
+        let bindings = build_storage_tls_bindings(&config, Some(&plan), ProvisionTarget::Postgres)
+            .expect("bindings");
+        let db = bindings.get("db-1").expect("db-1 binding");
+        let paths: Vec<&str> = db
+            .iter()
+            .flat_map(|binding| binding.credentials.iter())
+            .map(|credential| credential.path.as_str())
+            .collect();
+        assert!(paths.contains(&"/etc/patroni/tls/server.crt"), "{paths:?}");
+        assert!(paths.contains(&"/etc/patroni/tls/server.key"), "{paths:?}");
+        assert!(paths.contains(&"/etc/patroni/tls/ca.crt"), "{paths:?}");
+        assert!(paths.contains(&"/etc/etcd/tls/server.crt"), "{paths:?}");
+        assert!(paths.contains(&"/etc/etcd/tls/ca.crt"), "{paths:?}");
+        assert!(
+            !paths.iter().any(|path| path.starts_with("/etc/postgresql/")),
+            "a Patroni leaf must not be rewritten into the plain PostgreSQL cluster directory: {paths:?}"
+        );
     }
 
     #[test]

@@ -13,7 +13,8 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 
 use crate::model::{
-    DatabaseMode, Environment, Host, PgctlConfig, Role, S3Mode, SmtpSecurity, TlsMode,
+    DatabaseMode, DatabaseTlsMode, Environment, Host, PgctlConfig, Role, S3Mode, SmtpSecurity,
+    TlsMode,
 };
 use crate::ports;
 use crate::problem::{codes, ConfigProblem};
@@ -1033,11 +1034,11 @@ fn check_database(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 "is required when database.mode = 'managed'",
             ));
         }
-        if !database.tls {
+        if database.effective_tls_mode() == DatabaseTlsMode::Off {
             problems.push(ConfigProblem::error(
                 codes::STORAGE_TLS_REQUIRED,
                 "database.tls",
-                "must be true for a managed cluster: its pg_hba.conf is hostssl-only",
+                "a managed cluster is hostssl-only; use database.tls = true (tls_mode = 'managed') or tls_mode = 'external' with operator TLS",
             ));
         }
     } else if database.host.is_none() && database.url.is_none() {
@@ -1047,12 +1048,140 @@ fn check_database(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             "neither host nor url is set; the runtime cannot reach an external database",
         ));
     }
-    if database.mode == DatabaseMode::External && database.pgbouncer && !database.tls {
+    if database.mode == DatabaseMode::External
+        && database.pgbouncer
+        && database.effective_tls_mode() == DatabaseTlsMode::Off
+    {
         problems.push(ConfigProblem::warning(
             codes::STORAGE_TLS_REQUIRED,
             "database.tls",
             "PgBouncer is configured without TLS; production requires encrypted database traffic",
         ));
+    }
+    check_database_tls(config, problems);
+}
+
+fn check_database_tls(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let database = &config.database;
+    const SSL_MODES: [&str; 6] = [
+        "disable",
+        "allow",
+        "prefer",
+        "require",
+        "verify-ca",
+        "verify-full",
+    ];
+    if let Some(value) = database.sslmode.as_deref() {
+        if !SSL_MODES.contains(&value.trim()) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "database.sslmode",
+                "must be one of disable, allow, prefer, require, verify-ca, verify-full",
+            ));
+        }
+    }
+    for (field, value) in [
+        ("database.ca_cert", database.ca_cert.as_ref()),
+        ("database.client_cert", database.client_cert.as_ref()),
+        ("database.client_key", database.client_key.as_ref()),
+    ] {
+        if let Some(value) = value {
+            if !is_optional_safe_file(value) {
+                problems.push(ConfigProblem::error(
+                    codes::PATH_INVALID,
+                    field,
+                    "must be an absolute path on the connecting hosts (operator-managed TLS material)",
+                ));
+            }
+        }
+    }
+    if database.client_cert.is_some() != database.client_key.is_some() {
+        problems.push(ConfigProblem::error(
+            codes::STORAGE_TLS_REQUIRED,
+            "database.client_key",
+            "database.client_cert and database.client_key must be set together",
+        ));
+    }
+    if database.is_managed() && database.effective_tls_mode() == DatabaseTlsMode::External {
+        problems.push(ConfigProblem::error(
+            codes::STORAGE_TLS_REQUIRED,
+            "database.tls_mode",
+            "a pgctl-managed cluster is hostssl-only with the internal CA; use tls_mode = 'managed' or database.mode = 'external'",
+        ));
+    }
+    match database.effective_tls_mode() {
+        DatabaseTlsMode::Managed => {
+            if let Some(value) = database.sslmode.as_deref() {
+                if value.trim() != "verify-full" {
+                    problems.push(ConfigProblem::error(
+                        codes::STORAGE_TLS_REQUIRED,
+                        "database.sslmode",
+                        "a managed cluster requires sslmode = verify-full (the internal CA and client leaf)",
+                    ));
+                }
+            }
+            if database.ca_cert.is_some()
+                || database.client_cert.is_some()
+                || database.client_key.is_some()
+            {
+                problems.push(ConfigProblem::warning(
+                    codes::STORAGE_TLS_REQUIRED,
+                    "database.ca_cert",
+                    "operator certificate paths are ignored in tls_mode = 'managed'; use tls_mode = 'external' for an operator-managed PKI",
+                ));
+            }
+        }
+        DatabaseTlsMode::External => {
+            let sslmode = database.effective_sslmode();
+            if sslmode == "verify-ca"
+                && database
+                    .ca_cert
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+            {
+                problems.push(ConfigProblem::error(
+                    codes::STORAGE_TLS_REQUIRED,
+                    "database.ca_cert",
+                    "is required when database.sslmode = verify-ca",
+                ));
+            }
+            if config.is_production() && !matches!(sslmode, "verify-full" | "verify-ca") {
+                problems.push(ConfigProblem::error(
+                    codes::STORAGE_TLS_REQUIRED,
+                    "database.sslmode",
+                    "production external TLS must verify the server: verify-full (with database.ca_cert or the host root store) or verify-ca with database.ca_cert",
+                ));
+            }
+        }
+        DatabaseTlsMode::Off => {
+            if database.ca_cert.is_some()
+                || database.client_cert.is_some()
+                || database.client_key.is_some()
+            {
+                problems.push(ConfigProblem::error(
+                    codes::STORAGE_TLS_REQUIRED,
+                    "database.ca_cert",
+                    "operator certificate paths require database.tls_mode = 'external'",
+                ));
+            }
+            if let Some(value) = database.sslmode.as_deref() {
+                if matches!(value.trim(), "require" | "verify-ca" | "verify-full") {
+                    problems.push(ConfigProblem::error(
+                        codes::STORAGE_TLS_REQUIRED,
+                        "database.sslmode",
+                        format!("'{value}' conflicts with database.tls_mode = 'off'"),
+                    ));
+                }
+            }
+            if config.is_production() {
+                problems.push(ConfigProblem::warning(
+                    codes::STORAGE_TLS_REQUIRED,
+                    "database.tls_mode",
+                    "production database traffic is plaintext; use tls_mode = 'external' with verify-full when the database is not on a trusted loopback",
+                ));
+            }
+        }
     }
 }
 
@@ -1310,6 +1439,26 @@ fn check_production_guards(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             "services.fake_rails.allow_in_production",
             "set true to run Fake Rails: it runs with NODE_ENV=production under PM2 and its runtime guard keys off that",
         ));
+    }
+    let fake_hosts = config.hosts_with_role(Role::FakeRails);
+    if fake_rails.enabled && !fake_hosts.is_empty() {
+        let core_hosts = config.hosts_with_role(Role::Core);
+        let remote = fake_hosts
+            .iter()
+            .any(|rails| !core_hosts.iter().any(|core| core.name == rails.name));
+        if core_hosts.is_empty() {
+            problems.push(ConfigProblem::error(
+                codes::FAKE_RAILS_CONTROL_REQUIRES_CORE,
+                "services.fake_rails.enabled",
+                "Fake Rails binds its control API on 127.0.0.1; place it on a host with a core service (the Live/Sandbox core calls /control).",
+            ));
+        } else if remote && config.seed.run_synthetic {
+            problems.push(ConfigProblem::error(
+                codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED,
+                "seed.run_synthetic",
+                "a remote Fake Rails host is reachable for /control only through the internal-TLS Nginx proxy; the synthetic seed's plain-HTTP bulk sync cannot use it. Set seed.run_synthetic = false or co-locate Fake Rails with a core.",
+            ));
+        }
     }
     if config.is_production() {
         if fake_rails.enabled && fake_rails.allow_in_production {
@@ -1625,6 +1774,27 @@ fn check_network(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 format!("'{cidr}' must be a CIDR (e.g. 10.0.0.0/8, ::1/128)"),
             ));
         }
+    }
+    for (index, cidr) in config.network.ssh_allowlist.iter().enumerate() {
+        if !is_cidr(cidr) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_CIDR,
+                format!("network.ssh_allowlist[{index}]"),
+                format!("'{cidr}' must be a CIDR (e.g. 10.0.0.0/8, ::1/128)"),
+            ));
+        }
+    }
+    if config
+        .network
+        .ssh_allowlist
+        .iter()
+        .any(|cidr| matches!(cidr.trim(), "0.0.0.0/0" | "::/0"))
+    {
+        problems.push(ConfigProblem::warning(
+            codes::SSH_WORLD_OPEN,
+            "network.ssh_allowlist",
+            "a 0.0.0.0/0 or ::/0 SSH allowlist exposes SSH to every source; prefer a bastion or a fixed admin range",
+        ));
     }
     // `LAN_ALLOWED_CIDRS` gates SSH *and* the LAN-only admin/merchant/checkout vhosts,
     // Fake Rails tester and observability UIs. A `/0` there silently exposes the back office
@@ -2272,6 +2442,13 @@ fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
         ));
     }
     let fake_rails = &config.services.fake_rails;
+    if fake_rails.enabled && fake_rails.nginx_port == u16::MAX {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.fake_rails.nginx_port",
+            "the internal /control proxy listens one port above this value; 65535 has no next port",
+        ));
+    }
     if !is_safe_abs_path(&fake_rails.remote_dir) {
         problems.push(ConfigProblem::error(
             codes::PATH_INVALID,
@@ -3304,10 +3481,125 @@ mod tests {
     }
 
     #[test]
+    fn fake_rails_nginx_port_must_leave_room_for_the_control_proxy() {
+        let mut config = base();
+        config.services.fake_rails.nginx_port = u16::MAX;
+        assert!(codes(&config).contains(&codes::INVALID_SERVICE_PORT));
+    }
+
+    #[test]
+    fn fake_rails_requires_a_core_and_refuses_the_remote_seed() {
+        let mut config = base();
+        config
+            .hosts
+            .push(host("rails-1", Role::FakeRails, "10.0.0.60"));
+        // A core exists elsewhere: the internal-TLS control proxy carries /control.
+        assert!(!codes(&config).contains(&codes::FAKE_RAILS_CONTROL_REQUIRES_CORE));
+        assert!(!codes(&config).contains(&codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED));
+
+        // The synthetic seeder's plain-HTTP bulk sync cannot use the mTLS proxy.
+        config.seed.run_synthetic = true;
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED));
+
+        // No core at all: there is nobody to serve the control plane.
+        let mut config = base();
+        config.hosts.retain(|host| !host.has_role(Role::Core));
+        config
+            .hosts
+            .push(host("rails-1", Role::FakeRails, "10.0.0.60"));
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_CONTROL_REQUIRES_CORE));
+
+        // A co-located host keeps the loopback path and may seed.
+        let mut config = base();
+        config.seed.run_synthetic = true;
+        config
+            .hosts
+            .last_mut()
+            .expect("rails host")
+            .roles
+            .push(Role::Core);
+        assert!(!codes(&config).contains(&codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED));
+    }
+
+    #[test]
     fn managed_storage_requires_tls() {
         let mut config = base();
         config.database.tls = false;
         assert!(codes(&config).contains(&codes::STORAGE_TLS_REQUIRED));
+    }
+
+    #[test]
+    fn external_tls_uses_the_operator_ca_and_rejects_invalid_sslmode() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.services.fake_rails.enabled = false;
+        config.database.mode = DatabaseMode::External;
+        config.database.pgbouncer = false;
+        config.database.tls = false;
+        config.database.tls_mode = Some(DatabaseTlsMode::External);
+        config.database.sslmode = Some("verify-ca".to_owned());
+
+        let path_error = |config: &PgctlConfig| {
+            validate(config)
+                .into_iter()
+                .any(|problem| problem.path == "database.ca_cert" && problem.is_error())
+        };
+        assert!(path_error(&config), "verify-ca without a CA must fail");
+
+        config.database.ca_cert = Some("/etc/pg/external/ca.crt".to_owned());
+        assert!(!path_error(&config));
+
+        // verify-full may use the host root store (no ca_cert required).
+        config.database.sslmode = Some("verify-full".to_owned());
+        config.database.ca_cert = None;
+        assert!(!validate(&config)
+            .iter()
+            .any(|problem| problem.is_error() && problem.path.starts_with("database.")));
+
+        config.database.sslmode = Some("no-verify".to_owned());
+        assert!(validate(&config)
+            .iter()
+            .any(|problem| problem.path == "database.sslmode" && problem.is_error()));
+    }
+
+    #[test]
+    fn external_plaintext_is_allowed_but_reported_in_production() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.services.fake_rails.enabled = false;
+        config.database.mode = DatabaseMode::External;
+        config.database.pgbouncer = false;
+        config.database.tls = false;
+        config.database.tls_mode = Some(DatabaseTlsMode::Off);
+
+        let problems = validate(&config);
+        assert!(
+            !problems
+                .iter()
+                .any(|problem| problem.is_error() && problem.path.starts_with("database.")),
+            "{problems:?}"
+        );
+        assert!(problems
+            .iter()
+            .any(|problem| problem.path == "database.tls_mode" && !problem.is_error()));
+
+        config.database.sslmode = Some("verify-full".to_owned());
+        assert!(validate(&config)
+            .iter()
+            .any(|problem| problem.path == "database.sslmode" && problem.is_error()));
+    }
+
+    #[test]
+    fn managed_tls_rejects_a_weaker_sslmode() {
+        let mut config = base();
+        config.database.sslmode = Some("require".to_owned());
+        assert!(validate(&config)
+            .iter()
+            .any(|problem| problem.path == "database.sslmode" && problem.is_error()));
+        config.database.sslmode = Some("verify-full".to_owned());
+        assert!(!validate(&config)
+            .iter()
+            .any(|problem| problem.path == "database.sslmode" && problem.is_error()));
     }
 
     #[test]
@@ -3400,6 +3692,20 @@ mod tests {
         assert!(problems
             .iter()
             .any(|problem| problem.path == "services.edges.admin.port"));
+    }
+
+    #[test]
+    fn ssh_allowlist_is_validated_and_warns_when_world_open() {
+        let mut config = base();
+        config.network.ssh_allowlist = vec!["not-a-cidr".to_owned()];
+        assert!(codes(&config).contains(&codes::INVALID_CIDR));
+
+        config.network.ssh_allowlist = vec!["0.0.0.0/0".to_owned()];
+        let problems = validate(&config);
+        assert!(problems.iter().any(|problem| {
+            problem.code == codes::SSH_WORLD_OPEN
+                && problem.severity == crate::problem::Severity::Warning
+        }));
     }
 
     #[test]

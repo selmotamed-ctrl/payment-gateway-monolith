@@ -26,6 +26,7 @@ pub mod auth;
 pub mod auth_v2;
 pub mod checkout;
 pub mod common;
+pub mod fake_rails_control;
 pub mod health;
 pub mod merchant;
 pub mod merchant_evolution;

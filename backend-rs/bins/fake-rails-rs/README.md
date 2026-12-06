@@ -46,7 +46,7 @@ Environment (validated before the listener starts; the process exits non-zero on
 | `FAKE_RAILS_TLS_CERT_PATH` / `..._KEY_PATH` | unset | S-SEC-10: serve HTTPS with this PEM chain/key; must be set together |
 | `FAKE_RAILS_TLS_CA_PATH` | unset | S-SEC-10: require and verify client certificates against this internal CA (mTLS) |
 | `METRICS_BIND` | unset | S-OPS-02 loopback-only Prometheus `/metrics` listener (`ip:port`) |
-| `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` | `1000` | async-rail auto-approval loop |
+| `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` | `1000` | async-rail auto-approval loop; when no rail has `autoApproveAsyncAfterSec` configured the tick returns without reading `fake_transactions` |
 | `APP_RELEASE` / `APP_COMMIT` | empty | echoed by `/health` |
 
 Weak/placeholder secrets are rejected (same word/pattern/entropy rules as the TS service),

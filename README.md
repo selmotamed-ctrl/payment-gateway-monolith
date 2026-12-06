@@ -110,6 +110,7 @@ The repository ships a dev container (`.devcontainer/`) with PostgreSQL 18, Rust
 
 ```bash
 ./scripts/codespaces-start.sh           # profile merchant-demo (default); `start full` adds the admin portal
+./scripts/codespaces-start.sh start core --detach  # background start (CI / non-interactive)
 ./scripts/codespaces-start.sh urls      # forwarded URLs
 ./scripts/codespaces-start.sh credentials
 ./scripts/codespaces-start.sh smoke     # real HTTP checks incl. a simulated Sandbox payment and mTLS

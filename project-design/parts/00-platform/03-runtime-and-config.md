@@ -3,7 +3,7 @@ id: platform.runtime
 title: Runtime and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-05
+last_verified: 2026-12-06
 verified_against: system-finalization-2026-12-02
 code:
   - backend-rs/bins/core-rs/src/main.rs
@@ -100,6 +100,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Database, storage and cache
 
 - `DATABASE_URL` (required), `DATABASE_REPLICA_URLS`, `LEADER_ELECTION_DATABASE_URL`, `PGBOUNCER_ENABLED`.
+- `DATABASE_SSLMODE` (effective libpq mode rendered by the deploy) and, for an external TLS database, `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` paths. The deployment-time `[database]` fields `tls`, `tls_mode` (`managed`/`external`/`off`), `ca_cert`, `client_cert`, `client_key` and `sslmode` (import keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`) select this; `managed` keeps the internal CA, `external` uses the operator paths or the host root store, and `off` sends no certificate environment.
 - `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `REPORT_READONLY_DATABASE_URL`, `REPORT_READONLY_SERVED_BY`.
 - `REDIS_URL`, `REDIS_NODES`.
 - `PG_POOL_CONNECT_TIMEOUT_MS`, `PG_STATEMENT_CACHE`; the replica lag ceiling (2,000 ms) and the `x-pg-min-lsn` wait (250 ms, capped at 1,000 ms) are compiled defaults in `pg-db`, not env keys.
@@ -131,7 +132,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 
 #### Fake Rails and sandbox
 
-`FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_BROWSER_BASE_URL`, `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOWED_HOSTS`, `FAKE_RAILS_SEEDER_TOKEN`, `FAKE_RAILS_CONTROL_URL`, `FAKE_RAILS_CONTROL_TOKEN`, `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE`, `SANDBOX_DB_NAME`.
+`FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_BROWSER_BASE_URL`, `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOWED_HOSTS`, `FAKE_RAILS_SEEDER_TOKEN`, `FAKE_RAILS_CONTROL_URL`, `FAKE_RAILS_CONTROL_TOKEN`, `FAKE_RAILS_CONTROL_CA_PATH`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH`, `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH`, `FAKE_RAILS_CONTROL_SERVER_NAME`, `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE`, `SANDBOX_DB_NAME`.
 
 ### 3.3 Edge environment groups
 
@@ -422,3 +423,5 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - 2026-11-08: Pool wait budgets, raw SQL ledger switch, admin upload limits.
 - 2026-11-13/26: Sandbox keys and the communication-channel bootstrap.
 - 2026-12-01/02: Rewritten for the Rust runtime: typed env loader, schema gate, plane fence, rustls reload, loopback metrics, readiness handoff, 28-worker runtime, worker health/leader health, Evolution config/flags/policies/worker controls, and the 48/59 migration contract.
+- 2026-12-06: **remote Fake Rails control plane (DC-07, deploy side).** A Fake Rails host that does not also run a core is now accepted by validation (a remote host with no core at all still fails `FAKE_RAILS_CONTROL_REQUIRES_CORE`, and `seed.run_synthetic` is refused with `FAKE_RAILS_REMOTE_SEED_UNSUPPORTED` because the seeder speaks plain HTTP). `pg-deploy-plan::fake_rails` owns the control port (`nginx_port + 1`), the remote-topology test and the per-core decision. A remote core receives `FAKE_RAILS_CONTROL_URL=https://<rails-peer>:<nginx_port+1>` in `config.env`; systemd exports `FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert` and `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key` from `LoadCredential`. The co-located path stays `http://127.0.0.1:<port>` with no client leaf. The synthetic seeder remains co-located-only.
+- 2026-12-06: external TLS database posture (`DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`; `[database] tls_mode/ca_cert/client_cert/client_key/sslmode`) rendered into `DATABASE_SSLMODE` and the libpq certificate paths; managed clusters keep the internal CA.

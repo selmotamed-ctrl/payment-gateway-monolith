@@ -505,6 +505,7 @@ fn run_plan(cli: &Cli, args: &crate::cli::PlanArgs) -> Report {
             args.known_hosts.as_deref(),
             &args.sudo_password_env,
             None,
+            false,
         )
         .telemetry
     } else {
@@ -601,12 +602,13 @@ fn run_plan(cli: &Cli, args: &crate::cli::PlanArgs) -> Report {
             resource_plan.pool_and_workers.pgbouncer_max_client_conn
         ));
         report.stdout.push(format!(
-            "PKI: {} (root + intermediate CA, {} storage client certificate(s)); storage TLS: {} PostgreSQL, {} PgBouncer, {} Redis endpoint(s) — see 'pgctl pki storage'",
+            "PKI: {} (root + intermediate CA, {} storage client certificate(s)); storage TLS: {} PostgreSQL, {} PgBouncer, {} Redis, {} Sentinel endpoint(s) — see 'pgctl pki storage'",
             storage_tls.dir,
             storage_tls.clients.len(),
             storage_tls.postgres.len(),
             storage_tls.pgbouncer.len(),
-            storage_tls.redis.len()
+            storage_tls.redis.len(),
+            storage_tls.sentinels.len()
         ));
     }
     for warning in &desired.warnings {

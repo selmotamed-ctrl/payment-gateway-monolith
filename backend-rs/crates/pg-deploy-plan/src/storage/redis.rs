@@ -94,22 +94,36 @@ pub fn plan_redis(
         });
     }
     if settings.redis.ha == SentinelMode::Sentinel {
-        let sentinels = sentinel_targets(&settings.redis, topology);
-        for (index, (id, address, bind_ip, sentinel_port)) in sentinels.iter().enumerate() {
-            let sentinel_port = *sentinel_port;
+        let sentinels = sentinel_targets(&settings.redis, topology, config);
+        for (index, target) in sentinels.iter().enumerate() {
+            if target.host.is_none() {
+                // The plan can still describe an operator-managed Sentinel, but apply cannot SSH
+                // to it: no `redis-client` leaf and no unit are delivered there. Warn instead of
+                // silently planning a host the executor must reject.
+                plan.findings.push(ProvisionFinding::warning(
+                    codes::REDIS_SENTINEL,
+                    "storage.redis.sentinel_hosts",
+                    format!(
+                        "Sentinel '{}' is not a hosts[] node: add it to pgctl.toml so \
+                         `pgctl provision apply --target redis` can deliver the redis-client \
+                         leaf and the Sentinel unit (SSH address {})",
+                        target.bind_ip, target.address
+                    ),
+                ));
+            }
             plan.hosts.push(ProvisionHost {
-                id: id.clone(),
-                address: address.clone(),
+                id: target.id.clone(),
+                address: target.address.clone(),
                 role: format!("sentinel:{}", index + 1),
                 service: format!("pg-redis-sentinel-{}", index + 1),
-                port: sentinel_port,
+                port: target.port,
                 cluster: None,
                 steps: sentinel_steps(
                     settings,
                     &topology.redis[0],
-                    bind_ip,
+                    &target.bind_ip,
                     u8::try_from(index + 1).unwrap_or(1),
-                    sentinel_port,
+                    target.port,
                 ),
             });
         }
@@ -137,21 +151,79 @@ fn source_addresses(topology: &Topology, findings: &mut Vec<ProvisionFinding>) -
     addresses.into_iter().collect()
 }
 
-/// `(id, ssh address, bind ip)` for every Sentinel instance.
-fn sentinel_targets(
+/// One Sentinel instance the Redis target converges.
+///
+/// Sentinel hosts are selected from `storage.redis.sentinel_hosts` (`host`, `host:port`,
+/// `[v6]:port`), matched to a `[[hosts]]` node by name, SSH address, private or public IP. An entry
+/// that matches no node keeps the raw address so the plan stays readable, but `pgctl provision`
+/// cannot deliver TLS material or a unit to it (the plan records a warning; the executor fails
+/// closed). With no explicit hosts, three instances run beside the Redis data host, as before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentinelTarget {
+    /// Plan host id (`sentinel-1`). It is also the convergence-marker key and the credential
+    /// binding key, so it must be unique per instance even when several run on one machine.
+    pub id: String,
+    /// SSH address the executor connects to.
+    pub address: String,
+    /// Address Sentinel binds to (the host's peer address) and the monitor address.
+    pub bind_ip: String,
+    /// Sentinel listener.
+    pub port: u16,
+    /// Matching `[[hosts]]` node name, when the entry resolved to one.
+    pub host: Option<String>,
+}
+
+/// `(host, optional port)` from a `host`, `host:port` or `[v6]:port` entry. A bare IPv6 literal
+/// stays whole; it must be bracketed to carry a port.
+#[must_use]
+pub fn split_host_port(entry: &str) -> (String, Option<u16>) {
+    let entry = entry.trim();
+    if let Some(rest) = entry.strip_prefix('[') {
+        if let Some((host, tail)) = rest.split_once(']') {
+            let port = tail.strip_prefix(':').and_then(|port| port.parse().ok());
+            return (host.to_owned(), port);
+        }
+    }
+    if entry.matches(':').count() == 1 {
+        if let Some((host, port)) = entry.rsplit_once(':') {
+            if let Ok(port) = port.parse::<u16>() {
+                return (host.to_owned(), Some(port));
+            }
+        }
+    }
+    (entry.to_owned(), None)
+}
+
+fn sentinel_host<'a>(config: &'a PgctlConfig, value: &str) -> Option<&'a pg_deploy_config::Host> {
+    config.hosts.iter().find(|host| {
+        host.name == value
+            || host.address == value
+            || host.private_ip == value
+            || host.public_ip == value
+    })
+}
+
+/// Every Sentinel instance, resolved against the configured hosts.
+///
+/// Selection order: explicit `storage.redis.sentinel_hosts` first (one instance per entry, the
+/// port defaulting to `sentinel_port + index`); otherwise three instances on the Redis data host.
+#[must_use]
+pub fn sentinel_targets(
     settings: &RedisSettings,
     topology: &Topology,
-) -> Vec<(String, String, String, u16)> {
+    config: &PgctlConfig,
+) -> Vec<SentinelTarget> {
     if settings.sentinel_hosts.is_empty() {
-        let host = &topology.redis[0];
+        let Some(host) = topology.redis.first() else {
+            return Vec::new();
+        };
         return (0..3)
-            .map(|index| {
-                (
-                    format!("sentinel-{}", index + 1),
-                    host.address.clone(),
-                    host.private_ip.clone(),
-                    settings.sentinel_port + u16::try_from(index).unwrap_or(0),
-                )
+            .map(|index| SentinelTarget {
+                id: format!("sentinel-{}", index + 1),
+                address: host.address.clone(),
+                bind_ip: host.private_ip.clone(),
+                port: settings.sentinel_port + u16::try_from(index).unwrap_or(0),
+                host: Some(host.id.clone()),
             })
             .collect();
     }
@@ -160,18 +232,24 @@ fn sentinel_targets(
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let mut parts = entry.split(':');
-            let address = parts.next().unwrap_or(entry).to_owned();
-            let port = parts
-                .next()
-                .and_then(|port| port.parse::<u16>().ok())
-                .unwrap_or(settings.sentinel_port + u16::try_from(index).unwrap_or(0));
-            (
-                format!("sentinel-{}", index + 1),
-                address.clone(),
-                address,
-                port,
-            )
+            let (value, port) = split_host_port(entry);
+            let port = port.unwrap_or(settings.sentinel_port + u16::try_from(index).unwrap_or(0));
+            match sentinel_host(config, &value) {
+                Some(host) => SentinelTarget {
+                    id: format!("sentinel-{}", index + 1),
+                    address: host.address.clone(),
+                    bind_ip: host.peer_address().to_owned(),
+                    port,
+                    host: Some(host.name.clone()),
+                },
+                None => SentinelTarget {
+                    id: format!("sentinel-{}", index + 1),
+                    address: value.clone(),
+                    bind_ip: value,
+                    port,
+                    host: None,
+                },
+            }
         })
         .collect()
 }
@@ -562,6 +640,7 @@ echo 'Sentinel did not answer within 30s' >&2; exit 1"
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::model::StepApply;
     use crate::storage::settings::StorageSettings;
     use pg_deploy_config::{Environment, Host, PgctlConfig, Role};
 
@@ -643,6 +722,186 @@ mod tests {
             .findings
             .iter()
             .any(|finding| finding.code == codes::REDIS_SENTINEL));
+    }
+
+    fn separate_sentinel_config() -> PgctlConfig {
+        let mut config = config();
+        config.hosts.extend([
+            Host {
+                name: "sentinel-a".to_owned(),
+                address: "10.0.0.61".to_owned(),
+                private_ip: "10.0.0.61".to_owned(),
+                ..Host::default()
+            },
+            Host {
+                name: "sentinel-b".to_owned(),
+                address: "10.0.0.62".to_owned(),
+                private_ip: "10.0.0.62".to_owned(),
+                ..Host::default()
+            },
+            Host {
+                name: "sentinel-c".to_owned(),
+                address: "10.0.0.63".to_owned(),
+                private_ip: "10.1.0.63".to_owned(),
+                ..Host::default()
+            },
+        ]);
+        config
+    }
+
+    fn script_of(host: &ProvisionHost, step_id: &str) -> String {
+        host.steps
+            .iter()
+            .find(|step| step.id == step_id)
+            .and_then(|step| match &step.apply {
+                StepApply::RunScript(spec) => Some(spec.script.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{step_id} is not a script step on {}", host.id))
+    }
+
+    fn file_of(host: &ProvisionHost, step_id: &str) -> String {
+        host.steps
+            .iter()
+            .find(|step| step.id == step_id)
+            .and_then(|step| match &step.apply {
+                StepApply::WriteFile(spec) => Some(spec.content.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{step_id} is not a file step on {}", host.id))
+    }
+
+    #[test]
+    fn separate_sentinel_hosts_present_the_redis_client_leaf() {
+        let config = separate_sentinel_config();
+        let mut settings = StorageSettings::from_config(&config);
+        settings.redis.ha = SentinelMode::Sentinel;
+        settings.redis.sentinel_hosts = vec![
+            "sentinel-a:26380".to_owned(),
+            "10.0.0.62".to_owned(),
+            "sentinel-c".to_owned(),
+        ];
+        let topology = Topology::from_config(&config);
+        let plan = plan_redis(&config, &settings, &topology, ProvisionMode::Update);
+        let sentinels: Vec<&ProvisionHost> = plan
+            .hosts
+            .iter()
+            .filter(|host| host.role.starts_with("sentinel"))
+            .collect();
+        assert_eq!(sentinels.len(), 3);
+        // Selection: explicit entries win, the port falls back to sentinel_port + index and the
+        // bind address is the host's peer address (not necessarily its SSH address).
+        assert_eq!(sentinels[0].address, "10.0.0.61");
+        assert_eq!(sentinels[0].port, 26380);
+        assert_eq!(sentinels[1].address, "10.0.0.62");
+        assert_eq!(sentinels[1].port, 26380);
+        assert_eq!(sentinels[2].address, "10.0.0.63");
+        assert_eq!(sentinels[2].port, 26381);
+
+        for sentinel in &sentinels {
+            // `tls-auth-clients yes` on the Sentinel listener rejects a certificate-less client:
+            // the apply and monitor probes must present the redis-client leaf.
+            let apply = script_of(sentinel, "apply-sentinel");
+            assert!(
+                apply.contains("--cacert /etc/pg-redis/tls/ca.crt"),
+                "{apply}"
+            );
+            assert!(
+                apply.contains("--cert /etc/pg-redis/tls/client.crt"),
+                "{apply}"
+            );
+            assert!(
+                apply.contains("--key /etc/pg-redis/tls/client.key"),
+                "{apply}"
+            );
+            let monitor = script_of(sentinel, "verify-monitor");
+            assert!(
+                monitor.contains("--cert /etc/pg-redis/tls/client.crt"),
+                "{monitor}"
+            );
+            assert!(
+                monitor.contains("--key /etc/pg-redis/tls/client.key"),
+                "{monitor}"
+            );
+            let conf = file_of(sentinel, "sentinel-conf");
+            assert!(
+                conf.contains("tls-auth-clients yes"),
+                "the Sentinel listener must require client certificates: {conf}"
+            );
+            assert!(
+                conf.contains("tls-cert-file /etc/pg-redis/tls/server.crt"),
+                "the Sentinel listener reuses the Redis server leaf: {conf}"
+            );
+            assert!(
+                conf.contains("tls-client-cert-file /etc/pg-redis/tls/client.crt"),
+                "Sentinel presents the redis-client leaf to Redis: {conf}"
+            );
+            assert!(
+                conf.contains("tls-client-key-file /etc/pg-redis/tls/client.key"),
+                "Sentinel presents the redis-client key to Redis: {conf}"
+            );
+            // A missing leaf fails closed before the daemon is started: the TLS-material step
+            // names client.crt/client.key and exits non-zero.
+            let tls = script_of(sentinel, "verify-tls-material");
+            assert!(tls.contains("client.crt"), "{tls}");
+            assert!(tls.contains("client.key"), "{tls}");
+            assert!(tls.contains("exit 1"), "{tls}");
+            assert!(
+                !plan
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == codes::REDIS_SENTINEL),
+                "resolved hosts must not warn: {:?}",
+                plan.findings
+            );
+        }
+        // The third Sentinel is on a host whose advertised (bind) address differs from SSH.
+        assert!(file_of(sentinels[2], "sentinel-conf").contains("bind 10.1.0.63 127.0.0.1"));
+    }
+
+    #[test]
+    fn an_unresolved_sentinel_host_warns_and_keeps_its_address() {
+        let config = config();
+        let mut settings = StorageSettings::from_config(&config);
+        settings.redis.ha = SentinelMode::Sentinel;
+        settings.redis.sentinel_hosts = vec![
+            "10.0.0.91".to_owned(),
+            "10.0.0.92".to_owned(),
+            "10.0.0.93".to_owned(),
+        ];
+        let topology = Topology::from_config(&config);
+        let plan = plan_redis(&config, &settings, &topology, ProvisionMode::Update);
+        let warning = plan
+            .findings
+            .iter()
+            .find(|finding| finding.code == codes::REDIS_SENTINEL)
+            .expect("unresolved sentinel warning");
+        assert!(warning.message.contains("hosts[]"), "{warning}");
+        let sentinels: Vec<&ProvisionHost> = plan
+            .hosts
+            .iter()
+            .filter(|host| host.role.starts_with("sentinel"))
+            .collect();
+        assert_eq!(sentinels[0].address, "10.0.0.91");
+        assert_eq!(sentinels[2].address, "10.0.0.93");
+    }
+
+    #[test]
+    fn sentinel_host_entries_accept_ports_and_ipv6() {
+        assert_eq!(
+            split_host_port("sentinel-a:26380"),
+            ("sentinel-a".to_owned(), Some(26380))
+        );
+        assert_eq!(
+            split_host_port("[fd00::1]:26379"),
+            ("fd00::1".to_owned(), Some(26379))
+        );
+        assert_eq!(
+            split_host_port("fd00::1"),
+            ("fd00::1".to_owned(), None),
+            "a bare IPv6 literal must not lose its tail to the port parser"
+        );
+        assert_eq!(split_host_port("10.0.0.61"), ("10.0.0.61".to_owned(), None));
     }
 
     #[test]

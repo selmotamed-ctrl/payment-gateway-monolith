@@ -4,6 +4,7 @@
 #
 #   ./scripts/codespaces-start.sh                    # start the default profile (merchant-demo)
 #   ./scripts/codespaces-start.sh start full         # start every portal incl. the admin back office
+#   ./scripts/codespaces-start.sh start core --detach # start in the background and return (CI)
 #   ./scripts/codespaces-start.sh status             # what is running + health
 #   ./scripts/codespaces-start.sh urls               # forwarded URLs
 #   ./scripts/codespaces-start.sh credentials        # print the generated development logins
@@ -24,16 +25,16 @@ PGCTL_TOML="${PGCTL_CONFIG:-$STATE/pgctl.toml}"
 umask 077
 mkdir -p "$LOGS" "$PIDS" "$CERTS"
 
-CORE_PORT=4000
-ADMIN_BACK_PORT=4101
-MERCHANT_BACK_PORT=4102
-CHECKOUT_BACK_PORT=4103
-FAKE_RAILS_BACK_PORT=4104
-ADMIN_FRONT_PORT=5101
-MERCHANT_FRONT_PORT=5102
-CHECKOUT_FRONT_PORT=5103
-FAKE_RAILS_FRONT_PORT=5104
-SANDBOX_CORE_PORT=4005
+CORE_PORT="${CORE_PORT:-4000}"
+ADMIN_BACK_PORT="${ADMIN_BACK_PORT:-4101}"
+MERCHANT_BACK_PORT="${MERCHANT_BACK_PORT:-4102}"
+CHECKOUT_BACK_PORT="${CHECKOUT_BACK_PORT:-4103}"
+FAKE_RAILS_BACK_PORT="${FAKE_RAILS_BACK_PORT:-4104}"
+ADMIN_FRONT_PORT="${ADMIN_FRONT_PORT:-5101}"
+MERCHANT_FRONT_PORT="${MERCHANT_FRONT_PORT:-5102}"
+CHECKOUT_FRONT_PORT="${CHECKOUT_FRONT_PORT:-5103}"
+FAKE_RAILS_FRONT_PORT="${FAKE_RAILS_FRONT_PORT:-5104}"
+SANDBOX_CORE_PORT="${SANDBOX_CORE_PORT:-4005}"
 
 DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-5432}"
@@ -50,7 +51,7 @@ validate_db_name() {
 }
 validate_db_name "$DB_NAME"
 validate_db_name "$SANDBOX_DB_NAME"
-usage() { sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 in_codespaces() { [[ -n "${CODESPACE_NAME:-}" && -n "${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-}" ]]; }
 
 public_url() {
@@ -180,11 +181,96 @@ stop_front() {
   rm -f "$pf"
 }
 
+# ─── Background supervisor (--detach) ─────────────────────────────────────────
+#
+# `pgctl local up` is a foreground supervisor: it only returns on Ctrl-C/SIGTERM
+# (or when a child dies). That is right for a terminal, but CI and other
+# non-interactive callers need the command to return once the stack is healthy.
+# `--detach` starts it with nohup, records its pid and waits for core's mTLS
+# health endpoint before returning; `stop` sends SIGTERM so it stops its children.
+
+supervisor_pid_file() { printf '%s/pgctl-local-up.pid' "$PIDS"; }
+
+supervisor_alive() {
+  local pf pid
+  pf="$(supervisor_pid_file)"
+  [[ -f "$pf" ]] || return 1
+  pid="$(cat "$pf" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  # Guard against a recycled pid: only a `pgctl local up` process may be treated
+  # as our supervisor and signalled.
+  ps -p "$pid" -o args= 2>/dev/null | grep -q 'pgctl local up'
+}
+
+stop_supervisor() {
+  local pf pid deadline
+  pf="$(supervisor_pid_file)"
+  [[ -f "$pf" ]] || return 0
+  pid="$(cat "$pf" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o args= 2>/dev/null | grep -q 'pgctl local up'; then
+    kill -TERM "$pid" 2>/dev/null || true
+    deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    info "stopped the pgctl supervisor (pid $pid)"
+  fi
+  rm -f "$pf"
+}
+
+wait_for_core_health() {
+  local supervisor_pid="$1" timeout="${CODESPACES_READY_TIMEOUT:-180}"
+  local cert="$CERTS/admin-back-client.crt" key="$CERTS/admin-back-client.key"
+  local deadline
+  [[ "$timeout" =~ ^[0-9]+$ ]] || timeout=180
+  deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    if curl -ksf --max-time 3 --cert "$cert" --key "$key" "https://127.0.0.1:$CORE_PORT/health" >/dev/null 2>&1; then
+      if kill -0 "$supervisor_pid" 2>/dev/null; then
+        info "core-rs is healthy on https://127.0.0.1:$CORE_PORT (mTLS client certificate accepted)"
+      else
+        rm -f "$(supervisor_pid_file)"
+        info "core-rs is healthy on https://127.0.0.1:$CORE_PORT (the supervisor had nothing left to supervise)"
+      fi
+      return 0
+    fi
+    if ! kill -0 "$supervisor_pid" 2>/dev/null; then
+      stop_supervisor
+      die "the pgctl supervisor exited before core-rs became healthy; see $LOGS/pgctl-local-up.log"
+    fi
+    sleep 1
+  done
+  stop_supervisor
+  die "core-rs did not become healthy within ${timeout}s; see $LOGS/pgctl-local-up.log"
+}
+
+start_supervisor_detached() {
+  local profile="$1" pgctl_bin="$2" pf pid
+  pf="$(supervisor_pid_file)"
+  if supervisor_alive; then
+    pid="$(cat "$pf")"
+    info "pgctl supervisor already running (pid $pid)"
+    wait_for_core_health "$pid"
+    return 0
+  fi
+  rm -f "$pf"
+  nohup env PGCTL_SECRETS_FILE="$SECRETS_FILE" \
+    "$pgctl_bin" local up --profile "$profile" --config "$PGCTL_TOML" \
+    >> "$LOGS/pgctl-local-up.log" 2>&1 < /dev/null &
+  pid=$!
+  echo "$pid" > "$pf"
+  info "pgctl supervisor started in the background (pid $pid; log $LOGS/pgctl-local-up.log)"
+  wait_for_core_health "$pid"
+}
+
 cmd_start() {
-  local profile="merchant-demo" rebuild=0
+  local profile="merchant-demo" rebuild=0 detach=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --rebuild) rebuild=1 ;;
+      --detach) detach=1 ;;
       core|merchant-demo|full) profile="$1" ;;
       --profile) shift; profile="${1:-merchant-demo}" ;;
       *) die "unknown option '$1'" ;;
@@ -251,10 +337,19 @@ cmd_start() {
     cp "$ROOT/backend-rs/pgctl.dev.toml.example" "$PGCTL_TOML"
     chmod 600 "$PGCTL_TOML"
   fi
+  # The seed helpers seal gateway credentials with the dedicated credential-set key. The runtime
+  # must receive the same KMS_KEYS_JSON or the first payment fails to decrypt its credentials.
+  if ! grep -q '^kms_keys_json[[:space:]]*=' "$PGCTL_TOML"; then
+    sed -i '/^kms_master_key[[:space:]]*=/a kms_keys_json = "secret:KMS_KEYS_JSON"' "$PGCTL_TOML"
+  fi
   echo "$profile" > "$STATE/profile"
   print_urls "$profile"
-  step "Supervising Rust services (`pgctl local up --profile $profile`)"
-  PGCTL_SECRETS_FILE="$SECRETS_FILE" "$PGCTL_BIN" local up --profile "$profile" --config "$PGCTL_TOML"
+  step "Supervising Rust services (pgctl local up --profile $profile)"
+  if [[ "$detach" == "1" ]]; then
+    start_supervisor_detached "$profile" "$PGCTL_BIN"
+  else
+    PGCTL_SECRETS_FILE="$SECRETS_FILE" "$PGCTL_BIN" local up --profile "$profile" --config "$PGCTL_TOML"
+  fi
 }
 
 print_urls() {
@@ -271,6 +366,7 @@ print_urls() {
 
 cmd_stop() {
   step "Stopping services"
+  stop_supervisor
   local PGCTL_BIN; PGCTL_BIN="$(resolve_bin pgctl)"
   if [[ -x "$PGCTL_BIN" ]]; then "$PGCTL_BIN" local down || true; fi
   for name in $ALL_SERVICES; do stop_front "$name"; done
@@ -280,6 +376,9 @@ cmd_stop() {
 cmd_status() {
   local PGCTL_BIN; PGCTL_BIN="$(resolve_bin pgctl)"
   if [[ -x "$PGCTL_BIN" ]]; then "$PGCTL_BIN" local status --config "$PGCTL_TOML" || true; fi
+  if supervisor_alive; then
+    printf '%-18s running  pid %s\n' "pgctl supervisor" "$(cat "$(supervisor_pid_file)")"
+  fi
   for name in $ALL_SERVICES; do
     if [[ -f "$(pid_file "$name")" ]] && kill -0 "$(cat "$(pid_file "$name")")" 2>/dev/null; then
       printf '%-18s running  pid %s\n' "$name" "$(cat "$(pid_file "$name")")"

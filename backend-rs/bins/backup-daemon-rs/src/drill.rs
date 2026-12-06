@@ -583,10 +583,14 @@ impl RestoreDrillRunner {
         audit_port: u16,
     ) -> CommandResult {
         let config = &self.deps.config;
-        let user = if target == "audit_db" {
-            audit_endpoint(config).user
+        let (user, password) = if target == "audit_db" {
+            let endpoint = audit_endpoint(config);
+            (endpoint.user, endpoint.password)
         } else {
-            config.pg_primary_user.clone()
+            (
+                config.pg_primary_user.clone(),
+                config.pg_primary_password.clone(),
+            )
         };
         let port = if target == "audit_db" && dedicated_audit {
             audit_port
@@ -597,7 +601,7 @@ impl RestoreDrillRunner {
             host: "127.0.0.1".to_owned(),
             port,
             user: user.clone(),
-            password: config.pg_primary_password.clone(),
+            password,
         };
         let command = build_psql_command(config, query, database, &endpoint, &user);
         let mut env = command.env.clone();

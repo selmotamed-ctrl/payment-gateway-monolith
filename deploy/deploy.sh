@@ -40,10 +40,10 @@ fi
 # The file usually contains secrets. Refuse to continue when another account can read it; the
 # check is portable between GNU (`stat -c`) and BSD/macOS (`stat -f`) userlands.
 MODE=""
-if stat -c '%a' "${ENV_FILE}" >/dev/null 2>&1; then
-  MODE="$(stat -c '%a' "${ENV_FILE}")"
-elif stat -f '%Lp' "${ENV_FILE}" >/dev/null 2>&1; then
-  MODE="$(stat -f '%Lp' "${ENV_FILE}")"
+if stat -Lc '%a' "${ENV_FILE}" >/dev/null 2>&1; then
+  MODE="$(stat -Lc '%a' "${ENV_FILE}")"
+elif stat -L -f '%Lp' "${ENV_FILE}" >/dev/null 2>&1; then
+  MODE="$(stat -L -f '%Lp' "${ENV_FILE}")"
 fi
 if [ -n "${MODE}" ] && [ $(( 0${MODE} & 077 )) -ne 0 ]; then
   echo "error: ${ENV_FILE} is mode ${MODE}; it contains deployment secrets and must be 0600" >&2
@@ -63,7 +63,7 @@ if [ -z "${PGCTL_BIN}" ]; then
   elif command -v cargo >/dev/null 2>&1; then
     echo "building pgctl release binary..." >&2
     # Keep the launcher output focused: only errors matter here (the orchestrator reports stages).
-    (cd "${REPO_ROOT}/backend-rs" && cargo build --quiet --release -p pgctl) >&2
+    (cd "${REPO_ROOT}/backend-rs" && cargo build --quiet --release --locked -p pgctl) >&2
     PGCTL_BIN="${REPO_ROOT}/backend-rs/target/release/pgctl"
   elif [ -x "${REPO_ROOT}/backend-rs/target/release/pgctl" ]; then
     PGCTL_BIN="${REPO_ROOT}/backend-rs/target/release/pgctl"

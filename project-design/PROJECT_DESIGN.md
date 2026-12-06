@@ -1017,7 +1017,7 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 
 <a id="platformruntime"></a>
 
-> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `system-finalization-2026-12-02`
+> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-06 · **Verified against:** `system-finalization-2026-12-02`
 
 # Runtime and Configuration
 
@@ -1064,6 +1064,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 #### Database, storage and cache
 
 - `DATABASE_URL` (required), `DATABASE_REPLICA_URLS`, `LEADER_ELECTION_DATABASE_URL`, `PGBOUNCER_ENABLED`.
+- `DATABASE_SSLMODE` (effective libpq mode rendered by the deploy) and, for an external TLS database, `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY` paths. The deployment-time `[database]` fields `tls`, `tls_mode` (`managed`/`external`/`off`), `ca_cert`, `client_cert`, `client_key` and `sslmode` (import keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`) select this; `managed` keeps the internal CA, `external` uses the operator paths or the host root store, and `off` sends no certificate environment.
 - `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `REPORT_READONLY_DATABASE_URL`, `REPORT_READONLY_SERVED_BY`.
 - `REDIS_URL`, `REDIS_NODES`.
 - `PG_POOL_CONNECT_TIMEOUT_MS`, `PG_STATEMENT_CACHE`; the replica lag ceiling (2,000 ms) and the `x-pg-min-lsn` wait (250 ms, capped at 1,000 ms) are compiled defaults in `pg-db`, not env keys.
@@ -1095,7 +1096,7 @@ Core reads `NODE_ENV`, `APP_RELEASE`/`APP_COMMIT` and `NODE_ID` for identity. Th
 
 #### Fake Rails and sandbox
 
-`FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_BROWSER_BASE_URL`, `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOWED_HOSTS`, `FAKE_RAILS_SEEDER_TOKEN`, `FAKE_RAILS_CONTROL_URL`, `FAKE_RAILS_CONTROL_TOKEN`, `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE`, `SANDBOX_DB_NAME`.
+`FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_BROWSER_BASE_URL`, `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOWED_HOSTS`, `FAKE_RAILS_SEEDER_TOKEN`, `FAKE_RAILS_CONTROL_URL`, `FAKE_RAILS_CONTROL_TOKEN`, `FAKE_RAILS_CONTROL_CA_PATH`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH`, `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH`, `FAKE_RAILS_CONTROL_SERVER_NAME`, `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE`, `SANDBOX_DB_NAME`.
 
 ### 3.3 Edge environment groups
 
@@ -1386,6 +1387,8 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 - 2026-11-08: Pool wait budgets, raw SQL ledger switch, admin upload limits.
 - 2026-11-13/26: Sandbox keys and the communication-channel bootstrap.
 - 2026-12-01/02: Rewritten for the Rust runtime: typed env loader, schema gate, plane fence, rustls reload, loopback metrics, readiness handoff, 28-worker runtime, worker health/leader health, Evolution config/flags/policies/worker controls, and the 48/59 migration contract.
+- 2026-12-06: **remote Fake Rails control plane (DC-07, deploy side).** A Fake Rails host that does not also run a core is now accepted by validation (a remote host with no core at all still fails `FAKE_RAILS_CONTROL_REQUIRES_CORE`, and `seed.run_synthetic` is refused with `FAKE_RAILS_REMOTE_SEED_UNSUPPORTED` because the seeder speaks plain HTTP). `pg-deploy-plan::fake_rails` owns the control port (`nginx_port + 1`), the remote-topology test and the per-core decision. A remote core receives `FAKE_RAILS_CONTROL_URL=https://<rails-peer>:<nginx_port+1>` in `config.env`; systemd exports `FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca`, `FAKE_RAILS_CONTROL_CLIENT_CERT_PATH=%d/fake-rails-client-cert` and `FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key` from `LoadCredential`. The co-located path stays `http://127.0.0.1:<port>` with no client leaf. The synthetic seeder remains co-located-only.
+- 2026-12-06: external TLS database posture (`DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`; `[database] tls_mode/ca_cert/client_cert/client_key/sslmode`) rendered into `DATABASE_SSLMODE` and the libpq certificate paths; managed clusters keep the internal CA.
 
 ---
 
@@ -10261,7 +10264,7 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 
 <a id="fake-railsbackend"></a>
 
-> **Part ID:** `fake-rails.backend` · **Status:** `partial` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-f1-f5`
+> **Part ID:** `fake-rails.backend` · **Status:** `partial` · **Last verified:** 2026-12-05 · **Verified against:** `fake-rails-auto-approval-cpu-2026-12-05`
 
 # Fake Rails Backend Architecture
 
@@ -10371,6 +10374,30 @@ Startup guards emit stable codes and exit non-zero:
 | `fake_schema_version` | Store schema version. |
 
 Money is stored and calculated as decimal strings/integer micros (`1 LYD = 10 000`), never floating point.
+
+#### 3.3.1 Background scheduler performance
+
+`automation::spawn_background` starts the async auto-approval tick
+(`FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, default 1000 ms, minimum 250 ms) and a 60-second
+expired-hold sweep. The tick is a four-step read:
+
+1. `chaos::scenario_map` reads every scenario once (one row per rail) and `canonical_rail_code`
+   normalises the keys;
+2. if no scenario has a positive `autoApproveAsyncAfterSec`, the tick returns `0` without reading
+   `fake_transactions`;
+3. otherwise it selects at most 200 pending rows with
+   `status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0`
+   (the partial index `idx_fake_tx_pending_created` matches the predicate exactly);
+4. it captures the account hold, updates with `WHERE id = ? AND status IN (...)` so a concurrent
+   portal action cannot be overwritten, and dispatches `payment.paid` only when the update changed
+   a row.
+
+The 2026-12-05 investigation found that the old tick full-scanned `fake_transactions` every
+second, even with no rail configured, and called `get_scenario` per pending row (which re-ran the
+twenty `INSERT OR IGNORE` default-scenario statements). On the 26 MB test store with 509 seeded
+pending rows this was ~14.5 % CPU and ~18 MB/s of reads. The same tick now reads 20 scenario rows
+per second when idle; enabling auto-approval costs one partial-index lookup (1–3 ms) instead of a
+20–46 ms full scan. See `docs/reports/2026-12-05-fake-rails-auto-approval-cpu.md` for the evidence.
 
 ### 3.4 HTTP composition
 
@@ -10541,6 +10568,7 @@ Coverage:
 - 2026-11-03: initial canonical part (TypeScript `fake-rails-back`).
 - 2026-11-13: v2 stateful accounts, holds, clearing and control plane.
 - 2026-12-02: rewritten for `fake-rails-rs` (Rust/ntex): SQLite/rusqlite store, TLS listener, request signatures, redaction, auto-approval, metrics, real Rust tests and current gaps.
+- 2026-12-05: fixed the idle auto-approval CPU burn: early exit when no rail has a delay, scenario map preloaded once per tick, partial index for pending live rows, seeded historical rows excluded, capture failures no longer mark `PAID`, guarded status update, and a `(state, expires_at)` hold-sweep index (schema v3).
 
 ---
 
@@ -10715,7 +10743,7 @@ Only outbound webhook signing implements the six explicit profiles plus a generi
 
 ### 3.10 Auto-approval
 
-`autoApproveAsyncAfterSec` is now implemented: `automation.rs::run_auto_approval_tick` scans `AWAITING_ACTION`/`INITIATED` rows every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, captures the account hold, moves the row to `PAID`, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. The TypeScript dead field is therefore closed.
+`autoApproveAsyncAfterSec` is implemented: `automation.rs::run_auto_approval_tick` reads the scenarios once, returns immediately when no rail has a positive delay, otherwise selects at most 200 `AWAITING_ACTION`/`INITIATED` rows with `is_seeded_historical = 0` every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` (partial index `idx_fake_tx_pending_created`), captures the account hold, moves the row to `PAID` with a status-guarded update, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. Seeded historical rows are never auto-approved, and a capture failure leaves the row pending instead of marking it `PAID`. The TypeScript dead field is therefore closed. See `docs/reports/2026-12-05-fake-rails-auto-approval-cpu.md`.
 
 ### 3.11 Statement route and core fetch
 
@@ -11274,7 +11302,7 @@ Validation refuses a disabled-but-required Fake Rails role when the Sandbox plan
 
 `pg-deploy-plan::systemd` gives the unit the internal CA plus the `FAKE_RAILS_JWT_SECRET` and `FAKE_RAILS_SEEDER_TOKEN` systemd credentials, the SQLite writable directory and no database URL; the tester password and control token are delivered through the deploy secret store/`pgctl local up` environment (`fake_rails_*` credential mappings).
 
-The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost (core reaches the backend through `FAKE_RAILS_CONTROL_URL` or the configured public base). Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
+The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost. A co-located core reaches it on loopback; with a remote Fake Rails host the deployment adds a separate internal-TLS `fake-rails-control` vhost (`nginx_port + 1`, `ssl_verify_client on`) that proxies only `/control/` and is source-restricted to the core hosts, and the core presents the `fake-rails-client` leaf. Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
 
 ### 3.6 Embedded widget, CSP and SRI
 
@@ -11930,7 +11958,7 @@ The plan crate's tests cover single-host, split and multi-host placements, multi
 
 <a id="deploypki"></a>
 
-> **Part ID:** `deploy.pki` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `rust-deploy-engine-pgctl+working-tree`
+> **Part ID:** `deploy.pki` · **Status:** `implemented` · **Last verified:** 2026-12-06 · **Verified against:** `rust-deploy-engine-pgctl+working-tree`
 
 # Internal PKI and mTLS Certificates
 
@@ -11991,7 +12019,7 @@ The design requires:
 | `wal-archive-client` | `wal-archive-client` | none | client | backup configured (WAL upload only) |
 | `object-storage-client` | `object-storage-client` | none | client | object storage configured |
 
-Server leaves require at least one DNS or IP SAN (`CertificateSpec::normalize`); clients need none. The CN/ENV table reproduces the allow-lists enforced by `pg-mtls` and the two daemons, so a renamed certificate does not become a silent authorization bypass.
+Server leaves require at least one DNS or IP SAN (`CertificateSpec::normalize`); clients need none. The CN/ENV table reproduces the allow-lists enforced by `pg-mtls` and the two daemons, so a renamed certificate does not become a silent authorization bypass. Sentinel listeners use a dedicated `redis-sentinel-<host>` server leaf (its SANs include the Sentinel host); every Sentinel host also receives `redis-client`.
 
 ### 3.3 Renewal, revocation and inventory
 
@@ -12017,6 +12045,8 @@ The CA private key is never uploaded. A credential is re-uploaded when its diges
 
 Storage material is described by the storage TLS plan rather than by a hand-written copy table: PostgreSQL leaves install under `/etc/postgresql/18/<cluster>/tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`, PgBouncer under `/etc/pgbouncer/tls/`, Redis under `/etc/pg-redis/tls/`. Client DSNs use `sslmode=verify-full&sslrootcert=<pki>/ca-chain.crt&sslcert=<pki>/<client>.crt&sslkey=<pki>/<client>.key`.
 
+When `storage.redis.ha = "sentinel"`, the storage plan lists one Sentinel endpoint per `storage.redis.sentinel_hosts` entry (`host`, `host:port` or `[v6]:port`, matched to a `[[hosts]]` node by name/address; three instances beside the data host by default). `pgctl provision apply --target redis` resolves the plan and uploads, to the data host and every Sentinel host, `ca.crt`, `crl.pem`, the per-Sentinel server leaf and `redis-client`'s `client.crt` (0644) / `client.key` (0600), root-owned before the daemon step. The Sentinel apply/monitor probes present `--cert client.crt --key client.key` because the Sentinel listener runs `tls-auth-clients yes`; the Sentinel listener uses its own `redis-sentinel-<host>` leaf and `sentinel-<n>.conf` uses `tls-client-cert-file`/`tls-client-key-file` with `client.crt`/`client.key` for its Redis connections. A missing local client leaf is a precondition failure before the first SSH connection, and the remote `verify-tls-material` step fails closed if any of the files is absent.
+
 The file layout in the PKI directory is flat and stable:
 
 ```text
@@ -12038,7 +12068,7 @@ The Rust engine finishes what the TypeScript engine left partial: storage server
 
 - PostgreSQL: `ssl = on`, `ssl_cert_file`/`ssl_key_file` from the install paths, `ssl_ca_file = ca-chain.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`. Every remote `pg_hba` line is `hostssl` with `clientcert=verify-full` (default; `verify-ca`/`off` are explicit overrides) and SCRAM.
 - PgBouncer: `server_tls_sslmode = verify-full` and `client_tls_sslmode = verify-full` by default, with the same leaves.
-- Redis/Valkey: TLS listener with the server leaf, CA chain and CRL; `redis-client` is the client identity.
+- Redis/Valkey: TLS listener with the server leaf, CA chain and CRL; `redis-client` is the client identity. Every Sentinel host receives the same CA and its own per-Sentinel server leaf plus `redis-client`, so the Sentinel listener (`tls-auth-clients yes`) and the provisioner's apply/monitor probes can complete mTLS from separate machines.
 - The provisioners require the leaf/key/chain/CRL to exist before they write a configuration that references them; a missing file is a blocking finding (`PROVISION_PKI_LEAF_REQUIRED`), not a silent downgrade.
 
 ### 3.6 Consumption map
@@ -12053,6 +12083,7 @@ The Rust engine finishes what the TypeScript engine left partial: storage server
 | Backup daemon server | `backup-daemon` leaf, CA | Consumed by the daemon's mTLS listener; the configured control CNs (`backup-client` by default) and WAL CN (`wal-archive-client` by default) are the only accepted clients. |
 | Object-storage daemon server | `object-storage-daemon` leaf, CA | Consumed by the mTLS front. |
 | PostgreSQL / PgBouncer / Redis | server leaf + client leaf | Consumed by the provisioned TLS configuration. |
+| Redis Sentinel | CA chain, per-Sentinel server leaf, `redis-client` | Uploaded to every Sentinel host; the listener uses its own leaf and the apply/monitor probes present `redis-client`. |
 | Nginx public vhosts | operator-issued certbot/custom certificate | Consumed by the rendered vhost; `pgcertbot-renew` units reload Nginx on renewal. |
 
 ### 3.7 Public portal certificates
@@ -12071,6 +12102,7 @@ The internal PKI covers service-to-service mTLS. Public merchant, checkout, admi
 - The core server SAN covers every configured core private address, including the Sandbox host; adding a node re-issues the leaf from the same intermediate.
 - A server leaf has at least one SAN; a client leaf has none.
 - Storage links verify the server chain and present a client certificate by default (`verify-full`).
+- Every Redis Sentinel host receives the CA chain, the listener leaf and the `redis-client` leaf; the Sentinel apply/monitor probes present it and a missing leaf blocks apply.
 - A missing or expired credential stops `provision apply`/`service install` before the first SSH connection; it never installs a unit that points at a file systemd cannot read.
 - Rotation is explicit (`--rotate`); a normal `pki issue`/`renew` keeps the same CA.
 - A revoked serial is published in the signed CRL and rejected at handshake.
@@ -12131,6 +12163,7 @@ Changing a private IP: update `[[hosts]].private_ip`, run `pgctl pki issue --fil
 - Issue, renew, revoke + signed CRL, inventory and a fail-closed `verify`.
 - Least-privilege `LoadCredential` distribution with digest-bound convergence.
 - `verify-full` storage TLS plan for PostgreSQL, PgBouncer and Redis.
+- Sentinel host distribution: the CA, each Sentinel host's own server leaf and the `redis-client` leaf reach every Sentinel host; the missing-leaf path fails closed.
 - Object-storage and Fake Rails leaves; public vhost certificate and certbot renewal units.
 - Local development PKI.
 
@@ -12162,7 +12195,7 @@ cargo run -p pgctl -- pki dev --dir /tmp/pki
 cargo run -p pgctl -- pki verify --dir /tmp/pki --within-days 0
 ```
 
-Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window, revocation and CRL, inventory determinism, verification problem codes, dev bundle, storage TLS plan paths and client settings, and the `pg-mtls` CN allow-list and CRL handling.
+Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window, revocation and CRL, inventory determinism, verification problem codes, dev bundle, storage TLS plan paths and client settings (including every Sentinel host's `redis-client` leaf), the missing-leaf precondition, and the `pg-mtls` CN allow-list and CRL handling.
 
 ## 9. Source references
 
@@ -12190,6 +12223,9 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for `pgctl pki` (ECDSA, intermediate CA, CRL, inventory, storage TLS plan, `LoadCredential` distribution); the OpenSSL `pkiManager` path is retired.
 - 2026-12-03 (remote single-server hardening): the topology catalogue issues per-role PostgreSQL client leaves `db-role-<role>` (CN = owner/app/worker/audit/log role) for managed databases; PgBouncer leaves are server+client (it presents `server_tls_cert_file` to PostgreSQL); `crl.pem` is a bundle of the intermediate CRL and a root-issued CRL (`root-crl.pem`, reused while the root key is offline) because PostgreSQL checks CRLs for every chain level, and `pki issue` repairs an incomplete bundle on every deploy.
+- 2026-12-06 (DC-13, Patroni/etcd TLS): `topology_specs` adds `patroni-<host>` and `etcd-<host>` server-client leaves per database node when `[storage.postgres] ha = "patroni"`; the storage TLS plan exposes both directories and `--target postgres` uploads each leaf as `server.crt/key` plus `ca.crt/crl.pem` under `/etc/patroni/tls` and `/etc/etcd/tls`. etcd peer/client authentication uses the same leaf, so no separate client identity is needed.
+- 2026-12-06 (DC-07, remote Fake Rails control): the `fake-rails` server leaf and `fake-rails-client` client leaf (both already in the topology catalogue) are uploaded by `pgctl provision --target nginx` to `/etc/pg/fake-rails-control/{server.crt,server.key,ca.crt,client.crt,client.key}` only when a core runs on another host. Nginx requires a client certificate on the `/control` vhost (source-restricted to the core IPs); the core verifies the server against `internal-ca.crt` and presents `fake-rails-client`. A missing leaf fails before SSH. The leaf `.crt` files carry the intermediate, so root-only trust stores verify them.
+- 2026-12-06 (DC-06, Redis Sentinel TLS): the storage TLS plan gains a `sentinels` section (`storage.redis.ha = "sentinel"`) with one endpoint per selected Sentinel host; `redis_install()` lists `client_cert`/`client_key` under `/etc/pg-redis/tls`; `pgctl provision apply --target redis` uploads the CA, CRL, server leaf and `redis-client` leaf to every Sentinel host (0600 key) and fails closed on a missing leaf before SSH; Sentinel apply/monitor probes and the `tls-client-cert-file`/`tls-client-key-file` directives present the client certificate. The Sentinel listener now uses its own per-Sentinel server leaf; a live multi-host handshake is not exercised in CI.
 
 ---
 
@@ -12788,7 +12824,7 @@ PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.env --fresh --force-fres
 
 `--accept-new-host-keys` is required on an ephemeral hosted runner (empty `known_hosts`; changed keys are still rejected) and now also applies to preflight; `--yes` keeps the run non-interactive. A fresh run skips the watch window unless `--watch` is explicit because no previous release exists on the runner to roll back to. Optional dispatch inputs `skip_preflight` and `skip_watch` add `--skip-preflight` / `--skip-watch`; `verbose` adds `--verbose`, which streams each orchestration log line and the firewall/storage/service/nginx/verify/watch subcommand reports to stderr live (connection URLs are masked), while the final report stays compact. Bun installs are cached by lockfile, Bun is pinned to 1.4.5, and the build uses `--locked` plus an atomic strip. A `fresh-deploy` concurrency group serialises runs because `--force-fresh` drops and recreates the databases after the engine's mandatory pre-wipe dump. The production guard is unchanged: a `DEPLOY_ENV=production` file still needs `--i-know-what-i-am-doing`. The job has `contents: read` and never prints secret values (only the env key names).
 
-Stage 7/16 is host bootstrap plus the nftables firewall. The firewall's SSH/LAN allowlist is `LAN_ALLOWED_CIDRS`; a loopback-only or private-LAN value locks out a hosted runner, so the workflow adds the runner's current public IPv4 `/32` to the `DEPLOY_ENV` value (left unchanged when empty or already `0.0.0.0/0` / `::/0`). The `lan_allowlist` dispatch input overrides the value for one run. The runner IP is ephemeral; operators who need direct SSH access between runs must keep their own admin IP in `DEPLOY_ENV`. A stage-7 failure names the failing step (`bootstrap packages`, `host dirs/sysctl`, `pre-wipe reset`, or the firewall's `nft`/`auto-revert`/`verify` step).
+Stage 7/16 is host bootstrap plus the nftables firewall. SSH rules use `SSH_ALLOWED_CIDRS` when set and fall back to `LAN_ALLOWED_CIDRS` for historical documents; the admin/merchant/checkout LAN vhosts and `ADMIN_LAN_CIDRS` keep using `LAN_ALLOWED_CIDRS`. A loopback-only or private list locks out a hosted runner, so the workflow verifies the runner's public IPv4 `/32` is already covered; it does **not** widen the durable allowlist. A dedicated `ssh_allowlist` dispatch input (or the legacy `lan_allowlist`) can override the value for one run when it includes the runner. The runner IP is ephemeral; operators who need direct SSH access between runs must keep their own admin IP in `DEPLOY_ENV` or use a self-hosted runner. A stage-7 failure names the failing step (`bootstrap packages`, `host dirs/sysctl`, `pre-wipe reset`, or the firewall's `nft`/`auto-revert`/`verify` step).
 
 ## 7. Status and deviations
 
@@ -12865,6 +12901,11 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-04 (slow-link and redeploy optimization, verified 1134s): release archive ships eight deployable binaries and no longer includes the control-plane `pgctl`, so deploy-engine changes do not alter the archive; Stage 10 verifies an existing remote release tree against the local manifest and, when every deployed file matches, uploads only `manifest.json`/`sbom.json`; portal bundles and archives are content-addressed; uploads use 1 MiB chunks with restart-on-failure retries; force-fresh keeps package/TLS/config markers and invalidates only data-bearing PostgreSQL/audit plus the PgBouncer/Redis/object-storage/backup start/verify markers; Stage 15 uses 45 s checks and one reconnect/whole-host retry on transport failure; the final summary prints per-stage timings. Verified on the single-host test server: 19 min total, 17/17 checks, 14,880 attempts seeded.
 - 2026-12-05: **public admin edge allowlist.** `pg-deploy-plan::service_env` now renders `ADMIN_LAN_CIDRS` for `pg-admin-back` from `LAN_ALLOWED_CIDRS`; when `ADMIN_EXPOSE_PUBLIC=true` and `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` it renders `0.0.0.0/0,::/0` so the public Nginx vhost (which has no CIDR allowlist) and the edge LAN guard agree. Before this, a verified public admin login still received `403 ADMIN_LAN_ONLY` from the edge default (loopback + RFC1918). An admin-only `--update` deployed the new config and a public login returned 200.
 - 2026-12-05: **core runtime secrets and sandbox proxy wiring.** `credentials_for_config` gives every core service the object-storage KEK (`object_storage_kek_keyring`) and, when Fake Rails is enabled, the control token (`FAKE_RAILS_CONTROL_TOKEN`). `systemd::credential_environment_lines` exports `OBJECT_STORAGE_KEK_KEYRING_PATH=%d/object_storage_kek_keyring` and `FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN` (credential ids are uppercase, matching `LoadCredential`), and `core-rs` hydrates both from their `_PATH` values at startup before connecting the database or starting workers. `pg-deploy-plan::service_env` also renders `SANDBOX_CORE_BACK_URL(S)` on `pg-admin-back` from the planned sandbox service. Together these close live KYB content `503 STORAGE_OBJECT_UNAVAILABLE`, sandbox `503 SANDBOX_NODE_UNAVAILABLE` and sandbox Fake Rails `401 FAKE_RAILS_CONTROL_UNAUTHORIZED` after a normal deploy. Verified with `--update --only=core,sandbox,admin` (17/17 checks; KYB content 200; sandbox summaries 200, 100 Fake Rails accounts).
+- 2026-12-05: **Fake Rails control loopback.** `service_env` used the host peer address for `FAKE_RAILS_CONTROL_URL`, but Fake Rails binds `127.0.0.1` on its own host for the Nginx loopback upstream. A co-located core therefore got `ECONNREFUSED` on the public/private address. The renderer now uses `127.0.0.1` when the core and Fake Rails share a host and the peer address only for a remote Fake Rails. A unit test covers the co-located case.
+- 2026-12-06: **remote Fake Rails `/control` vhost (DC-07).** `plan_fake_rails_sites` renders an additional `fake-rails-control` Nginx site on every Fake Rails host when a core on another host needs the control API. It listens on `nginx_port + 1` (8445 by default) with the internal `fake-rails` server leaf, `ssl_client_certificate internal-ca.crt`, `ssl_verify_client on`, a source allowlist of the remote core IPs plus loopback, and proxies only `/control/` to the loopback emulator; `/` answers 404. `pgctl provision --target nginx` resolves `fake-rails.crt/key`, `internal-ca.crt` and `fake-rails-client.crt/key` from `[tls].pki_dir`, uploads them to `/etc/pg/fake-rails-control/` as a credential binding, and verifies `/health` with the client certificate. The firewall plan opens the control port only to the core hosts (and never to any source); a co-located-only deployment renders no extra site, rule or material.
+- 2026-12-05: **PKI persistence and preflight guard.** A fresh GitHub runner has no PKI; each run previously generated a new CA, invalidating existing client certificates (`invalid peer certificate: BadSignature` on the next local deploy). `pgctl preflight` (and the `--skip-preflight` PKI-stage gate) now compares the control-host `internal-ca.crt` with the CA installed for a service on each target; a missing/mismatched CA is a precondition error unless `--rotate-certs` is explicit. The workflow restores `DEPLOY_PKI_TAR` into `deploy/pki`, exposes a `rotate_certs` input (default false), rewrites every `*_SSH_KEY_PATH` to the runner key, forces `AUTO_GENERATE_MISSING_SECRETS=false`, validates a `lan_allowlist` override and verifies the runner is already covered instead of widening the durable allowlist, and uses a job-local known-hosts file. `scripts/pki-export-secret.sh` creates the secret. `deploy.sh` follows symlinked env files with `stat -L` and bootstraps `pgctl` with `--locked`.
+- 2026-12-05: **second deployment-engine audit batch.** The primary HBA now admits shared audit/log writer roles for remote core/backup sources (the owner remains loopback-only); the backup daemon renders `BACKUP_ALLOW_INSECURE_HTTP` and the pre-migration trigger derives its scheme, bind host and planned port from the same config; `PG_REPLICA_NODES` renders `host:port` with bracketed IPv6 and the daemon parser accepts it; the local mail sink keeps `SMTP_SECURITY=NONE`; SMTP/SMS/Google secrets are delivered as `LoadCredential`s and hydrated; `python3` is in the base packages for the trigger; the destructive fresh `--only` guard runs before build/PKI; the drill uses the audit endpoint's user and password; and a remote Fake Rails host is refused by validation because the control API binds loopback (superseded 2026-12-06 by the internal-TLS `/control` proxy, DC-07). Live update: 17/17, pre-migration backup PASSED, HBA shows `gw_audit_user`/`gw_logs_user`, mail sink `SMTP_SECURITY=NONE`, sandbox 200.
+- 2026-12-06: **remaining-gaps phase 1.** `UpCheckpoints` carries a fingerprint of the effective config, source, `--only`/`--nodes` and PKI rotation; a mismatch or a pre-fingerprint file resets completed stages, and fresh/force-fresh always reset. `--allow-migration-without-backup` logs the failure instead of blocking, with a production guard. `SSH_ALLOWED_CIDRS` is a first-class SSH-only allowlist (fallback `LAN_ALLOWED_CIDRS`); firewall and validation use it, while LAN vhosts keep the LAN list. The workflow restores `DEPLOY_KNOWN_HOSTS` into a 0600 job-local store and only uses `--accept-new-host-keys` when the store is absent.
 - 2026-12-05: **manual GitHub Actions fresh deploy.** Added `.github/workflows/fresh.yml` (`Fresh deploy`, `workflow_dispatch` only): it writes `deploy/deploy.env` from the `DEPLOY_ENV` secret and `~/.ssh/deploy_key` from the `SSH_KEY` secret (both 0600, CRLF/BOM stripped, key validated with `ssh-keygen -y`), installs Rust 1.100.1, Bun 1.4.5 and `zstd`, caches Bun installs, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio`, and runs `./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes --skip-build` with prebuilt binaries. Optional `skip_preflight` / `skip_watch` inputs map to the corresponding `pgctl up` flags; a `fresh-deploy` concurrency group serialises destructive runs; an `if: always()` step removes the SSH key, env file, state store and host pins; secrets are never echoed. The production `--i-know-what-i-am-doing` guard is unchanged.
 - 2026-12-05: **first fully successful hosted fresh run.** Run `47543618338` on `76f03d58` finished 14/14 in 1671 s. The stack had 14,885 synthetic attempts, all Live/Sandbox cores/edges/Fake Rails healthy, public admin/merchant/checkout 200, admin login 200, and the backup overview healthy with a full 43.6 MB backup PASSED (local repository + shared object vault). The run exposed and fixed four generated-config defects: PgBouncer needs plaintext credentials for the PostgreSQL SCRAM handshake; the pooled owner rule must be `verify-ca` like the app rule; the Redis ACL verification must read the ACL file instead of `ACL LIST`; and the co-located backup daemon needs loopback PostgreSQL plus `pg_hba` replication lines for its local WAL stream.
 
@@ -12872,7 +12913,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 
 <a id="deploystorage"></a>
 
-> **Part ID:** `deploy.storage` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.storage` · **Status:** `implemented` · **Last verified:** 2026-12-06 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Storage Provisioners
 
@@ -12939,6 +12980,8 @@ Each step is one of `WriteFile`, `RunScript`, `Sql`, `Packages`, `Verify` or `Sy
 
 **TLS and HBA.** `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster>/tls/{server.crt,server.key}`, `ssl_ca_file = ca.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`, `password_encryption = 'scram-sha-256'`. `pg_hba.conf` is `hostssl`-only (loopback and every allowed source) with `clientcert=verify-full` for the owner/app rules on direct deployments (default; `verify-ca`/`off` explicit) and `scram-sha-256`; when PgBouncer fronts PostgreSQL its single server certificate cannot match every pooled role (the owner included, because migrations use the session alias), so both rules degrade to `verify-ca` and the planner warns. Plain `host` lines do not exist. The leaf/key/CA/CRL must exist under the cluster TLS directory before the cluster starts; a missing file is a blocking finding.
 
+**External TLS databases.** `database.tls_mode = "external"` supports an operator-managed PostgreSQL/PgBouncer TLS posture without the internal CA. `database.ca_cert`, `database.client_cert` and `database.client_key` are absolute paths on the connecting hosts (the operator installs them with the required ownership/mode), and `database.sslmode` selects the libpq mode. The default is `verify-full` when `ca_cert` is supplied and `require` otherwise; `verify-ca` requires `ca_cert`, and production refuses `require`/`prefer`/`disable` for external TLS. The migration environment, runtime URLs and the backup daemon/drill use only the configured paths; `ca-chain.crt` and the per-role leaves are rendered only for `tls_mode = "managed"`. `tls_mode = "off"` is plaintext/opportunistic and is reported as a production warning. The client mode is imported from `DATABASE_SSL_MODE`/`PG_SSL_MODE`; `PG_TLS_MODE` remains the server-side `storage.postgres.tls` switch.
+
 **Roles and bootstrap.** The bootstrap SQL creates/updates:
 
 - the owner (`gw_core_user` by default), which runs migrations and seeds;
@@ -12970,6 +13013,8 @@ The session alias carries the singleton-worker leader election and the migration
 ### 3.4 Redis and Valkey
 
 `redis.enabled = true` installs `redis` (or `valkey` via `storage.redis.engine`) on the `redis` role, else beside core. The configuration is TLS-only (`port 0` + `tls-port <port>`, `tls-cert-file`, `tls-key-file`, `tls-ca-cert-file`, `tls-auth-clients yes`), `protected-mode yes`, an explicit bind of the private address plus loopback, `appendonly yes` (`everysec`), `maxmemory`/`maxmemory-policy volatile-ttl` (only keys with a TTL are evictable, so a session revocation is not lost), `dir /var/lib/pg-redis`, `supervised systemd`. ACL users `core`, `worker` and `backup` replace `requirepass`; passwords are `{{secret:<name>}}` and resolved at apply time. A systemd drop-in grants `ReadWritePaths=/var/lib/pg-redis`. Verification is `redis-cli --tls ... PING` with the client certificate. Optional Sentinel uses `storage.redis.ha = "sentinel"` and three members. The plan also contains a best-effort `ufw allow` step for the core/backup sources (legacy, only when `ufw` exists); the authoritative ruleset is the nftables plan of `pgctl firewall`.
+
+**Sentinel hosts and TLS.** Sentinel instances are selected from `storage.redis.sentinel_hosts` (`host`, `host:port` or `[v6]:port`), matched to a `[[hosts]]` node by name, SSH address or private/public IP; with no list, three instances run beside the Redis data host. An entry that matches no node is reported as a `PROVISION_REDIS_SENTINEL` warning and cannot be converged by `provision apply` (the executor fails closed when it cannot resolve the host). `pgctl provision apply --target redis` resolves the storage TLS plan and uploads, to the data host **and to every Sentinel host**, `ca.crt` (the CA chain), `crl.pem`, `server.crt`/`server.key` (the listener leaf) and `client.crt`/`client.key` (the `redis-client` leaf), all under `/etc/pg-redis/tls`; the client key is 0600 and root-owned before any daemon changes ownership. The Sentinel `apply-sentinel` and `verify-monitor` probes pass `--cacert ca.crt --cert client.crt --key client.key`, because the Sentinel listener also runs `tls-auth-clients yes`; a certificate-less probe is rejected. Each `sentinel-<n>.conf` also sets `tls-client-cert-file client.crt`/`tls-client-key-file client.key`, so Sentinel's own TLS connections to the Redis instances present the `redis-client` leaf rather than the listener leaf. A missing local `redis-client` leaf stops the run before the first SSH connection (`pgctl pki issue` is named), and the remote `verify-tls-material` step fails closed if any file is absent. The Sentinel listener uses its own `redis-sentinel-<host>` leaf with the Sentinel host SANs.
 
 ### 3.5 Audit and log databases
 
@@ -13064,14 +13109,14 @@ pgctl db failover --file pgctl.toml --candidate db-3 [--execute]
 
 ### Configuration
 
-- `[database]` (mode, host, port, roles/passwords, PgBouncer, TLS, `pg_*` tuning), `[redis]`, `[audit_database]`, `[log_database]`, `[object_storage]`, `[backup]`, `[services.*]`, `[tls]`, `[observability]`.
-- `[storage.*]` overrides: `postgres` (`version`, `ram_gb`, `io_method`, `synchronous_commit`, `sync_standbys`, `max_connections`, `work_mem_mb`, `max_replication_slots`, `max_wal_senders`, `ha`, `tls`, `client_cert`, `replica_rebuild`, `roles`), `pgbouncer`, `patroni` (`scope`, `namespace`, ports), `redis` (`engine`, `acl`, `maxmemory`, `ha`), `audit`, `log`, `clamav` (`mode`, `address`, `stream_max_size`).
+- `[database]` (mode, host, port, roles/passwords, PgBouncer, `tls`/`tls_mode`, `ca_cert`/`client_cert`/`client_key`/`sslmode`, `pg_*` tuning), `[redis]`, `[audit_database]`, `[log_database]`, `[object_storage]`, `[backup]`, `[services.*]`, `[tls]`, `[observability]`.
+- `[storage.*]` overrides: `postgres` (`version`, `ram_gb`, `io_method`, `synchronous_commit`, `sync_standbys`, `max_connections`, `work_mem_mb`, `max_replication_slots`, `max_wal_senders`, `ha`, `tls`, `client_cert`, `replica_rebuild`, `roles`), `pgbouncer`, `patroni` (`scope`, `namespace`, ports), `redis` (`engine`, `acl`, `maxmemory`, `ha`, `sentinel_port`, `sentinel_quorum`, `sentinel_hosts`), `audit`, `log`, `clamav` (`mode`, `address`, `stream_max_size`).
 
 ### Generated files
 
 - `/etc/postgresql/18/<cluster>/conf.d/zz-pg-switch.conf`, `pg_hba.conf`, `tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`
 - `/etc/pgbouncer/pgbouncer.ini`, `/etc/pgbouncer/userlist.txt`, `/etc/systemd/system/pgbouncer.service.d/zz-pg-switch.conf`
-- `/etc/pg-redis/redis.conf` and its drop-ins, `/etc/pg-redis/tls/*`
+- `/etc/pg-redis/redis.conf` and its drop-ins, `/etc/pg-redis/tls/*`, `/etc/pg-redis/sentinel-<n>.conf`, `pg-redis-sentinel-<n>.service`
 - `/etc/clamav/clamd.conf`
 - `/etc/pg-object-storage/object-storage.env`, `pg-object-storage-daemon.service`
 - `/etc/pg/minio/*`, `/etc/default/minio`
@@ -13110,6 +13155,7 @@ A `--mode update` run that reports every step as skipped means the host already 
 - PostgreSQL 18 install, tuning, TLS, `hostssl`-only HBA, roles, slots, replicas, journal cron.
 - PgBouncer transaction pool, session alias, TLS on both legs, login verification.
 - Redis TLS-only listener, ACL users, AOF, volatile-ttl, optional Sentinel.
+- Sentinel hosts receive the CA, their own `redis-sentinel-<host>` server leaf and the `redis-client` leaf; the apply/monitor probes present it and a missing leaf fails closed.
 - Audit/log databases with append-only grants, monthly partitions, retention cron.
 - Managed ClamAV, object-storage vault, managed MinIO and the backup daemon unit/env.
 - Nginx vhosts with security headers and certbot units; observability stack.
@@ -13132,6 +13178,7 @@ A `--mode update` run that reports every step as skipped means the host already 
 
 - A production PgBouncer with `client_tls_sslmode = verify-full` needs the client leaf installed before the first apply; a missing leaf makes login verification fail and stops the run.
 - `listen_addresses` on the private address relies on the firewall and HBA; a misconfigured allowlist can expose 5432.
+- A separate Sentinel host gets its own `redis-sentinel-<host>` server leaf; the live multi-host apply and Sentinel↔Redis handshake are not exercised in CI.
 - The log retention function is destructive by design; a wrong `retention_months` drops recent partitions.
 - `--mode fresh` on a host with an existing but unmanaged cluster does not adopt it; it plans a new cluster and may collide on the port.
 
@@ -13143,7 +13190,7 @@ cargo test -p pg-deploy-plan
 cargo test -p pgctl --lib provision
 ```
 
-Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, audit/log DDL and partition cron, ClamAV plan modes, object-storage, MinIO, backup-daemon, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling.
+Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, Sentinel host selection (names, addresses, `host:port`, `[v6]:port`) and the `redis-client` leaf on every Sentinel host, audit/log DDL and partition cron, ClamAV plan modes, object-storage, MinIO, backup-daemon, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling.
 
 Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd cluster, real MinIO/S3, a live `clamd` signature download, or a multi-host apply in CI.
 
@@ -13159,8 +13206,8 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - `backend-rs/crates/pg-deploy-plan/src/storage/**`: every storage target.
 - `backend-rs/crates/pg-deploy-plan/src/{object_storage,minio,backup_daemon,nginx,observability}.rs`: service tiers.
-- `backend-rs/bins/pgctl/src/{commands_provision.rs,provision_exec.rs,credential_upload.rs}`: plan/apply, secret resolution, upload.
-- `backend-rs/crates/pg-deploy-config/src/model.rs`: the configuration fields.
+- `backend-rs/bins/pgctl/src/{commands_provision.rs,db_urls.rs,provision_exec.rs,credential_upload.rs}`: plan/apply, URL composition, secret resolution, upload.
+- `backend-rs/crates/pg-deploy-config/src/{model,validate,import_env}.rs`: the configuration fields and the TLS posture rules/import keys.
 
 ### Generated appendices
 
@@ -13173,6 +13220,9 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 - 2026-12-02: rewritten for the Rust provisioners (`pg-deploy-plan` + `pgctl provision apply`); the TypeScript provisioners and self-signed storage certificates are retired, the Redis `ufw` remnant is documented as legacy.
 - 2026-12-03 (remote single-server hardening): fixes found deploying to Ubuntu 26.04 — `pg_controldata` resolved from `/usr/lib/postgresql/<major>/bin`; storage `ca.crt` installs the CA chain; login roles store a deterministic SCRAM-SHA-256 verifier (`{{scram:<name>}}` / `<name>_scram`, `bins/pgctl/src/scram.rs`); PgBouncer `LogsDirectory=`, TCP readiness probe and bounded login checks that run privileged with the uploaded role leaves (`/etc/pg/credentials/pg-client`). Executor: file markers include owner/group/mode; a daemon apply step's marker hashes its input steps' desired state so drift from an interrupted run is applied; TLS-material steps reload; secret-bearing scripts run from root-only files under `/run/pgctl` instead of `bash -c` argv. **2026-12-05 correction:** the PgBouncer userlist now carries the plaintext password, not a verifier; a verifier cannot complete PostgreSQL's SCRAM server handshake, which failed every owner login as `password authentication failed` even though `pg_authid` and the userlist verifier matched byte for byte.
 - 2026-12-04 (deploy-engine hardening): `credentials_for_config` adds `obj-client-cert` (`object-storage-client.crt`) and `obj-client-key` (`object-storage-client.key`) to `pg-core*` when object storage mTLS is enabled; `systemd::credential_environment_lines` exports `OBJECT_STORAGE_TLS_*=%d/...` in the systemd unit while `service_env::RemoteSystemd` strips literal `%d/` `MTLS_*` and `OBJECT_STORAGE_TLS_*` values from `config.env` (`EnvironmentFile=` does not expand `%d/`).
+- 2026-12-06 (DC-13, Patroni/etcd TLS): `pgctl pki` adds `patroni-<host>` and `etcd-<host>` server-client leaves for every database node when `storage.postgres.ha = "patroni"`; the storage TLS plan lists both `patroni.tls_dir()` and `etcd_tls_dir()`; `pgctl provision apply --target postgres` uploads `server.crt/key`, `ca.crt` and `crl.pem` to `/etc/patroni/tls` and `/etc/etcd/tls` and no longer rewrites a Patroni leaf into `/etc/postgresql/18/<cluster>/tls`. `verify-tls-material` fails closed until all four files exist; a live three-node Patroni/etcd cluster remains a lab item.
+- 2026-12-06 (DC-06, Redis Sentinel TLS): Sentinel hosts are resolved from `storage.redis.sentinel_hosts` to `[[hosts]]` nodes and `pgctl provision apply --target redis` now uploads `ca.crt`, `server.crt/key` and `redis-client` `client.crt/key` (0600) to every Sentinel host under `/etc/pg-redis/tls` before `verify-tls-material`; the Sentinel apply/monitor probes present `redis-client` (`tls-auth-clients yes`) and `tls-client-cert-file`/`tls-client-key-file` make Sentinel's Redis connections use the same leaf. A missing local leaf is a precondition error before SSH; an unresolved Sentinel entry is a `PROVISION_REDIS_SENTINEL` warning and apply fails closed. Tests cover a multi-Sentinel topology on separate hosts and the missing-leaf failure. The Sentinel listener now uses its own per-Sentinel server leaf with the Sentinel host SANs; remaining: a live multi-host handshake is not exercised in CI.
+- 2026-12-06 (DC-05 external TLS databases): added `database.tls_mode` (`managed`/`external`/`off`, default `managed` when the legacy `tls = true` is used), `database.ca_cert`/`client_cert`/`client_key` (absolute operator paths on the connecting hosts) and `database.sslmode`; importer keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`. Managed clusters keep the internal CA and `verify-full`; external TLS uses the configured material or the host root store, and production requires `verify-full`/`verify-ca` (with a CA for `verify-ca`). Migration URLs, runtime URLs and the backup daemon/launcher render the external material instead of `ca-chain.crt`/role leaves.
 
 ---
 
@@ -13745,7 +13795,7 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 
 <a id="deploycodespaces"></a>
 
-> **Part ID:** `deploy.codespaces` · **Status:** `partial` · **Last verified:** 2026-12-02 · **Verified against:** `rust-deploy-engine-pgctl+working-tree`
+> **Part ID:** `deploy.codespaces` · **Status:** `partial` · **Last verified:** 2026-12-05 · **Verified against:** `rust-deploy-engine-pgctl+working-tree`
 
 # GitHub Codespaces and One-Command Local Launcher
 
@@ -13783,7 +13833,9 @@ The compose environment points `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATAB
 
 ### 3.2 Launcher (`scripts/codespaces-start.sh`)
 
-Commands: `start [core|merchant-demo|full] [--rebuild]`, `stop`, `status`, `urls`, `credentials`, `logs <service>`, `smoke`, `reset-db --yes-delete-dev-database`.
+Commands: `start [core|merchant-demo|full] [--detach] [--rebuild]`, `stop`, `status`, `urls`, `credentials`, `logs <service>`, `smoke`, `reset-db --yes-delete-dev-database`.
+
+`--detach` is what non-interactive callers (CI) use: `pgctl local up` is a foreground supervisor that only returns on Ctrl-C/SIGTERM, so the launcher starts it with `nohup`, records its pid in `.local/codespaces/pids/pgctl-local-up.pid`, waits up to `CODESPACES_READY_TIMEOUT` seconds (default 180) for core's mTLS `/health`, and returns. `stop` sends SIGTERM to that supervisor first (it stops its children), then runs `pgctl local down` for leftovers and stops the portals.
 
 | Profile | Services |
 | :--- | :--- |
@@ -13800,7 +13852,7 @@ Start sequence:
 5. `core-rs migrate deploy` on the Live and Sandbox databases (the Sandbox URL carries the plane option);
 6. guarded `core-rs seed base` on both databases, `core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `core-rs seed fake-rails`;
 7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
-8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`.
+8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`; with `--detach` the supervisor runs in the background (log `.local/codespaces/logs/pgctl-local-up.log`) and the launcher returns once core answers its mTLS health endpoint.
 
 **Ports** (schema defaults): core 4000, sandbox core 4005, admin-edge 4101, merchant-edge 4102, checkout-edge 4103, Fake Rails 4104, portals 5101-5104 (preview).
 
@@ -13837,6 +13889,7 @@ The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLA
 
 - `scripts/deploy-localhost.sh` refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`; the Codespaces launcher is development-only by construction (loopback, generated secrets).
 - Before starting, every port in the chosen profile is checked; a foreign listener stops the run with a clear message instead of an `EADDRINUSE` crash after seeding.
+- `--detach` only returns when `https://127.0.0.1:<core port>/health` answers 200 with the generated client certificate; a supervisor that exits early or a core that never becomes ready fails the command with the supervisor log path. A detached supervisor is recognised (and only then signalled) by both its pid file and a `pgctl local up` command line, so a recycled pid is never killed.
 - A pid file is trusted only while the process runs in that service's workspace directory (or matches its binary), so a recycled pid is never signalled.
 - Service logs live under `.local/codespaces/logs/`; pids under `.local/codespaces/pids/`.
 - Changing key material after seeding is refused: `.local/codespaces/kms.fingerprint` records the key identity, and a database with data but no matching key stops the launcher with instructions to restore the secrets or reset.
@@ -13851,6 +13904,7 @@ The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLA
 | `SANDBOX_DB_NAME` | launcher | Sandbox database (default `<DB_NAME>_sandbox`). |
 | `CODESPACES_SECRETS_FILE` / `LOCAL_SECRETS_FILE` | launcher / deploy-localhost | Secret store override. |
 | `PGCTL_CONFIG` | launcher | Generated `pgctl.toml` (default `.local/codespaces/pgctl.toml`, copied from `backend-rs/pgctl.dev.toml.example`). |
+| `CODESPACES_READY_TIMEOUT` | launcher (`--detach`) | Seconds the detached start waits for core's mTLS `/health` before failing (default 180). |
 | `PGCTL_SECRETS_FILE` | `pgctl local up` | Resolves `secret:<name>`; set to the launcher's `secrets.env`. |
 | `PGCTL_LOCAL_BIN_DIR`, `PGCTL_LOCAL_STATE_DIR`, `PGCTL_LOCAL_READY_TIMEOUT_MS`, `PGCTL_LOCAL_STOP_TIMEOUT_MS` | `pgctl local` | Binary/state roots and timeouts. |
 | `REDIS_URL` | core | Optional cache/velocity store (compose sets `redis://redis:6379`). |
@@ -13864,6 +13918,7 @@ Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 
 ```bash
 ./scripts/codespaces-start.sh               # start (merchant-demo)
 ./scripts/codespaces-start.sh start full    # admin + every portal
+./scripts/codespaces-start.sh start core --detach  # background start (CI, non-interactive)
 ./scripts/codespaces-start.sh smoke         # 17 real HTTP checks incl. mTLS and a Sandbox payment
 ./scripts/codespaces-start.sh credentials   # development logins
 ./scripts/codespaces-start.sh stop
@@ -13874,7 +13929,7 @@ The smoke test (`scripts/codespaces-smoke.ts`) checks edge/daemon health, the th
 
 Codespaces stop after inactivity: processes die, the PostgreSQL volume and `.local/` survive; run the start command again. Deleting the Codespace deletes both.
 
-CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the compose file, boots the `core` profile against a PostgreSQL 18 service, proves `core-rs` rejects a client without a certificate, and runs the start command twice to prove idempotence.
+CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the compose file, boots the `core` profile **detached** against a PostgreSQL 18 service, proves `core-rs` rejects a client without a certificate and accepts a generated client certificate, then starts it a second time and verifies the base seed marker is unchanged and core is still healthy (idempotence without reseeding). The stop step runs with `if: always()` so a failed check never leaves a supervisor behind.
 
 ## 7. Status and deviations
 
@@ -13898,7 +13953,6 @@ CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the
 ### Known risks
 
 - `merchant-demo` has no object vault, so KYB uploads, dispute evidence and report asset bundles need `full` or the real deploy stack.
-- A fresh launcher run stops at `admin dev-users` until the script's `--unscoped` flag is replaced by `DEV_MERCHANT_UNSCOPED=true` (see the gaps).
 - The Fake Rails SDK has no SRI hash and the checkout embed policy only exempts loopback HTTP, so an embedded widget from a forwarded HTTPS Codespace origin is rejected; OTP-pull/redirect rails are unaffected.
 - The generated `pgctl.toml` is a copy of `pgctl.dev.toml.example`; editing it changes only the local run, not the deployed document.
 - The launcher builds Rust binaries with the host toolchain; a missing `cargo` fails before anything starts.
@@ -13910,7 +13964,7 @@ bash -n scripts/codespaces-start.sh scripts/deploy-localhost.sh .devcontainer/po
 ./scripts/codespaces-start.sh smoke
 ```
 
-CI parses the devcontainer/compose files, boots the `core` profile, runs the smoke test and the idempotence check. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
+CI parses the devcontainer/compose files, boots the `core` profile detached, proves mTLS in both directions, checks the second start reuses the base seed and keeps core healthy, and stops the stack. `tests/unit/codespaces-workflow.test.ts` pins the CI contract (detached boot, both mTLS probes, seed-marker check, `if: always()` stop) and the launcher's `--detach`/supervisor-stop implementation. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
 
 ## 9. Source references
 
@@ -13936,6 +13990,7 @@ CI parses the devcontainer/compose files, boots the `core` profile, runs the smo
 
 - 2026-11-26: initial canonical part (Bun/PM2 launcher).
 - 2026-12-02: rewritten for the Rust stack (`core-rs`, `pgctl pki dev`, `pgctl local up`); the launcher no longer starts Bun backends with `bun run`.
+- 2026-12-05: added `--detach` and fixed the CI `codespaces` job. `pgctl local up` supervises in the foreground, so the job's bare `start core` blocked until the 30-minute job timeout and the mTLS/idempotence steps never ran. `--detach` starts the supervisor with `nohup`, waits for core's mTLS health endpoint, and `stop` terminates the supervisor before `pgctl local down`; the CI job now proves mTLS in both directions and checks the base seed marker before and after the second start.
 
 ---
 
@@ -14008,15 +14063,60 @@ A parallel read-only audit covered PKI/storage TLS, config/env adaptation, the 1
 | Runtime config | Generated `runtime-config.js` used SCREAMING_SNAKE keys while the admin SPA reads camelCase; the Academy certificate URL was never emitted. | P1 | Fixed: camelCase payload, `academyCertificateVerifyUrl` from the checkout public host. |
 | Force-fresh | `--fresh/--force-fresh` runs the destructive pre-wipe without a `--only` scope guard and dumps only the Live DB; Sandbox/audit/log and object-vault blobs can be destroyed without a dump. | P0 | Fixed: the pre-wipe refuses a selection without both storage and migration tiers, dumps every existing database and snapshots the shared vault/Fake Rails state; an unreachable data directory fails closed. |
 | Pre-migration backup | The update backup trigger is fire-and-forget (`|| true`), so migrations can run without a verified backup. | P0 | Fixed: the trigger posts a JSON job, polls the daemon catalog and aborts the deploy on a missing daemon, rejected trigger, FAILED run or timeout. |
+| Pre-migration override | The pre-migration failure path had no explicit override. | P2 | Fixed: `--allow-migration-without-backup` logs and continues; production also requires `--i-know-what-i-am-doing`. |
 | PostgreSQL/PgBouncer | A dedicated PgBouncer host is unusable: `[databases]` points at its own loopback and runtime URLs target the primary host's pooler port. | P0 | Fixed: `pgbouncer.ini` points at the primary peer address and runtime DSNs select the pooler host (loopback only when the service is co-located). |
-| Patroni/etcd | Patroni/etcd TLS material is required but never issued or uploaded. | P0 | Backlog: PKI leaves, both TLS dirs, SAN/EKU checks. |
+| Patroni/etcd | Patroni/etcd TLS material is required but never issued or uploaded. | P0 | Fixed (DC-13): `patroni-<host>`/`etcd-<host>` server-client leaves, both TLS directories in the storage plan, and `--target postgres` uploads them before `verify-tls-material`; a live three-node cluster is not exercised in CI. |
 | Backup daemon | Remote backup daemon lacks PG/AUDIT/REPLICATION settings, PostgreSQL client certs and the object-storage URL/KEK; pre-migration trigger paths are never populated. | P1 | Fixed: env renders primary/audit/replication endpoints, `verify-full` TLS and the vault URL; owner/audit client leaves, PG passwords and the KEK arrive through `LoadCredential`, and the launcher exports them. The trigger uses the daemon's private bind address. |
-| Sandbox multi-host | Sandbox migrate/seed can run without `EXECUTION_PLANE=SANDBOX`, Fake Rails seed is not run for Sandbox, and a remote sandbox core lacks a reachable Fake Rails control URL. | P0/P1 | Fixed the control URL and `FAKE_RAILS_ENABLED` for the sandbox core; the sandbox DSN already carries `app.execution_plane=SANDBOX`. Blueprint sync remains a feature gap. |
+| Sandbox multi-host | Sandbox migrate/seed can run without `EXECUTION_PLANE=SANDBOX`, Fake Rails seed is not run for Sandbox, and a remote sandbox core lacks a reachable Fake Rails control URL. | P0/P1 | Partly fixed: the control URL uses loopback for a co-located core, the sandbox DSN carries `app.execution_plane=SANDBOX`, and a remote Fake Rails host now reaches `/control` through the internal-TLS Nginx vhost with a client certificate (the synthetic seeder stays co-located-only). Blueprint sync remains a feature gap. |
 | Orchestrator selection | `--only`/`--nodes` do not scope storage/firewall/auxiliary/nginx/migrations; a partial admin deploy can switch `/opt/pg/current` and upload core binaries. | P0/P1 | Backlog: thread one host/service allowlist through every mutation stage; the destructive fresh path is now guarded. |
-| Checkpoints/verify | Checkpoints carry no config/selection/release fingerprint; verify only checks listener health, not the expected release; watch rollback is not selection- or schema-guarded. | P1 | Partial: fresh runs skip watch (no prior release exists), and a watch breach without state now reports a failed rollback instead of a successful one. Full selection/release fingerprints remain backlog. |
-| Preflight/host keys | `--accept-new-host-keys` is not applied to preflight; an empty/whitespace `LAN_ALLOWED_CIDRS` opens SSH; the runner IP is added to the full LAN allowlist rather than SSH-only. | P0/P1 | Partly fixed: preflight honours the flag, the workflow override still adds the runner IP, cleanup is `if: always()`, and a `/0` LAN allowlist is rejected without the public-admin acknowledgement. Backlog: a dedicated SSH-only allowlist. |
+| Checkpoints/verify | Checkpoints carry no config/selection/release fingerprint; verify only checks listener health, not the expected release; watch rollback is not selection- or schema-guarded. | P1 | Partial: a config/source/selection/PKI-rotation fingerprint now resets `--resume` checkpoints, and fresh runs skip watch. Verify still does not assert the expected release for every tier; selection/schema guards for watch remain backlog. |
+| Preflight/host keys | `--accept-new-host-keys` is not applied to preflight; an empty/whitespace `LAN_ALLOWED_CIDRS` opens SSH; the runner IP is added to the full LAN allowlist rather than SSH-only. | P0/P1 | Fixed: preflight honours the flag; `SSH_ALLOWED_CIDRS` is a first-class SSH-only allowlist (falling back to `LAN_ALLOWED_CIDRS`), the workflow validates the runner is covered and refuses to widen the durable list, and a `/0` LAN allowlist still requires the public-admin acknowledgement. |
 | CI/tooling | Portal/test jobs did not install `packages/ui`, UAT tested before building `dist`, and the test-inventory walker included `node_modules`, making the design gate machine-dependent. | P1 | Fixed: CI dependency order, build-before-test, walker skips build/dependency trees. |
+| PKI persistence | A GitHub-hosted runner starts with no PKI. The workflow deleted its state at the end, so the next run generated a new CA and the target's existing certificates became untrusted (`BadSignature`). | P0 | Fixed fail-closed: preflight and the PKI-stage guard compare the control and target CA and refuse a mismatch unless `--rotate-certs` is explicit. The workflow restores `DEPLOY_PKI_TAR` and adds a `rotate_certs` input; `scripts/pki-export-secret.sh` produces the secret. |
+| Generated data keys | On an ephemeral runner, auto-generated KMS/KEK/backup/database keys were deleted with the runner; pre-wipe dumps and the preserved backup repository became undecryptable. | P1 | Fixed: the workflow forces `AUTO_GENERATE_MISSING_SECRETS=false`; a missing key fails config validation before mutation. |
+| Per-role SSH keys | A `*_SSH_KEY_PATH` in `DEPLOY_ENV` overrode the runner key and pointed at the operator's home. | P1 | Fixed: the workflow rewrites every `*_SSH_KEY_PATH` to the runner key. |
+| Allowlist handling | A `lan_allowlist` override containing `0.0.0.0/0` exited before being written; newline/`#` input could inject keys into the secret-bearing `deploy.env`. | P1 | Fixed: the override is written even when broad, and only comma-separated CIDRs are accepted. |
+| Launcher | `stat` did not follow a symlinked env file, and the `pgctl` bootstrap build omitted `--locked`. | P2 | Fixed: `stat -L`, `cargo build --locked`; regression tests added. |
+| Remote Fake Rails | A Fake Rails host without a core was refused; the control API binds loopback. | P1 | Fixed (DC-07): a dedicated internal-TLS Nginx `/control` vhost with `ssl_verify_client on` proxies to loopback; the core presents `fake-rails-client`; a co-located-only plan is unchanged. Validation allows a remote host with a core and refuses `seed.run_synthetic` (`FAKE_RAILS_REMOTE_SEED_UNSUPPORTED`). |
+| Tracked operator env | `deploy/deploy.env.testserver.local` was tracked at 0644 with secret values, despite docs saying it was git-ignored. | P1 | Fixed for future commits: untracked, added to `.gitignore`, mode 0600. Values already in history must be rotated if they were ever active. |
+| Remote Fake Rails | Fake Rails always binds `127.0.0.1`, but the control URL used the peer address for a separate Fake Rails host, so a remote core got `ECONNREFUSED`/sandbox 502. | P1 | Fixed: a co-located core uses loopback; a remote core uses the internal-TLS `/control` vhost (DC-07). Both paths are covered by unit tests. |
+| Shared audit/log HBA | When audit/log share the primary cluster, the primary HBA admitted only owner/app/worker roles; remote core/backup writer connections (`gw_audit_user`/`gw_logs_user`) were rejected. | P1 | Fixed: the primary plan adds the audit/log **writer** roles for every remote app source; the owner stays loopback-only so it cannot reach every database remotely. Live HBA verified with both writer roles. |
+| Backup insecure HTTP | The daemon never received `BACKUP_ALLOW_INSECURE_HTTP`, and the pre-migration trigger always used `https`. | P1 | Fixed: the env renders the flag, and the trigger derives scheme, bind host and planned port from the same config. Live update trigger PASSED. |
+| Replica endpoints | `PG_REPLICA_NODES` omitted the port and mangled IPv6; a non-default port or IPv6 replica was misparsed. | P2 | Fixed: render `host:port` with bracketed IPv6; the daemon parser accepts `[v6]:port`. Tests cover both. |
+| Mail sink | The generic SMTP block overwrote the plaintext sink's `SMTP_SECURITY=NONE` with STARTTLS. | P2 | Fixed: sink flags win; unit test covers sink and authenticated SMTP. Live core env is `SMTP_SECURITY=NONE`, `SMTP_HOST=127.0.0.1:1025`. |
+| Communication secrets | SMTP password, SMS webhook secret and Google client secret were rendered as references but never delivered; authenticated bootstrap could not work. | P2 | Fixed: three `LoadCredential`s + `_PATH` variables + startup hydration. Test asserts the unit and credential paths. |
+| Pre-migration tooling | The trigger needs `python3`, but the bootstrap package list did not install it. | P2 | Fixed: `python3` (Debian) / `python` (Arch) in the base package set. |
+| Fresh `--only` ordering | An invalid destructive `--only` was rejected after build/PKI/release, so a refused run could mint a new CA. | P2 | Fixed: the guard runs immediately after mode resolution, before stage 4. Regression test asserts `EXIT_PRECONDITION`. |
+| Drill audit user | The restore drill paired the audit user with the primary password. | P2 | Fixed: `audit_endpoint` supplies both user and password for the audit target. |
+| External TLS database | The backup daemon forces `verify-full` with the internal root for any `database.tls`, including an operator-managed external database. | P2 | Backlog: internal CA only for managed clusters; external databases need an explicit CA/client-leaf reference. |
+| Known-hosts TOFU | A hosted runner starts with an empty known-hosts file and trusts the first key (`--accept-new-host-keys`). | P2 | Fixed: the workflow restores `DEPLOY_KNOWN_HOSTS` into a job-local 0600 store and omits `--accept-new-host-keys` when pinned keys exist; TOFU is only the explicit fallback when the secret is absent. |
+| PgBouncer CN binding | PgBouncer's plaintext userlist plus the owner/app `verify-ca` rule removes the role CN binding. | P2 | Accepted trade-off for the pooled path; a dedicated pooler role with `pg_ident`/CN mapping or a certificate-per-role pool is the follow-up. |
+| RLS bypass | `pgw_app_login` is `BYPASSRLS`; tenant isolation is explicit `merchant_id` filters (GAP-092). | P2 | Open design gap: add a request-scoped `pgw_merchant_rt` context or a dedicated merchant login. The wallet leak was fixed; all merchant `ListSpec`s were audited. |
 | Speed | Frontend installs/builds are repeated every run, the release archive is timestamped, and the Rust profile is memory-sensitive. | P2 | Improved: Bun/`node_modules` cache, parallel installs, combined Rust/portal memory budget, `--locked`, deterministic `debug=0`, pinned Bun and a larger-runner input. Backlog: deterministic archive timestamps. |
+
+### 3.7 PKI persistence across ephemeral runners
+
+The PKI is long-lived trust state, not a build artifact. A GitHub-hosted runner is discarded after
+every run, so a fresh checkout has no CA and the engine would generate a new one. Uploading that CA
+replaces the target's trust root and makes every existing client certificate invalid; the next
+deploy with the previous local PKI fails with `invalid peer certificate: BadSignature`.
+
+Fixed fail-closed:
+
+- `pgctl preflight` reads the internal CA installed for a service on each target
+  (`/etc/pg/credentials/<service>/internal-ca.crt`) and compares it with the control host's
+  `TLS_PKI_DIR/internal-ca.crt`. A missing local CA or a different fingerprint is an error unless
+  rotation is explicit.
+- `pgctl up --skip-preflight` repeats the same comparison before stage 5; it cannot silently rotate
+  the CA by skipping the live checks.
+- `--rotate-certs` is the only way to replace the CA; it reports a warning and then rotates every
+  leaf.
+- The GitHub workflow restores `deploy/pki` from the `DEPLOY_PKI_TAR` repository secret and exposes
+  a `rotate_certs` input (default `false`). Without the secret, a target with an existing CA stops
+  at preflight with an actionable message instead of rotating.
+- `scripts/pki-export-secret.sh deploy/pki --out /tmp/pki.b64` produces the single-line secret and
+  writes it mode 0600.
+
 
 ## 4. Root-level invariants
 
@@ -14028,6 +14128,7 @@ A parallel read-only audit covered PKI/storage TLS, config/env adaptation, the 1
 6. The `.env` document is the source of truth; the engine must validate and render it, not assume a fixed topology, OS, TLS mode or node count.
 7. Every supported topology has a test matrix cell; a feature is not "implemented" until its topology is exercised.
 8. Secrets never enter argv, config files, logs or generated artifacts.
+9. A deploy must not replace a target CA or trust root unless `--rotate-certs` is explicit; the control-host and target CA must match before mutation.
 
 ## 5. Optimization roadmap
 
@@ -14092,7 +14193,9 @@ A parallel read-only audit covered PKI/storage TLS, config/env adaptation, the 1
 - Redis tests assert client certs in apply/PING/ACL/Sentinel scripts and PKI paths.
 - `systemd` tests assert `%d/redis-client-*` environment lines.
 - `credentials_for_config` tests assert the Redis client leaf is only delivered when Redis TLS is enabled.
-- The GitHub workflow test asserts the parallel build, adaptive script, `--skip-build` and `PGCTL_SKIP_BOOTSTRAP`.
+- `preflight` tests cover matching, missing, mismatched and rotation-requested CAs.
+- The GitHub workflow test asserts the parallel build, adaptive script, `--skip-build`, `PGCTL_SKIP_BOOTSTRAP`, PKI restore/rotation input, per-role key rewrite and allowlist validation.
+- Live verification: `pgctl preflight` passes with the matching `deploy/pg-dev/pki` and returns `PKI_TARGET_MISMATCH` with a deliberately different CA; `pgctl up --skip-preflight` returns exit 3 before mutation.
 - The topology matrix is the release gate; a live action run is the integration check, not the primary test.
 
 ---

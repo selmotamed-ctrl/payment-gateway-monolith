@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pg_deploy_config::{Environment, Host, ImplKind, KnownHostsPolicy, Role};
+use pg_deploy_config::{Environment, Host, ImplKind, KnownHostsPolicy, PgctlConfig, Role};
 use pg_deploy_plan::bootstrap::{
     ensure_host_directories_script, fresh_emptiness_probe_script, package_install_script,
     parse_fresh_emptiness_probe, pre_wipe_backup_and_reset_script, read_remote_state_script,
@@ -16,7 +16,7 @@ use pg_deploy_plan::bootstrap::{
 use pg_deploy_plan::diff::ServiceView;
 use pg_deploy_plan::mode::resolve_modes;
 use pg_deploy_plan::resources::ResourcePlan;
-use pg_deploy_plan::systemd::supports_handoff;
+use pg_deploy_plan::systemd::{credentials_for, supports_handoff};
 use pg_deploy_plan::telemetry::HostTelemetry;
 use pg_deploy_plan::{verification_checks, WorkerTarget};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ use crate::cli::{
 };
 use crate::commands::{Report, EXIT_OK, EXIT_PRECONDITION, EXIT_USAGE};
 use crate::commands_ops::default_known_hosts;
-use crate::config_load::load_deployment_source;
+use crate::config_load::{load_deployment_source, LoadedDeployment};
 use crate::pki::issue::PkiPaths;
 use crate::preflight::{evaluate_preflight, PreflightSeverity};
 use crate::release::handoff::{execute_remote_handoff, prune_old_releases_script, HandoffPlan};
@@ -47,6 +47,8 @@ use crate::watch::WatchPolicy;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct UpCheckpoints {
     completed: BTreeSet<String>,
+    #[serde(default)]
+    fingerprint: Option<String>,
     release_dir: Option<String>,
     archive_path: Option<String>,
     manifest_path: Option<String>,
@@ -68,6 +70,33 @@ impl UpCheckpoints {
         util::write_atomic(path, json.as_bytes(), 0o600)
             .map_err(|e| format!("write checkpoints: {e}"))
     }
+}
+
+/// Fingerprint of everything that makes a completed checkpoint safe to reuse: the effective
+/// config, the selection, PKI rotation and the deployment source. `--resume` must never reuse a
+/// stage after any of these change.
+fn run_fingerprint(config: &PgctlConfig, source_sha256: Option<&str>, args: &UpArgs) -> String {
+    let payload = serde_json::json!({
+        "config": config,
+        "source_sha256": source_sha256,
+        "only": args.only,
+        "nodes": args.nodes,
+        "rotate_certs": args.rotate_certs,
+        "with_portals": args.with_portals,
+        "with_uat": args.with_uat,
+    });
+    util::sha256_bytes(payload.to_string().as_bytes())
+}
+
+/// Apply a fingerprint to loaded checkpoints. A mismatch (or a file written before fingerprints
+/// existed) discards every completed stage; the returned checkpoint always carries the new
+/// fingerprint.
+fn apply_fingerprint(mut cp: UpCheckpoints, fingerprint: &str) -> UpCheckpoints {
+    if cp.fingerprint.as_deref() != Some(fingerprint) {
+        cp = UpCheckpoints::default();
+    }
+    cp.fingerprint = Some(fingerprint.to_owned());
+    cp
 }
 
 fn synthetic_cli(base: &Cli, effective_config: &Path, json: bool) -> Cli {
@@ -96,6 +125,75 @@ fn connect_host(
         policy == KnownHostsPolicy::Tofu
     })
     .map_err(|err| format!("connect {}: {err}", host.name))
+}
+
+/// Guard the PKI stage when preflight could not compare the control and target CAs.
+///
+/// `--skip-preflight` intentionally skips the live checks; without this second gate a stale or
+/// missing control-host PKI would silently replace every certificate on the target and only fail
+/// later during migrations. Returning a non-empty list is a precondition failure.
+fn pki_identity_errors(
+    loaded: &LoadedDeployment,
+    desired: &pg_deploy_plan::plan::Plan,
+    known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
+    sudo_password_env: &str,
+    policy: KnownHostsPolicy,
+) -> Vec<String> {
+    let local_ca =
+        std::fs::read_to_string(Path::new(&loaded.config.tls.pki_dir).join("internal-ca.crt")).ok();
+    let mut errors = Vec::new();
+    let mut checked_hosts = BTreeSet::new();
+    for service in &desired.services {
+        if !credentials_for(&service.name)
+            .iter()
+            .any(|credential| credential.id == "tls-ca")
+        {
+            continue;
+        }
+        if !checked_hosts.insert(service.host.clone()) {
+            continue;
+        }
+        let Some(host) = loaded
+            .config
+            .hosts
+            .iter()
+            .find(|host| host.name == service.host)
+        else {
+            continue;
+        };
+        let mut runner = match connect_host(host, known_hosts, secrets, sudo_password_env, policy) {
+            Ok(runner) => runner,
+            Err(error) => {
+                errors.push(format!("[PKI_CHECK] {}: {error}", host.name));
+                continue;
+            }
+        };
+        let remote_ca = crate::preflight::read_remote_ca(&mut runner, &service.name);
+        let _ = runner.close();
+        for finding in crate::preflight::check_pki_identity(
+            local_ca.as_deref(),
+            remote_ca.as_deref(),
+            false,
+            &host.name,
+        ) {
+            if finding.severity == PreflightSeverity::Error {
+                errors.push(format!(
+                    "[{}] {}@{}: {}{}",
+                    finding.phase,
+                    finding.code,
+                    finding.host,
+                    finding.message,
+                    finding
+                        .remediation
+                        .as_deref()
+                        .map(|value| format!(" ({value})"))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    }
+    errors
 }
 
 /// Adopt an already-extracted remote release tree when every deployed file matches the local
@@ -238,6 +336,28 @@ pub fn host_selected(nodes: &[String], host_name: &str) -> bool {
     nodes.is_empty() || nodes.iter().any(|n| n.trim() == host_name)
 }
 
+/// The shared `/opt/pg/current` link is consumed by migrations, `wal-fetch` and non-handoff
+/// daemons. A UI-only or edge-only partial deploy must not move it to a release whose
+/// core/database binaries were neither migrated nor verified.
+fn switch_global_release(only: &[String]) -> bool {
+    only.is_empty()
+        || want_tier(
+            only,
+            &[
+                "core",
+                "storage",
+                "migrate",
+                "backup",
+                "backup-daemon",
+                "object-storage",
+                "postgres",
+                "pgbouncer",
+                "redis",
+                "audit-log",
+            ],
+        )
+}
+
 fn run_parallel_hosts<T, F>(hosts: &[&Host], max_parallel: usize, f: F) -> Result<Vec<T>, String>
 where
     T: Send,
@@ -350,7 +470,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         state_secrets.is_file().then_some(state_secrets)
     });
     let cp_path = loaded.state_root.join("checkpoints.json");
-    let effective_resume = args.resume && !args.no_resume;
+    let effective_resume = args.resume && !args.no_resume && !args.fresh && !args.force_fresh;
     let mut cp = if effective_resume {
         UpCheckpoints::load(&cp_path)
     } else {
@@ -415,6 +535,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             Some(&known_hosts_path),
             &args.sudo_password_env,
             Some(effective_policy),
+            args.rotate_certs,
         )
     } else {
         evaluate_preflight(
@@ -424,6 +545,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             Some(&known_hosts_path),
             &args.sudo_password_env,
             Some(effective_policy),
+            args.rotate_certs,
         )
     };
     if preflight.error_count() > 0 {
@@ -490,6 +612,19 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             ],
         };
     }
+    if args.allow_migration_without_backup
+        && loaded.config.is_production()
+        && !args.i_know_what_i_am_doing
+    {
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: log_lines,
+            stderr: vec![
+                "--allow-migration-without-backup is refused in production without --i-know-what-i-am-doing"
+                    .to_owned(),
+            ],
+        };
+    }
     let mut mode_plan = resolve_modes(&loaded.config, &preflight.telemetry);
     if args.force_fresh || args.fresh || args.mode.as_deref() == Some("fresh") {
         mode_plan.fleet_mode = pg_deploy_plan::mode::ResolvedDeployMode::Fresh;
@@ -515,6 +650,43 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         )
     );
     stage_done!("mode & resource plan");
+
+    // Checkpoints are only reusable for exactly the same config, selection and PKI rotation.
+    // `--fresh`/`--force-fresh` always start from an empty checkpoint.
+    let fingerprint = run_fingerprint(&loaded.config, loaded.source_sha256.as_deref(), args);
+    if args.fresh || args.force_fresh || storage_mode_str == "fresh" {
+        cp = UpCheckpoints {
+            fingerprint: Some(fingerprint.clone()),
+            ..UpCheckpoints::default()
+        };
+    } else {
+        cp = apply_fingerprint(cp, &fingerprint);
+    }
+    if let Err(err) = cp.save(&cp_path) {
+        return Report::failure(format!("save checkpoints: {err}"));
+    }
+
+    // A fresh pre-wipe drops every data-bearing database. Refuse an --only selection that neither
+    // owns that data nor runs the migrations that recreate it *before* the build/PKI/release
+    // stages: a refused run must not mint certificates or poison the next deploy.
+    if (args.fresh || args.force_fresh || storage_mode_str == "fresh") && !args.only.is_empty() {
+        let includes_storage = want_tier(
+            &args.only,
+            &["storage", "postgres", "pgbouncer", "redis", "audit-log"],
+        );
+        let includes_migrate = want_tier(&args.only, &["core", "migrate"]);
+        if !includes_storage || !includes_migrate {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: log_lines,
+                stderr: vec![
+                    "fresh/force-fresh would wipe the databases, but --only excludes the storage \
+                     and/or migration tiers; include them or use --update"
+                        .to_owned(),
+                ],
+            };
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Stage 4: Build Artifacts (Rust + enabled Portals / UAT)
@@ -651,6 +823,26 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // Stage 5: Internal PKI (Root/Intermediate CA + Leaf Issuance / Rotation)
     // -------------------------------------------------------------------------
     let pki_dir = util::expand_tilde(Path::new(&loaded.config.tls.pki_dir));
+    // Preflight normally checks the target CA; when the operator skips it, repeat the check here
+    // before any certificate is generated or uploaded. A stale/missing control-host PKI must not
+    // silently rotate the target's CA.
+    if !args.dry_run && args.skip_preflight && !args.offline && !args.rotate_certs {
+        let pki_errors = pki_identity_errors(
+            &loaded,
+            &plan_data,
+            &mut known_hosts,
+            Some(secrets_ref),
+            sudo_env_ref,
+            effective_policy,
+        );
+        if !pki_errors.is_empty() {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: log_lines,
+                stderr: pki_errors,
+            };
+        }
+    }
     if !args.dry_run && (!should_skip(&cp, effective_resume, "pki") || args.rotate_certs) {
         let pki_paths = PkiPaths::new(&pki_dir);
         if args.rotate_certs
@@ -793,27 +985,6 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         .filter(|h| host_selected(&args.nodes, &h.name))
         .collect();
     let run_id = format!("run-{}", util::now_unix());
-
-    // A fresh pre-wipe drops every data-bearing database. It must not run when `--only` selects
-    // tiers that neither own that data nor run the migrations that recreate it.
-    if (args.fresh || args.force_fresh || storage_mode_str == "fresh") && !args.only.is_empty() {
-        let includes_storage = want_tier(
-            &args.only,
-            &["storage", "postgres", "pgbouncer", "redis", "audit-log"],
-        );
-        let includes_migrate = want_tier(&args.only, &["core", "migrate"]);
-        if !includes_storage || !includes_migrate {
-            return Report {
-                exit: EXIT_PRECONDITION,
-                stdout: log_lines,
-                stderr: vec![
-                    "fresh/force-fresh would wipe the databases, but --only excludes the storage \
-                     and/or migration tiers; include them or use --update"
-                        .to_owned(),
-                ],
-            };
-        }
-    }
 
     // -------------------------------------------------------------------------
     // Host OS Bootstrap, Sysctl Tuning, Remote State Ledger & Fresh Emptiness Guard
@@ -1259,8 +1430,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .map_err(|e| format!("stream {bin} -> {}: {e}", host.name))?;
             }
             // Daemons provisioned right after this stage (object storage, backup) and `wal-fetch` on
-            // dedicated DB primary hosts run from `/opt/pg/current/bin`.
-            if needs_release {
+            // dedicated DB primary hosts run from `/opt/pg/current/bin`. A partial edge/portal
+            // deploy must not move the shared link to an unmigrated release.
+            if needs_release && switch_global_release(&args.only) {
                 runner
                     .run_privileged_checked(
                         &format!("ln -sfn {} /opt/pg/current", shell_quote(rel_root)),
@@ -1476,17 +1648,44 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .iter()
                     .find(|h| h.roles.contains(&Role::Backup))
                 {
-                    let b_port = loaded.config.services.backup.port;
-                    let backup_addr = if backup_host.private_ip.trim().is_empty() {
-                        backup_host.address.trim()
+                    let b_port = plan_data
+                        .services
+                        .iter()
+                        .find(|service| service.name == "pg-backup-daemon")
+                        .map(|service| service.port)
+                        .unwrap_or(loaded.config.services.backup.port);
+                    let mut backup_addr =
+                        pg_deploy_plan::backup_daemon::daemon_bind_host(&loaded.config);
+                    if backup_addr == "0.0.0.0" || backup_addr == "::" {
+                        backup_addr = if backup_host.private_ip.trim().is_empty() {
+                            backup_host.address.trim().to_owned()
+                        } else {
+                            backup_host.private_ip.trim().to_owned()
+                        };
+                    }
+                    let scheme = if loaded.config.backup.allow_insecure_http {
+                        "http"
                     } else {
-                        backup_host.private_ip.trim()
+                        "https"
                     };
-                    // The daemon binds the backup host's private address, not loopback.
                     let backup_url_host = if backup_addr.contains(':') {
                         format!("[{backup_addr}]")
                     } else {
-                        backup_addr.to_owned()
+                        backup_addr
+                    };
+                    let tls_setup = if loaded.config.backup.allow_insecure_http {
+                        "AUTH=();".to_owned()
+                    } else {
+                        "CA=/etc/pg/credentials/pg-backup-daemon/internal-ca.crt; \
+                         CERT=/etc/pg/credentials/pg-backup-daemon/backup-client.crt; \
+                         KEY=/etc/pg/credentials/pg-backup-daemon/backup-client.key; \
+                         if [ ! -s \"$CERT\" ] || [ ! -s \"$KEY\" ]; then \
+                           CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
+                           KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
+                         fi; \
+                         test -s \"$CA\" && test -s \"$CERT\" && test -s \"$KEY\" || { echo 'pre-migration backup refused: backup-daemon mTLS material is missing' >&2; exit 1; }; \
+                         AUTH=(--cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\");"
+                            .to_owned()
                     };
                     // The trigger returns 202 immediately; poll the catalog until the run finishes.
                     // Migrations must not start on an unverified backup, so a missing daemon,
@@ -1494,16 +1693,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     let poll_seconds = 1800u64;
                     let backup_trigger = format!(
                         "set -eu; \
-                         CA=/etc/pg/credentials/pg-backup-daemon/internal-ca.crt; \
-                         CERT=/etc/pg/credentials/pg-backup-daemon/backup-client.crt; \
-                         KEY=/etc/pg/credentials/pg-backup-daemon/backup-client.key; \
-                         if [ ! -s \"$CERT\" ] || [ ! -s \"$KEY\" ]; then \
-                           CERT=/var/lib/pg-backup/shared/certs/backup-client.crt; \
-                           KEY=/var/lib/pg-backup/shared/certs/backup-client.key; \
-                         fi; \
-                         test -s \"$CA\" && test -s \"$CERT\" && test -s \"$KEY\" || {{ echo 'pre-migration backup refused: backup-daemon mTLS material is missing' >&2; exit 1; }}; \
-                         API=\"https://{backup_url_host}:{b_port}\"; \
-                         AUTH=(--cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\"); \
+                         {tls_setup} \
+                         API=\"{scheme}://{backup_url_host}:{b_port}\"; \
                          response=$(curl -fsS --max-time 60 \"${{AUTH[@]}}\" -H 'Content-Type: application/json' \
                            -H 'Idempotency-Key: pre-migrate-{epoch}' \
                            -d '{{\"target\":\"all\",\"kind\":\"full\",\"requestedBy\":\"pgctl-pre-migrate\"}}' \
@@ -1553,22 +1744,45 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                         ),
                         Ok(out) => {
                             let detail = String::from_utf8_lossy(&out.stderr);
-                            return Report::failure(format!(
+                            let message = format!(
                                 "pre-migration backup failed; refusing to migrate: {}",
                                 detail.lines().rev().take(5).collect::<Vec<_>>().join(" | ")
-                            ));
+                            );
+                            if args.allow_migration_without_backup {
+                                push_log!(
+                                    log_lines,
+                                    cli.verbose,
+                                    format!(
+                                        "  WARN {message} (continuing because --allow-migration-without-backup is set)"
+                                    )
+                                );
+                            } else {
+                                return Report::failure(message);
+                            }
                         }
                         Err(err) => {
-                            return Report::failure(format!(
-                                "pre-migration backup could not run; refusing to migrate: {err}"
-                            ))
+                            if args.allow_migration_without_backup {
+                                push_log!(
+                                    log_lines,
+                                    cli.verbose,
+                                    format!(
+                                        "  WARN pre-migration backup could not run: {err} (continuing because --allow-migration-without-backup is set)"
+                                    )
+                                );
+                            } else {
+                                return Report::failure(format!(
+                                    "pre-migration backup could not run; refusing to migrate: {err}"
+                                ));
+                            }
                         }
                     }
                 }
             }
             // Ensure `/etc/pg/credentials/pg-client/` exists on `core_host` even when DB/PgBouncer
             // run on a separate host or PgBouncer is disabled.
-            if loaded.config.database.tls {
+            if loaded.config.database.effective_tls_mode()
+                == pg_deploy_config::DatabaseTlsMode::Managed
+            {
                 let role_creds = crate::commands_provision::db_role_client_credentials(
                     &loaded.config,
                     &loaded.config.tls.pki_dir,
@@ -2995,6 +3209,34 @@ mod tests {
         );
         assert_eq!(ff_report.exit, EXIT_PRECONDITION, "{ff_report:?}");
         assert!(ff_report.stderr[0].contains("--i-know-what-i-am-doing"));
+
+        // Production without a verified backup needs the explicit safety acknowledgement.
+        let backup_report = run_up(
+            &prod_cli,
+            &UpArgs {
+                skip_preflight: true,
+                allow_migration_without_backup: true,
+                dry_run: true,
+                ..UpArgs::default()
+            },
+        );
+        assert_eq!(backup_report.exit, EXIT_PRECONDITION, "{backup_report:?}");
+        assert!(backup_report.stderr[0].contains("--allow-migration-without-backup"));
+
+        // --fresh with an --only that omits storage/migrate is refused before build/PKI.
+        let only_report = run_up(
+            &cli,
+            &UpArgs {
+                offline: true,
+                skip_preflight: true,
+                fresh: true,
+                dry_run: true,
+                only: vec!["admin".to_owned()],
+                ..UpArgs::default()
+            },
+        );
+        assert_eq!(only_report.exit, EXIT_PRECONDITION, "{only_report:?}");
+        assert!(only_report.stderr[0].contains("fresh/force-fresh"));
     }
 
     #[test]
@@ -3015,6 +3257,14 @@ mod tests {
         ));
         assert!(host_selected(&["app-1".to_owned()], "app-1"));
         assert!(!host_selected(&["app-1".to_owned()], "db-1"));
+
+        assert!(switch_global_release(&[]));
+        assert!(!switch_global_release(&["admin".to_owned()]));
+        assert!(!switch_global_release(&["merchant".to_owned()]));
+        assert!(!switch_global_release(&["fake-rails".to_owned()]));
+        assert!(switch_global_release(&["core".to_owned()]));
+        assert!(switch_global_release(&["backup".to_owned()]));
+        assert!(switch_global_release(&["storage".to_owned()]));
     }
 
     #[test]
@@ -3031,5 +3281,32 @@ mod tests {
         assert!(!should_skip(&reloaded, false, "preflight"));
         assert_eq!(crate::commands::EXIT_ROLLBACK_OK, 4);
         assert_eq!(crate::commands::EXIT_ROLLBACK_FAILED, 5);
+
+        let mut fingerprinted = reloaded.clone();
+        fingerprinted.fingerprint = Some("config-a".to_owned());
+        let same = apply_fingerprint(fingerprinted.clone(), "config-a");
+        assert!(same.completed.contains("preflight"));
+        let reset = apply_fingerprint(fingerprinted, "config-b");
+        assert!(
+            reset.completed.is_empty(),
+            "a changed fingerprint must reset"
+        );
+        assert_eq!(reset.fingerprint.as_deref(), Some("config-b"));
+    }
+
+    #[test]
+    fn checkpoint_fingerprint_covers_selection() {
+        let config = PgctlConfig::default();
+        let first = run_fingerprint(&config, None, &UpArgs::default());
+        let selected = UpArgs {
+            only: vec!["core".to_owned()],
+            ..UpArgs::default()
+        };
+        assert_ne!(first, run_fingerprint(&config, None, &selected));
+        assert_eq!(
+            first,
+            run_fingerprint(&config, None, &UpArgs::default()),
+            "the same config/selection must be stable"
+        );
     }
 }

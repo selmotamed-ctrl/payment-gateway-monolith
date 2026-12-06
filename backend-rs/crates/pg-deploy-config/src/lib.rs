@@ -45,12 +45,12 @@ pub use import_env::{
 pub use model::{
     AdminEdge, AlertRuleConfig, AlertSeverity, Alertmanager, AuditDatabase, Backup,
     BackupCompression, BackupEngine, BackupRetention, BackupSchedule, BackupService, Communication,
-    CoreService, Database, DatabaseMode, DeployMode, Deployment, Edges, Environment,
-    FakeRailsService, GoogleAuth, Grafana, Host, ImplKind, KybScannerMode, LogDatabase, Minio,
-    Network, NodeExporter, ObjectStorage, ObjectStorageService, Observability, PgIoMethod,
-    PgctlConfig, PostgresExporter, Prometheus, PublicEdge, Redis, RedisExporter, Role, S3Mode,
-    Sandbox, Secrets, Seed, SeedProfile, Services, Sms, Smtp, SmtpSecurity, Tls, TlsMode, Watch,
-    ALERTMANAGER_PORT, CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT,
+    CoreService, Database, DatabaseMode, DatabaseTlsMode, DeployMode, Deployment, Edges,
+    Environment, FakeRailsService, GoogleAuth, Grafana, Host, ImplKind, KybScannerMode,
+    LogDatabase, Minio, Network, NodeExporter, ObjectStorage, ObjectStorageService, Observability,
+    PgIoMethod, PgctlConfig, PostgresExporter, Prometheus, PublicEdge, Redis, RedisExporter, Role,
+    S3Mode, Sandbox, Secrets, Seed, SeedProfile, Services, Sms, Smtp, SmtpSecurity, Tls, TlsMode,
+    Watch, ALERTMANAGER_PORT, CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT,
     POSTGRES_EXPORTER_PORT, PROMETHEUS_PORT, REDIS_EXPORTER_PORT,
 };
 pub use ports::*;

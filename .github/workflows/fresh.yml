@@ -26,6 +26,10 @@ on:
         description: "Optional LAN_ALLOWED_CIDRS override for this run (e.g. 0.0.0.0/0,::/0 for a public test server). Empty keeps DEPLOY_ENV plus this runner's IPv4."
         type: string
         default: ""
+      ssh_allowlist:
+        description: "Optional SSH_ALLOWED_CIDRS override for this run. Empty reads SSH_ALLOWED_CIDRS, then LAN_ALLOWED_CIDRS."
+        type: string
+        default: ""
       verbose:
         description: "Stream detailed stage and subcommand logs (secrets remain redacted)."
         type: boolean
@@ -38,6 +42,10 @@ on:
         description: "How many portal/UAT builds to run at once (1-6). Higher uses more RAM."
         type: number
         default: 2
+      rotate_certs:
+        description: "Intentionally rotate the internal CA and all certificates. This invalidates existing client certificates; use only for recovery."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -139,48 +147,153 @@ jobs:
           mkdir -p deploy
           printf '%s\n' "${DEPLOY_ENV_CONTENT}" | tr -d '\r' | sed '1s/^\xEF\xBB\xBF//' > deploy/deploy.env
           chmod 600 deploy/deploy.env
-          # The workflow owns the SSH key location. Appended last so it wins over a
-          # DEPLOY_SSH_KEY_PATH already present in the secret; per-role *_SSH_KEY_PATH
-          # values still take precedence inside pgctl.
+          # The workflow owns the SSH key location. Every *_SSH_KEY_PATH is normalized below,
+          # because a per-role path from DEPLOY_ENV would otherwise point at the operator's home.
           printf '\n# Added by .github/workflows/fresh.yml\nDEPLOY_SSH_KEY_PATH=~/.ssh/deploy_key\n' >> deploy/deploy.env
           # Show which keys were supplied, never their values.
           sed -n 's/^\([A-Za-z0-9_]*\)=.*/  \1/p' deploy/deploy.env | sort -u
 
-      - name: Allow this runner through the target firewall
+          # A per-role *_SSH_KEY_PATH in DEPLOY_ENV would silently override the runner key and
+          # point at the operator's home directory. This workflow has exactly one key: force every
+          # role to it.
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path("deploy/deploy.env")
+          key = f"{os.environ['HOME']}/.ssh/deploy_key"
+          lines = []
+          for line in path.read_text().splitlines():
+              if line and not line.lstrip().startswith("#") and "=" in line:
+                  name = line.split("=", 1)[0]
+                  if name.endswith("_SSH_KEY_PATH"):
+                      lines.append(f"{name}={key}")
+                      continue
+              lines.append(line)
+          path.write_text("\n".join(lines) + "\n")
+          PY
+
+          # The runner is ephemeral. Auto-generated KMS/KEK/backup/database keys would be lost
+          # with the runner and leave the pre-wipe dumps and backup repository undecryptable.
+          if grep -q '^AUTO_GENERATE_MISSING_SECRETS=true' deploy/deploy.env; then
+            echo "::warning::AUTO_GENERATE_MISSING_SECRETS=true is unsafe on an ephemeral runner; forcing false. Add the missing keys to DEPLOY_ENV."
+            sed -i 's/^AUTO_GENERATE_MISSING_SECRETS=true/AUTO_GENERATE_MISSING_SECRETS=false/' deploy/deploy.env
+          fi
+          if ! grep -q '^AUTO_GENERATE_MISSING_SECRETS=' deploy/deploy.env; then
+            printf '\n# Added by .github/workflows/fresh.yml: require durable keys\nAUTO_GENERATE_MISSING_SECRETS=false\n' >> deploy/deploy.env
+          fi
+
+      - name: Restore internal PKI
         env:
+          DEPLOY_PKI_TAR: ${{ secrets.DEPLOY_PKI_TAR }}
+        run: |
+          set -euo pipefail
+          # The internal CA is long-lived state, not a build artifact. A fresh runner must restore
+          # the same CA or the target's existing certificates become untrusted (the deploy then
+          # either breaks or silently rotates every client certificate).
+          if [ -z "${DEPLOY_PKI_TAR}" ]; then
+            echo "::warning::DEPLOY_PKI_TAR is not set. The deploy will stop at preflight if the target already has a different internal CA. Set the secret to the base64 tar of the PKI directory, or run with rotate_certs=true intentionally."
+            exit 0
+          fi
+          mkdir -p deploy/pki
+          printf '%s' "${DEPLOY_PKI_TAR}" | base64 -d | tar -xzf - -C deploy/pki
+          test -s deploy/pki/internal-ca.crt
+          test -s deploy/pki/internal-ca.key
+          # The archive is the source of truth for this run; point the engine at it even if
+          # DEPLOY_ENV carries an older TLS_PKI_DIR.
+          if grep -q '^TLS_PKI_DIR=' deploy/deploy.env; then
+            sed -i 's|^TLS_PKI_DIR=.*|TLS_PKI_DIR=deploy/pki|' deploy/deploy.env
+          else
+            printf '\nTLS_PKI_DIR=deploy/pki\n' >> deploy/deploy.env
+          fi
+          echo "Restored internal PKI from DEPLOY_PKI_TAR"
+
+      - name: Restore SSH known hosts
+        env:
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          mkdir -p deploy/.pgctl-state
+          if [ -z "${DEPLOY_KNOWN_HOSTS}" ]; then
+            echo "::warning::DEPLOY_KNOWN_HOSTS is not set; this run will trust first-seen host keys. Pin the target fingerprints in the repository secret for a strict deploy."
+            exit 0
+          fi
+          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" | tr -d '\r' > deploy/.pgctl-state/known_hosts
+          chmod 600 deploy/.pgctl-state/known_hosts
+          echo "Restored pinned SSH host keys"
+
+      - name: Verify this runner is allowed through the target firewall
+        env:
+          SSH_ALLOWLIST_INPUT: ${{ inputs.ssh_allowlist }}
           LAN_ALLOWLIST_INPUT: ${{ inputs.lan_allowlist }}
         run: |
           set -euo pipefail
-          # Stage 7/16 loads an nftables ruleset whose SSH/LAN allowlist is
-          # LAN_ALLOWED_CIDRS. A hosted runner has a public, per-run IPv4, so a
-          # loopback-only or private-LAN list would lock it out mid-deploy.
-          # The 60s auto-revert guard restores the old table, but stage 7 fails.
-          if [ -n "${LAN_ALLOWLIST_INPUT}" ]; then
+          # Stage 7/16 applies SSH and LAN allowlists. SSH uses SSH_ALLOWED_CIDRS when set,
+          # otherwise it falls back to LAN_ALLOWED_CIDRS. The workflow never widens the durable
+          # list with an ephemeral runner IP; it verifies the runner is covered and stops with
+          # instructions otherwise.
+          if [ -n "${SSH_ALLOWLIST_INPUT}" ]; then
+            key="SSH_ALLOWED_CIDRS"
+            current="${SSH_ALLOWLIST_INPUT}"
+            from_input=1
+          elif [ -n "${LAN_ALLOWLIST_INPUT}" ]; then
+            key="LAN_ALLOWED_CIDRS"
             current="${LAN_ALLOWLIST_INPUT}"
+            from_input=1
           else
-            current="$(awk -F= '/^LAN_ALLOWED_CIDRS=/{sub(/^LAN_ALLOWED_CIDRS=/,""); print}' deploy/deploy.env | tail -n1)"
+            from_input=0
+            ssh_env="$(awk -F= '/^SSH_ALLOWED_CIDRS=/{sub(/^SSH_ALLOWED_CIDRS=/,""); print}' deploy/deploy.env | tail -n1)"
+            if [ -n "${ssh_env}" ]; then
+              key="SSH_ALLOWED_CIDRS"
+              current="${ssh_env}"
+            else
+              key="LAN_ALLOWED_CIDRS"
+              current="$(awk -F= '/^LAN_ALLOWED_CIDRS=/{sub(/^LAN_ALLOWED_CIDRS=/,""); print}' deploy/deploy.env | tail -n1)"
+            fi
           fi
           current="$(printf '%s' "${current}" | tr -d "\"'" | sed 's/[[:space:]]*#.*$//' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
           if [ -z "${current}" ]; then
-            echo "LAN_ALLOWED_CIDRS is empty (SSH is open to any source); leaving it unchanged."
+            echo "${key} is empty (SSH is open to any source); nothing to verify."
             exit 0
           fi
+          # Reject anything that is not a comma-separated IPv4/IPv6 CIDR list. This is the
+          # secret-bearing deploy.env: a newline or '#' here would inject arbitrary keys.
+          if printf '%s' "${current}" | grep -Eq '[^0-9A-Fa-f:.,/]'; then
+            echo "::error::${key} may only contain comma-separated IPv4/IPv6 CIDRs (no spaces, comments or quotes)."
+            exit 1
+          fi
+
+          write_override() {
+            printf '\n# Added by .github/workflows/fresh.yml (allowlist override)\n%s=%s\n' "${key}" "$1" >> deploy/deploy.env
+            echo "Applied ${key} override: $1."
+          }
+
           case ",${current}," in
             *,0.0.0.0/0,*)
-              echo "LAN_ALLOWED_CIDRS already allows any IPv4 source; leaving it unchanged."
+              if [ "${from_input}" = "1" ]; then
+                write_override "${current}"
+              else
+                echo "${key} already allows any IPv4 source; nothing to verify."
+              fi
               exit 0
               ;;
           esac
 
           runner_ip="$(curl -4 -fsS --max-time 15 https://api.ipify.org || curl -4 -fsS --max-time 15 https://ipv4.icanhazip.com || true)"
           if ! printf '%s' "${runner_ip}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-            echo "::error::Could not determine the runner's public IPv4 address; set the lan_allowlist input to a value that includes this runner."
+            echo "::error::Could not determine the runner's public IPv4 address; set the ssh_allowlist or lan_allowlist input to a value that includes this runner."
             exit 1
           fi
-          # The input is an addition to the runner, not a replacement for it: a private override
-          # must not lock the runner out at stage 7/16.
-          printf '\n# Added by .github/workflows/fresh.yml (this runner)\nLAN_ALLOWED_CIDRS=%s,%s/32\n' "${current}" "${runner_ip}" >> deploy/deploy.env
-          echo "Added ${runner_ip}/32 to LAN_ALLOWED_CIDRS (now ${current},${runner_ip}/32)."
+          if printf ',%s,' "${current}" | grep -Fq ",${runner_ip}/32,"; then
+            if [ "${from_input}" = "1" ]; then
+              write_override "${current}"
+            else
+              echo "Runner ${runner_ip} is already allowed by ${key}."
+            fi
+            exit 0
+          fi
+          echo "::error::The runner's public IPv4 ${runner_ip} is not in ${key} (${current}). The workflow will not widen the durable allowlist. Add ${runner_ip}/32 to DEPLOY_ENV for this run, pass ssh_allowlist=${current},${runner_ip}/32 (or lan_allowlist), or use a self-hosted runner with a stable address."
+          exit 1
 
       - name: Install frontend dependencies
         run: |
@@ -298,7 +411,14 @@ jobs:
           PGCTL_BIN: ${{ github.workspace }}/backend-rs/target/release/pgctl
         run: |
           set -euo pipefail
-          FLAGS=(--fresh --force-fresh --accept-new-host-keys --yes --skip-build)
+          mkdir -p deploy/.pgctl-state
+          FLAGS=(--fresh --force-fresh --yes --skip-build --known-hosts "${PWD}/deploy/.pgctl-state/known_hosts")
+          if [ -s deploy/.pgctl-state/known_hosts ]; then
+            echo "Using pinned SSH host keys from DEPLOY_KNOWN_HOSTS."
+          else
+            FLAGS+=(--accept-new-host-keys)
+            echo "::warning::No pinned SSH host keys; using --accept-new-host-keys (TOFU) for this run."
+          fi
           if [ "${{ inputs.skip_preflight }}" = "true" ]; then
             FLAGS+=(--skip-preflight)
           fi
@@ -307,6 +427,9 @@ jobs:
           fi
           if [ "${{ inputs.verbose }}" = "true" ]; then
             FLAGS+=(--verbose)
+          fi
+          if [ "${{ inputs.rotate_certs }}" = "true" ]; then
+            FLAGS+=(--rotate-certs)
           fi
           # `--accept-new-host-keys` is required because a hosted runner starts with
           # an empty known_hosts file; it still rejects changed host keys.
@@ -318,7 +441,7 @@ jobs:
         run: |
           set -euo pipefail
           # Hosted runners are ephemeral, but self-hosted runners are not: never leave the
-          # SSH key, env file, state secret store or host pins readable for the next job.
+          # SSH key, env file or state secret store readable for the next job. Only this job's
+          # state is removed; a shared runner may host other deployments.
           rm -f "${HOME}/.ssh/deploy_key" deploy/deploy.env
-          rm -rf deploy/.pgctl-state "${HOME}/.local/state/pgctl"
-          rm -f "${HOME}/.config/pgctl/known_hosts"
+          rm -rf deploy/.pgctl-state deploy/pki

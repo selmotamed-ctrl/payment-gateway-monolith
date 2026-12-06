@@ -30,8 +30,9 @@
 //!   two-second DB polling fallback (see `sse.rs`).
 //! - **`return` inquiry:** GET and POST share `handleReturn` in TS and now call the same
 //!   cooldown-guarded `engine.inquire` (`confirm_writes::return_inner`); only POST parses a body.
-//! - **Fake Rails client:** plain HTTP/1.1 control plane, same endpoints and error mapping (see
-//!   `fake_rails.rs`).
+//! - **Fake Rails client:** shared control transport; loopback HTTP for a co-located emulator and
+//!   internal-CA TLS 1.3 with a client certificate for a remote one, same endpoints and error
+//!   mapping (see `fake_rails_control.rs`).
 //! - **Academy catalog:** embedded TS-generated content for the recertification floor (see
 //!   `academy.rs`).
 //! - **Malformed attempt id:** a non-UUID `:attemptId` answers `PAYMENT_ATTEMPT_NOT_FOUND` with

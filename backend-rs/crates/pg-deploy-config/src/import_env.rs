@@ -29,6 +29,7 @@
 //! | `DB_ENGINE`,`DB_PORT`,`DB_NAME`,`DB_USER`,`DB_PRIVATE_IP` | `database.mode = "external"`, `.port`, `.name`, `.owner_role`, `.host` |
 //! | `PG_MANAGE_VIA_SSH`,`PG_DB_NAME`,`PG_DB_USER`,`PG_APP_USER`,`PG_REPLICATION_USER` | `database.mode`, `.name`, `.owner_role`, `.app_role`, `.replication_role` |
 //! | `PGBOUNCER_ENABLED` / `PGBOUNCER_PORT` | `database.pgbouncer` / `.pgbouncer_port` |
+//! | `DATABASE_TLS_MODE` / `DATABASE_SSL_MODE` (`PG_SSL_MODE`) / `DATABASE_CA_CERT` / `DATABASE_CLIENT_CERT` / `DATABASE_CLIENT_KEY` | `database.tls_mode` / `.sslmode` / `.ca_cert` / `.client_cert` / `.client_key` |
 //! | `REDIS_NODES` / `REDIS_URL` / `REDIS_PASSWORD` | `redis.enabled`, `.host`, `.port`, `.tls`, `.password` |
 //! | `OBJECT_STORAGE_ROOT_DIR` / `OBJECT_STORAGE_DAEMON_BIND_HOST` / `OBJECT_STORAGE_ACTIVE_KEK_VERSION` / `OBJECT_STORAGE_ALLOW_INSECURE_HTTP` / `OBJECT_STORAGE_ALLOWED_CLIENT_CNS` / `OBJECT_STORAGE_TRASH_RETENTION_DAYS` / `OBJECT_STORAGE_GC_GRACE_HOURS` | `object_storage.*` |
 //! | `BACKUP_ENGINE_MODE` (`auto` -> `pg-native`) / `BACKUP_LOCAL_REPO_DIR` / `BACKUP_FULL_CRON` / `BACKUP_DELTA_CRON` / `BACKUP_DRILL_CRON` / `BACKUP_RETENTION_FULL_COUNT` / `BACKUP_RETENTION_WAL_DAYS` / `BACKUP_PRIMARY_S3_*` / `BACKUP_S3_MODE` / `BACKUP_ALLOW_INSECURE_HTTP` | `backup.*` |
@@ -56,8 +57,8 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 
 use crate::model::{
-    BackupCompression, BackupEngine, DatabaseMode, Environment, Host, ImplKind, KybScannerMode,
-    PgIoMethod, PgctlConfig, Role, S3Mode, SeedProfile, SmtpSecurity, TlsMode,
+    BackupCompression, BackupEngine, DatabaseMode, DatabaseTlsMode, Environment, Host, ImplKind,
+    KybScannerMode, PgIoMethod, PgctlConfig, Role, S3Mode, SeedProfile, SmtpSecurity, TlsMode,
 };
 use crate::problem::{codes, ConfigProblem};
 use crate::storage_model::{
@@ -82,6 +83,7 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("MTLS_VALIDITY_DAYS", "tls.leaf_days"),
     ("MTLS_RENEW_WITHIN_DAYS", "tls.renew_within_days"),
     ("LAN_ALLOWED_CIDRS", "network.lan_allowlist"),
+    ("SSH_ALLOWED_CIDRS", "network.ssh_allowlist"),
     ("CORE_NODES", "hosts"),
     ("ADMIN_NODES", "hosts"),
     ("MERCHANT_NODES", "hosts"),
@@ -172,6 +174,12 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("PG_REPLICATION_USER", "database.replication_role"),
     ("PGBOUNCER_ENABLED", "database.pgbouncer"),
     ("PGBOUNCER_PORT", "database.pgbouncer_port"),
+    ("DATABASE_TLS_MODE", "database.tls_mode"),
+    ("DATABASE_SSL_MODE", "database.sslmode"),
+    ("PG_SSL_MODE", "database.sslmode"),
+    ("DATABASE_CA_CERT", "database.ca_cert"),
+    ("DATABASE_CLIENT_CERT", "database.client_cert"),
+    ("DATABASE_CLIENT_KEY", "database.client_key"),
     ("REDIS_URL", "redis.host"),
     ("BACKUP_ENGINE_MODE", "backup.engine"),
     ("BACKUP_LOCAL_REPO_DIR", "backup.local_repo"),
@@ -924,6 +932,8 @@ pub fn is_secret_key(key: &str) -> bool {
         "SYNTHETIC_SEED_KEY",
         "KMS_MASTER_KEY_ID",
         "BACKUP_WALG_SHA256",
+        // A filesystem path on the connecting hosts; the key bytes are not in the env value.
+        "DATABASE_CLIENT_KEY",
     ];
     if NOT_SECRET.contains(&upper.as_str()) {
         return false;
@@ -1106,6 +1116,32 @@ fn take_secret(reader: &mut Reader<'_>, key: &str, extracted: &mut Vec<String>) 
     reader.raw(key)?;
     extracted.push(key.to_owned());
     Some(format!("secret:{}", key.to_ascii_lowercase()))
+}
+
+/// Parse `DATABASE_TLS_MODE` (`managed`, `external`, `off`; `disabled`/`none` alias `off`).
+fn parse_database_tls_mode(value: &str) -> Option<DatabaseTlsMode> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "managed" => Some(DatabaseTlsMode::Managed),
+        "external" => Some(DatabaseTlsMode::External),
+        "off" | "disabled" | "disable" | "none" => Some(DatabaseTlsMode::Off),
+        _ => None,
+    }
+}
+
+/// Parse a libpq `sslmode` (`verify_ca`/`verify_full` accepted as aliases).
+fn parse_sslmode(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "disable" => Some("disable"),
+        "allow" => Some("allow"),
+        "prefer" => Some("prefer"),
+        "require" => Some("require"),
+        // node-postgres spelling used by the retired TypeScript engine; sqlx/libpq call it
+        // `require` (encrypted, no certificate verification).
+        "no-verify" | "no_verify" => Some("require"),
+        "verify-ca" | "verify_ca" => Some("verify-ca"),
+        "verify-full" | "verify_full" => Some("verify-full"),
+        _ => None,
+    }
 }
 
 fn non_empty(reader: &Reader<'_>, key: &str) -> bool {
@@ -1581,6 +1617,9 @@ fn import_network(reader: &mut Reader<'_>, config: &mut PgctlConfig) {
     if let Some(value) = reader.raw("LAN_ALLOWED_CIDRS") {
         config.network.lan_allowlist = split_list(&value);
     }
+    if let Some(value) = reader.raw("SSH_ALLOWED_CIDRS") {
+        config.network.ssh_allowlist = split_list(&value);
+    }
     if let Some(value) = reader.raw("TRUSTED_PROXY_CIDRS") {
         config.network.trusted_proxies = split_list(&value);
     }
@@ -1792,6 +1831,58 @@ fn import_database(
     if let Some(value) = take_u16(reader, "PGBOUNCER_MAX_PREPARED_STATEMENTS", problems) {
         config.database.pgbouncer_max_prepared_statements = value;
     }
+    if let Some(value) = reader.raw("DATABASE_TLS_MODE") {
+        match parse_database_tls_mode(&value) {
+            Some(mode) => config.database.tls_mode = Some(mode),
+            None => problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "DATABASE_TLS_MODE",
+                format!("'{value}' must be managed, external or off"),
+            )),
+        }
+    }
+    // `DATABASE_SSL_MODE` is the current deployment key; `PG_SSL_MODE` is the legacy spelling.
+    let database_sslmode = reader.raw("DATABASE_SSL_MODE");
+    let pg_sslmode = reader.raw("PG_SSL_MODE");
+    if let Some(value) = database_sslmode.or(pg_sslmode) {
+        match parse_sslmode(&value) {
+            Some(mode) => {
+                config.database.sslmode = Some(mode.to_owned());
+                if mode == "disable" {
+                    config.database.tls = false;
+                } else if config.database.tls_mode.is_none() {
+                    config.database.tls = true;
+                }
+            }
+            None => problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "DATABASE_SSL_MODE",
+                format!(
+                    "'{value}' must be disable, allow, prefer, require, verify-ca or verify-full"
+                ),
+            )),
+        }
+    }
+    // Operator-supplied certificate material for an external TLS database. These are absolute
+    // paths on the connecting hosts, never copied values.
+    let mut external_tls_material = false;
+    if let Some(value) = reader.raw("DATABASE_CA_CERT") {
+        config.database.ca_cert = Some(value);
+        external_tls_material = true;
+    }
+    if let Some(value) = reader.raw("DATABASE_CLIENT_CERT") {
+        config.database.client_cert = Some(value);
+        external_tls_material = true;
+    }
+    if let Some(value) = reader.raw("DATABASE_CLIENT_KEY") {
+        config.database.client_key = Some(value);
+        external_tls_material = true;
+    }
+    if external_tls_material && config.database.tls_mode != Some(DatabaseTlsMode::Off) {
+        // Certificate material implies TLS; without an explicit mode the end of this function
+        // selects `external` for an external database and `managed` for a pgctl-owned one.
+        config.database.tls = true;
+    }
     if let Some(value) = reader.raw("PG_SOURCE") {
         config.storage.postgres.source = match value.to_ascii_lowercase().as_str() {
             "pgdg" => Some(crate::storage_model::PgSource::Pgdg),
@@ -1918,6 +2009,19 @@ fn import_database(
     }
     if config.database.mode == DatabaseMode::Managed {
         config.database.tls = true;
+    }
+    // Preserve the legacy boolean model: `tls = true` means the internal managed CA unless
+    // `DATABASE_TLS_MODE` says otherwise. An external database that only sets `tls = true`
+    // therefore keeps its historical managed behaviour.
+    if config.database.tls_mode.is_none() && config.database.tls {
+        config.database.tls_mode = Some(if config.database.mode.is_managed() {
+            DatabaseTlsMode::Managed
+        } else {
+            DatabaseTlsMode::External
+        });
+    }
+    if let Some(mode) = config.database.tls_mode {
+        config.database.tls = mode != DatabaseTlsMode::Off;
     }
 }
 
@@ -3038,6 +3142,7 @@ fn import_hosts(
             if config.database.mode == DatabaseMode::External && config.database.host.is_none() {
                 config.database.mode = DatabaseMode::Managed;
                 config.database.tls = true;
+                config.database.tls_mode = Some(DatabaseTlsMode::Managed);
             }
             if config.database.host.is_none() {
                 config.database.host = Some(private_ip.clone());
@@ -3609,6 +3714,33 @@ mod tests {
             .join("tests/fixtures/deploy.env.example");
         std::fs::read_to_string(&path)
             .expect("tests/fixtures/deploy.env.example is part of the crate")
+    }
+
+    #[test]
+    fn ssh_allowlist_is_imported_separately_from_lan() {
+        let source = "\
+DEPLOY_NAME=allowlist-test
+DEPLOY_ENV=development
+DEPLOY_TARGET_HOST=127.0.0.1
+LAN_ALLOWED_CIDRS=10.0.0.0/8
+SSH_ALLOWED_CIDRS=192.0.2.0/24
+AUTO_GENERATE_MISSING_SECRETS=true
+";
+        let parsed = parse_env_source(source);
+        let outcome = import_env_detailed(&parsed);
+        assert!(
+            !crate::problem::has_errors(&outcome.problems),
+            "{:?}",
+            outcome.problems
+        );
+        assert_eq!(
+            outcome.config.network.lan_allowlist,
+            vec!["10.0.0.0/8".to_owned()]
+        );
+        assert_eq!(
+            outcome.config.network.ssh_allowlist,
+            vec!["192.0.2.0/24".to_owned()]
+        );
     }
 
     #[test]
@@ -4370,6 +4502,66 @@ EMPTY=
         assert!(!serde_json::to_string(config)
             .expect("serialisable")
             .contains("s3cret"));
+    }
+
+    #[test]
+    fn database_tls_mode_and_operator_material_are_imported() {
+        let outcome = import_env_detailed(&env(&[
+            ("DATABASE_TLS_MODE", "external"),
+            ("DATABASE_SSL_MODE", "verify-ca"),
+            ("DATABASE_CA_CERT", "/etc/pg/external/ca.crt"),
+            ("DATABASE_CLIENT_CERT", "/etc/pg/external/client.crt"),
+            ("DATABASE_CLIENT_KEY", "/etc/pg/external/client.key"),
+        ]));
+        let database = &outcome.config.database;
+        assert_eq!(database.tls_mode, Some(DatabaseTlsMode::External));
+        assert_eq!(database.sslmode.as_deref(), Some("verify-ca"));
+        assert_eq!(database.ca_cert.as_deref(), Some("/etc/pg/external/ca.crt"));
+        assert_eq!(
+            database.client_cert.as_deref(),
+            Some("/etc/pg/external/client.crt")
+        );
+        assert_eq!(
+            database.client_key.as_deref(),
+            Some("/etc/pg/external/client.key")
+        );
+        assert_eq!(database.effective_tls_mode(), DatabaseTlsMode::External);
+        assert_eq!(database.effective_sslmode(), "verify-ca");
+
+        // A managed cluster keeps the internal CA and `verify-full`.
+        let managed = import_env_detailed(&env(&[("PG_MANAGE_VIA_SSH", "true")]));
+        assert_eq!(
+            managed.config.database.tls_mode,
+            Some(DatabaseTlsMode::Managed)
+        );
+        assert_eq!(managed.config.database.effective_sslmode(), "verify-full");
+
+        // The legacy `PG_SSL_MODE` spelling and a bare `tls` flag stay supported.
+        let legacy = import_env_detailed(&env(&[("PG_SSL_MODE", "verify-full")]));
+        assert_eq!(
+            legacy.config.database.sslmode.as_deref(),
+            Some("verify-full")
+        );
+        assert_eq!(
+            legacy.config.database.effective_tls_mode(),
+            DatabaseTlsMode::External
+        );
+
+        let disabled = import_env_detailed(&env(&[("PG_SSL_MODE", "disable")]));
+        assert_eq!(
+            disabled.config.database.effective_tls_mode(),
+            DatabaseTlsMode::Off
+        );
+        assert_eq!(disabled.config.database.effective_sslmode(), "disable");
+
+        // Certificate material alone implies TLS; an external database gets `verify-full` with it.
+        let inferred =
+            import_env_detailed(&env(&[("DATABASE_CA_CERT", "/etc/pg/external/ca.crt")]));
+        assert_eq!(
+            inferred.config.database.effective_tls_mode(),
+            DatabaseTlsMode::External
+        );
+        assert_eq!(inferred.config.database.effective_sslmode(), "verify-full");
     }
 
     #[test]

@@ -6,7 +6,7 @@ Generated from: `fake-rails.backend`, `fake-rails.protocol`, `fake-rails.chaos`,
 
 ## Fake Rails Backend Architecture
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-05
 
 ## 1. Purpose and scope
 
@@ -114,6 +114,30 @@ Startup guards emit stable codes and exit non-zero:
 | `fake_schema_version` | Store schema version. |
 
 Money is stored and calculated as decimal strings/integer micros (`1 LYD = 10 000`), never floating point.
+
+#### 3.3.1 Background scheduler performance
+
+`automation::spawn_background` starts the async auto-approval tick
+(`FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, default 1000 ms, minimum 250 ms) and a 60-second
+expired-hold sweep. The tick is a four-step read:
+
+1. `chaos::scenario_map` reads every scenario once (one row per rail) and `canonical_rail_code`
+   normalises the keys;
+2. if no scenario has a positive `autoApproveAsyncAfterSec`, the tick returns `0` without reading
+   `fake_transactions`;
+3. otherwise it selects at most 200 pending rows with
+   `status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0`
+   (the partial index `idx_fake_tx_pending_created` matches the predicate exactly);
+4. it captures the account hold, updates with `WHERE id = ? AND status IN (...)` so a concurrent
+   portal action cannot be overwritten, and dispatches `payment.paid` only when the update changed
+   a row.
+
+The 2026-12-05 investigation found that the old tick full-scanned `fake_transactions` every
+second, even with no rail configured, and called `get_scenario` per pending row (which re-ran the
+twenty `INSERT OR IGNORE` default-scenario statements). On the 26 MB test store with 509 seeded
+pending rows this was ~14.5 % CPU and ~18 MB/s of reads. The same tick now reads 20 scenario rows
+per second when idle; enabling auto-approval costs one partial-index lookup (1–3 ms) instead of a
+20–46 ms full scan. See `docs/reports/2026-12-05-fake-rails-auto-approval-cpu.md` for the evidence.
 
 ### 3.4 HTTP composition
 
@@ -284,6 +308,7 @@ Coverage:
 - 2026-11-03: initial canonical part (TypeScript `fake-rails-back`).
 - 2026-11-13: v2 stateful accounts, holds, clearing and control plane.
 - 2026-12-02: rewritten for `fake-rails-rs` (Rust/ntex): SQLite/rusqlite store, TLS listener, request signatures, redaction, auto-approval, metrics, real Rust tests and current gaps.
+- 2026-12-05: fixed the idle auto-approval CPU burn: early exit when no rail has a delay, scenario map preloaded once per tick, partial index for pending live rows, seeded historical rows excluded, capture failures no longer mark `PAID`, guarded status update, and a `(state, expires_at)` hold-sweep index (schema v3).
 
 ## Fake Rails Protocol Matrix
 
@@ -454,7 +479,7 @@ Only outbound webhook signing implements the six explicit profiles plus a generi
 
 ### 3.10 Auto-approval
 
-`autoApproveAsyncAfterSec` is now implemented: `automation.rs::run_auto_approval_tick` scans `AWAITING_ACTION`/`INITIATED` rows every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, captures the account hold, moves the row to `PAID`, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. The TypeScript dead field is therefore closed.
+`autoApproveAsyncAfterSec` is implemented: `automation.rs::run_auto_approval_tick` reads the scenarios once, returns immediately when no rail has a positive delay, otherwise selects at most 200 `AWAITING_ACTION`/`INITIATED` rows with `is_seeded_historical = 0` every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` (partial index `idx_fake_tx_pending_created`), captures the account hold, moves the row to `PAID` with a status-guarded update, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. Seeded historical rows are never auto-approved, and a capture failure leaves the row pending instead of marking it `PAID`. The TypeScript dead field is therefore closed. See `docs/reports/2026-12-05-fake-rails-auto-approval-cpu.md`.
 
 ### 3.11 Statement route and core fetch
 
@@ -1005,7 +1030,7 @@ Validation refuses a disabled-but-required Fake Rails role when the Sandbox plan
 
 `pg-deploy-plan::systemd` gives the unit the internal CA plus the `FAKE_RAILS_JWT_SECRET` and `FAKE_RAILS_SEEDER_TOKEN` systemd credentials, the SQLite writable directory and no database URL; the tester password and control token are delivered through the deploy secret store/`pgctl local up` environment (`fake_rails_*` credential mappings).
 
-The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost (core reaches the backend through `FAKE_RAILS_CONTROL_URL` or the configured public base). Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
+The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost. A co-located core reaches it on loopback; with a remote Fake Rails host the deployment adds a separate internal-TLS `fake-rails-control` vhost (`nginx_port + 1`, `ssl_verify_client on`) that proxies only `/control/` and is source-restricted to the core hosts, and the core presents the `fake-rails-client` leaf. Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
 
 ### 3.6 Embedded widget, CSP and SRI
 

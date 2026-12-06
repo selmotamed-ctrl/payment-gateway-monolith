@@ -786,6 +786,10 @@ pub struct UpArgs {
     /// Explicit safety acknowledgement required for destructive overrides in production.
     #[arg(long)]
     pub i_know_what_i_am_doing: bool,
+    /// Continue to migrations when the pre-migration backup cannot be verified. Refused in
+    /// production without `--i-know-what-i-am-doing`; the override is logged.
+    #[arg(long)]
+    pub allow_migration_without_backup: bool,
     /// Restrict rollout to comma-separated tiers/roles (`storage`, `postgres`, `pgbouncer`, `redis`, `audit-log`, `core`, `admin`, `merchant`, `checkout`, `portals`, `nginx`, `firewall`, ...).
     #[arg(long, value_delimiter = ',', value_name = "ROLES")]
     pub only: Vec<String>,

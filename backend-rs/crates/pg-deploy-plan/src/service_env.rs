@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use pg_deploy_config::{ImplKind, KybScannerMode, PgctlConfig, Role};
+use pg_deploy_config::{DatabaseTlsMode, ImplKind, KybScannerMode, PgctlConfig, Role};
 
 use crate::plan::{Plan, PlannedService};
 use crate::resources::ResourcePlan;
@@ -132,8 +132,25 @@ pub fn render_service_env_map(
             "PGBOUNCER_ENABLED".to_owned(),
             bool_str(config.database.pgbouncer).to_owned(),
         );
-        if config.database.tls {
-            env.insert("DATABASE_SSLMODE".to_owned(), "verify-full".to_owned());
+        if config.database.effective_tls_mode() != DatabaseTlsMode::Off {
+            env.insert(
+                "DATABASE_SSLMODE".to_owned(),
+                config.database.effective_sslmode().to_owned(),
+            );
+        }
+        // sqlx reads the libpq certificate defaults from the process environment. Managed TLS
+        // delivers them as `%d/` LoadCredential paths on the unit; external TLS uses the
+        // operator's absolute paths (never the internal CA).
+        if config.database.effective_tls_mode() == DatabaseTlsMode::External {
+            for (key, value) in [
+                ("PGSSLROOTCERT", config.database.ca_cert.as_deref()),
+                ("PGSSLCERT", config.database.client_cert.as_deref()),
+                ("PGSSLKEY", config.database.client_key.as_deref()),
+            ] {
+                if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                    env.insert(key.to_owned(), value.to_owned());
+                }
+            }
         }
 
         if !sandbox {
@@ -222,10 +239,27 @@ pub fn render_service_env_map(
             if let Some(fr) = plan
                 .services
                 .iter()
-                .find(|s| s.name == "pg-fake-rails-back")
+                .find(|s| {
+                    s.name == "pg-fake-rails-back"
+                        && (s.host == service.host
+                            || crate::fake_rails::remote_control_for_host(config, &service.host))
+                })
                 .and_then(|s| {
-                    plan.host(&s.host)
-                        .map(|h| format!("http://{}:{}", peer_ip(h), s.port))
+                    // Fake Rails binds loopback on its own host. A co-located core must therefore
+                    // use loopback too; using the host's public/private address gets
+                    // `ECONNREFUSED` because nothing listens there. A remote core goes through
+                    // the internal-TLS Nginx `/control/` vhost with a client certificate.
+                    if crate::fake_rails::remote_control_for_host(config, &service.host)
+                        && s.host != service.host
+                    {
+                        let peer = plan.host(&s.host).map(peer_ip)?;
+                        Some(format!(
+                            "https://{peer}:{}",
+                            crate::fake_rails::control_port(config)
+                        ))
+                    } else {
+                        Some(format!("http://127.0.0.1:{}", s.port))
+                    }
                 })
             {
                 env.insert("FAKE_RAILS_CONTROL_URL".to_owned(), fr);
@@ -314,6 +348,7 @@ pub fn render_service_env_map(
             }
             let _ = mode;
         }
+        let mut smtp_security_set = false;
         if !config.communication.email_enabled
             && config.mail_sink.enabled
             && !config.is_production()
@@ -325,6 +360,7 @@ pub fn render_service_env_map(
             );
             env.insert("SMTP_SECURITY".to_owned(), "NONE".to_owned());
             env.insert("SMTP_ALLOW_INSECURE".to_owned(), "true".to_owned());
+            smtp_security_set = true;
         } else if config.communication.email_enabled {
             if let Some(h) = &config.communication.smtp.host {
                 env.insert("SMTP_HOST".to_owned(), h.clone());
@@ -356,14 +392,16 @@ pub fn render_service_env_map(
             "SMTP_FROM_NAME".to_owned(),
             config.communication.smtp.from_name.clone(),
         );
-        env.insert(
-            "SMTP_SECURITY".to_owned(),
-            config.communication.smtp.security.as_str().to_owned(),
-        );
-        env.insert(
-            "SMTP_ALLOW_INSECURE".to_owned(),
-            bool_str(config.communication.smtp.allow_insecure).to_owned(),
-        );
+        if !smtp_security_set {
+            env.insert(
+                "SMTP_SECURITY".to_owned(),
+                config.communication.smtp.security.as_str().to_owned(),
+            );
+            env.insert(
+                "SMTP_ALLOW_INSECURE".to_owned(),
+                bool_str(config.communication.smtp.allow_insecure).to_owned(),
+            );
+        }
         env.insert(
             "SMTP_TIMEOUT_MS".to_owned(),
             config.communication.smtp.timeout_ms.to_string(),
@@ -675,6 +713,54 @@ mod tests {
     }
 
     #[test]
+    fn external_database_tls_renders_operator_paths_not_the_internal_ca() {
+        let mut cfg = PgctlConfig::default();
+        cfg.database.mode = pg_deploy_config::DatabaseMode::External;
+        cfg.database.tls = true;
+        cfg.database.tls_mode = Some(DatabaseTlsMode::External);
+        cfg.database.ca_cert = Some("/etc/pg/external/ca.crt".to_owned());
+        cfg.database.client_cert = Some("/etc/pg/external/client.crt".to_owned());
+        cfg.database.client_key = Some("/etc/pg/external/client.key".to_owned());
+        cfg.database.sslmode = Some("verify-ca".to_owned());
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary],
+            ..pg_deploy_config::Host::default()
+        }];
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-core-back").expect("core");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            env.get("DATABASE_SSLMODE").map(String::as_str),
+            Some("verify-ca")
+        );
+        assert_eq!(
+            env.get("PGSSLROOTCERT").map(String::as_str),
+            Some("/etc/pg/external/ca.crt")
+        );
+        assert_eq!(
+            env.get("PGSSLCERT").map(String::as_str),
+            Some("/etc/pg/external/client.crt")
+        );
+        assert_eq!(
+            env.get("PGSSLKEY").map(String::as_str),
+            Some("/etc/pg/external/client.key")
+        );
+        assert!(!render_config_env_text(&env).contains("ca-chain.crt"));
+    }
+
+    #[test]
     fn sandbox_shared_vault_disables_the_core_orphan_sweep() {
         let mut cfg = PgctlConfig::default();
         cfg.sandbox.enabled = true;
@@ -702,7 +788,9 @@ mod tests {
         };
         let sandbox = render(&cfg);
         assert_eq!(
-            sandbox.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED").map(String::as_str),
+            sandbox
+                .get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
+                .map(String::as_str),
             Some("false"),
             "Live and Sandbox share the vault; either plane sweeping it would trash the other's blobs"
         );
@@ -716,6 +804,59 @@ mod tests {
             live.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
                 .map(String::as_str),
             Some("true")
+        );
+    }
+
+    #[test]
+    fn local_mail_sink_keeps_plaintext_smtp_flags() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Development);
+        cfg.mail_sink.enabled = true;
+        cfg.communication.email_enabled = false;
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary],
+            ..pg_deploy_config::Host::default()
+        }];
+        let render = |cfg: &PgctlConfig| {
+            let p = plan(cfg);
+            let r = ResourcePlan::compute(cfg, &BTreeMap::new());
+            let svc = p.service("pg-core-back").expect("core");
+            render_service_env_map(
+                cfg,
+                &p,
+                svc,
+                &r,
+                EnvTargetMode::RemoteSystemd,
+                "0.1.0",
+                "deadbeef",
+            )
+        };
+
+        let sink = render(&cfg);
+        assert_eq!(
+            sink.get("SMTP_SECURITY").map(String::as_str),
+            Some("NONE"),
+            "the plaintext mail sink must not inherit STARTTLS"
+        );
+        assert_eq!(
+            sink.get("SMTP_ALLOW_INSECURE").map(String::as_str),
+            Some("true")
+        );
+
+        cfg.mail_sink.enabled = false;
+        cfg.communication.email_enabled = true;
+        cfg.communication.smtp.security = pg_deploy_config::SmtpSecurity::Starttls;
+        cfg.communication.smtp.allow_insecure = false;
+        let email = render(&cfg);
+        assert_eq!(
+            email.get("SMTP_SECURITY").map(String::as_str),
+            Some("STARTTLS")
+        );
+        assert_eq!(
+            email.get("SMTP_ALLOW_INSECURE").map(String::as_str),
+            Some("false")
         );
     }
 
@@ -757,6 +898,82 @@ mod tests {
             public_env.get("ADMIN_LAN_CIDRS").map(String::as_str),
             Some("0.0.0.0/0,::/0"),
             "an explicitly public admin vhost must not be blocked by the edge LAN guard"
+        );
+    }
+
+    #[test]
+    fn fake_rails_control_url_uses_loopback_when_colocated_with_core() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Staging);
+        cfg.services.fake_rails.enabled = true;
+        cfg.services.fake_rails.allow_in_production = true;
+        cfg.hosts = vec![pg_deploy_config::Host {
+            name: "core-1".to_owned(),
+            address: "10.0.0.11".to_owned(),
+            private_ip: "10.0.0.11".to_owned(),
+            roles: vec![Role::Core, Role::PgPrimary, Role::FakeRails],
+            ..pg_deploy_config::Host::default()
+        }];
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-core-back").expect("core");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        let expected = format!("http://127.0.0.1:{}", cfg.services.fake_rails.port);
+        assert_eq!(
+            env.get("FAKE_RAILS_CONTROL_URL").map(String::as_str),
+            Some(expected.as_str()),
+            "a co-located core must use loopback: Fake Rails binds 127.0.0.1 on its host"
+        );
+    }
+
+    #[test]
+    fn fake_rails_control_url_uses_the_internal_tls_proxy_for_a_remote_core() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Staging);
+        cfg.services.fake_rails.enabled = true;
+        cfg.services.fake_rails.allow_in_production = true;
+        cfg.hosts = vec![
+            pg_deploy_config::Host {
+                name: "core-1".to_owned(),
+                address: "10.0.0.11".to_owned(),
+                private_ip: "10.0.0.11".to_owned(),
+                roles: vec![Role::Core],
+                ..pg_deploy_config::Host::default()
+            },
+            pg_deploy_config::Host {
+                name: "rails-1".to_owned(),
+                address: "10.0.0.20".to_owned(),
+                private_ip: "10.0.0.20".to_owned(),
+                roles: vec![Role::FakeRails],
+                ..pg_deploy_config::Host::default()
+            },
+        ];
+        let p = plan(&cfg);
+        let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
+        let svc = p.service("pg-core-back").expect("core");
+        let env = render_service_env_map(
+            &cfg,
+            &p,
+            svc,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        let expected = format!(
+            "https://10.0.0.20:{}",
+            cfg.services.fake_rails.nginx_port + 1
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_CONTROL_URL").map(String::as_str),
+            Some(expected.as_str()),
+            "a remote core must use the internal-TLS /control proxy, never the bound loopback listener"
         );
     }
 

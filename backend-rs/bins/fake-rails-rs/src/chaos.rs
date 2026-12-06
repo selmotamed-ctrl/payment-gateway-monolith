@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -638,8 +640,47 @@ pub fn list_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
         .collect())
 }
 
+/// Every scenario keyed by canonical rail code, read without seeding the defaults.
+///
+/// The scheduler calls this once per tick. It must not call [`get_scenario`] per pending row:
+/// that used to re-run [`ensure_default_scenarios`] (twenty `INSERT OR IGNORE` statements) for
+/// every row, which made an idle emulator execute thousands of statements per second.
+pub fn scenario_map(db: &Db) -> ApiResult<HashMap<String, Scenario>> {
+    let rows = db.query_json("SELECT config_json FROM fake_rail_scenarios", vec![])?;
+    let mut scenarios = HashMap::new();
+    for row in rows {
+        let Some(raw) = row.get("config_json").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(scenario) = serde_json::from_str::<Scenario>(raw) else {
+            continue;
+        };
+        scenarios.insert(canonical_rail_code(&scenario.rail_code), scenario);
+    }
+    Ok(scenarios)
+}
+
+/// Auto-approval delay per canonical rail code, read without seeding the defaults.
+pub fn auto_approval_delays(db: &Db) -> ApiResult<HashMap<String, f64>> {
+    Ok(scenario_map(db)?
+        .into_iter()
+        .filter_map(|(rail, scenario)| {
+            let delay = scenario.auto_approve_async_after_sec?;
+            if delay > 0.0 {
+                Some((rail, delay))
+            } else {
+                None
+            }
+        })
+        .collect())
+}
+
+/// Reads one rail scenario.
+///
+/// This is a read-only lookup: the defaults are seeded once by `AppState::new` (and by
+/// [`list_scenarios`], [`save_scenario`] and [`reset_all_scenarios`]). A missing row falls back
+/// to the descriptor default, so callers never need a write.
 pub fn get_scenario(db: &Db, code: &str) -> ApiResult<Scenario> {
-    ensure_default_scenarios(db)?;
     let canonical = canonical_rail_code(code);
     let row = db.query_one_json(
         "SELECT config_json FROM fake_rail_scenarios WHERE rail_code = ?",
@@ -1273,6 +1314,40 @@ mod tests {
                 .expect("get")
                 .overall_failure_chance_percent,
             0.0
+        );
+    }
+
+    #[test]
+    fn get_scenario_is_a_read_only_lookup() {
+        let db = Db::memory().expect("db");
+        let scenario = get_scenario(&db, "edfali").expect("get");
+        assert_eq!(scenario.rail_code, "edfali");
+        assert_eq!(
+            db.count("SELECT COUNT(*) FROM fake_rail_scenarios", vec![])
+                .expect("count"),
+            0,
+            "get_scenario must not seed the store"
+        );
+    }
+
+    #[test]
+    fn auto_approval_delays_read_only_configured_rails() {
+        let db = Db::memory().expect("db");
+        ensure_default_scenarios(&db).expect("seed");
+        assert!(auto_approval_delays(&db).expect("delays").is_empty());
+
+        let mut scenario = get_scenario(&db, "mobicash").expect("get");
+        scenario.auto_approve_async_after_sec = Some(2.5);
+        save_scenario(&db, &scenario).expect("save");
+        let delays = auto_approval_delays(&db).expect("delays");
+        assert_eq!(delays.get("mobicash"), Some(&2.5));
+        assert_eq!(delays.len(), 1);
+
+        scenario.auto_approve_async_after_sec = Some(0.0);
+        save_scenario(&db, &scenario).expect("save");
+        assert!(
+            auto_approval_delays(&db).expect("delays").is_empty(),
+            "a zero delay means disabled"
         );
     }
 }

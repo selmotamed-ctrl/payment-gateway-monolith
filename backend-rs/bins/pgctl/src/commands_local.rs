@@ -43,7 +43,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pg_deploy_config::{
-    load_toml_file, validate, Backup, ConfigProblem, ImplKind, ObjectStorage, PgctlConfig, Role,
+    load_toml_file, validate, Backup, ConfigProblem, DatabaseTlsMode, ImplKind, ObjectStorage,
+    PgctlConfig, Role,
 };
 use pg_deploy_plan::{plan, Plan, PlanWarning, PlannedService};
 
@@ -909,7 +910,7 @@ fn database_endpoint(ctx: &LocalContext) -> Result<DatabaseEndpoint, String> {
             runtime_port: port,
             user: String::new(),
             password: String::new(),
-            tls: database.tls || database.is_managed(),
+            tls: database.tls_enabled() || database.is_managed(),
             explicit: true,
         });
     }
@@ -946,7 +947,7 @@ fn database_endpoint(ctx: &LocalContext) -> Result<DatabaseEndpoint, String> {
         (_, Some(reference)) => ctx.secrets.resolve(reference, "database.owner_password")?,
         _ => String::new(),
     };
-    let tls = database.tls || database.is_managed();
+    let tls = database.tls_enabled() || database.is_managed();
     let url = build_database_url(&user, &password, &host, runtime_port, &database.name, tls);
     Ok(DatabaseEndpoint {
         url,
@@ -1091,7 +1092,7 @@ fn audit_database_url(ctx: &LocalContext) -> Result<Option<String>, String> {
         host.peer_address(),
         port,
         &ctx.config.audit_database.name,
-        ctx.config.database.tls || ctx.config.database.is_managed(),
+        ctx.config.database.tls_enabled() || ctx.config.database.is_managed(),
     )))
 }
 
@@ -1113,7 +1114,7 @@ fn log_database_url(ctx: &LocalContext) -> Result<Option<String>, String> {
         host.peer_address(),
         port,
         &ctx.config.log_database.name,
-        ctx.config.database.tls || ctx.config.database.is_managed(),
+        ctx.config.database.tls_enabled() || ctx.config.database.is_managed(),
     )))
 }
 
@@ -2197,10 +2198,27 @@ fn backup_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap, St
         database.replication_role.clone(),
     );
     env.insert("PG_REPLICATION_PASSWORD".to_owned(), replication_password);
-    env.insert(
-        "PG_SSLMODE".to_owned(),
-        if endpoint.tls { "require" } else { "prefer" }.to_owned(),
-    );
+    let sslmode = if database.effective_tls_mode() == DatabaseTlsMode::External {
+        database.effective_sslmode()
+    } else if endpoint.tls {
+        // The local stack uses a self-signed cluster certificate, so the historical
+        // encrypt-without-verification mode is kept for it.
+        "require"
+    } else {
+        "prefer"
+    };
+    env.insert("PG_SSLMODE".to_owned(), sslmode.to_owned());
+    if database.effective_tls_mode() == DatabaseTlsMode::External {
+        for (key, value) in [
+            ("PGSSLROOTCERT", database.ca_cert.as_deref()),
+            ("PGSSLCERT", database.client_cert.as_deref()),
+            ("PGSSLKEY", database.client_key.as_deref()),
+        ] {
+            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                env.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
     if let Some(dir) = database
         .pg_data_dir
         .as_deref()

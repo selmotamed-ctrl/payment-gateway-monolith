@@ -10,16 +10,33 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::accounts::{capture_hold, release_expired_holds};
-use crate::chaos::get_scenario;
-use crate::db::{now_iso, update_transaction, Transaction};
+use crate::chaos::{canonical_rail_code, scenario_map};
+use crate::db::{now_iso, text, Transaction};
 use crate::state::AppState;
 use crate::webhook::{DispatchInput, WebhookBehavior};
 
 /// Approves every pending async rail whose scenario delay has elapsed.
+///
+/// Runs once per second. The hot path is deliberately two cheap reads: the configured
+/// auto-approval delays (one row per rail) and, only when at least one is enabled, the pending
+/// live transactions. Synthetic historical rows are never auto-approved: they mirror the seeded
+/// core history, have no account holds, and would otherwise starve live tester traffic.
 pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::ApiResult<usize> {
+    let scenarios = scenario_map(&state.db)?;
+    let auto_approval_configured = scenarios.values().any(|scenario| {
+        scenario
+            .auto_approve_async_after_sec
+            .is_some_and(|delay| delay > 0.0)
+    });
+    if !auto_approval_configured {
+        // No rail is configured for auto-approval. Do not scan `fake_transactions` at all:
+        // an idle emulator must stay idle even when the seed leaves pending history behind.
+        return Ok(0);
+    }
     let rows = state.db.query_json(
-        "SELECT * FROM fake_transactions WHERE status IN ('AWAITING_ACTION','INITIATED')
-         ORDER BY created_at ASC LIMIT 200",
+        "SELECT * FROM fake_transactions
+          WHERE status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0
+          ORDER BY created_at ASC LIMIT 200",
         vec![],
     )?;
     let mut approved = 0usize;
@@ -27,13 +44,16 @@ pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::Ap
         let Some(rail_code) = row.get("rail_code").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        let scenario = get_scenario(&state.db, rail_code)?;
-        let Some(delay_seconds) = scenario.auto_approve_async_after_sec else {
+        let canonical = canonical_rail_code(rail_code);
+        let Some(scenario) = scenarios.get(&canonical) else {
             continue;
         };
-        if delay_seconds <= 0.0 {
+        let Some(delay_seconds) = scenario
+            .auto_approve_async_after_sec
+            .filter(|delay| *delay > 0.0)
+        else {
             continue;
-        }
+        };
         let Some(created_at) = row.get("created_at").and_then(serde_json::Value::as_str) else {
             continue;
         };
@@ -46,25 +66,38 @@ pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::Ap
         let Some(transaction) = transaction_from_row(&row) else {
             continue;
         };
-        let _ = capture_hold(
+        if let Err(error) = capture_hold(
             &state.db,
             &transaction.id,
             Some(&transaction.normalized_amount_lyd),
-        );
-        update_transaction(
-            &state.db,
-            &transaction.id,
-            &[
-                ("status", json!("PAID")),
-                (
-                    "settled_amount_lyd",
-                    json!(transaction.normalized_amount_lyd),
-                ),
+        ) {
+            // A failed capture must not turn a pending transaction into PAID. Keep it pending
+            // and retry on the next tick; the account ledger remains the source of truth.
+            tracing::warn!(
+                transaction_id = %transaction.id,
+                %error,
+                "auto-approval hold capture failed; leaving the transaction pending"
+            );
+            continue;
+        }
+        let settled = transaction.normalized_amount_lyd.clone();
+        let changed = state.db.execute(
+            "UPDATE fake_transactions
+                SET status = 'PAID', settled_amount_lyd = ?, updated_at = ?
+              WHERE id = ? AND status IN ('AWAITING_ACTION','INITIATED')",
+            vec![
+                text(settled.clone()),
+                text(now_iso()),
+                text(transaction.id.clone()),
             ],
         )?;
+        if changed == 0 {
+            // A portal action settled the transaction between the select and the update.
+            continue;
+        }
         let updated = Transaction {
             status: "PAID".to_owned(),
-            settled_amount_lyd: Some(transaction.normalized_amount_lyd.clone()),
+            settled_amount_lyd: Some(settled),
             updated_at: now_iso(),
             ..transaction
         };
@@ -167,6 +200,14 @@ mod tests {
     use crate::config::Config;
     use crate::db::insert_transaction;
 
+    fn fresh_state(name: &str) -> AppState {
+        let path = format!("/tmp/{name}.sqlite");
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
+        AppState::new(Config::test_config(path)).expect("state")
+    }
+
     fn transaction(state: &AppState, reference: &str) -> Transaction {
         let now = now_iso();
         let row = Transaction {
@@ -209,8 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_approval_settles_after_the_configured_delay() {
-        let config = Config::test_config("/tmp/auto-approval.sqlite");
-        let state = AppState::new(config).expect("state");
+        let state = fresh_state("auto-approval");
         let transaction = transaction(&state, "AUTO-1");
         let rich = crate::accounts::get_account(
             &state.db,
@@ -261,5 +301,68 @@ mod tests {
             .expect("row");
         assert_eq!(row.status, "PAID");
         assert_eq!(row.settled_amount_lyd.as_deref(), Some("10.0000"));
+    }
+
+    #[test]
+    fn no_configured_auto_approval_leaves_pending_rows_untouched() {
+        let state = fresh_state("auto-approval-default");
+        let transaction = transaction(&state, "NOAUTO-1");
+        assert_eq!(
+            run_auto_approval_tick(&state, i64::MAX / 2).expect("tick"),
+            0
+        );
+        let row = crate::db::find_transaction_by_id(&state.db, &transaction.id)
+            .expect("query")
+            .expect("row");
+        assert_eq!(row.status, "AWAITING_ACTION");
+    }
+
+    #[test]
+    fn seeded_historical_rows_are_never_auto_approved() {
+        let state = fresh_state("auto-approval-seeded");
+        let transaction = transaction(&state, "SEEDED-1");
+        state
+            .db
+            .execute(
+                "UPDATE fake_transactions SET is_seeded_historical = 1 WHERE id = ?",
+                vec![crate::db::text(transaction.id.clone())],
+            )
+            .expect("mark");
+        let mut scenario = crate::chaos::get_scenario(&state.db, "mobicash").expect("scenario");
+        scenario.auto_approve_async_after_sec = Some(1.0);
+        save_scenario(&state.db, &scenario).expect("save");
+        assert_eq!(
+            run_auto_approval_tick(&state, chrono::Utc::now().timestamp_millis() + 60_000)
+                .expect("tick"),
+            0
+        );
+        let row = crate::db::find_transaction_by_id(&state.db, &transaction.id)
+            .expect("query")
+            .expect("row");
+        assert_eq!(row.status, "AWAITING_ACTION");
+    }
+
+    #[test]
+    fn pending_scan_uses_the_partial_index() {
+        let state = fresh_state("auto-approval-plan");
+        let plan = state
+            .db
+            .query_json(
+                "EXPLAIN QUERY PLAN SELECT * FROM fake_transactions
+                  WHERE status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0
+                  ORDER BY created_at ASC LIMIT 200",
+                vec![],
+            )
+            .expect("plan");
+        let details: Vec<&str> = plan
+            .iter()
+            .filter_map(|row| row.get("detail").and_then(serde_json::Value::as_str))
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("idx_fake_tx_pending_created")),
+            "the tick query must use the partial index, plan was {details:?}"
+        );
     }
 }

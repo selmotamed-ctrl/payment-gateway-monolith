@@ -194,7 +194,7 @@ Only outbound webhook signing implements the six explicit profiles plus a generi
 
 ### 3.10 Auto-approval
 
-`autoApproveAsyncAfterSec` is now implemented: `automation.rs::run_auto_approval_tick` scans `AWAITING_ACTION`/`INITIATED` rows every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, captures the account hold, moves the row to `PAID`, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. The TypeScript dead field is therefore closed.
+`autoApproveAsyncAfterSec` is implemented: `automation.rs::run_auto_approval_tick` reads the scenarios once, returns immediately when no rail has a positive delay, otherwise selects at most 200 `AWAITING_ACTION`/`INITIATED` rows with `is_seeded_historical = 0` every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` (partial index `idx_fake_tx_pending_created`), captures the account hold, moves the row to `PAID` with a status-guarded update, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. Seeded historical rows are never auto-approved, and a capture failure leaves the row pending instead of marking it `PAID`. The TypeScript dead field is therefore closed. See `docs/reports/2026-12-05-fake-rails-auto-approval-cpu.md`.
 
 ### 3.11 Statement route and core fetch
 

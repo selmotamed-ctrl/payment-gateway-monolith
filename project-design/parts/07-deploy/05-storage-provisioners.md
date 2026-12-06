@@ -3,7 +3,7 @@ id: deploy.storage
 title: Storage Provisioners
 status: implemented
 confidence: high
-last_verified: 2026-12-04
+last_verified: 2026-12-06
 verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
   - backend-rs/bins/pgctl/src/scram.rs
@@ -22,8 +22,10 @@ code:
   - backend-rs/crates/pg-deploy-plan/src/nginx.rs
   - backend-rs/crates/pg-deploy-plan/src/observability.rs
   - backend-rs/bins/pgctl/src/commands_provision.rs
+  - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/provision_exec.rs
   - backend-rs/bins/pgctl/src/credential_upload.rs
+  - backend-rs/bins/pgctl/src/pki/storage.rs
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#4-segment-3--postgresql-18-ddl-partialcoveringgin-indexes--dedicated-auditlog-schemas
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#63-individual-storage-solution-provisioners-in-deployprovisioners
@@ -39,6 +41,7 @@ tests:
   - backend-rs/crates/pg-deploy-plan/src/observability.rs
   - backend-rs/crates/pg-deploy-plan/tests/**
   - backend-rs/bins/pgctl/src/commands_provision.rs
+  - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/provision_exec.rs
 gaps:
   - "The Patroni/etcd plan is implemented and unit-tested but no live three-node cluster was exercised in CI."
@@ -49,6 +52,7 @@ gaps:
   - "ClamAV managed mode is not inferred from `services.core.kyb_scanner_mode`; the operator must set `[storage.clamav] mode = managed` (or point `kyb_clamd_address` at an external daemon)."
   - "Database-side `archive_mode`/`archive_command` are not rendered by the Rust provisioners: pg-native archiving relies on `pg_receivewal`, and the `PUT /v1/wal` route plus the WAL-G/Barman modes need an operator/Patroni archive command."
   - "`[storage.*]` overrides are understood only by `pgctl provision`: `pgctl config validate` and `pgctl plan` reject the document as an unknown root key."
+  - "Each Sentinel host receives its own `redis-sentinel-<host>` server leaf with the Sentinel host SANs and the `redis-client` leaf for the apply/monitor probes; a live multi-host Sentinel handshake is still not exercised in CI."
 ---
 
 # Storage Provisioners
@@ -116,6 +120,8 @@ Each step is one of `WriteFile`, `RunScript`, `Sql`, `Packages`, `Verify` or `Sy
 
 **TLS and HBA.** `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster>/tls/{server.crt,server.key}`, `ssl_ca_file = ca.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`, `password_encryption = 'scram-sha-256'`. `pg_hba.conf` is `hostssl`-only (loopback and every allowed source) with `clientcert=verify-full` for the owner/app rules on direct deployments (default; `verify-ca`/`off` explicit) and `scram-sha-256`; when PgBouncer fronts PostgreSQL its single server certificate cannot match every pooled role (the owner included, because migrations use the session alias), so both rules degrade to `verify-ca` and the planner warns. Plain `host` lines do not exist. The leaf/key/CA/CRL must exist under the cluster TLS directory before the cluster starts; a missing file is a blocking finding.
 
+**External TLS databases.** `database.tls_mode = "external"` supports an operator-managed PostgreSQL/PgBouncer TLS posture without the internal CA. `database.ca_cert`, `database.client_cert` and `database.client_key` are absolute paths on the connecting hosts (the operator installs them with the required ownership/mode), and `database.sslmode` selects the libpq mode. The default is `verify-full` when `ca_cert` is supplied and `require` otherwise; `verify-ca` requires `ca_cert`, and production refuses `require`/`prefer`/`disable` for external TLS. The migration environment, runtime URLs and the backup daemon/drill use only the configured paths; `ca-chain.crt` and the per-role leaves are rendered only for `tls_mode = "managed"`. `tls_mode = "off"` is plaintext/opportunistic and is reported as a production warning. The client mode is imported from `DATABASE_SSL_MODE`/`PG_SSL_MODE`; `PG_TLS_MODE` remains the server-side `storage.postgres.tls` switch.
+
 **Roles and bootstrap.** The bootstrap SQL creates/updates:
 
 - the owner (`gw_core_user` by default), which runs migrations and seeds;
@@ -147,6 +153,8 @@ The session alias carries the singleton-worker leader election and the migration
 ### 3.4 Redis and Valkey
 
 `redis.enabled = true` installs `redis` (or `valkey` via `storage.redis.engine`) on the `redis` role, else beside core. The configuration is TLS-only (`port 0` + `tls-port <port>`, `tls-cert-file`, `tls-key-file`, `tls-ca-cert-file`, `tls-auth-clients yes`), `protected-mode yes`, an explicit bind of the private address plus loopback, `appendonly yes` (`everysec`), `maxmemory`/`maxmemory-policy volatile-ttl` (only keys with a TTL are evictable, so a session revocation is not lost), `dir /var/lib/pg-redis`, `supervised systemd`. ACL users `core`, `worker` and `backup` replace `requirepass`; passwords are `{{secret:<name>}}` and resolved at apply time. A systemd drop-in grants `ReadWritePaths=/var/lib/pg-redis`. Verification is `redis-cli --tls ... PING` with the client certificate. Optional Sentinel uses `storage.redis.ha = "sentinel"` and three members. The plan also contains a best-effort `ufw allow` step for the core/backup sources (legacy, only when `ufw` exists); the authoritative ruleset is the nftables plan of `pgctl firewall`.
+
+**Sentinel hosts and TLS.** Sentinel instances are selected from `storage.redis.sentinel_hosts` (`host`, `host:port` or `[v6]:port`), matched to a `[[hosts]]` node by name, SSH address or private/public IP; with no list, three instances run beside the Redis data host. An entry that matches no node is reported as a `PROVISION_REDIS_SENTINEL` warning and cannot be converged by `provision apply` (the executor fails closed when it cannot resolve the host). `pgctl provision apply --target redis` resolves the storage TLS plan and uploads, to the data host **and to every Sentinel host**, `ca.crt` (the CA chain), `crl.pem`, `server.crt`/`server.key` (the listener leaf) and `client.crt`/`client.key` (the `redis-client` leaf), all under `/etc/pg-redis/tls`; the client key is 0600 and root-owned before any daemon changes ownership. The Sentinel `apply-sentinel` and `verify-monitor` probes pass `--cacert ca.crt --cert client.crt --key client.key`, because the Sentinel listener also runs `tls-auth-clients yes`; a certificate-less probe is rejected. Each `sentinel-<n>.conf` also sets `tls-client-cert-file client.crt`/`tls-client-key-file client.key`, so Sentinel's own TLS connections to the Redis instances present the `redis-client` leaf rather than the listener leaf. A missing local `redis-client` leaf stops the run before the first SSH connection (`pgctl pki issue` is named), and the remote `verify-tls-material` step fails closed if any file is absent. The Sentinel listener uses its own `redis-sentinel-<host>` leaf with the Sentinel host SANs.
 
 ### 3.5 Audit and log databases
 
@@ -241,14 +249,14 @@ pgctl db failover --file pgctl.toml --candidate db-3 [--execute]
 
 ### Configuration
 
-- `[database]` (mode, host, port, roles/passwords, PgBouncer, TLS, `pg_*` tuning), `[redis]`, `[audit_database]`, `[log_database]`, `[object_storage]`, `[backup]`, `[services.*]`, `[tls]`, `[observability]`.
-- `[storage.*]` overrides: `postgres` (`version`, `ram_gb`, `io_method`, `synchronous_commit`, `sync_standbys`, `max_connections`, `work_mem_mb`, `max_replication_slots`, `max_wal_senders`, `ha`, `tls`, `client_cert`, `replica_rebuild`, `roles`), `pgbouncer`, `patroni` (`scope`, `namespace`, ports), `redis` (`engine`, `acl`, `maxmemory`, `ha`), `audit`, `log`, `clamav` (`mode`, `address`, `stream_max_size`).
+- `[database]` (mode, host, port, roles/passwords, PgBouncer, `tls`/`tls_mode`, `ca_cert`/`client_cert`/`client_key`/`sslmode`, `pg_*` tuning), `[redis]`, `[audit_database]`, `[log_database]`, `[object_storage]`, `[backup]`, `[services.*]`, `[tls]`, `[observability]`.
+- `[storage.*]` overrides: `postgres` (`version`, `ram_gb`, `io_method`, `synchronous_commit`, `sync_standbys`, `max_connections`, `work_mem_mb`, `max_replication_slots`, `max_wal_senders`, `ha`, `tls`, `client_cert`, `replica_rebuild`, `roles`), `pgbouncer`, `patroni` (`scope`, `namespace`, ports), `redis` (`engine`, `acl`, `maxmemory`, `ha`, `sentinel_port`, `sentinel_quorum`, `sentinel_hosts`), `audit`, `log`, `clamav` (`mode`, `address`, `stream_max_size`).
 
 ### Generated files
 
 - `/etc/postgresql/18/<cluster>/conf.d/zz-pg-switch.conf`, `pg_hba.conf`, `tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`
 - `/etc/pgbouncer/pgbouncer.ini`, `/etc/pgbouncer/userlist.txt`, `/etc/systemd/system/pgbouncer.service.d/zz-pg-switch.conf`
-- `/etc/pg-redis/redis.conf` and its drop-ins, `/etc/pg-redis/tls/*`
+- `/etc/pg-redis/redis.conf` and its drop-ins, `/etc/pg-redis/tls/*`, `/etc/pg-redis/sentinel-<n>.conf`, `pg-redis-sentinel-<n>.service`
 - `/etc/clamav/clamd.conf`
 - `/etc/pg-object-storage/object-storage.env`, `pg-object-storage-daemon.service`
 - `/etc/pg/minio/*`, `/etc/default/minio`
@@ -287,6 +295,7 @@ A `--mode update` run that reports every step as skipped means the host already 
 - PostgreSQL 18 install, tuning, TLS, `hostssl`-only HBA, roles, slots, replicas, journal cron.
 - PgBouncer transaction pool, session alias, TLS on both legs, login verification.
 - Redis TLS-only listener, ACL users, AOF, volatile-ttl, optional Sentinel.
+- Sentinel hosts receive the CA, their own `redis-sentinel-<host>` server leaf and the `redis-client` leaf; the apply/monitor probes present it and a missing leaf fails closed.
 - Audit/log databases with append-only grants, monthly partitions, retention cron.
 - Managed ClamAV, object-storage vault, managed MinIO and the backup daemon unit/env.
 - Nginx vhosts with security headers and certbot units; observability stack.
@@ -309,6 +318,7 @@ A `--mode update` run that reports every step as skipped means the host already 
 
 - A production PgBouncer with `client_tls_sslmode = verify-full` needs the client leaf installed before the first apply; a missing leaf makes login verification fail and stops the run.
 - `listen_addresses` on the private address relies on the firewall and HBA; a misconfigured allowlist can expose 5432.
+- A separate Sentinel host gets its own `redis-sentinel-<host>` server leaf; the live multi-host apply and Sentinel↔Redis handshake are not exercised in CI.
 - The log retention function is destructive by design; a wrong `retention_months` drops recent partitions.
 - `--mode fresh` on a host with an existing but unmanaged cluster does not adopt it; it plans a new cluster and may collide on the port.
 
@@ -320,7 +330,7 @@ cargo test -p pg-deploy-plan
 cargo test -p pgctl --lib provision
 ```
 
-Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, audit/log DDL and partition cron, ClamAV plan modes, object-storage, MinIO, backup-daemon, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling.
+Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, Sentinel host selection (names, addresses, `host:port`, `[v6]:port`) and the `redis-client` leaf on every Sentinel host, audit/log DDL and partition cron, ClamAV plan modes, object-storage, MinIO, backup-daemon, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling.
 
 Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd cluster, real MinIO/S3, a live `clamd` signature download, or a multi-host apply in CI.
 
@@ -336,8 +346,8 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 
 - `backend-rs/crates/pg-deploy-plan/src/storage/**`: every storage target.
 - `backend-rs/crates/pg-deploy-plan/src/{object_storage,minio,backup_daemon,nginx,observability}.rs`: service tiers.
-- `backend-rs/bins/pgctl/src/{commands_provision.rs,provision_exec.rs,credential_upload.rs}`: plan/apply, secret resolution, upload.
-- `backend-rs/crates/pg-deploy-config/src/model.rs`: the configuration fields.
+- `backend-rs/bins/pgctl/src/{commands_provision.rs,db_urls.rs,provision_exec.rs,credential_upload.rs}`: plan/apply, URL composition, secret resolution, upload.
+- `backend-rs/crates/pg-deploy-config/src/{model,validate,import_env}.rs`: the configuration fields and the TLS posture rules/import keys.
 
 ### Generated appendices
 
@@ -350,3 +360,6 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 - 2026-12-02: rewritten for the Rust provisioners (`pg-deploy-plan` + `pgctl provision apply`); the TypeScript provisioners and self-signed storage certificates are retired, the Redis `ufw` remnant is documented as legacy.
 - 2026-12-03 (remote single-server hardening): fixes found deploying to Ubuntu 26.04 — `pg_controldata` resolved from `/usr/lib/postgresql/<major>/bin`; storage `ca.crt` installs the CA chain; login roles store a deterministic SCRAM-SHA-256 verifier (`{{scram:<name>}}` / `<name>_scram`, `bins/pgctl/src/scram.rs`); PgBouncer `LogsDirectory=`, TCP readiness probe and bounded login checks that run privileged with the uploaded role leaves (`/etc/pg/credentials/pg-client`). Executor: file markers include owner/group/mode; a daemon apply step's marker hashes its input steps' desired state so drift from an interrupted run is applied; TLS-material steps reload; secret-bearing scripts run from root-only files under `/run/pgctl` instead of `bash -c` argv. **2026-12-05 correction:** the PgBouncer userlist now carries the plaintext password, not a verifier; a verifier cannot complete PostgreSQL's SCRAM server handshake, which failed every owner login as `password authentication failed` even though `pg_authid` and the userlist verifier matched byte for byte.
 - 2026-12-04 (deploy-engine hardening): `credentials_for_config` adds `obj-client-cert` (`object-storage-client.crt`) and `obj-client-key` (`object-storage-client.key`) to `pg-core*` when object storage mTLS is enabled; `systemd::credential_environment_lines` exports `OBJECT_STORAGE_TLS_*=%d/...` in the systemd unit while `service_env::RemoteSystemd` strips literal `%d/` `MTLS_*` and `OBJECT_STORAGE_TLS_*` values from `config.env` (`EnvironmentFile=` does not expand `%d/`).
+- 2026-12-06 (DC-13, Patroni/etcd TLS): `pgctl pki` adds `patroni-<host>` and `etcd-<host>` server-client leaves for every database node when `storage.postgres.ha = "patroni"`; the storage TLS plan lists both `patroni.tls_dir()` and `etcd_tls_dir()`; `pgctl provision apply --target postgres` uploads `server.crt/key`, `ca.crt` and `crl.pem` to `/etc/patroni/tls` and `/etc/etcd/tls` and no longer rewrites a Patroni leaf into `/etc/postgresql/18/<cluster>/tls`. `verify-tls-material` fails closed until all four files exist; a live three-node Patroni/etcd cluster remains a lab item.
+- 2026-12-06 (DC-06, Redis Sentinel TLS): Sentinel hosts are resolved from `storage.redis.sentinel_hosts` to `[[hosts]]` nodes and `pgctl provision apply --target redis` now uploads `ca.crt`, `server.crt/key` and `redis-client` `client.crt/key` (0600) to every Sentinel host under `/etc/pg-redis/tls` before `verify-tls-material`; the Sentinel apply/monitor probes present `redis-client` (`tls-auth-clients yes`) and `tls-client-cert-file`/`tls-client-key-file` make Sentinel's Redis connections use the same leaf. A missing local leaf is a precondition error before SSH; an unresolved Sentinel entry is a `PROVISION_REDIS_SENTINEL` warning and apply fails closed. Tests cover a multi-Sentinel topology on separate hosts and the missing-leaf failure. The Sentinel listener now uses its own per-Sentinel server leaf with the Sentinel host SANs; remaining: a live multi-host handshake is not exercised in CI.
+- 2026-12-06 (DC-05 external TLS databases): added `database.tls_mode` (`managed`/`external`/`off`, default `managed` when the legacy `tls = true` is used), `database.ca_cert`/`client_cert`/`client_key` (absolute operator paths on the connecting hosts) and `database.sslmode`; importer keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`. Managed clusters keep the internal CA and `verify-full`; external TLS uses the configured material or the host root store, and production requires `verify-full`/`verify-ca` (with a CA for `verify-ca`). Migration URLs, runtime URLs and the backup daemon/launcher render the external material instead of `ca-chain.crt`/role leaves.

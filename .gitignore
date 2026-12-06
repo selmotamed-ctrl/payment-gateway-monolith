@@ -35,3 +35,6 @@ backend-rs/target/
 
 # retired TypeScript deploy tree (removed in the TS retirement); never commit local leftovers
 **/deploy.env.local*
+# Operator-specific deploy environments contain secrets; keep them local and 0600.
+deploy/deploy.env.testserver.local
+deploy/deploy.env.local-test

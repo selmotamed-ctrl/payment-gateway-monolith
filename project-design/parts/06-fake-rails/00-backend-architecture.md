@@ -3,8 +3,8 @@ id: fake-rails.backend
 title: Fake Rails Backend Architecture
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5
+last_verified: 2026-12-05
+verified_against: fake-rails-auto-approval-cpu-2026-12-05
 code:
   - backend-rs/bins/fake-rails-rs/src/**
 design_sources:
@@ -22,6 +22,9 @@ gaps:
   - HTTPS webhook delivery and RSA-SHA256 signing shell out to `curl`/`openssl` because the pinned dependency set has no HTTP/RSA client; a host without them fails the delivery/signing.
   - A legacy v1 `fake_accounts` table (table-level unique `(rail_code, identifier)`) is not rebuilt into the v2 partial indexes; fresh and v2 stores are fine.
   - The SSE hub has no replay cursor and no client count (`sseClients` is omitted from the summary, matching the TypeScript JSON drop).
+  - The auto-approval tick emits no log line or metric, so an operator cannot see approvals, skips or capture failures (FR-GAP-07).
+  - `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` is not rendered by `pg-deploy-plan::service_env`; tuning it requires editing the service environment (FR-GAP-08).
+  - Portal, rail and hosted approval paths still ignore `capture_hold` errors (TypeScript parity); only the auto-approval tick fails closed (FR-GAP-09).
 ---
 
 # Fake Rails Backend Architecture
@@ -132,6 +135,30 @@ Startup guards emit stable codes and exit non-zero:
 | `fake_schema_version` | Store schema version. |
 
 Money is stored and calculated as decimal strings/integer micros (`1 LYD = 10 000`), never floating point.
+
+#### 3.3.1 Background scheduler performance
+
+`automation::spawn_background` starts the async auto-approval tick
+(`FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, default 1000 ms, minimum 250 ms) and a 60-second
+expired-hold sweep. The tick is a four-step read:
+
+1. `chaos::scenario_map` reads every scenario once (one row per rail) and `canonical_rail_code`
+   normalises the keys;
+2. if no scenario has a positive `autoApproveAsyncAfterSec`, the tick returns `0` without reading
+   `fake_transactions`;
+3. otherwise it selects at most 200 pending rows with
+   `status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0`
+   (the partial index `idx_fake_tx_pending_created` matches the predicate exactly);
+4. it captures the account hold, updates with `WHERE id = ? AND status IN (...)` so a concurrent
+   portal action cannot be overwritten, and dispatches `payment.paid` only when the update changed
+   a row.
+
+The 2026-12-05 investigation found that the old tick full-scanned `fake_transactions` every
+second, even with no rail configured, and called `get_scenario` per pending row (which re-ran the
+twenty `INSERT OR IGNORE` default-scenario statements). On the 26 MB test store with 509 seeded
+pending rows this was ~14.5 % CPU and ~18 MB/s of reads. The same tick now reads 20 scenario rows
+per second when idle; enabling auto-approval costs one partial-index lookup (1–3 ms) instead of a
+20–46 ms full scan. See `docs/reports/2026-12-05-fake-rails-auto-approval-cpu.md` for the evidence.
 
 ### 3.4 HTTP composition
 
@@ -302,3 +329,4 @@ Coverage:
 - 2026-11-03: initial canonical part (TypeScript `fake-rails-back`).
 - 2026-11-13: v2 stateful accounts, holds, clearing and control plane.
 - 2026-12-02: rewritten for `fake-rails-rs` (Rust/ntex): SQLite/rusqlite store, TLS listener, request signatures, redaction, auto-approval, metrics, real Rust tests and current gaps.
+- 2026-12-05: fixed the idle auto-approval CPU burn: early exit when no rail has a delay, scenario map preloaded once per tick, partial index for pending live rows, seeded historical rows excluded, capture failures no longer mark `PAID`, guarded status update, and a `(state, expires_at)` hold-sweep index (schema v3).

@@ -942,6 +942,36 @@ mod tests {
     }
 
     #[test]
+    fn audit_endpoint_uses_the_audit_password_for_dedicated_and_shared_clusters() {
+        let dedicated = Config::from_env(
+            &base_env()
+                .with_value("PG_PRIMARY_HOST", "10.0.0.21")
+                .with_value("PG_AUDIT_HOST", "10.0.0.22")
+                .with_value("PG_AUDIT_USER", "gw_audit_user")
+                .with_value("PG_AUDIT_PASSWORD", "audit-secret"),
+        )
+        .expect("dedicated config");
+        assert!(is_audit_dedicated_cluster(&dedicated));
+        let endpoint = audit_endpoint(&dedicated);
+        assert_eq!(endpoint.user, "gw_audit_user");
+        assert_eq!(endpoint.password, "audit-secret");
+        assert_eq!(endpoint.port, 5434);
+
+        let shared = Config::from_env(
+            &base_env()
+                .with_value("PG_PRIMARY_HOST", "10.0.0.21")
+                .with_value("PG_AUDIT_HOST", "10.0.0.21")
+                .with_value("PG_AUDIT_USER", "gw_audit_user")
+                .with_value("PG_AUDIT_PASSWORD", "audit-secret"),
+        )
+        .expect("shared config");
+        assert!(!is_audit_dedicated_cluster(&shared));
+        let endpoint = audit_endpoint(&shared);
+        assert_eq!(endpoint.password, "audit-secret");
+        assert_eq!(endpoint.host, "10.0.0.21");
+    }
+
+    #[test]
     fn redaction_removes_secret_values_and_credential_pairs() {
         let secrets = vec!["super-secret-password".to_owned()];
         let text = redact_text("password=super-secret-password token: abc", &secrets);
