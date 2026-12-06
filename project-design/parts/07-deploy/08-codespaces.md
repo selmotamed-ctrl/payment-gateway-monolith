@@ -91,7 +91,7 @@ Start sequence:
 3. PostgreSQL 18 readiness gate;
 4. `pgctl pki dev --dir .local/certs` when the core leaf is missing;
 5. `core-rs migrate deploy` on the Live and Sandbox databases (the Sandbox URL carries the plane option);
-6. guarded `core-rs seed base` on both databases, `core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `core-rs seed fake-rails`;
+6. guarded `MTLS_REQUIRED=false core-rs seed base` on both databases, `MTLS_REQUIRED=false core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `MTLS_REQUIRED=false core-rs seed fake-rails`; the one-shot CLIs must not require the service mTLS listener variables; the generated `KMS_KEYS_JSON` ring carries the `credential-set` key the base seeder encrypts with;
 7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
 8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`; with `--detach` the supervisor runs in the background (log `.local/codespaces/logs/pgctl-local-up.log`) and the launcher returns once core answers its mTLS health endpoint.
 

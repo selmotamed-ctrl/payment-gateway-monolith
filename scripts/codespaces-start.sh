@@ -100,7 +100,13 @@ init_secrets() {
       elif [[ "$name" == "KMS_KEYS_JSON" ]]; then val="{\"credential-set\":\"$(openssl rand -base64 32 | tr -d '\n')\"}"
       else val="$(gen_hex)"; fi
       printf -v "$name" '%s' "$val"
-      printf '%s=%q\n' "$name" "$val" >> "$SECRETS_FILE"
+      if [[ "$name" == "KMS_KEYS_JSON" ]]; then
+        # JSON contains double quotes: store it single-quoted so both `source` and pgctl's
+        # NAME=value parser read the same value (no shell `%q` backslashes).
+        printf "%s='%s'\n" "$name" "$val" >> "$SECRETS_FILE"
+      else
+        printf '%s=%q\n' "$name" "$val" >> "$SECRETS_FILE"
+      fi
       chmod 600 "$SECRETS_FILE"
     fi
   }
