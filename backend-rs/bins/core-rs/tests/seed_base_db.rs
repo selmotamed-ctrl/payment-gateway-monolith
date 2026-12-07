@@ -244,7 +244,7 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
             // 20 defaults + checkout.support_config (the environment mode arrives with Fake Rails).
             ("platform_settings", 21_i64),
             ("gl_accounts", 33),         // 11 account types × LYD/USD/EUR
-            ("gl_account_shards", 1491), // 3 hot accounts × 128 + wallet + 7 × 16, per currency
+            ("gl_account_shards", 2688), // 6 hot accounts × 128 + wallet × 64 + 4 × 16, per currency
             ("admin_users", 7),
             ("notification_templates", 32), // 18 product rows + 14 non-overlapping auth rows
             ("commission_profiles", 1),
@@ -413,8 +413,13 @@ async fn the_seeded_gl_account_widths_are_the_provisioning_widths() {
             let currency: String = row.try_get("currency").map_err(|e| e.to_string())?;
             let width: i16 = row.try_get("shard_count").map_err(|e| e.to_string())?;
             let expected = match account_type.as_str() {
-                "MERCHANT_WALLET" => 1,
-                "TREASURY" | "GATEWAY_CLEARING" | "PLATFORM_INCOME" => 128,
+                "MERCHANT_WALLET" => 64,
+                "TREASURY"
+                | "GATEWAY_CLEARING"
+                | "PLATFORM_INCOME"
+                | "GATEWAY_FEE_EXPENSE"
+                | "GATEWAY_FEE_ACCRUAL"
+                | "PROVIDER_FEE_EXPENSE" => 128,
                 _ => 16,
             };
             assert_eq!(width, expected, "{account_type} {currency}");

@@ -140,7 +140,7 @@ async fn serve(config: Config) -> std::io::Result<()> {
                 .service(web::resource("/{tail}*").to(ntex_dispatch))
         }
     })
-    .workers(1)
+    .workers(workers_from_env())
     .graceful_shutdown_timeout(Seconds(10));
     let tls_enabled = tls.is_some();
     let server = match tls {
@@ -162,6 +162,14 @@ async fn serve(config: Config) -> std::io::Result<()> {
     );
     let _metrics_server = metrics_server;
     server.run().await
+}
+
+fn workers_from_env() -> usize {
+    std::env::var("FAKE_RAILS_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(8)
+        .clamp(1, 16)
 }
 
 fn validate_listener_options(

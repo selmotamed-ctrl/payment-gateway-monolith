@@ -1,0 +1,539 @@
+                                                                                                         QUERY PLAN                                                                                                         
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=172.06..172.07 rows=1 width=40) (actual time=0.383..0.394 rows=1.00 loops=1)
+   Buffers: shared hit=21
+   InitPlan 1
+     ->  Limit  (cost=0.00..0.03 rows=1 width=16) (actual time=0.090..0.093 rows=1.00 loops=1)
+           Buffers: shared hit=2
+           ->  Append  (cost=0.00..15519.40 rows=527160 width=16) (actual time=0.089..0.093 rows=1.00 loops=1)
+                 Buffers: shared hit=2
+                 ->  Seq Scan on journal_lines_2023_01 journal_lines_74  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_02 journal_lines_75  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_03 journal_lines_76  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_04 journal_lines_77  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_05 journal_lines_78  (cost=0.00..16.40 rows=640 width=16) (actual time=0.003..0.003 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_06 journal_lines_79  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_07 journal_lines_80  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_08 journal_lines_81  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_09 journal_lines_82  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_10 journal_lines_83  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_11 journal_lines_84  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_12 journal_lines_85  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_01 journal_lines_86  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_02 journal_lines_87  (cost=0.00..16.40 rows=640 width=16) (actual time=0.018..0.018 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_03 journal_lines_88  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_04 journal_lines_89  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_05 journal_lines_90  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_06 journal_lines_91  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_07 journal_lines_92  (cost=0.00..16.40 rows=640 width=16) (actual time=0.004..0.004 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_08 journal_lines_93  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_09 journal_lines_94  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_10 journal_lines_95  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_11 journal_lines_96  (cost=0.00..16.40 rows=640 width=16) (actual time=0.003..0.003 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_12 journal_lines_97  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_01 journal_lines_98  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_02 journal_lines_99  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_03 journal_lines_100  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_04 journal_lines_101  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_05 journal_lines_102  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_06 journal_lines_103  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_07 journal_lines_104  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_08 journal_lines_105  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_09 journal_lines_106  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_10 journal_lines_107  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_11 journal_lines_108  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_12 journal_lines_109  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_01 journal_lines_110  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_02 journal_lines_111  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_03 journal_lines_112  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_04 journal_lines_113  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_05 journal_lines_114  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_06 journal_lines_115  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_07 journal_lines_116  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_08 journal_lines_117  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_09 journal_lines_118  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_10 journal_lines_119  (cost=0.00..16.40 rows=640 width=16) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_11 journal_lines_120  (cost=0.00..16.40 rows=640 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_12 journal_lines_121  (cost=0.00..11719.20 rows=481720 width=16) (actual time=0.006..0.006 rows=1.00 loops=1)
+                       Buffers: shared hit=2
+                 ->  Seq Scan on journal_lines_2027_01 journal_lines_122  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_02 journal_lines_123  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_03 journal_lines_124  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_04 journal_lines_125  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_05 journal_lines_126  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_06 journal_lines_127  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_07 journal_lines_128  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_08 journal_lines_129  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_09 journal_lines_130  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_10 journal_lines_131  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_11 journal_lines_132  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2027_12 journal_lines_133  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_01 journal_lines_134  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_02 journal_lines_135  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_03 journal_lines_136  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_04 journal_lines_137  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_05 journal_lines_138  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_06 journal_lines_139  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_07 journal_lines_140  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_08 journal_lines_141  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_09 journal_lines_142  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_10 journal_lines_143  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_2028_11 journal_lines_144  (cost=0.00..16.40 rows=640 width=16) (never executed)
+                 ->  Seq Scan on journal_lines_default journal_lines_145  (cost=0.00..16.40 rows=640 width=16) (never executed)
+   InitPlan 2
+     ->  Limit  (cost=0.00..0.03 rows=1 width=8) (actual time=0.075..0.078 rows=1.00 loops=1)
+           Buffers: shared hit=4
+           ->  Append  (cost=0.00..13652.12 rows=527160 width=8) (actual time=0.074..0.077 rows=1.00 loops=1)
+                 Buffers: shared hit=4
+                 ->  Seq Scan on journal_lines_2023_01 journal_lines_147  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_02 journal_lines_148  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_03 journal_lines_149  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_04 journal_lines_150  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_05 journal_lines_151  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_06 journal_lines_152  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_07 journal_lines_153  (cost=0.00..16.40 rows=640 width=8) (actual time=0.003..0.003 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_08 journal_lines_154  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_09 journal_lines_155  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_10 journal_lines_156  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_11 journal_lines_157  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_12 journal_lines_158  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_01 journal_lines_159  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_02 journal_lines_160  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_03 journal_lines_161  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_04 journal_lines_162  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_05 journal_lines_163  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_06 journal_lines_164  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_07 journal_lines_165  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_08 journal_lines_166  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_09 journal_lines_167  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_10 journal_lines_168  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_11 journal_lines_169  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_12 journal_lines_170  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_01 journal_lines_171  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_02 journal_lines_172  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_03 journal_lines_173  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_04 journal_lines_174  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_05 journal_lines_175  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_06 journal_lines_176  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_07 journal_lines_177  (cost=0.00..16.40 rows=640 width=8) (actual time=0.003..0.003 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_08 journal_lines_178  (cost=0.00..16.40 rows=640 width=8) (actual time=0.004..0.004 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_09 journal_lines_179  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_10 journal_lines_180  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_11 journal_lines_181  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_12 journal_lines_182  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_01 journal_lines_183  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_02 journal_lines_184  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_03 journal_lines_185  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_04 journal_lines_186  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_05 journal_lines_187  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_06 journal_lines_188  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_07 journal_lines_189  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_08 journal_lines_190  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_09 journal_lines_191  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_10 journal_lines_192  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_11 journal_lines_193  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Index Only Scan using journal_lines_2026_12_pkey on journal_lines_2026_12 journal_lines_194  (cost=0.42..9851.92 rows=481720 width=8) (actual time=0.008..0.008 rows=1.00 loops=1)
+                       Heap Fetches: 0
+                       Index Searches: 1
+                       Buffers: shared hit=4
+                 ->  Seq Scan on journal_lines_2027_01 journal_lines_195  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_02 journal_lines_196  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_03 journal_lines_197  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_04 journal_lines_198  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_05 journal_lines_199  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_06 journal_lines_200  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_07 journal_lines_201  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_08 journal_lines_202  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_09 journal_lines_203  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_10 journal_lines_204  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_11 journal_lines_205  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_12 journal_lines_206  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_01 journal_lines_207  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_02 journal_lines_208  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_03 journal_lines_209  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_04 journal_lines_210  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_05 journal_lines_211  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_06 journal_lines_212  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_07 journal_lines_213  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_08 journal_lines_214  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_09 journal_lines_215  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_10 journal_lines_216  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_11 journal_lines_217  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_default journal_lines_218  (cost=0.00..16.40 rows=640 width=8) (never executed)
+   InitPlan 3
+     ->  Limit  (cost=0.00..0.03 rows=1 width=8) (actual time=0.167..0.170 rows=1.00 loops=1)
+           Buffers: shared hit=4
+           ->  Append  (cost=0.00..13652.12 rows=527160 width=8) (actual time=0.165..0.168 rows=1.00 loops=1)
+                 Buffers: shared hit=4
+                 ->  Seq Scan on journal_lines_2023_01 journal_lines_220  (cost=0.00..16.40 rows=640 width=8) (actual time=0.003..0.003 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_02 journal_lines_221  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_03 journal_lines_222  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_04 journal_lines_223  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_05 journal_lines_224  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_06 journal_lines_225  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_07 journal_lines_226  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_08 journal_lines_227  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_09 journal_lines_228  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_10 journal_lines_229  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_11 journal_lines_230  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2023_12 journal_lines_231  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_01 journal_lines_232  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_02 journal_lines_233  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_03 journal_lines_234  (cost=0.00..16.40 rows=640 width=8) (actual time=0.004..0.004 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_04 journal_lines_235  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_05 journal_lines_236  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_06 journal_lines_237  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_07 journal_lines_238  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_08 journal_lines_239  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_09 journal_lines_240  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_10 journal_lines_241  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_11 journal_lines_242  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2024_12 journal_lines_243  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_01 journal_lines_244  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_02 journal_lines_245  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_03 journal_lines_246  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_04 journal_lines_247  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_05 journal_lines_248  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_06 journal_lines_249  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_07 journal_lines_250  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_08 journal_lines_251  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_09 journal_lines_252  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_10 journal_lines_253  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_11 journal_lines_254  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2025_12 journal_lines_255  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_01 journal_lines_256  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_02 journal_lines_257  (cost=0.00..16.40 rows=640 width=8) (actual time=0.004..0.004 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_03 journal_lines_258  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_04 journal_lines_259  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_05 journal_lines_260  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_06 journal_lines_261  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_07 journal_lines_262  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_08 journal_lines_263  (cost=0.00..16.40 rows=640 width=8) (actual time=0.015..0.015 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_09 journal_lines_264  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_10 journal_lines_265  (cost=0.00..16.40 rows=640 width=8) (actual time=0.001..0.001 rows=0.00 loops=1)
+                 ->  Seq Scan on journal_lines_2026_11 journal_lines_266  (cost=0.00..16.40 rows=640 width=8) (actual time=0.002..0.002 rows=0.00 loops=1)
+                 ->  Index Only Scan using journal_lines_2026_12_pkey on journal_lines_2026_12 journal_lines_267  (cost=0.42..9851.92 rows=481720 width=8) (actual time=0.070..0.070 rows=1.00 loops=1)
+                       Heap Fetches: 0
+                       Index Searches: 1
+                       Buffers: shared hit=4
+                 ->  Seq Scan on journal_lines_2027_01 journal_lines_268  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_02 journal_lines_269  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_03 journal_lines_270  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_04 journal_lines_271  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_05 journal_lines_272  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_06 journal_lines_273  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_07 journal_lines_274  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_08 journal_lines_275  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_09 journal_lines_276  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_10 journal_lines_277  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_11 journal_lines_278  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2027_12 journal_lines_279  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_01 journal_lines_280  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_02 journal_lines_281  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_03 journal_lines_282  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_04 journal_lines_283  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_05 journal_lines_284  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_06 journal_lines_285  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_07 journal_lines_286  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_08 journal_lines_287  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_09 journal_lines_288  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_10 journal_lines_289  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_2028_11 journal_lines_290  (cost=0.00..16.40 rows=640 width=8) (never executed)
+                 ->  Seq Scan on journal_lines_default journal_lines_291  (cost=0.00..16.40 rows=640 width=8) (never executed)
+   ->  Append  (cost=0.16..170.89 rows=72 width=24) (actual time=0.355..0.358 rows=5.00 loops=1)
+         Buffers: shared hit=14
+         ->  Index Only Scan using journal_lines_2023_01_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_01 journal_lines_1  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_02_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_02 journal_lines_2  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_03_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_03 journal_lines_3  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_04_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_04 journal_lines_4  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_05_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_05 journal_lines_5  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_06_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_06 journal_lines_6  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_07_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_07 journal_lines_7  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_08_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_08 journal_lines_8  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_09_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_09 journal_lines_9  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_10_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_10 journal_lines_10  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_11_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_11 journal_lines_11  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2023_12_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2023_12 journal_lines_12  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_01_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_01 journal_lines_13  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_02_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_02 journal_lines_14  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_03_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_03 journal_lines_15  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_04_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_04 journal_lines_16  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_05_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_05 journal_lines_17  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_06_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_06 journal_lines_18  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_07_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_07 journal_lines_19  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_08_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_08 journal_lines_20  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_09_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_09 journal_lines_21  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_10_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_10 journal_lines_22  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_11_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_11 journal_lines_23  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2024_12_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2024_12 journal_lines_24  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_01_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_01 journal_lines_25  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_02_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_02 journal_lines_26  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_03_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_03 journal_lines_27  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_04_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_04 journal_lines_28  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_05_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_05 journal_lines_29  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_06_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_06 journal_lines_30  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_07_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_07 journal_lines_31  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_08_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_08 journal_lines_32  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_09_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_09 journal_lines_33  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_10_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_10 journal_lines_34  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_11_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_11 journal_lines_35  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2025_12_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2025_12 journal_lines_36  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_01_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_01 journal_lines_37  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_02_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_02 journal_lines_38  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_03_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_03 journal_lines_39  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_04_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_04 journal_lines_40  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_05_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_05 journal_lines_41  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_06_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_06 journal_lines_42  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_07_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_07 journal_lines_43  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_08_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_08 journal_lines_44  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_09_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_09 journal_lines_45  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_10_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_10 journal_lines_46  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_11_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_11 journal_lines_47  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2026_12_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2026_12 journal_lines_48  (cost=0.43..1.55 rows=1 width=9) (actual time=0.105..0.106 rows=5.00 loops=1)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 1
+               Buffers: shared hit=6
+         ->  Index Only Scan using journal_lines_2027_01_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_01 journal_lines_49  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_02_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_02 journal_lines_50  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_03_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_03 journal_lines_51  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_04_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_04 journal_lines_52  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_05_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_05 journal_lines_53  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_06_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_06 journal_lines_54  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_07_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_07 journal_lines_55  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_08_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_08 journal_lines_56  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_09_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_09 journal_lines_57  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_10_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_10 journal_lines_58  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_11_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_11 journal_lines_59  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2027_12_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2027_12 journal_lines_60  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_01_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_01 journal_lines_61  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_02_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_02 journal_lines_62  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_03_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_03 journal_lines_63  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_04_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_04 journal_lines_64  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_05_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_05 journal_lines_65  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_06_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_06 journal_lines_66  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_07_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_07 journal_lines_67  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_08_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_08 journal_lines_68  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_09_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_09 journal_lines_69  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_10_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_10 journal_lines_70  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_2028_11_entry_id_created_at_gl_account_id_dir_idx on journal_lines_2028_11 journal_lines_71  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+         ->  Index Only Scan using journal_lines_default_entry_id_created_at_gl_account_id_dir_idx on journal_lines_default journal_lines_72  (cost=0.16..2.38 rows=1 width=24) (never executed)
+               Index Cond: ((entry_id = (InitPlan 1).col1) AND (created_at >= date_trunc('month'::text, (InitPlan 2).col1)) AND (created_at < (date_trunc('month'::text, (InitPlan 3).col1) + '1 mon'::interval)))
+               Heap Fetches: 0
+               Index Searches: 0
+ Planning:
+   Buffers: shared hit=13631
+ Planning Time: 20.711 ms
+ Execution Time: 1.430 ms
+(535 rows)
+

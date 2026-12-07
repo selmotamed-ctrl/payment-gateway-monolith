@@ -22,7 +22,7 @@ use crate::adapters::ledger::PgLedgerAdapter;
 use crate::adapters::slots::PgSlotStore;
 use crate::adapters::store::PgFlowStore;
 use crate::error::{codes, EngineError};
-use crate::finalize::{finalize_success_with, FinalizeOutcome, FinalizeUnit};
+use crate::finalize::{finalize_success_with_patch, FinalizeOutcome, FinalizeUnit};
 use crate::ports::{
     Attempt, AttemptPatch, ConfirmationPosting, PostedEntry, ScenarioPosting, SlotCommit,
     StoreError,
@@ -34,6 +34,7 @@ pub struct PgFinalizeTransaction<'a> {
     store: &'a PgFlowStore,
     slots: &'a PgSlotStore,
     ledger: Option<&'a PgLedgerAdapter>,
+    locked_clean_authorizing: Option<String>,
 }
 
 impl<'a> PgFinalizeTransaction<'a> {
@@ -53,6 +54,7 @@ impl<'a> PgFinalizeTransaction<'a> {
             store,
             slots,
             ledger,
+            locked_clean_authorizing: None,
         }
     }
 }
@@ -60,9 +62,21 @@ impl<'a> PgFinalizeTransaction<'a> {
 #[async_trait]
 impl FinalizeUnit for PgFinalizeTransaction<'_> {
     async fn load_attempt(&mut self, attempt_id: &str) -> Result<Option<Attempt>, StoreError> {
-        self.store
-            .load_attempt_on(&mut *self.conn, attempt_id)
-            .await
+        let attempt = self
+            .store
+            .load_attempt_for_update_on(&mut *self.conn, attempt_id)
+            .await?;
+        self.locked_clean_authorizing = attempt.as_ref().and_then(|row| {
+            if row.status == PaymentStatus::Authorizing
+                && row.terminal_at.is_none()
+                && row.substatus.as_deref() != Some(crate::adapters::store::FINALIZING_SUBSTATUS)
+            {
+                Some(row.id.clone())
+            } else {
+                None
+            }
+        });
+        Ok(attempt)
     }
 
     async fn claim_finalize(
@@ -70,6 +84,11 @@ impl FinalizeUnit for PgFinalizeTransaction<'_> {
         attempt_id: &str,
         expected_status: PaymentStatus,
     ) -> Result<bool, StoreError> {
+        if expected_status == PaymentStatus::Authorizing
+            && self.locked_clean_authorizing.as_deref() == Some(attempt_id)
+        {
+            return Ok(true);
+        }
         self.store
             .claim_finalize_on(&mut *self.conn, attempt_id, expected_status)
             .await
@@ -86,6 +105,16 @@ impl FinalizeUnit for PgFinalizeTransaction<'_> {
     ) -> Result<Attempt, StoreError> {
         self.store
             .update_attempt_on(&mut *self.conn, attempt_id, patch)
+            .await
+    }
+
+    async fn update_attempt_in_place(
+        &mut self,
+        attempt: &mut Attempt,
+        patch: AttemptPatch,
+    ) -> Result<(), StoreError> {
+        self.store
+            .apply_patch_on(&mut *self.conn, attempt, patch)
             .await
     }
 
@@ -165,6 +194,16 @@ impl PgFinalizeUnit {
     /// callback answers `409 ATTEMPT_FINALIZE_CONFLICT` (another finalize is in flight) or the
     /// already-settled outcome, never a second commit.
     pub async fn finalize_success(&self, attempt_id: &str) -> Result<FinalizeOutcome, EngineError> {
+        self.finalize_success_with_patch(attempt_id, None).await
+    }
+
+    /// Finalizes one attempt inside a single transaction, optionally folding a deferred
+    /// phase-output patch into the single terminal/escrow `UPDATE payment_attempts`.
+    pub async fn finalize_success_with_patch(
+        &self,
+        attempt_id: &str,
+        phase_patch: Option<AttemptPatch>,
+    ) -> Result<FinalizeOutcome, EngineError> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
         let outcome = {
             let mut unit = PgFinalizeTransaction::new(
@@ -173,7 +212,7 @@ impl PgFinalizeUnit {
                 self.slots.as_ref(),
                 self.ledger.as_deref(),
             );
-            finalize_success_with(&mut unit, attempt_id).await
+            finalize_success_with_patch(&mut unit, attempt_id, phase_patch).await
         };
         match outcome {
             Ok(outcome) => {

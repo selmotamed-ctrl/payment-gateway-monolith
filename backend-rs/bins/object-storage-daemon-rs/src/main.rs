@@ -194,7 +194,7 @@ async fn serve() -> std::io::Result<()> {
             },
         ))
     })
-    .workers(worker_count())
+    .workers(worker_count(&env))
     .graceful_shutdown_timeout(Seconds(10));
     let listener = pg_http::net::service_listener(
         strip_ipv6_brackets(&config.bind_host),
@@ -263,10 +263,19 @@ fn strip_ipv6_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-fn worker_count() -> usize {
-    std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
+const DEFAULT_HTTP_WORKERS: usize = 2;
+
+fn worker_count(env: &Env) -> usize {
+    for key in ["OBJECT_STORAGE_WORKERS", "HTTP_WORKERS"] {
+        if let Some(raw) = env.get_non_empty(key) {
+            if let Ok(parsed) = raw.trim().parse::<usize>() {
+                if parsed > 0 {
+                    return parsed;
+                }
+            }
+        }
+    }
+    DEFAULT_HTTP_WORKERS
 }
 
 /// Record one finished response; a no-op when the metrics listener is disabled.
@@ -324,7 +333,12 @@ async fn dispatch_request(
     } else {
         4096
     };
-    let body = match read_body(body, max_body).await {
+    let content_length = req
+        .headers()
+        .get(ntex::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    let body = match read_body(body, max_body, content_length).await {
         Ok(body) => body,
         Err(error) => {
             return RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": error}))
@@ -377,7 +391,7 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
         };
         return match request.method.as_str() {
             "PUT" => {
-                if let Some(expected) = request
+                let verified_sha = if let Some(expected) = request
                     .header("x-content-sha256")
                     .filter(|value| value.len() == 64)
                 {
@@ -392,8 +406,15 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                             }),
                         );
                     }
-                }
-                match state.store.put(bucket, &rel, &request.body).await {
+                    Some(actual)
+                } else {
+                    None
+                };
+                match state
+                    .store
+                    .put_with_sha256(bucket, &rel, &request.body, verified_sha.as_deref())
+                    .await
+                {
                     Ok((byte_size, sha256_hex)) => RouteResponse::json(
                         StatusCode::CREATED,
                         json!({"byteSize": byte_size, "sha256Hex": sha256_hex}),
@@ -587,9 +608,18 @@ fn valid_day(value: &str) -> bool {
             .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
 }
 
-async fn read_body(mut body: web::types::Payload, max: usize) -> Result<Vec<u8>, String> {
+async fn read_body(
+    mut body: web::types::Payload,
+    max: usize,
+    content_length: Option<usize>,
+) -> Result<Vec<u8>, String> {
     use futures_util::StreamExt;
-    let mut output = Vec::new();
+    if let Some(len) = content_length {
+        if len > max {
+            return Err(format!("Request body exceeds {max} bytes"));
+        }
+    }
+    let mut output = Vec::with_capacity(content_length.unwrap_or(0).min(max));
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(|error| format!("PAYLOAD_ERROR: {error}"))?;
         if output.len() + chunk.len() > max {
@@ -936,5 +966,24 @@ mod tests {
         assert!(text.contains("pg_object_storage_http_requests_total 3\n"));
         assert!(text.contains("pg_object_storage_http_responses_total{class=\"2xx\"} 1\n"));
         assert!(text.contains("pg_object_storage_http_responses_total{class=\"4xx\"} 2\n"));
+    }
+
+    #[test]
+    fn worker_count_defaults_to_two_and_honors_env_overrides() {
+        let empty = Env::default();
+        assert_eq!(worker_count(&empty), 2);
+
+        let generic = Env::default().with_value("HTTP_WORKERS", "4");
+        assert_eq!(worker_count(&generic), 4);
+
+        let specific = Env::default()
+            .with_value("OBJECT_STORAGE_WORKERS", "6")
+            .with_value("HTTP_WORKERS", "4");
+        assert_eq!(worker_count(&specific), 6);
+
+        let invalid = Env::default()
+            .with_value("OBJECT_STORAGE_WORKERS", "0")
+            .with_value("HTTP_WORKERS", "bad");
+        assert_eq!(worker_count(&invalid), 2);
     }
 }

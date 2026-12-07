@@ -47,13 +47,13 @@ pub fn pan_field_name(name: &str) -> bool {
     PAN_FIELD_NAMES.contains(&normalize_field(name).as_str())
 }
 
-fn luhn_valid(digits: &str) -> bool {
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+fn luhn_valid_bytes(digits: &[u8]) -> bool {
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return false;
     }
     let mut sum = 0_u32;
     let mut double = false;
-    for byte in digits.bytes().rev() {
+    for &byte in digits.iter().rev() {
         let mut digit = u32::from(byte - b'0');
         if double {
             digit *= 2;
@@ -65,6 +65,10 @@ fn luhn_valid(digits: &str) -> bool {
         double = !double;
     }
     sum.is_multiple_of(10)
+}
+
+fn luhn_valid(digits: &str) -> bool {
+    luhn_valid_bytes(digits.as_bytes())
 }
 
 /// True when the whole value is a 13–19 digit Luhn-valid PAN (separators allowed).
@@ -83,28 +87,36 @@ pub fn is_pan_value(value: &str) -> bool {
 
 /// Byte ranges of PAN-shaped runs in arbitrary text (`/\d(?:[ ._-]?\d){12,18}/` with Luhn).
 fn pan_ranges(text: &str) -> Vec<(usize, usize)> {
+    // O(N) fast-path: a 13..=19 digit PAN cannot exist when the input has fewer than 13 digits.
+    if text.bytes().filter(u8::is_ascii_digit).count() < 13 {
+        return Vec::new();
+    }
     let bytes = text.as_bytes();
     let mut ranges = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
         let start = index;
-        let mut digits = String::new();
+        let mut digits = [0_u8; 20];
+        let mut digit_len = 0_usize;
         let mut end = index;
         let mut last_digit_end: Option<usize> = None;
         while end < bytes.len() {
             let byte = bytes[end];
             if byte.is_ascii_digit() {
-                digits.push(char::from(byte));
+                if digit_len < digits.len() {
+                    digits[digit_len] = byte;
+                }
+                digit_len += 1;
                 last_digit_end = Some(end + 1);
                 end += 1;
-            } else if matches!(byte, b' ' | b'.' | b'_' | b'-') && !digits.is_empty() {
+            } else if matches!(byte, b' ' | b'.' | b'_' | b'-') && digit_len > 0 {
                 end += 1;
             } else {
                 break;
             }
         }
         let candidate_end = last_digit_end.unwrap_or(start);
-        if (13..=19).contains(&digits.len()) && luhn_valid(&digits) {
+        if (13..=19).contains(&digit_len) && luhn_valid_bytes(&digits[..digit_len]) {
             ranges.push((start, candidate_end));
         }
         index = if candidate_end > start {
@@ -203,6 +215,14 @@ mod tests {
             "card [REDACTED_PAN] declined"
         );
         assert_eq!(redact_pan_text("reference 12345"), "reference 12345");
+        // Fewer than 13 digits hits the O(N) fast-path.
+        assert_eq!(
+            redact_pan_text("order 123456789012 ok"),
+            "order 123456789012 ok"
+        );
+        // 20+ digits exceeds the 13..=19 PAN range without panicking or false-matching.
+        let twenty = "12345678901234567890";
+        assert_eq!(redact_pan_text(twenty), twenty);
     }
 
     #[test]

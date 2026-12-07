@@ -89,10 +89,22 @@ impl CheckoutPorts {
                     .collect()
             })
             .unwrap_or_default();
+        let mut extra_ports = vec![4104, 8444, 4000, 4005];
+        for key in ["FAKE_RAILS_PUBLIC_BASE_URL", "FAKE_RAILS_CONTROL_URL"] {
+            if let Ok(raw) = std::env::var(key) {
+                if let Ok(parsed) = url::Url::parse(raw.trim()) {
+                    if let Some(port) = parsed.port() {
+                        if !extra_ports.contains(&port) {
+                            extra_ports.push(port);
+                        }
+                    }
+                }
+            }
+        }
         let egress_config = EgressAdapterConfig {
             allow_insecure_http,
             allow_private_hosts,
-            extra_ports: vec![4104, 8444, 4000, 4005],
+            extra_ports,
             allow_any_host,
             trust_roots_pem: Vec::new(),
             resolver: None,
@@ -106,9 +118,16 @@ impl CheckoutPorts {
             vault.clone(),
             egress_config,
         ));
-        let store = Arc::new(PgFlowStore::new(pool.clone()).with_context_cipher(vault.clone()));
-        let slots = Arc::new(PgSlotStore::new(pool.clone()));
-        let ledger = Arc::new(PgLedgerAdapter::new(pool.clone()));
+        let store = Arc::new(
+            PgFlowStore::new(pool.clone())
+                .with_context_cipher(vault.clone())
+                .with_async_step_log_batcher(),
+        );
+        let account_cache =
+            Arc::new(pg_ledger::AccountCache::new().with_fallback_ttl(Duration::from_secs(5)));
+        let slots =
+            Arc::new(PgSlotStore::new(pool.clone()).with_account_cache(account_cache.clone()));
+        let ledger = Arc::new(PgLedgerAdapter::new(pool.clone()).with_account_cache(account_cache));
         let finalizer = Arc::new(PgFinalizeUnit::new(
             pool.clone(),
             store.clone(),

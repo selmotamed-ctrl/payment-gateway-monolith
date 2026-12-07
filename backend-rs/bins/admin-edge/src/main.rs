@@ -170,6 +170,7 @@ async fn serve() -> io::Result<()> {
             .service(web::resource("/{tail}*").to(dispatch::handle))
             .service(web::resource("/").to(dispatch::handle))
     })
+    .workers(edge_workers())
     .graceful_shutdown_timeout(Seconds(10))
     .listen(listener, SharedCfg::new("pg-admin-edge"))?;
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
@@ -179,4 +180,16 @@ async fn serve() -> io::Result<()> {
         metrics.shutdown();
     }
     outcome
+}
+
+fn edge_workers() -> usize {
+    std::env::var("EDGE_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|count| count.max(1))
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+        })
 }

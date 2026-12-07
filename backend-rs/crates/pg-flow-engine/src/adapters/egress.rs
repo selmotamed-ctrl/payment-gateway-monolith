@@ -163,6 +163,7 @@ pub struct PgEgressAdapter {
     vault: Arc<PgVaultAdapter>,
     config: EgressAdapterConfig,
     clients: RwLock<HashMap<String, Arc<EgressClient>>>,
+    version_configs: RwLock<HashMap<(String, String), VersionRow>>,
     credentials: PgCredentialResolver,
 }
 
@@ -179,6 +180,14 @@ impl std::fmt::Debug for PgEgressAdapter {
                     .map(|clients| clients.len())
                     .unwrap_or(0),
             )
+            .field(
+                "version_configs",
+                &self
+                    .version_configs
+                    .read()
+                    .map(|configs| configs.len())
+                    .unwrap_or(0),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -191,6 +200,7 @@ impl PgEgressAdapter {
             vault,
             config,
             clients: RwLock::new(HashMap::new()),
+            version_configs: RwLock::new(HashMap::new()),
             credentials: PgCredentialResolver::default(),
         }
     }
@@ -201,18 +211,24 @@ impl PgEgressAdapter {
         self.credentials.clone()
     }
 
-    /// Drops the cached clients and credentials of a gateway version (a credential rotation or a
-    /// version activation).
+    /// Drops the cached clients, version configs and credentials of a gateway version (a credential
+    /// rotation or a version activation).
     pub fn invalidate_version(&self, gateway_version_id: &str) {
         if let Ok(mut clients) = self.clients.write() {
             clients.retain(|key, _| !key.starts_with(&format!("{gateway_version_id}|")));
         }
+        if let Ok(mut configs) = self.version_configs.write() {
+            configs.retain(|(version_id, _), _| version_id != gateway_version_id);
+        }
     }
 
-    /// Drops every cached client and credential entry.
+    /// Drops every cached client, version config and credential entry.
     pub fn invalidate_all(&self) {
         if let Ok(mut clients) = self.clients.write() {
             clients.clear();
+        }
+        if let Ok(mut configs) = self.version_configs.write() {
+            configs.clear();
         }
         if let Ok(mut entries) = self.credentials.cache.entries.write() {
             entries.clear();
@@ -255,55 +271,10 @@ impl PgEgressAdapter {
             )
         })?;
         let credentials = self.credentials_for(attempt).await?;
-
-        let row = sqlx::query_as::<_, VersionRow>(
-            r#"
-SELECT gv.gateway_id::text                       AS gateway_id,
-       gv.id::text                               AS gateway_version_id,
-       ga.method::text                           AS auth_method,
-       ga.auth_apply::text                       AS auth_apply,
-       ga.refresh_config_json                    AS refresh_config,
-       ge.env::text                              AS env,
-       ge.allowed_hosts                          AS allowed_hosts,
-       gs.timeout_ms                             AS timeout_ms
-  FROM gateway_versions gv
-  LEFT JOIN LATERAL (
-       SELECT * FROM gateway_auth a
-        WHERE a.gateway_version_id = gv.id AND a.env = $2
-        ORDER BY a.created_at ASC LIMIT 1
-  ) ga ON true
-  LEFT JOIN LATERAL (
-       SELECT * FROM gateway_environments e
-        WHERE e.gateway_version_id = gv.id AND e.env = $2::text::"GatewayEnvironmentType"
-        ORDER BY e.created_at ASC LIMIT 1
-  ) ge ON true
-  LEFT JOIN gateway_settings gs ON gs.gateway_version_id = gv.id
- WHERE gv.id = $1::uuid
-"#,
-        )
-        .bind(uuid(gateway_version_id)?)
-        .bind(attempt.env.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| database_error(&error))?;
-        let row = row.ok_or_else(|| {
-            EngineError::new(
-                500,
-                "EGRESS_CONTEXT_MISSING",
-                format!("Gateway version '{gateway_version_id}' does not exist"),
-            )
-        })?;
-
-        // `loadConsumerConfig` falls back to the first auth recipe when the environment has none.
-        let auth_method = match row.auth_method.clone() {
-            Some(method) => Some(method),
-            None => {
-                self.any_auth_method(&row.gateway_version_id, attempt.env.as_str())
-                    .await?
-            }
-        };
+        let env = attempt.env.as_str();
+        let row = self.load_version_row(gateway_version_id, env).await?;
         let auth = build_auth(
-            auth_method.as_deref(),
+            row.auth_method.as_deref(),
             row.auth_apply.as_deref(),
             row.refresh_config.as_ref(),
         )?;
@@ -342,6 +313,68 @@ SELECT gv.gateway_id::text                       AS gateway_id,
                 .and_then(|value| u64::try_from(value).ok())
                 .unwrap_or(15_000),
         })
+    }
+
+    async fn load_version_row(
+        &self,
+        gateway_version_id: &str,
+        env: &str,
+    ) -> Result<VersionRow, EngineError> {
+        let key = (gateway_version_id.to_owned(), env.to_owned());
+        if let Ok(configs) = self.version_configs.read() {
+            if let Some(cached) = configs.get(&key) {
+                return Ok(cached.clone());
+            }
+        }
+        let row = sqlx::query_as::<_, VersionRow>(
+            r#"
+SELECT gv.gateway_id::text                       AS gateway_id,
+       gv.id::text                               AS gateway_version_id,
+       ga.method::text                           AS auth_method,
+       ga.auth_apply::text                       AS auth_apply,
+       ga.refresh_config_json                    AS refresh_config,
+       ge.env::text                              AS env,
+       ge.allowed_hosts                          AS allowed_hosts,
+       gs.timeout_ms                             AS timeout_ms
+  FROM gateway_versions gv
+  LEFT JOIN LATERAL (
+       SELECT * FROM gateway_auth a
+        WHERE a.gateway_version_id = gv.id AND a.env = $2
+        ORDER BY a.created_at ASC LIMIT 1
+  ) ga ON true
+  LEFT JOIN LATERAL (
+       SELECT * FROM gateway_environments e
+        WHERE e.gateway_version_id = gv.id AND e.env = $2::text::"GatewayEnvironmentType"
+        ORDER BY e.created_at ASC LIMIT 1
+  ) ge ON true
+  LEFT JOIN gateway_settings gs ON gs.gateway_version_id = gv.id
+ WHERE gv.id = $1::uuid
+"#,
+        )
+        .bind(uuid(gateway_version_id)?)
+        .bind(env)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| database_error(&error))?;
+        let mut row = row.ok_or_else(|| {
+            EngineError::new(
+                500,
+                "EGRESS_CONTEXT_MISSING",
+                format!("Gateway version '{gateway_version_id}' does not exist"),
+            )
+        })?;
+
+        // `loadConsumerConfig` falls back to the first auth recipe when the environment has none.
+        if row.auth_method.is_none() {
+            row.auth_method = self.any_auth_method(&row.gateway_version_id, env).await?;
+        }
+        if let Ok(mut configs) = self.version_configs.write() {
+            if configs.len() > 4096 {
+                configs.clear();
+            }
+            configs.insert(key, row.clone());
+        }
+        Ok(row)
     }
 
     async fn any_auth_method(
@@ -417,6 +450,15 @@ SELECT gv.gateway_id::text                       AS gateway_id,
                 "The attempt has no credential set",
             )
         })?;
+        if let Some(cached) = self.credentials.cache.get(credential_set_id) {
+            let mut credentials = GatewayCredentials::new();
+            for (key, value) in cached.iter() {
+                if let Some(plaintext) = value.as_str() {
+                    credentials.insert(key, plaintext);
+                }
+            }
+            return Ok(credentials);
+        }
         let rows: Option<(Value,)> =
             sqlx::query_as("SELECT entries_ciphertext FROM credential_sets WHERE id = $1::uuid")
                 .bind(uuid(credential_set_id)?)
@@ -718,7 +760,7 @@ fn database_error(error: &sqlx::Error) -> EngineError {
     )
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct VersionRow {
     gateway_id: String,
     gateway_version_id: String,
@@ -817,5 +859,69 @@ mod tests {
                 placement: pg_egress::AuthPlacement::Header
             }
         );
+    }
+
+    #[tokio::test]
+    async fn version_config_cache_invalidates_by_version_and_all() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres")
+            .expect("lazy pool");
+        let vault = Arc::new(PgVaultAdapter::from_process_env());
+        let adapter = PgEgressAdapter::new(pool, vault, EgressAdapterConfig::default());
+        let sample = |vid: &str, env: &str| VersionRow {
+            gateway_id: "gw-1".to_owned(),
+            gateway_version_id: vid.to_owned(),
+            auth_method: Some("API_KEY".to_owned()),
+            auth_apply: Some("HEADER".to_owned()),
+            refresh_config: None,
+            env: Some(env.to_owned()),
+            allowed_hosts: None,
+            timeout_ms: Some(10_000),
+        };
+        {
+            let mut configs = adapter.version_configs.write().expect("write lock");
+            configs.insert(
+                ("v1".to_owned(), "SANDBOX".to_owned()),
+                sample("v1", "SANDBOX"),
+            );
+            configs.insert(("v1".to_owned(), "LIVE".to_owned()), sample("v1", "LIVE"));
+            configs.insert(
+                ("v2".to_owned(), "SANDBOX".to_owned()),
+                sample("v2", "SANDBOX"),
+            );
+        }
+        adapter.invalidate_version("v1");
+        {
+            let configs = adapter.version_configs.read().expect("read lock");
+            assert_eq!(configs.len(), 1);
+            assert!(configs.contains_key(&("v2".to_owned(), "SANDBOX".to_owned())));
+        }
+        adapter.invalidate_all();
+        assert!(adapter
+            .version_configs
+            .read()
+            .expect("read lock")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn credentials_for_returns_cached_credentials_without_querying_db() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres")
+            .expect("lazy pool");
+        let vault = Arc::new(PgVaultAdapter::from_process_env());
+        let adapter = PgEgressAdapter::new(pool, vault, EgressAdapterConfig::default());
+        let mut cached = Map::new();
+        cached.insert("apiKey".to_owned(), Value::String("secret-123".to_owned()));
+        adapter.credentials.cache.insert("cs-1", Arc::new(cached));
+
+        let mut attempt = Attempt::new("a1", "ORD-1", rust_decimal::Decimal::ZERO, "LYD");
+        attempt.credential_set_id = Some("cs-1".to_owned());
+
+        let credentials = adapter
+            .credentials_for(&attempt)
+            .await
+            .expect("cached credentials");
+        assert_eq!(credentials.get("apiKey"), Some("secret-123"));
     }
 }

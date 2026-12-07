@@ -138,17 +138,51 @@ pub const INBOUND_PREFIX: [&str; 3] = ["api", "v1", "inbound"];
 /// The mount point of the pay limiter and pay router.
 pub const PAY_PREFIX: [&str; 3] = ["api", "v1", "pay"];
 
+/// Iterate raw request path segments as `&str`, dropping at most one trailing slash.
+pub fn iter_path_segments(raw_path: &str) -> impl Iterator<Item = &str> {
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+    let iter = if path.starts_with('/') {
+        let trimmed = path.strip_suffix('/').unwrap_or(path);
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed[1..].split('/'))
+        }
+    } else {
+        None
+    };
+    iter.into_iter().flatten()
+}
+
+/// Whether the raw path is `/health` (case-insensitive, optional trailing slash).
+#[must_use]
+pub fn is_health_path(raw_path: &str) -> bool {
+    let mut segments = iter_path_segments(raw_path);
+    segments
+        .next()
+        .is_some_and(|segment| is_static(segment, "health"))
+        && segments.next().is_none()
+}
+
+/// Whether the raw path starts with the 3 static prefix segments.
+#[must_use]
+pub fn has_prefix_segments(raw_path: &str, prefix: [&str; 3]) -> bool {
+    let mut segments = iter_path_segments(raw_path);
+    segments
+        .next()
+        .is_some_and(|segment| is_static(segment, prefix[0]))
+        && segments
+            .next()
+            .is_some_and(|segment| is_static(segment, prefix[1]))
+        && segments
+            .next()
+            .is_some_and(|segment| is_static(segment, prefix[2]))
+}
+
 /// Split a raw request path into segments, dropping one trailing slash.
 #[must_use]
 pub fn path_segments(raw_path: &str) -> Vec<String> {
-    let path = raw_path.split('?').next().unwrap_or(raw_path);
-    let mut segments: Vec<String> = path.split('/').skip(1).map(str::to_owned).collect();
-    // Express non-strict routing accepts ONE optional trailing slash; an interior or repeated
-    // empty segment must not become a valid path (`/api//v1/pay` is not `/api/v1/pay`).
-    if segments.last().is_some_and(String::is_empty) {
-        segments.pop();
-    }
-    segments
+    iter_path_segments(raw_path).map(str::to_owned).collect()
 }
 
 /// Percent-decode one path segment (`decodeURIComponent` semantics, UTF-8).
@@ -213,23 +247,46 @@ pub fn under_inbound_prefix(segments: &[String]) -> bool {
 /// Match a request against the checkout route table.
 #[must_use]
 pub fn match_route(method: &Method, raw_path: &str) -> Option<RouteMatch> {
-    let segments: Vec<String> = path_segments(raw_path);
-    if segments.len() == 1 && is_static(&segments[0], "health") {
+    let mut iter = iter_path_segments(raw_path);
+    let s0 = iter.next()?;
+    if is_static(s0, "health") && iter.next().is_none() {
         return is_get(method).then(|| RouteMatch::new(Route::Health));
     }
-    if under_inbound_prefix(&segments) {
-        let mut matched = RouteMatch::new(Route::Inbound);
-        matched.inbound_segments = segments[3..].to_vec();
-        return Some(matched);
-    }
-    if segments.len() < 3 || !is_static(&segments[0], "api") || !is_static(&segments[1], "v1") {
+    let s1 = iter.next()?;
+    let s2 = iter.next()?;
+    if !is_static(s0, "api") || !is_static(s1, "v1") {
         return None;
     }
-    match (segments[2].as_str(), method) {
-        (third, _) if is_static(third, "pay") => match_pay(method, &segments),
-        (third, _) if is_static(third, "return") => match_return(method, &segments),
-        (third, _) if is_static(third, "verify") => match_certificate(method, &segments),
-        _ => None,
+    if is_static(s2, "inbound") {
+        let mut matched = RouteMatch::new(Route::Inbound);
+        matched.inbound_segments = iter.map(str::to_owned).collect();
+        return Some(matched);
+    }
+    let s3 = iter.next();
+    let s4 = iter.next();
+    let s5 = iter.next();
+    let s6 = iter.next();
+    if iter.next().is_some() {
+        return None;
+    }
+    let mut buf = [""; 7];
+    buf[0] = s0;
+    buf[1] = s1;
+    buf[2] = s2;
+    let mut len = 3;
+    for segment in [s3, s4, s5, s6].into_iter().flatten() {
+        buf[len] = segment;
+        len += 1;
+    }
+    let segments = &buf[..len];
+    if is_static(s2, "pay") {
+        match_pay(method, segments)
+    } else if is_static(s2, "return") {
+        match_return(method, segments)
+    } else if is_static(s2, "verify") {
+        match_certificate(method, segments)
+    } else {
+        None
     }
 }
 
@@ -244,21 +301,21 @@ fn set_param(
     }
 }
 
-fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
+fn match_pay(method: &Method, segments: &[&str]) -> Option<RouteMatch> {
     // /api/v1/pay/:linkKey
     if segments.len() == 4 {
         return is_get(method).then(|| {
             let mut matched = RouteMatch::new(Route::PayLink);
-            set_param(&mut matched, &segments[3], |matched, value| {
+            set_param(&mut matched, segments[3], |matched, value| {
                 matched.link_key = Some(value);
             });
             matched
         });
     }
     if segments.len() == 5 {
-        let mut matched = RouteMatch::new(if is_static(&segments[4], "initiate") {
+        let mut matched = RouteMatch::new(if is_static(segments[4], "initiate") {
             Route::Initiate
-        } else if is_static(&segments[4], "sandbox-accounts") {
+        } else if is_static(segments[4], "sandbox-accounts") {
             if is_post(method) {
                 Route::SandboxAccountsCreate
             } else if is_get(method) {
@@ -276,22 +333,22 @@ fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
         {
             return None;
         }
-        set_param(&mut matched, &segments[3], |matched, value| {
+        set_param(&mut matched, segments[3], |matched, value| {
             matched.link_key = Some(value);
         });
         return Some(matched);
     }
     if segments.len() == 6 {
-        if !is_static(&segments[4], "logs") {
-            if is_static(&segments[4], "sandbox-accounts") {
+        if !is_static(segments[4], "logs") {
+            if is_static(segments[4], "sandbox-accounts") {
                 if !matches!(method, &Method::PATCH) {
                     return None;
                 }
                 let mut matched = RouteMatch::new(Route::SandboxAccountPatch);
-                set_param(&mut matched, &segments[3], |matched, value| {
+                set_param(&mut matched, segments[3], |matched, value| {
                     matched.link_key = Some(value);
                 });
-                set_param(&mut matched, &segments[5], |matched, value| {
+                set_param(&mut matched, segments[5], |matched, value| {
                     matched.account_id = Some(value);
                 });
                 return Some(matched);
@@ -299,10 +356,10 @@ fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
             return None;
         }
         let mut matched = RouteMatch::new(Route::AttemptLogs);
-        set_param(&mut matched, &segments[3], |matched, value| {
+        set_param(&mut matched, segments[3], |matched, value| {
             matched.link_key = Some(value);
         });
-        set_param(&mut matched, &segments[5], |matched, value| {
+        set_param(&mut matched, segments[5], |matched, value| {
             matched.attempt_id = Some(value);
         });
         if is_get(method) {
@@ -310,22 +367,22 @@ fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
         }
         return None;
     }
-    if segments.len() == 7 && is_static(&segments[4], "logs") {
-        let route = if is_static(&segments[6], "status") {
+    if segments.len() == 7 && is_static(segments[4], "logs") {
+        let route = if is_static(segments[6], "status") {
             Route::AttemptStatus
-        } else if is_static(&segments[6], "confirm") {
+        } else if is_static(segments[6], "confirm") {
             Route::Confirm
-        } else if is_static(&segments[6], "resend") {
+        } else if is_static(segments[6], "resend") {
             Route::Resend
-        } else if is_static(&segments[6], "cancel") {
+        } else if is_static(segments[6], "cancel") {
             Route::Cancel
-        } else if is_static(&segments[6], "capture") {
+        } else if is_static(segments[6], "capture") {
             Route::Capture
-        } else if is_static(&segments[6], "client-event") {
+        } else if is_static(segments[6], "client-event") {
             Route::ClientEvent
-        } else if is_static(&segments[6], "sandbox-inspector") {
+        } else if is_static(segments[6], "sandbox-inspector") {
             Route::SandboxInspector
-        } else if is_static(&segments[6], "sandbox-simulate") {
+        } else if is_static(segments[6], "sandbox-simulate") {
             Route::SandboxSimulate
         } else {
             return None;
@@ -338,23 +395,23 @@ fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
             return None;
         }
         let mut matched = RouteMatch::new(route);
-        set_param(&mut matched, &segments[3], |matched, value| {
+        set_param(&mut matched, segments[3], |matched, value| {
             matched.link_key = Some(value);
         });
-        set_param(&mut matched, &segments[5], |matched, value| {
+        set_param(&mut matched, segments[5], |matched, value| {
             matched.attempt_id = Some(value);
         });
         return Some(matched);
     }
-    if segments.len() == 7 && is_static(&segments[4], "sandbox-accounts") {
-        if !is_static(&segments[6], "movements") || !is_get(method) {
+    if segments.len() == 7 && is_static(segments[4], "sandbox-accounts") {
+        if !is_static(segments[6], "movements") || !is_get(method) {
             return None;
         }
         let mut matched = RouteMatch::new(Route::SandboxAccountMovements);
-        set_param(&mut matched, &segments[3], |matched, value| {
+        set_param(&mut matched, segments[3], |matched, value| {
             matched.link_key = Some(value);
         });
-        set_param(&mut matched, &segments[5], |matched, value| {
+        set_param(&mut matched, segments[5], |matched, value| {
             matched.account_id = Some(value);
         });
         return Some(matched);
@@ -362,23 +419,23 @@ fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
     None
 }
 
-fn match_return(method: &Method, segments: &[String]) -> Option<RouteMatch> {
+fn match_return(method: &Method, segments: &[&str]) -> Option<RouteMatch> {
     if segments.len() != 4 || !(is_get(method) || is_post(method)) {
         return None;
     }
     let mut matched = RouteMatch::new(Route::Return);
-    set_param(&mut matched, &segments[3], |matched, value| {
+    set_param(&mut matched, segments[3], |matched, value| {
         matched.attempt_token = Some(value);
     });
     Some(matched)
 }
 
-fn match_certificate(method: &Method, segments: &[String]) -> Option<RouteMatch> {
-    if segments.len() != 5 || !is_get(method) || !is_static(&segments[3], "certificate") {
+fn match_certificate(method: &Method, segments: &[&str]) -> Option<RouteMatch> {
+    if segments.len() != 5 || !is_get(method) || !is_static(segments[3], "certificate") {
         return None;
     }
     let mut matched = RouteMatch::new(Route::Certificate);
-    set_param(&mut matched, &segments[4], |matched, value| {
+    set_param(&mut matched, segments[4], |matched, value| {
         matched.public_id = Some(value);
     });
     Some(matched)
@@ -397,11 +454,10 @@ pub fn inbound_method_not_allowed() -> (StatusCode, &'static str) {
 /// contributes to the default answer. An unknown path answers an empty list (404).
 #[must_use]
 pub fn allowed_methods(raw_path: &str) -> Vec<&'static str> {
-    let segments = path_segments(raw_path);
-    if segments.len() == 1 && is_static(&segments[0], "health") {
+    if is_health_path(raw_path) {
         return vec!["GET", "HEAD"];
     }
-    if under_inbound_prefix(&segments) {
+    if has_prefix_segments(raw_path, INBOUND_PREFIX) {
         return Vec::new();
     }
     let mut methods = Vec::new();

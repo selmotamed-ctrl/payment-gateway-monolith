@@ -1222,40 +1222,6 @@ async fn flushed_lsn(pool: &PgPool) -> Option<String> {
         .ok()
 }
 
-/// The confirm commerce gate statuses (`loadLink` columns the confirm route reads).
-struct CommerceStatuses {
-    application_status: String,
-    wallet_status: String,
-    merchant_status: String,
-}
-
-async fn commerce_statuses(
-    pool: &PgPool,
-    link_key: &str,
-) -> Result<Option<CommerceStatuses>, ApiError> {
-    let row = sqlx::query(
-        "SELECT a.status::text AS application_status, w.status::text AS wallet_status,
-                m.status::text AS merchant_status
-           FROM payment_links pl
-           JOIN applications a ON a.id = pl.application_id
-           JOIN merchants m ON m.id = a.merchant_id
-           JOIN wallets w ON w.id = pl.wallet_id
-          WHERE pl.key = $1",
-    )
-    .bind(link_key)
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(CommerceStatuses {
-        application_status: super::get_string(&row, "application_status")?,
-        wallet_status: super::get_string(&row, "wallet_status")?,
-        merchant_status: super::get_string(&row, "merchant_status")?,
-    }))
-}
-
 fn normalized_status(status: &str) -> String {
     status.trim().to_ascii_uppercase()
 }
@@ -1325,14 +1291,41 @@ async fn confirm_inner(
     let attempt_id =
         super::attempt_id_parameter(super::path_param(CONFIRM_PATH, request.path(), "attemptId"))?;
     let parsed = parse_confirm_body(body.as_ref())?;
-    let attempt = super::load_attempt(&state.pools.main, &link_key, &attempt_id).await?;
-    if attempt.status == "SUCCEEDED" {
+    let loaded = state
+        .checkout
+        .store
+        .load_attempt_with_link_commerce(&link_key, &attempt_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "checkout attempt load failed");
+            ApiError::server_error()
+        })?;
+    let Some((attempt_row, statuses)) = loaded else {
+        let link = sqlx::query("SELECT id FROM payment_links WHERE key = $1")
+            .bind(&link_key)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(database_error)?;
+        if link.is_none() {
+            return Err(ApiError::new(
+                404,
+                "PAYMENT_LINK_NOT_FOUND",
+                "The payment link does not exist",
+            ));
+        }
+        return Err(ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The payment attempt does not exist",
+        ));
+    };
+    if attempt_row.status.as_str() == "SUCCEEDED" {
         return Ok(json_ok(&json!({
-            "attemptId": attempt.id.to_string(),
-            "status": attempt.status,
+            "attemptId": attempt_row.id,
+            "status": attempt_row.status.as_str(),
         })));
     }
-    if !CONFIRMABLE_STATUSES.contains(&attempt.status.as_str()) {
+    if !CONFIRMABLE_STATUSES.contains(&attempt_row.status.as_str()) {
         return Err(ApiError::new(
             409,
             "ATTEMPT_NOT_CONFIRMABLE",
@@ -1340,31 +1333,37 @@ async fn confirm_inner(
         ));
     }
     // Continuing a payment (the SUBMIT phase) needs an active application and wallet too.
-    if let Some(link) = super::load_link(&state.pools.main, &link_key).await? {
-        super::assert_plane_matches(state, &link)?;
-        if let Some(statuses) = commerce_statuses(&state.pools.main, &link_key).await? {
-            let merchant_status = if link.env == "LIVE" {
-                statuses.merchant_status.as_str()
-            } else {
-                "ACTIVE"
-            };
-            assert_commerce_active(
-                merchant_status,
-                &statuses.application_status,
-                &statuses.wallet_status,
-            )?;
-        }
+    let plane = state.config.execution_plane.as_str();
+    if statuses.link_env != plane {
+        return Err(ApiError::new(
+            409,
+            "ENVIRONMENT_PLANE_MISMATCH",
+            format!(
+                "Payment link environment ({}) does not match execution plane ({plane})",
+                statuses.link_env
+            ),
+        ));
+    }
+    if let Some(wallet_status) = statuses.wallet_status.as_deref() {
+        let merchant_status = if statuses.link_env == "LIVE" {
+            statuses.merchant_status.as_str()
+        } else {
+            "ACTIVE"
+        };
+        assert_commerce_active(merchant_status, &statuses.application_status, wallet_status)?;
     }
 
-    let attempt_row = domain_attempt(state, &attempt.id.to_string()).await?;
+    let attempt_uuid = Uuid::parse_str(&attempt_row.id).map_err(|_| ApiError::server_error())?;
+    let attempt_id_str = attempt_row.id.clone();
+    let attempt_reference = attempt_row.reference.clone();
     let engine = state.checkout.engine(&attempt_row).await?;
     let mut evidence = Map::new();
     if let Some(otp) = parsed.otp {
         evidence.insert("otp".to_owned(), Value::String(otp));
     }
     let result = engine
-        .confirm(
-            &attempt_row.id,
+        .confirm_with_attempt(
+            attempt_row,
             &evidence,
             ConfirmOptions::claimed(Some(confirm_idempotency_hash(&parsed.idempotency_key)))
                 .without_finalize(),
@@ -1373,43 +1372,65 @@ async fn confirm_inner(
         .map_err(engine_api_error)?;
     // The verified SUBMIT is now claimed (AUTHORIZING) but not settled: one transaction owns the
     // claim, slot decision, ledger posting and status write (TS `transactionRunner(finalize)`).
-    if result.status.as_str() == "AUTHORIZING" {
-        let finalized = state
+    let status = if result.status.as_str() == "AUTHORIZING" {
+        let finalized = match state
             .checkout
             .finalizer
-            .finalize_success(&attempt_row.id)
+            .finalize_success_with_patch(&result.attempt.id, result.deferred_phase_patch.clone())
             .await
-            .map_err(engine_api_error)?;
+        {
+            Ok(finalized) => finalized,
+            Err(error) => {
+                if let Some(patch) = result.deferred_phase_patch.clone() {
+                    if let Err(persist_err) = pg_flow_engine::ports::FlowStore::update_attempt(
+                        state.checkout.store.as_ref(),
+                        &result.attempt.id,
+                        patch,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            %persist_err,
+                            attempt = %attempt_id_str,
+                            "deferred phase outputs fallback write failed after finalize error"
+                        );
+                    }
+                }
+                return Err(engine_api_error(error));
+            }
+        };
         if !finalized.idempotent {
             // The payment is already committed; the tail (transition event, sealed trusted facts,
             // late-success case, reporting) must never turn a settled payment into an error.
             if let Err(error) = engine.after_finalize(&finalized).await {
-                tracing::error!(%error, attempt = %attempt.id, "post-finalize tail failed");
+                tracing::error!(%error, attempt = %attempt_id_str, "post-finalize tail failed");
             }
         }
-    }
-    let status = current_status(&state.pools.main, attempt.id)
-        .await?
-        .unwrap_or_else(|| result.status.as_str().to_owned());
+        finalized.attempt.status.as_str().to_owned()
+    } else {
+        result.status.as_str().to_owned()
+    };
     let client_action = result
         .client_action
         .as_ref()
         .map(client_action_payload)
         .unwrap_or(Value::Null);
-    if let Err(error) = super::service::persist_attempt_details(
-        &state.pools.main,
-        attempt.id,
-        &attempt_row,
-        (!client_action.is_null()).then_some(&client_action),
-        &result.outputs,
-    )
-    .await
-    {
-        tracing::warn!(%error, attempt = %attempt.id, "payment attempt details were not persisted");
+    if !client_action.is_null() {
+        if let Err(error) = super::service::persist_attempt_details(
+            &state.pools.main,
+            attempt_uuid,
+            &result.attempt,
+            Some(&client_action),
+            &result.outputs,
+        )
+        .await
+        {
+            tracing::warn!(%error, attempt = %attempt_id_str, "payment attempt details were not persisted");
+        }
     }
     let payload = json!({
-        "attemptId": attempt.id.to_string(),
-        "reference": attempt.reference,
+        "attemptId": attempt_id_str,
+        "reference": attempt_reference,
         "status": status,
         "canonicalError": result.canonical_error,
         "clientAction": client_action,
@@ -1873,24 +1894,6 @@ async fn settlement_fetch_inner(
             tracing::warn!(%error, attempt = %attempt.id, "settlement outputs were not persisted");
         }
     }
-    let mut merged_outputs = attempt
-        .public_outputs
-        .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    merged_outputs.extend(outputs.clone());
-    if let Err(error) = super::service::persist_attempt_details(
-        &state.pools.main,
-        attempt.id,
-        &attempt_row,
-        None,
-        &merged_outputs,
-    )
-    .await
-    {
-        tracing::warn!(%error, attempt = %attempt.id, "settlement details were not persisted");
-    }
     Ok(json_ok(&json!({
         "attemptId": attempt.id.to_string(),
         "reference": attempt.reference,
@@ -1947,9 +1950,7 @@ async fn client_event_inner(
         .inquire(&attempt_row.id)
         .await
         .map_err(engine_api_error)?;
-    let status = current_status(&state.pools.main, attempt.id)
-        .await?
-        .unwrap_or_else(|| result.status.as_str().to_owned());
+    let status = result.status.as_str().to_owned();
     Ok(json_ok(&json!({
         "attemptId": attempt.id.to_string(),
         "status": status,
@@ -2026,10 +2027,15 @@ pub(super) async fn return_inner(
             .map_err(engine_api_error)?;
         inquired_status = Some(result.status.as_str().to_owned());
     }
-    let status = current_status(&state.pools.main, id)
-        .await?
-        .or(inquired_status)
-        .unwrap_or(initial_status);
+    let status = if let Some(status) = inquired_status {
+        status
+    } else if initial_status == "SUCCEEDED" {
+        initial_status
+    } else {
+        current_status(&state.pools.main, id)
+            .await?
+            .unwrap_or(initial_status)
+    };
     Ok(json_ok(&json!({
         "attemptId": id.to_string(),
         "reference": reference,

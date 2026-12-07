@@ -24,13 +24,14 @@ use ntex::web::HttpRequest;
 use pg_domain_auth::Principal;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::visible_rails::{self, evaluate_daily_cap, rounding_mode, VisibleRail, VisibleResult};
-use super::{assert_plane_matches, load_link, path_param, PAY_PATH};
+use super::visible_rails::{
+    self, evaluate_daily_cap, rounding_mode, CheckoutMetadata, CommissionProfileRecord, VisibleRail,
+};
+use super::{assert_plane_matches, load_link_cached, path_param, PAY_PATH};
 use crate::http;
-use crate::routes::common::{database_error, json_ok, money4};
+use crate::routes::common::{json_ok, money4};
 use crate::routes::merchant::commerce_writes::allowed_redirect_url;
 use crate::routes::HandlerFuture;
 use crate::state::AppState;
@@ -47,6 +48,20 @@ pub(super) struct ProfileFees {
     pub(super) max_fee: Option<Decimal>,
     pub(super) tiers_json: Option<Value>,
     pub(super) rounding_mode: Option<String>,
+}
+
+impl From<&CommissionProfileRecord> for ProfileFees {
+    fn from(record: &CommissionProfileRecord) -> Self {
+        Self {
+            calc_type: record.calc_type.clone(),
+            flat_fee: record.flat_fee,
+            percentage_rate: record.percentage_rate,
+            min_fee: record.min_fee,
+            max_fee: record.max_fee,
+            tiers_json: record.tiers_json.clone(),
+            rounding_mode: record.rounding_mode.clone(),
+        }
+    }
 }
 
 /// `CommissionBreakdown`.
@@ -88,7 +103,7 @@ pub(super) fn pay_link<'a>(
                 Ok(link_key) => link_key,
                 Err(error) => return http::error_response(request, error),
             };
-        let link = match load_link(&state.pools.main, &link_key).await {
+        let link = match load_link_cached(&state.pools.main, &link_key).await {
             Ok(Some(link)) => link,
             Ok(None) => {
                 return http::error_response(
@@ -107,14 +122,25 @@ pub(super) fn pay_link<'a>(
         }
         let env = state.config.execution_plane.as_str();
         let now = chrono::Utc::now();
-        let catalog = match visible_rails::load_catalog(&state.pools.main, now).await {
-            Ok(catalog) => catalog,
+        let metadata = match visible_rails::load_metadata(&state.pools.main).await {
+            Ok(metadata) => metadata,
             Err(error) => return http::error_response(request, error),
         };
-        let policy = match visible_rails::load_routing_policy(&state.pools.main).await {
-            Ok(policy) => policy,
-            Err(error) => return http::error_response(request, error),
+        let processed = if metadata.any_route_has_daily_cap() {
+            match visible_rails::load_daily_processed(
+                &state.pools.main,
+                now,
+                &metadata.gateway_timezone,
+            )
+            .await
+            {
+                Ok(processed) => Some(processed),
+                Err(error) => return http::error_response(request, error),
+            }
+        } else {
+            None
         };
+        let catalog = visible_rails::catalog_from_metadata(&metadata, processed.as_deref());
         let input = visible_rails::VisibleInput {
             application_id: link.application_id,
             merchant_id: link.merchant_id,
@@ -126,21 +152,20 @@ pub(super) fn pay_link<'a>(
             canary_key: &link.key,
             environment: env,
         };
-        let visible = visible_rails::resolve(&input, &catalog, &policy, now);
+        let visible = visible_rails::resolve(&input, &catalog, &metadata.routing_policy, now);
         let rail_ids: Vec<Uuid> = visible.rails.iter().map(|rail| rail.rail.id).collect();
-        let rail_fields = match load_rail_fields(&state.pools.main, &rail_ids).await {
-            Ok(fields) => fields,
-            Err(error) => return http::error_response(request, error),
-        };
-        let profile_fees = match load_profile_fees(&state.pools.main, &visible).await {
-            Ok(fees) => fees,
-            Err(error) => return http::error_response(request, error),
-        };
-        let support_setting = match load_support_setting(&state.pools.main).await {
-            Ok(setting) => setting,
-            Err(error) => return http::error_response(request, error),
-        };
-        let support_config = build_checkout_support_config(support_setting.as_ref(), &link);
+        let rail_fields = rail_fields_for_visible(&metadata, &rail_ids);
+        let profile_fees: std::collections::HashMap<Uuid, ProfileFees> = visible
+            .rails
+            .iter()
+            .map(|rail| {
+                (
+                    rail.commission_profile.id,
+                    ProfileFees::from(&rail.commission_profile),
+                )
+            })
+            .collect();
+        let support_config = build_checkout_support_config(metadata.support_config.as_ref(), &link);
 
         let rails = visible
             .rails
@@ -254,125 +279,44 @@ fn summary_redirect_url(redirect_url: Option<&str>, allowlist: Option<&Value>) -
     allowed_redirect_url(redirect_url, allowlist).map_or(Value::Null, Value::String)
 }
 
-pub(super) async fn load_rail_fields(
-    pool: &PgPool,
-    rail_ids: &[Uuid],
-) -> Result<Vec<(Uuid, Value)>, ApiError> {
-    if rail_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query(
-        "SELECT rail_id, key, type::text AS type, label_ar, label_en, placeholder_ar,
-                placeholder_en, regex, min_length, max_length, required, options_json,
-                sensitivity::text AS sensitivity
-           FROM rail_fields
-          WHERE rail_id = ANY($1)
-          ORDER BY order_index ASC",
-    )
-    .bind(rail_ids.to_vec())
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    rows.into_iter()
-        .map(|row| {
-            let rail_id: Uuid = row.try_get("rail_id").map_err(|_| field_decode_error())?;
-            let options = row
-                .try_get::<Option<Value>, _>("options_json")
-                .map_err(|_| field_decode_error())?
+fn rail_fields_for_visible(metadata: &CheckoutMetadata, rail_ids: &[Uuid]) -> Vec<(Uuid, Value)> {
+    let mut fields = Vec::new();
+    for rail_id in rail_ids {
+        let Some(entries) = metadata.rail_fields.get(rail_id) else {
+            continue;
+        };
+        for entry in entries {
+            let options = entry
+                .options_json
                 .as_ref()
                 .and_then(Value::as_array)
-                .map(|entries| {
-                    Value::Array(entries.iter().map(|entry| Value::String(json_string(entry))).collect())
+                .map(|items| {
+                    Value::Array(
+                        items
+                            .iter()
+                            .map(|item| Value::String(json_string(item)))
+                            .collect(),
+                    )
                 })
                 .unwrap_or(Value::Null);
             let field = json!({
-                "key": row.try_get::<String, _>("key").map_err(|_| field_decode_error())?,
-                "inputType": field_input_type(
-                    &row.try_get::<String, _>("type").map_err(|_| field_decode_error())?,
-                ),
-                "labelAr": row.try_get::<String, _>("label_ar").map_err(|_| field_decode_error())?,
-                "labelEn": row.try_get::<String, _>("label_en").map_err(|_| field_decode_error())?,
-                "placeholderAr": row.try_get::<Option<String>, _>("placeholder_ar").map_err(|_| field_decode_error())?,
-                "placeholderEn": row.try_get::<Option<String>, _>("placeholder_en").map_err(|_| field_decode_error())?,
-                "regex": row.try_get::<Option<String>, _>("regex").map_err(|_| field_decode_error())?,
-                "minLength": row.try_get::<Option<i32>, _>("min_length").map_err(|_| field_decode_error())?,
-                "maxLength": row.try_get::<Option<i32>, _>("max_length").map_err(|_| field_decode_error())?,
-                "required": row.try_get::<bool, _>("required").map_err(|_| field_decode_error())?,
+                "key": entry.key,
+                "inputType": field_input_type(&entry.field_type),
+                "labelAr": entry.label_ar,
+                "labelEn": entry.label_en,
+                "placeholderAr": entry.placeholder_ar,
+                "placeholderEn": entry.placeholder_en,
+                "regex": entry.regex,
+                "minLength": entry.min_length,
+                "maxLength": entry.max_length,
+                "required": entry.required.unwrap_or(false),
                 "options": options,
-                "sensitivity": row.try_get::<String, _>("sensitivity").map_err(|_| field_decode_error())?,
+                "sensitivity": entry.sensitivity,
             });
-            Ok((rail_id, field))
-        })
-        .collect()
-}
-
-pub(super) async fn load_profile_fees(
-    pool: &PgPool,
-    visible: &VisibleResult,
-) -> Result<std::collections::HashMap<Uuid, ProfileFees>, ApiError> {
-    let ids: Vec<Uuid> = visible
-        .rails
-        .iter()
-        .map(|rail| rail.commission_profile.id)
-        .collect();
-    if ids.is_empty() {
-        return Ok(std::collections::HashMap::new());
+            fields.push((*rail_id, field));
+        }
     }
-    let rows = sqlx::query(
-        "SELECT id, calc_type::text AS calc_type, flat_fee, percentage_rate, min_fee, max_fee,
-                tiers_json, rounding_mode
-           FROM commission_profiles
-          WHERE id = ANY($1)",
-    )
-    .bind(&ids)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let mut fees = std::collections::HashMap::new();
-    for row in rows {
-        let id: Uuid = row.try_get("id").map_err(|_| field_decode_error())?;
-        fees.insert(
-            id,
-            ProfileFees {
-                calc_type: row.try_get("calc_type").map_err(|_| field_decode_error())?,
-                flat_fee: row.try_get("flat_fee").map_err(|_| field_decode_error())?,
-                percentage_rate: row
-                    .try_get("percentage_rate")
-                    .map_err(|_| field_decode_error())?,
-                min_fee: row.try_get("min_fee").map_err(|_| field_decode_error())?,
-                max_fee: row.try_get("max_fee").map_err(|_| field_decode_error())?,
-                tiers_json: row
-                    .try_get("tiers_json")
-                    .map_err(|_| field_decode_error())?,
-                rounding_mode: row
-                    .try_get("rounding_mode")
-                    .map_err(|_| field_decode_error())?,
-            },
-        );
-    }
-    Ok(fees)
-}
-
-async fn load_support_setting(pool: &PgPool) -> Result<Option<Value>, ApiError> {
-    let row = sqlx::query(
-        "SELECT value_json FROM platform_settings
-          WHERE key = 'checkout.support_config'
-          ORDER BY version DESC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)?;
-    Ok(match row {
-        Some(row) => row
-            .try_get::<Option<Value>, _>("value_json")
-            .map_err(|_| field_decode_error())?,
-        None => None,
-    })
-}
-
-fn field_decode_error() -> ApiError {
-    tracing::error!("checkout pay-link row could not be decoded");
-    ApiError::server_error()
+    fields
 }
 
 fn visible_rail_json(
@@ -710,6 +654,7 @@ mod tests {
             fee_bearer: fee_bearer.to_owned(),
             split_ratio_json: None,
             state: "PENDING".to_owned(),
+            infinite_use: false,
             env: "LIVE".to_owned(),
             expires_at: None,
             rail_whitelist: None,

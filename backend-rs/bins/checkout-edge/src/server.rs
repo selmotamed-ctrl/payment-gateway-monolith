@@ -28,15 +28,33 @@ use crate::EdgeFailure;
 /// Prometheus prefix of this edge (`pg_checkout_edge_http_requests_total`, …).
 pub const METRICS_PREFIX: &str = "pg_checkout_edge";
 
-const SECURITY_HEADERS: [(&str, &str); 6] = [
-    ("x-content-type-options", "nosniff"),
-    ("referrer-policy", "no-referrer"),
-    ("x-frame-options", "DENY"),
-    ("content-security-policy", "frame-ancestors 'none'"),
+const SECURITY_HEADERS: [(HeaderName, HeaderValue); 6] = [
+    (
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    ),
+    (
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    ),
+    (
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    ),
+    (
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    ),
     // checkout-back/lib/security/index.ts uses `cross-origin`, unlike the shared prose in
     // chapter 2 §2. TS wins (track P).
-    ("cross-origin-resource-policy", "cross-origin"),
-    ("cache-control", "no-store"),
+    (
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    ),
+    (
+        HeaderName::from_static("cache-control"),
+        HeaderValue::from_static("no-store"),
+    ),
 ];
 
 /// The application chain. It is expanded in [`run_server`] and in the test pipeline because the
@@ -141,10 +159,23 @@ pub async fn run_server_with_listener(
         .map(|address| address.to_string())
         .unwrap_or_else(|_| "<listener>".to_owned());
     let server = ntex::web::HttpServer::new(async move |_| app_for!(service.clone()))
+        .workers(edge_workers())
         .graceful_shutdown_timeout(ntex::time::Seconds(10))
         .listen(listener, ntex::SharedCfg::new("pg-edge-rs"))?;
     tracing::info!("checkout-back listening on {bind}");
     server.run().await
+}
+
+fn edge_workers() -> usize {
+    std::env::var("EDGE_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|count| count.max(1))
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+        })
 }
 
 /// Spawn the optional loopback `/metrics` listener (`METRICS_BIND`).
@@ -186,13 +217,7 @@ fn finish_response(
     service: Option<&Arc<EdgeService>>,
 ) {
     for (name, value) in SECURITY_HEADERS {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
-            continue;
-        };
-        if response.headers().contains_key(&name) {
-            continue;
-        }
-        if let Ok(value) = HeaderValue::from_str(value) {
+        if !response.headers().contains_key(&name) {
             response.headers_mut().insert(name, value);
         }
     }
@@ -204,20 +229,18 @@ fn finish_response(
                 HeaderName::from_static("vary"),
                 HeaderValue::from_static("Origin"),
             );
-            let origin = response
+            let allowed = response
                 .request()
                 .headers()
                 .get(ntex::http::header::ORIGIN)
                 .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            if let Some(origin) = origin {
-                if let Some(allowed) = service.config().cors.allow_origin(Some(origin.as_str())) {
-                    if let Ok(value) = HeaderValue::from_str(&allowed) {
-                        response.headers_mut().insert(
-                            HeaderName::from_static("access-control-allow-origin"),
-                            value,
-                        );
-                    }
+                .and_then(|origin| service.config().cors.allow_origin(Some(origin)));
+            if let Some(allowed) = allowed {
+                if let Ok(value) = HeaderValue::from_str(&allowed) {
+                    response.headers_mut().insert(
+                        HeaderName::from_static("access-control-allow-origin"),
+                        value,
+                    );
                 }
             }
         }
@@ -234,8 +257,7 @@ fn finish_response(
     let upstream = response
         .headers()
         .get(UPSTREAM_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+        .and_then(|value| value.to_str().ok());
     record(&AccessRecord {
         request_id: request_id.as_str(),
         method: method.as_str(),
@@ -248,7 +270,7 @@ fn finish_response(
         db_duration_ms: 0,
         // Checkout payer and inbound requests carry no session: there is no actor to name.
         actor_id: None,
-        upstream: upstream.as_deref(),
+        upstream,
     });
 }
 

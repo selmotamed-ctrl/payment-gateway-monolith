@@ -59,6 +59,8 @@ pub struct RouteOverride {
     pub previous_set_at: Option<String>,
     pub previous_expires_at: Option<String>,
     pub previous_set_by: Option<String>,
+    #[serde(default)]
+    pub previous_daily_cap_amount: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,16 +191,18 @@ pub async fn setup(
 
     let mut fake_rails_scenario = None;
     if options.fake_rails == FakeRailsMode::Clean {
-        if let Some(ssh) = &options.ssh {
-            let original = read_fake_rails_scenario(ssh, config).await?;
-            set_fake_rails_scenario(
-                ssh,
-                config,
-                &json!({"overallFailureChancePercent": 0, "latencyMs": {"min": 0, "max": 0}}),
-            )
-            .await?;
-            fake_rails_scenario = original;
-        }
+        let original = read_fake_rails_scenario(http, config).await?;
+        set_fake_rails_scenario(
+            http,
+            config,
+            &json!({
+                "overallFailureChancePercent": 0,
+                "latencyMs": {"min": 0, "max": 0},
+                "bypassMagicTriggers": true
+            }),
+        )
+        .await?;
+        fake_rails_scenario = original;
     }
 
     let mut limit_override = None;
@@ -289,7 +293,8 @@ async fn apply_route_override(
                         coalesce(rr.health_override_reason, ''), \
                         coalesce(to_char(rr.health_override_set_at, 'YYYY-MM-DD\"T\"HH24:MI:SS'), ''), \
                         coalesce(to_char(rr.health_override_expires_at, 'YYYY-MM-DD\"T\"HH24:MI:SS'), ''), \
-                        coalesce(rr.health_override_set_by::text, '') \
+                        coalesce(rr.health_override_set_by::text, ''), \
+                        coalesce(rr.daily_cap_amount::text, '') \
                    FROM rail_routes rr JOIN rails r ON r.id = rr.rail_id \
                   WHERE r.code = '{}' ORDER BY rr.id LIMIT 1;",
                 config.rail_code
@@ -301,7 +306,7 @@ async fn apply_route_override(
         .find(|line| !line.trim().is_empty())
         .context("benchmark rail has no route")?;
     let fields: Vec<&str> = row.split('\t').collect();
-    if fields.len() < 6 {
+    if fields.len() < 7 {
         bail!("route override query returned an unexpected row");
     }
     let route_id = fields[0].to_owned();
@@ -315,6 +320,7 @@ async fn apply_route_override(
         previous_set_at: non_empty(fields[3]),
         previous_expires_at: non_empty(fields[4]),
         previous_set_by: non_empty(fields[5]),
+        previous_daily_cap_amount: non_empty(fields[6]),
     };
     let reason = format!("pg-bench {run_id}");
     ssh.psql(
@@ -325,6 +331,7 @@ async fn apply_route_override(
                health_override_reason = '{}', \
                health_override_set_at = now(), \
                health_override_expires_at = now() + interval '4 hours', \
+               daily_cap_amount = NULL, \
                updated_at = now() \
              WHERE id = '{route_id}';",
             escape_sql(&reason)
@@ -471,25 +478,36 @@ async fn restore_limit_override(ssh: &SshTarget, limit: &LimitOverride) -> Resul
     Ok(())
 }
 
-async fn read_fake_rails_scenario(ssh: &SshTarget, config: &BenchConfig) -> Result<Option<Value>> {
+async fn read_fake_rails_scenario(http: &BenchHttp, config: &BenchConfig) -> Result<Option<Value>> {
     let token = config
         .fake_rails_control_token
         .as_deref()
         .context("FAKE_RAILS_CONTROL_TOKEN is required for --fake-rails=clean")?;
-    let output = fake_rails_curl(
-        ssh,
-        token,
-        "GET",
-        &format!("/control/scenarios/{}", config.rail_code),
-        None,
-    )
-    .await?;
-    let value: Option<Value> = serde_json::from_str(&output).ok();
-    Ok(value.map(|value| value.get("scenario").cloned().unwrap_or(value)))
+    let url = fake_rails_control_url(&config.fake_rails_url, &config.rail_code)?;
+    let response = http
+        .get(
+            &url,
+            &[("x-fake-rails-control-token".to_owned(), token.to_owned())],
+        )
+        .await?;
+    if !response.is_success() {
+        bail!(
+            "reading Fake Rails scenario from {url} failed with HTTP {}: {}",
+            response.status,
+            response.code().unwrap_or("NO_CODE")
+        );
+    }
+    Ok(Some(
+        response
+            .body
+            .get("scenario")
+            .cloned()
+            .unwrap_or(response.body),
+    ))
 }
 
 async fn set_fake_rails_scenario(
-    ssh: &SshTarget,
+    http: &BenchHttp,
     config: &BenchConfig,
     scenario: &Value,
 ) -> Result<()> {
@@ -497,47 +515,59 @@ async fn set_fake_rails_scenario(
         .fake_rails_control_token
         .as_deref()
         .context("FAKE_RAILS_CONTROL_TOKEN is required for --fake-rails=clean")?;
-    let body = serde_json::to_string(scenario).context("scenario JSON")?;
-    let _ = fake_rails_curl(
-        ssh,
-        token,
-        "PUT",
-        &format!("/control/scenarios/{}", config.rail_code),
-        Some(&body),
-    )
-    .await?;
+    let url = fake_rails_control_url(&config.fake_rails_url, &config.rail_code)?;
+    let response = http
+        .request(
+            reqwest::Method::PUT,
+            &url,
+            &[("x-fake-rails-control-token".to_owned(), token.to_owned())],
+            Some(scenario),
+            Duration::from_secs(10),
+        )
+        .await?;
+    if !response.is_success() {
+        bail!(
+            "updating Fake Rails scenario at {url} failed with HTTP {}: {}",
+            response.status,
+            response.code().unwrap_or("NO_CODE")
+        );
+    }
     Ok(())
 }
 
-async fn fake_rails_curl(
-    ssh: &SshTarget,
-    token: &str,
-    method: &str,
-    path: &str,
-    body: Option<&str>,
-) -> Result<String> {
-    if !is_safe_path(path) {
-        bail!("unsafe Fake Rails control path");
+fn fake_rails_control_url(base: &str, rail_code: &str) -> Result<String> {
+    if !is_safe_rail(rail_code) {
+        bail!("unsafe rail code {rail_code}");
     }
-    let data = body.unwrap_or("{}");
-    let script = format!(
-        "set -e\n\
-         umask 077\n\
-         H=$(mktemp)\n\
-         D=$(mktemp)\n\
-         trap 'rm -f \"$H\" \"$D\"' EXIT\n\
-         printf '%s\\n' 'x-fake-rails-control-token: {token}' > \"$H\"\n\
-         printf '%s' '{data}' > \"$D\"\n\
-         curl -sS --max-time 10 -H @\"$H\" -H 'content-type: application/json' -X {method} \
-           --data-binary @\"$D\" 'http://127.0.0.1:4104{path}'\n"
-    );
-    ssh.run_script(&script, false, Duration::from_secs(20))
-        .await
+    let trimmed = base.trim().trim_end_matches('/');
+    let origin = if let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    {
+        let (host_port, _) = rest.split_once('/').unwrap_or((rest, ""));
+        let scheme = if trimmed.starts_with("https://") {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{host_port}")
+    } else {
+        trimmed.to_owned()
+    };
+    Ok(format!("{origin}/control/scenarios/{rail_code}"))
 }
 
 /// Restore the route-health override and Fake Rails scenario recorded in `fixtures.json`.
-pub async fn cleanup(config: &BenchConfig, run_dir: &Path, ssh: Option<&SshTarget>) -> Result<()> {
+pub async fn cleanup(
+    config: &BenchConfig,
+    http: &BenchHttp,
+    run_dir: &Path,
+    ssh: Option<&SshTarget>,
+) -> Result<()> {
     let mut state = read_state(run_dir)?;
+    if let Some(scenario) = &state.fake_rails_scenario {
+        set_fake_rails_scenario(http, config, scenario).await?;
+    }
     if let Some(ssh) = ssh {
         if let Some(route) = &state.route_override {
             if !is_uuid(&route.route_id) {
@@ -549,11 +579,13 @@ pub async fn cleanup(config: &BenchConfig, run_dir: &Path, ssh: Option<&SshTarge
                      health_override_reason = {}, \
                      health_override_set_at = {}, \
                      health_override_expires_at = {}, \
-                     health_override_set_by = {}, updated_at = now() WHERE id = '{}';",
+                     health_override_set_by = {}, \
+                     daily_cap_amount = {}, updated_at = now() WHERE id = '{}';",
                     sql_option(route.previous_reason.as_deref()),
                     sql_timestamp(route.previous_set_at.as_deref()),
                     sql_timestamp(route.previous_expires_at.as_deref()),
                     sql_option(route.previous_set_by.as_deref()),
+                    sql_option(route.previous_daily_cap_amount.as_deref()),
                     route.route_id
                 )
             } else {
@@ -561,7 +593,9 @@ pub async fn cleanup(config: &BenchConfig, run_dir: &Path, ssh: Option<&SshTarge
                     "UPDATE rail_routes SET health_override_state = NULL, \
                      health_override_reason = NULL, health_override_set_at = NULL, \
                      health_override_expires_at = NULL, health_override_set_by = NULL, \
+                     daily_cap_amount = {}, \
                      updated_at = now() WHERE id = '{}';",
+                    sql_option(route.previous_daily_cap_amount.as_deref()),
                     route.route_id
                 )
             };
@@ -572,9 +606,6 @@ pub async fn cleanup(config: &BenchConfig, run_dir: &Path, ssh: Option<&SshTarge
         }
         if let Some(limit) = &state.limit_override {
             restore_limit_override(ssh, limit).await?;
-        }
-        if let Some(scenario) = &state.fake_rails_scenario {
-            set_fake_rails_scenario(ssh, config, scenario).await?;
         }
         cleanup_benchmark_data(ssh, config, &state).await?;
         // The token is revoked above; do not keep the plaintext secret in a cleaned fixture.
@@ -687,13 +718,6 @@ fn is_safe_link_key(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
-fn is_safe_path(value: &str) -> bool {
-    value.starts_with("/control/scenarios/")
-        && !value.contains('\'')
-        && !value.contains('\n')
-        && !value.contains(';')
-}
-
 fn is_uuid(value: &str) -> bool {
     uuid::Uuid::parse_str(value).is_ok()
 }
@@ -740,5 +764,17 @@ mod tests {
         assert_eq!(sql_option(None), "NULL");
         assert_eq!(sql_option(Some("o'hare")), "'o''hare'");
         assert_eq!(sql_timestamp(None), "NULL");
+    }
+
+    #[test]
+    fn fake_rails_control_url_preserves_custom_port_and_strips_path() {
+        assert_eq!(
+            fake_rails_control_url("http://127.0.0.1:14104/rails/edfali", "edfali").expect("url"),
+            "http://127.0.0.1:14104/control/scenarios/edfali"
+        );
+        assert_eq!(
+            fake_rails_control_url("https://rails.example:8444", "sadad").expect("url"),
+            "https://rails.example:8444/control/scenarios/sadad"
+        );
     }
 }

@@ -62,11 +62,16 @@ pub struct BenchContext {
     pub checkout_base: String,
     pub merchant_base: String,
     pub counter: Arc<AtomicU64>,
+    pub mixed_counter: Arc<AtomicU64>,
 }
 
 impl BenchContext {
     fn next_number(&self) -> u64 {
         self.counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn next_mixed_number(&self) -> u64 {
+        self.mixed_counter.fetch_add(1, Ordering::Relaxed)
     }
 
     fn next_link(&self) -> Result<String> {
@@ -78,7 +83,7 @@ impl BenchContext {
     }
 
     fn customer_phone(&self, number: u64) -> String {
-        format!("09{:08}", number % 100_000_000)
+        safe_customer_phone(number)
     }
 
     fn idempotency_key(&self, label: &str, number: u64) -> String {
@@ -427,7 +432,7 @@ async fn execute_one(context: &BenchContext, scenario: Scenario, timeout: Durati
         Scenario::CheckoutConfirm => checkout_confirm(context, timeout).await,
         Scenario::CheckoutE2e => checkout_e2e(context, timeout).await,
         Scenario::Mixed => {
-            let number = context.next_number();
+            let number = context.next_mixed_number();
             if number.is_multiple_of(2) {
                 link_create(context).await
             } else {
@@ -486,7 +491,7 @@ async fn checkout_page_for(context: &BenchContext, link: &str) -> Result<Outcome
         .get("visibleRails")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let code = if visible == 0 {
+    let code = if response.is_success() && visible == 0 {
         Some("NO_VISIBLE_RAILS".to_owned())
     } else {
         response.code().map(str::to_owned)
@@ -663,6 +668,10 @@ pub fn derive_otp(seed: &str, rail_code: &str, reference: &str, length: usize) -
     padded[..length.min(padded.len())].to_owned()
 }
 
+fn safe_customer_phone(number: u64) -> String {
+    format!("091{:06}0", number % 1_000_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,5 +681,15 @@ mod tests {
         let otp = derive_otp("secret", "edfali", "PA-1", 4);
         assert_eq!(otp.len(), 4);
         assert!(otp.chars().all(|ch| ch.is_ascii_digit()));
+    }
+
+    #[test]
+    fn safe_customer_phone_never_hits_magic_suffixes() {
+        for n in [0, 990, 991, 9901, 9905, 9909, 1_009_901] {
+            let phone = safe_customer_phone(n);
+            assert_eq!(phone.len(), 10);
+            assert!(phone.ends_with('0'));
+            assert!(!(9901..=9909).any(|suffix| phone.ends_with(&suffix.to_string())));
+        }
     }
 }

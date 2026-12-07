@@ -1132,16 +1132,17 @@ fn requests_per_op(scenario: &str) -> u32 {
 }
 
 fn tier_for(service: &str) -> &'static str {
-    if service.starts_with("pg-core") {
+    if service.starts_with("pg-core") || service == "core-rs" {
         "core"
     } else if service.starts_with("pg-admin-back")
         || service.starts_with("pg-merchant-back")
         || service.starts_with("pg-checkout-back")
+        || service.ends_with("-edge")
     {
         "edges"
-    } else if service.starts_with("pg-fake-rails") {
+    } else if service.starts_with("pg-fake-rails") || service.starts_with("fake-rails") {
         "fake-rails"
-    } else if service.starts_with("postgresql") {
+    } else if service.starts_with("postgresql") || service == "postgres" {
         "postgresql"
     } else if service.starts_with("pgbouncer") {
         "pgbouncer"

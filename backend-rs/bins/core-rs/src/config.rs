@@ -188,8 +188,13 @@ impl CoreConfig {
             return Err(ConfigError::new("LEADER_ELECTION_DATABASE_URL", error));
         }
 
+        let max_connections = env
+            .get_non_empty("SQLX_MAX_CONNECTIONS")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(pg_db::DEFAULT_MAX_CONNECTIONS);
         let tuning = PoolTuning {
-            max_connections: pg_db::DEFAULT_MAX_CONNECTIONS,
+            max_connections,
             acquire_timeout_ms: env.u64(
                 "PG_POOL_CONNECT_TIMEOUT_MS",
                 pg_db::DEFAULT_ACQUIRE_TIMEOUT_MS,
@@ -556,5 +561,28 @@ mod tests {
         let env = base_env().with_value("VAULT_V2_ACTIVE_VERSIONS", "not-json");
         let error = CoreConfig::from_env(&env).expect_err("invalid versions");
         assert_eq!(error.key, "VAULT_V2_ACTIVE_VERSIONS");
+    }
+
+    #[test]
+    fn sqlx_max_connections_is_respected_and_ignores_invalid_or_zero() {
+        let default_config = CoreConfig::from_env(&base_env()).expect("default config");
+        assert_eq!(
+            default_config.database.primary.tuning.max_connections,
+            pg_db::DEFAULT_MAX_CONNECTIONS
+        );
+
+        let custom_env = base_env().with_value("SQLX_MAX_CONNECTIONS", "40");
+        let custom_config = CoreConfig::from_env(&custom_env).expect("custom max connections");
+        assert_eq!(custom_config.database.primary.tuning.max_connections, 40);
+
+        for invalid in ["0", "-5", "abc", ""] {
+            let env = base_env().with_value("SQLX_MAX_CONNECTIONS", invalid);
+            let config = CoreConfig::from_env(&env).expect("fallback on invalid");
+            assert_eq!(
+                config.database.primary.tuning.max_connections,
+                pg_db::DEFAULT_MAX_CONNECTIONS,
+                "expected fallback for SQLX_MAX_CONNECTIONS={invalid:?}"
+            );
+        }
     }
 }

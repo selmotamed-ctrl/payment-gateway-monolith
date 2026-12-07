@@ -68,12 +68,12 @@ impl PgFlowProvider {
         }
     }
 
-    /// Loads and materialises one flow phase.
-    pub async fn load_steps(
+    /// Loads and materialises one flow phase, returning a shared `Arc` from the cache when enabled.
+    pub async fn load_steps_arc(
         &self,
         phase: FlowPhase,
         attempt: &Attempt,
-    ) -> Result<Vec<FlowStep>, EngineError> {
+    ) -> Result<Arc<Vec<FlowStep>>, EngineError> {
         if let Some(version) = attempt.gateway_version_id.as_deref() {
             let key: StepCacheKey = (
                 version.to_owned(),
@@ -85,23 +85,33 @@ impl PgFlowProvider {
             if self.cache_enabled {
                 if let Ok(cache) = self.cache.read() {
                     if let Some(steps) = cache.get(&key) {
-                        return Ok(steps.as_ref().clone());
+                        return Ok(Arc::clone(steps));
                     }
                 }
             }
             let mut conn = self.pool.acquire().await.map_err(database_error)?;
-            let steps = self.load_steps_on(&mut conn, phase, attempt).await?;
+            let steps = Arc::new(self.load_steps_on(&mut conn, phase, attempt).await?);
             if self.cache_enabled {
                 if let Ok(mut cache) = self.cache.write() {
                     if cache.len() > 2048 {
                         cache.clear();
                     }
-                    cache.insert(key, Arc::new(steps.clone()));
+                    cache.insert(key, Arc::clone(&steps));
                 }
             }
             return Ok(steps);
         }
-        Ok(Vec::new())
+        Ok(Arc::new(Vec::new()))
+    }
+
+    /// Loads and materialises one flow phase.
+    pub async fn load_steps(
+        &self,
+        phase: FlowPhase,
+        attempt: &Attempt,
+    ) -> Result<Vec<FlowStep>, EngineError> {
+        let steps = self.load_steps_arc(phase, attempt).await?;
+        Ok(Arc::unwrap_or_clone(steps))
     }
 
     /// Loads and materialises one flow phase in the caller's connection/transaction.
@@ -476,6 +486,14 @@ impl FlowProvider for PgFlowProvider {
         attempt: &Attempt,
     ) -> Result<Vec<FlowStep>, EngineError> {
         self.load_steps(phase, attempt).await
+    }
+
+    async fn get_steps_arc(
+        &self,
+        phase: FlowPhase,
+        attempt: &Attempt,
+    ) -> Result<Arc<Vec<FlowStep>>, EngineError> {
+        self.load_steps_arc(phase, attempt).await
     }
 }
 

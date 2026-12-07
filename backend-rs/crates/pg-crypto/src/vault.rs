@@ -15,9 +15,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -225,6 +225,11 @@ impl VaultV2Settings {
 pub struct EnvironmentKeyResolver {
     source: BTreeMap<String, String>,
     material: OnceLock<Result<KeyMaterial, VaultError>>,
+    v2_write_enabled: bool,
+    v2_active_versions: HashMap<String, u32>,
+    bound_aad_enabled: bool,
+    derived_v1_cache: RwLock<HashMap<String, VaultKey>>,
+    derived_v2_cache: RwLock<HashMap<(String, u32), VaultKey>>,
 }
 
 impl fmt::Debug for EnvironmentKeyResolver {
@@ -254,9 +259,40 @@ impl EnvironmentKeyResolver {
     /// Build from an explicit map (tests, embedders). Mirrors reading `process.env`.
     #[must_use]
     pub fn from_map(env: BTreeMap<String, String>) -> Self {
+        let v2_write_enabled = env
+            .get(VAULT_V2_WRITE_ENABLED_ENV)
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        let bound_aad_enabled = env
+            .get(VAULT_V2_BOUND_AAD_ENABLED_ENV)
+            .is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes" | "on"
+                )
+            });
+        let mut v2_active_versions = HashMap::new();
+        if let Some(serde_json::Value::Object(entries)) = env
+            .get(VAULT_V2_ACTIVE_VERSIONS_ENV)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        {
+            for (key_id, value) in entries {
+                if let Some(version) = value
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|v| *v >= 1)
+                {
+                    v2_active_versions.insert(key_id, version);
+                }
+            }
+        }
         Self {
             source: env,
             material: OnceLock::new(),
+            v2_write_enabled,
+            v2_active_versions,
+            bound_aad_enabled,
+            derived_v1_cache: RwLock::new(HashMap::new()),
+            derived_v2_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -302,40 +338,71 @@ impl VaultKeyResolver for EnvironmentKeyResolver {
             return Ok(*key);
         }
         if let Some(master) = material.master_key {
+            if let Some(cached) = self
+                .derived_v1_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key_id)
+                .copied()
+            {
+                return Ok(cached);
+            }
             let derived = hkdf_sha256(&master, key_id.as_bytes(), VAULT_INFO, 32)
                 .map_err(|_| VaultError::InvalidMasterKey("HKDF failed"))?;
             let mut key = [0_u8; 32];
             key.copy_from_slice(&derived);
+            let mut cache = self
+                .derived_v1_cache
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if cache.len() >= 256 && !cache.contains_key(key_id) {
+                cache.clear();
+            }
+            cache.insert(key_id.to_owned(), key);
             return Ok(key);
         }
         Err(VaultError::KeyNotFound(key_id.to_owned()))
     }
 
+    fn resolve_v2_key(&self, key_id: &str, version: u32) -> Result<VaultKey, VaultError> {
+        assert_valid_key_id(key_id)?;
+        {
+            let cache = self
+                .derived_v2_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = cache.get(&(key_id.to_owned(), version)).copied() {
+                return Ok(cached);
+            }
+        }
+        let master = zeroize::Zeroizing::new(self.resolve_key(key_id)?);
+        let mut ring = crate::vault_v2::VersionedVaultKeyRing::default();
+        ring.register_from_master(key_id, version, master.as_slice(), true)?;
+        let key = ring
+            .key_for(key_id, version)
+            .copied()
+            .ok_or_else(|| VaultError::KeyNotFound(key_id.to_owned()))?;
+        let mut cache = self
+            .derived_v2_cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert((key_id.to_owned(), version), key);
+        Ok(key)
+    }
+
     fn v2_write_enabled(&self) -> bool {
-        self.source
-            .get(VAULT_V2_WRITE_ENABLED_ENV)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+        self.v2_write_enabled
     }
 
     fn v2_active_version(&self, key_id: &str) -> u32 {
-        self.source
-            .get(VAULT_V2_ACTIVE_VERSIONS_ENV)
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|value| value.get(key_id).and_then(serde_json::Value::as_u64))
-            .and_then(|version| u32::try_from(version).ok())
-            .filter(|version| *version >= 1)
-            .unwrap_or(1)
+        self.v2_active_versions.get(key_id).copied().unwrap_or(1)
     }
 
     fn bound_aad_enabled(&self) -> bool {
-        self.source
-            .get(VAULT_V2_BOUND_AAD_ENABLED_ENV)
-            .is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "true" | "1" | "yes" | "on"
-                )
-            })
+        self.bound_aad_enabled
     }
 }
 
@@ -439,12 +506,41 @@ pub fn normalize_master_key(raw: &[u8]) -> Result<VaultKey, VaultError> {
 /// A configured vault.
 pub struct Vault<R: VaultKeyResolver> {
     resolver: R,
+    cipher_cache: RwLock<HashMap<VaultKey, Arc<Aes256Gcm>>>,
 }
 
 impl<R: VaultKeyResolver> Vault<R> {
     #[must_use]
     pub fn new(resolver: R) -> Self {
-        Self { resolver }
+        Self {
+            resolver,
+            cipher_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn cipher_for_key(&self, key: VaultKey) -> Result<Arc<Aes256Gcm>, VaultError> {
+        if let Some(cipher) = self
+            .cipher_cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+        {
+            return Ok(cipher);
+        }
+        let cipher = Arc::new(
+            Aes256Gcm::new_from_slice(&key)
+                .map_err(|_| VaultError::InvalidKmsKeys("invalid key"))?,
+        );
+        let mut cache = self
+            .cipher_cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= 64 && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&cipher));
+        Ok(cipher)
     }
 
     /// True when callers should bind new ciphertext to its table/column/row
@@ -504,8 +600,7 @@ impl<R: VaultKeyResolver> Vault<R> {
     fn encrypt_secret_v1(&self, plaintext: &str, key_id: &str) -> Result<String, VaultError> {
         assert_valid_key_id(key_id)?;
         let key = self.resolver.resolve_key(key_id)?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|_| VaultError::InvalidKmsKeys("invalid key"))?;
+        let cipher = self.cipher_for_key(key)?;
         let mut iv = [0_u8; 12];
         rand::rng().fill_bytes(&mut iv);
         let nonce = Nonce::from(iv);
@@ -610,8 +705,7 @@ impl<R: VaultKeyResolver> Vault<R> {
             ));
         }
         let key = self.resolver.resolve_key(key_id)?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|_| VaultError::InvalidKmsKeys("invalid key"))?;
+        let cipher = self.cipher_for_key(key)?;
         let mut sealed = ciphertext;
         sealed.extend_from_slice(&tag);
         let nonce = Nonce::try_from(iv.as_slice()).map_err(|_| VaultError::CryptoLength)?;

@@ -32,7 +32,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration as StdDuration, Instant};
 
 use chrono::Duration;
 use pg_domain_flow::{
@@ -89,6 +91,9 @@ pub struct RailResult {
     pub client_action: Option<Value>,
     pub settlement: Option<Settlement>,
     pub outputs: Map<String, Value>,
+    /// Deferred phase-output patch returned when `ConfirmOptions::without_finalize()` is used so
+    /// the caller can fold it into `PgFinalizeUnit::finalize_success_with_patch` in one UPDATE.
+    pub deferred_phase_patch: Option<AttemptPatch>,
 }
 
 impl RailResult {
@@ -106,6 +111,7 @@ impl RailResult {
             client_action: None,
             settlement: None,
             outputs,
+            deferred_phase_patch: None,
         }
     }
 }
@@ -245,6 +251,7 @@ pub struct RailEngine {
     cases: Option<Arc<dyn CaseSink>>,
     reporting: Option<Arc<dyn ReportingEvaluator>>,
     pan_field_names: Vec<String>,
+    sealed_trusted_attempts: Mutex<HashMap<String, Instant>>,
 }
 
 impl RailEngine {
@@ -266,6 +273,7 @@ impl RailEngine {
             cases: options.cases,
             reporting: options.reporting,
             pan_field_names: options.pan_field_names,
+            sealed_trusted_attempts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -332,17 +340,28 @@ impl RailEngine {
         form_data: &Map<String, Value>,
         options: InitiateOptions,
     ) -> Result<RailResult, EngineError> {
-        let result = self.run_initiate(attempt_id, form_data, options).await;
-        self.on_state_conflict(attempt_id, result).await
+        let attempt = self.get_attempt(attempt_id).await?;
+        self.initiate_with_attempt(attempt, form_data, options)
+            .await
+    }
+
+    pub async fn initiate_with_attempt(
+        &self,
+        attempt: Attempt,
+        form_data: &Map<String, Value>,
+        options: InitiateOptions,
+    ) -> Result<RailResult, EngineError> {
+        let attempt_id = attempt.id.clone();
+        let result = self.run_initiate(attempt, form_data, options).await;
+        self.on_state_conflict(&attempt_id, result).await
     }
 
     async fn run_initiate(
         &self,
-        attempt_id: &str,
+        mut attempt: Attempt,
         form_data: &Map<String, Value>,
         options: InitiateOptions,
     ) -> Result<RailResult, EngineError> {
-        let mut attempt = self.get_attempt(attempt_id).await?;
         if let Some(visible) = &options.visible_routes {
             if !visible.is_visible() {
                 return Err(EngineError::new(
@@ -363,7 +382,7 @@ impl RailEngine {
         }
 
         let pre_execution = self
-            .run_phase(FlowPhase::PreInitiate, &attempt, form_data)
+            .run_phase(FlowPhase::PreInitiate, &mut attempt, form_data)
             .await?;
         if pre_execution.step_count > 0
             && matches!(
@@ -374,7 +393,7 @@ impl RailEngine {
             self.transition(
                 &mut attempt,
                 pre_execution.status,
-                execution_error_patch(&pre_execution),
+                with_phase_outputs(execution_error_patch(&pre_execution), &pre_execution),
             )
             .await?;
             if options.slot_reserved {
@@ -382,6 +401,10 @@ impl RailEngine {
                     .await?;
             }
             return Ok(self.to_result(&attempt, &pre_execution));
+        }
+        if pre_execution.step_count > 0 {
+            self.persist_phase_outputs(&mut attempt, &pre_execution)
+                .await?;
         }
 
         let mut reserved = options.slot_reserved;
@@ -396,7 +419,7 @@ impl RailEngine {
                     attempt = self
                         .store
                         .update_attempt(
-                            attempt_id,
+                            &attempt.id,
                             AttemptPatch {
                                 link_id: Some(link_id),
                                 ..AttemptPatch::default()
@@ -422,8 +445,12 @@ impl RailEngine {
         attempt: &mut Attempt,
         form_data: &Map<String, Value>,
     ) -> Result<RailResult, EngineError> {
-        self.transition(attempt, PaymentStatus::Initiating, AttemptPatch::default())
-            .await?;
+        if attempt.status == PaymentStatus::Initiating {
+            self.publish(attempt, attempt.substatus.as_deref());
+        } else {
+            self.transition(attempt, PaymentStatus::Initiating, AttemptPatch::default())
+                .await?;
+        }
         let execution = self
             .run_phase(FlowPhase::Initiate, attempt, form_data)
             .await?;
@@ -432,23 +459,30 @@ impl RailEngine {
                 self.transition(
                     attempt,
                     PaymentStatus::Unknown,
-                    execution_error_patch(&execution),
+                    with_phase_outputs(execution_error_patch(&execution), &execution),
                 )
                 .await?;
             }
             PaymentStatus::Failed | PaymentStatus::Blocked => {
-                self.transition(attempt, execution.status, execution_error_patch(&execution))
-                    .await?;
+                self.transition(
+                    attempt,
+                    execution.status,
+                    with_phase_outputs(execution_error_patch(&execution), &execution),
+                )
+                .await?;
                 self.release_slot(attempt, execution.status.as_str())
                     .await?;
             }
             _ => {
-                let mut patch = AttemptPatch {
-                    public_outputs: Some(execution.outputs.public.clone()),
-                    ..AttemptPatch::default()
-                };
+                let mut patch = with_phase_outputs(AttemptPatch::default(), &execution);
+                if patch.public_outputs.is_none() {
+                    patch.public_outputs = Some(execution.outputs.public.clone());
+                }
                 if let Some(error) = &execution.canonical_error {
                     patch.canonical_error = Some(error.clone());
+                }
+                if is_otp_challenge_action(execution.client_action.as_ref()) {
+                    patch.set_last_otp_sent_at_if_null = true;
                 }
                 self.transition(attempt, PaymentStatus::AwaitingCustomer, patch)
                     .await?;
@@ -574,7 +608,9 @@ impl RailEngine {
             result.output.network_reference.as_deref(),
         )
         .await?;
-        self.record_logs(&attempt, phase, index, &result).await?;
+        let mut logs = Vec::new();
+        self.collect_logs(&attempt, phase, index, &result, &mut logs);
+        self.store.record_steps(&logs).await?;
 
         let stopped = result.status != CanonicalStepStatus::Succeeded;
         let mut finished = stopped;
@@ -640,7 +676,7 @@ impl RailEngine {
     async fn run_phase(
         &self,
         phase: FlowPhase,
-        attempt: &Attempt,
+        attempt: &mut Attempt,
         form_data: &Map<String, Value>,
     ) -> Result<PhaseExecution, EngineError> {
         let steps = self.flow.get_steps(phase, attempt).await?;
@@ -653,34 +689,175 @@ impl RailEngine {
                 step_count: 0,
                 outputs: StepOutputs::default(),
                 client_action: None,
+                context_ciphertext: None,
+                merged_public_outputs: None,
+                state: None,
             });
         }
-        let mut cursor = crate::ports::StepCursor::start(&attempt.id, phase);
-        cursor.updated_at = Some(self.clock.now());
-        self.store.save_cursor(&cursor).await?;
 
+        let mut state = self.read_context(attempt).await?;
+        let mut public_outputs = attempt.public_outputs.clone();
+        let credentials = self
+            .credentials
+            .as_ref()
+            .map(|resolver| resolver.credentials(attempt))
+            .unwrap_or_default();
+
+        let mut previous_response: Option<Value> = None;
         let mut outputs = StepOutputs::default();
         let mut response = None;
         let mut client_action = None;
+        let mut pending_logs = Vec::new();
+        let mut index = 0usize;
+
         let (status, substatus, canonical_error) = loop {
-            let advance = self
-                .advance_step_inner(&attempt.id, phase, form_data, Some(&steps))
-                .await?;
-            merge_outputs(&mut outputs, &advance.output);
-            if advance.response.is_some() {
-                response = advance.response.clone();
+            let step = &steps[index];
+            let mut customer_fields = context_fields(&state);
+            for (key, value) in form_data {
+                customer_fields.insert(key.clone(), value.clone());
             }
-            if advance.client_action.is_some() {
-                client_action = advance.client_action.clone();
+            let urls = object_field(&state, CONTEXT_URLS);
+            let mut attempt_map = attempt.context_map();
+            attempt_map.insert("context".to_owned(), Value::Object(state.clone()));
+            let mut context = StepContext {
+                phase: Some(phase),
+                credentials: credentials.clone(),
+                attempt: attempt_map,
+                customer_fields: customer_fields.clone(),
+                state: state.clone(),
+                previous_response: previous_response.clone(),
+                urls,
+                template_values: customer_fields,
+                pan_field_names: self.pan_field_names.clone(),
+                ..StepContext::default()
+            };
+            let result = match self.executor.execute(step, &mut context).await {
+                Ok(result) => result,
+                Err(error) => {
+                    if !pending_logs.is_empty() {
+                        let _ = self.store.record_steps(&pending_logs).await;
+                    }
+                    return Err(error);
+                }
+            };
+
+            for (key, value) in &result.output.state {
+                state.insert(key.clone(), value.clone());
             }
-            if advance.finished {
-                break (
-                    advance.phase_status,
-                    advance.substatus.clone(),
-                    advance.canonical_error.clone(),
-                );
+            for (key, value) in &result.output.public {
+                public_outputs.insert(key.clone(), value.clone());
             }
+            merge_outputs(&mut outputs, &result.output);
+            self.collect_logs(attempt, phase, index, &result, &mut pending_logs);
+
+            previous_response = result.response.clone();
+            if result.response.is_some() {
+                response = result.response.clone();
+            }
+            if let Some(action) = client_action_from(&result) {
+                client_action = Some(action);
+            }
+
+            let stopped = result.status != CanonicalStepStatus::Succeeded;
+            let mut finished = stopped;
+            let mut next_index = index + 1;
+            if let Some(branch) = result.branch {
+                let target = match branch {
+                    BranchOutcome::Then => step
+                        .branch
+                        .as_ref()
+                        .and_then(|branch| branch.then_step_id.as_deref()),
+                    BranchOutcome::Else => step
+                        .branch
+                        .as_ref()
+                        .and_then(|branch| branch.else_step_id.as_deref()),
+                };
+                match target.and_then(|target| {
+                    steps
+                        .iter()
+                        .enumerate()
+                        .skip(index + 1)
+                        .find(|(_, candidate)| candidate.id == target)
+                        .map(|(position, _)| position)
+                }) {
+                    Some(target_index) => {
+                        next_index = target_index + 1;
+                        finished = false;
+                    }
+                    None => finished = true,
+                }
+            }
+            if next_index >= steps.len() {
+                finished = true;
+            }
+            if finished {
+                let status = if stopped {
+                    result.status.payment_status()
+                } else {
+                    phase_status(phase, true)
+                };
+                break (status, result.substatus, result.canonical_error);
+            }
+            index = next_index;
         };
+
+        if !pending_logs.is_empty() {
+            self.store.record_steps(&pending_logs).await?;
+        }
+
+        let defer_seal = matches!(phase, FlowPhase::Submit | FlowPhase::Verify)
+            && !matches!(
+                status,
+                PaymentStatus::Unknown
+                    | PaymentStatus::Failed
+                    | PaymentStatus::Verifying
+                    | PaymentStatus::AwaitingCustomer
+            );
+
+        let (context_ciphertext, merged_public_outputs, deferred_state) =
+            if phase == FlowPhase::SettlementFetch {
+                (None, None, None)
+            } else if defer_seal {
+                attempt.public_outputs = public_outputs.clone();
+                if let Some(amount) = outputs.settled_amount {
+                    attempt.settled_amount = Some(amount);
+                }
+                if let Some(reference) = &outputs.provider_reference {
+                    attempt.provider_reference = Some(reference.clone());
+                }
+                if let Some(reference) = &outputs.network_reference {
+                    attempt.network_reference = Some(reference.clone());
+                }
+                (None, Some(public_outputs), Some(state))
+            } else {
+                let ciphertext = if let Some(vault) = &self.vault {
+                    let plaintext =
+                        serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned());
+                    Some(vault.seal(&plaintext, "attempt-context").map_err(|error| {
+                        EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error)
+                    })?)
+                } else {
+                    None
+                };
+                if let Some(ciphertext) = &ciphertext {
+                    attempt.context_ciphertext = Some(ciphertext.clone());
+                    attempt.context = Map::new();
+                } else {
+                    attempt.context = state;
+                }
+                attempt.public_outputs = public_outputs.clone();
+                if let Some(amount) = outputs.settled_amount {
+                    attempt.settled_amount = Some(amount);
+                }
+                if let Some(reference) = &outputs.provider_reference {
+                    attempt.provider_reference = Some(reference.clone());
+                }
+                if let Some(reference) = &outputs.network_reference {
+                    attempt.network_reference = Some(reference.clone());
+                }
+                (ciphertext, Some(public_outputs), None)
+            };
+
         Ok(PhaseExecution {
             status,
             substatus,
@@ -689,6 +866,9 @@ impl RailEngine {
             step_count: steps.len(),
             outputs,
             client_action,
+            context_ciphertext,
+            merged_public_outputs,
+            state: deferred_state,
         })
     }
 
@@ -702,17 +882,27 @@ impl RailEngine {
         evidence: &Map<String, Value>,
         options: ConfirmOptions,
     ) -> Result<RailResult, EngineError> {
-        let result = self.run_confirm(attempt_id, evidence, options).await;
-        self.on_state_conflict(attempt_id, result).await
+        let current = self.get_attempt(attempt_id).await?;
+        self.confirm_with_attempt(current, evidence, options).await
+    }
+
+    pub async fn confirm_with_attempt(
+        &self,
+        attempt: Attempt,
+        evidence: &Map<String, Value>,
+        options: ConfirmOptions,
+    ) -> Result<RailResult, EngineError> {
+        let attempt_id = attempt.id.clone();
+        let result = self.run_confirm(attempt, evidence, options).await;
+        self.on_state_conflict(&attempt_id, result).await
     }
 
     async fn run_confirm(
         &self,
-        attempt_id: &str,
+        mut current: Attempt,
         evidence: &Map<String, Value>,
         options: ConfirmOptions,
     ) -> Result<RailResult, EngineError> {
-        let mut current = self.get_attempt(attempt_id).await?;
         if current.status == PaymentStatus::Succeeded {
             return Ok(RailResult {
                 substatus: None,
@@ -722,15 +912,16 @@ impl RailEngine {
                 status: PaymentStatus::Succeeded,
                 outputs: current.public_outputs.clone(),
                 attempt: current,
+                deferred_phase_patch: None,
             });
         }
         if options.claim {
             let claimed = self
                 .store
-                .claim_authorizing(attempt_id, options.idempotency_key_hash.as_deref())
+                .claim_authorizing(&current.id, options.idempotency_key_hash.as_deref())
                 .await?;
             if !claimed {
-                let latest = self.get_attempt(attempt_id).await?;
+                let latest = self.get_attempt(&current.id).await?;
                 return Ok(RailResult::persisted(latest));
             }
             current.status = PaymentStatus::Authorizing;
@@ -756,13 +947,15 @@ impl RailEngine {
         }
 
         let input = allow_listed_customer_input(evidence);
-        let execution = self.run_phase(FlowPhase::Submit, &current, &input).await?;
+        let mut execution = self
+            .run_phase(FlowPhase::Submit, &mut current, &input)
+            .await?;
         match execution.status {
             PaymentStatus::Unknown => {
                 self.transition(
                     &mut current,
                     PaymentStatus::Unknown,
-                    execution_error_patch(&execution),
+                    with_phase_outputs(execution_error_patch(&execution), &execution),
                 )
                 .await?;
                 return Ok(self.to_result(&current, &execution));
@@ -776,7 +969,7 @@ impl RailEngine {
                 self.transition(
                     &mut current,
                     PaymentStatus::Failed,
-                    execution_error_patch(&execution),
+                    with_phase_outputs(execution_error_patch(&execution), &execution),
                 )
                 .await?;
                 self.release_slot(&current, "FAILED").await?;
@@ -786,7 +979,7 @@ impl RailEngine {
                 self.transition(
                     &mut current,
                     PaymentStatus::Verifying,
-                    AttemptPatch::default(),
+                    with_phase_outputs(AttemptPatch::default(), &execution),
                 )
                 .await?;
                 return Ok(self.to_result(&current, &execution));
@@ -809,13 +1002,17 @@ impl RailEngine {
             .unwrap_or_default();
         let trusted = verify_trusted_success_facts(&combined, &current);
         if !trusted.trusted {
+            self.seal_execution_context(&mut current, &mut execution, false)?;
             self.transition(
                 &mut current,
                 PaymentStatus::Unknown,
-                AttemptPatch {
-                    canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
-                    ..AttemptPatch::default()
-                },
+                with_phase_outputs(
+                    AttemptPatch {
+                        canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
+                        ..AttemptPatch::default()
+                    },
+                    &execution,
+                ),
             )
             .await?;
             return Ok(RailResult {
@@ -826,12 +1023,27 @@ impl RailEngine {
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: current,
+                deferred_phase_patch: None,
             });
         }
+        let sealed_trusted = self.seal_execution_context(&mut current, &mut execution, true)?;
         if !options.finalize {
-            // The caller owns the finalize transaction: it runs
-            // `PgFinalizeUnit::finalize_success` (claim + slot + posting + status in one
-            // transaction) and then `RailEngine::after_finalize`.
+            // The caller owns the finalize transaction (`PgFinalizeUnit::finalize_success_with_patch`),
+            // so defer the phase-output patch to be folded into the single terminal/escrow UPDATE.
+            let deferred_phase_patch = if execution.step_count > 0 {
+                let patch = with_phase_outputs(AttemptPatch::default(), &execution);
+                if patch == AttemptPatch::default() {
+                    None
+                } else {
+                    patch.clone().apply(&mut current, self.clock.now());
+                    Some(patch)
+                }
+            } else {
+                None
+            };
+            if sealed_trusted && execution.step_count > 0 {
+                self.mark_trusted_sealed(&current.id);
+            }
             return Ok(RailResult {
                 status: current.status,
                 substatus: current.substatus.clone(),
@@ -840,7 +1052,12 @@ impl RailEngine {
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: current,
+                deferred_phase_patch,
             });
+        }
+        self.persist_phase_outputs(&mut current, &execution).await?;
+        if sealed_trusted && execution.step_count > 0 {
+            self.mark_trusted_sealed(&current.id);
         }
         let finalized = self.finalize_success(&current).await?;
         Ok(self.success_result(current, execution.outputs.public.clone(), finalized))
@@ -866,7 +1083,7 @@ impl RailEngine {
         };
         let maximum = attempt.max_otp_attempts.unwrap_or(3);
         if counts_toward_lockout && next_attempts >= maximum {
-            let mut patch = execution_error_patch(execution);
+            let mut patch = with_phase_outputs(execution_error_patch(execution), execution);
             patch.otp_attempts = Some(next_attempts);
             self.transition(attempt, PaymentStatus::Failed, patch)
                 .await?;
@@ -879,18 +1096,19 @@ impl RailEngine {
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: attempt.clone(),
+                deferred_phase_patch: None,
             });
         }
-        self.transition(
-            attempt,
-            PaymentStatus::AwaitingCustomer,
+        let patch = with_phase_outputs(
             AttemptPatch {
                 otp_attempts: Some(next_attempts),
                 canonical_error: Some("RETRYABLE_OTP".to_owned()),
                 ..AttemptPatch::default()
             },
-        )
-        .await?;
+            execution,
+        );
+        self.transition(attempt, PaymentStatus::AwaitingCustomer, patch)
+            .await?;
         Ok(RailResult {
             status: PaymentStatus::AwaitingCustomer,
             substatus: execution.substatus.clone(),
@@ -899,6 +1117,7 @@ impl RailEngine {
             settlement: None,
             outputs: execution.outputs.public.clone(),
             attempt: attempt.clone(),
+            deferred_phase_patch: None,
         })
     }
 
@@ -922,6 +1141,7 @@ impl RailEngine {
                 settlement: None,
                 outputs: current.public_outputs.clone(),
                 attempt: current,
+                deferred_phase_patch: None,
             });
         }
         let late_success_candidate = matches!(
@@ -940,14 +1160,15 @@ impl RailEngine {
             .await?;
         }
         let empty = Map::new();
-        let execution = self.run_phase(FlowPhase::Verify, &current, &empty).await?;
-        current = self.get_attempt(attempt_id).await?;
+        let mut execution = self
+            .run_phase(FlowPhase::Verify, &mut current, &empty)
+            .await?;
         match execution.status {
             PaymentStatus::Unknown => {
                 self.transition(
                     &mut current,
                     PaymentStatus::Unknown,
-                    execution_error_patch(&execution),
+                    with_phase_outputs(execution_error_patch(&execution), &execution),
                 )
                 .await?;
                 return Ok(self.to_result(&current, &execution));
@@ -962,10 +1183,15 @@ impl RailEngine {
                     self.transition(
                         &mut current,
                         PaymentStatus::Unknown,
-                        AttemptPatch {
-                            canonical_error: Some(codes::CONFLICTING_TRUSTED_SIGNALS.to_owned()),
-                            ..AttemptPatch::default()
-                        },
+                        with_phase_outputs(
+                            AttemptPatch {
+                                canonical_error: Some(
+                                    codes::CONFLICTING_TRUSTED_SIGNALS.to_owned(),
+                                ),
+                                ..AttemptPatch::default()
+                            },
+                            &execution,
+                        ),
                     )
                     .await?;
                     self.open_case(
@@ -987,20 +1213,25 @@ impl RailEngine {
                         settlement: None,
                         outputs: execution.outputs.public.clone(),
                         attempt: current,
+                        deferred_phase_patch: None,
                     });
                 }
                 self.transition(
                     &mut current,
                     PaymentStatus::Failed,
-                    execution_error_patch(&execution),
+                    with_phase_outputs(execution_error_patch(&execution), &execution),
                 )
                 .await?;
                 self.release_slot(&current, "INQUIRY_FAILED").await?;
                 return Ok(self.to_result(&current, &execution));
             }
             PaymentStatus::Verifying | PaymentStatus::AwaitingCustomer => {
-                self.transition(&mut current, execution.status, AttemptPatch::default())
-                    .await?;
+                self.transition(
+                    &mut current,
+                    execution.status,
+                    with_phase_outputs(AttemptPatch::default(), &execution),
+                )
+                .await?;
                 return Ok(self.to_result(&current, &execution));
             }
             _ => {}
@@ -1013,13 +1244,17 @@ impl RailEngine {
             .unwrap_or_default();
         let trusted = verify_trusted_success_facts(&response, &current);
         if !trusted.trusted {
+            self.seal_execution_context(&mut current, &mut execution, false)?;
             self.transition(
                 &mut current,
                 PaymentStatus::Unknown,
-                AttemptPatch {
-                    canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
-                    ..AttemptPatch::default()
-                },
+                with_phase_outputs(
+                    AttemptPatch {
+                        canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
+                        ..AttemptPatch::default()
+                    },
+                    &execution,
+                ),
             )
             .await?;
             return Ok(RailResult {
@@ -1030,7 +1265,13 @@ impl RailEngine {
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: current,
+                deferred_phase_patch: None,
             });
+        }
+        let sealed_trusted = self.seal_execution_context(&mut current, &mut execution, true)?;
+        self.persist_phase_outputs(&mut current, &execution).await?;
+        if sealed_trusted && execution.step_count > 0 {
+            self.mark_trusted_sealed(&current.id);
         }
         let finalized = self.finalize_success(&current).await?;
         Ok(self.success_result(current, execution.outputs.public.clone(), finalized))
@@ -1130,6 +1371,7 @@ impl RailEngine {
                             settlement: None,
                             outputs: current.public_outputs.clone(),
                             attempt: current.clone(),
+                            deferred_phase_patch: None,
                         })
                     }
                     .await,
@@ -1180,8 +1422,9 @@ impl RailEngine {
             "adjustmentId".to_owned(),
             Value::String(adjustment_id.to_owned()),
         );
-        let execution = self.run_phase(phase, &current, &input).await?;
+        let execution = self.run_phase(phase, &mut current, &input).await?;
         if execution.status == PaymentStatus::Unknown {
+            self.persist_phase_outputs(&mut current, &execution).await?;
             if let Some(scheduler) = &self.reconciliation {
                 scheduler.schedule(&current.id, Some(adjustment_id));
             }
@@ -1193,9 +1436,11 @@ impl RailEngine {
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: current,
+                deferred_phase_patch: None,
             });
         }
         if execution.status == PaymentStatus::Failed {
+            self.persist_phase_outputs(&mut current, &execution).await?;
             if let Some(scheduler) = &self.reconciliation {
                 scheduler.schedule(&current.id, Some(adjustment_id));
             }
@@ -1207,8 +1452,12 @@ impl RailEngine {
         } else {
             PaymentStatus::PartiallyRefunded
         };
-        self.transition(&mut current, next, AttemptPatch::default())
-            .await?;
+        self.transition(
+            &mut current,
+            next,
+            with_phase_outputs(AttemptPatch::default(), &execution),
+        )
+        .await?;
         Ok(RailResult {
             status: next,
             substatus: None,
@@ -1217,6 +1466,7 @@ impl RailEngine {
             settlement: None,
             outputs: execution.outputs.public.clone(),
             attempt: current,
+            deferred_phase_patch: None,
         })
     }
 
@@ -1242,12 +1492,13 @@ impl RailEngine {
     /// Execute the `CANCEL` flow phase (when defined on the gateway version) before cancelling
     /// the local attempt atomically (`E-F07`).
     pub async fn cancel_at_gateway(&self, attempt_id: &str) -> Result<CancelResult, EngineError> {
-        let current = self.get_attempt(attempt_id).await?;
+        let mut current = self.get_attempt(attempt_id).await?;
         let cancel_steps = self.flow.get_steps(FlowPhase::Cancel, &current).await?;
         if !cancel_steps.is_empty() {
             let execution = self
-                .run_phase(FlowPhase::Cancel, &current, &Map::new())
+                .run_phase(FlowPhase::Cancel, &mut current, &Map::new())
                 .await?;
+            self.persist_phase_outputs(&mut current, &execution).await?;
             if execution.status == PaymentStatus::Failed {
                 return Err(EngineError::with_code(
                     502,
@@ -1263,10 +1514,11 @@ impl RailEngine {
 
     /// Execute the `CAPTURE` phase for two-phase authorize-then-capture flows (`E-F07`).
     pub async fn capture(&self, attempt_id: &str) -> Result<RailResult, EngineError> {
-        let current = self.get_attempt(attempt_id).await?;
+        let mut current = self.get_attempt(attempt_id).await?;
         let execution = self
-            .run_phase(FlowPhase::Capture, &current, &Map::new())
+            .run_phase(FlowPhase::Capture, &mut current, &Map::new())
             .await?;
+        self.persist_phase_outputs(&mut current, &execution).await?;
         if execution.status == PaymentStatus::Succeeded {
             let slot = self.finalize_success(&current).await?;
             let refreshed = self.get_attempt(&current.id).await?;
@@ -1278,7 +1530,7 @@ impl RailEngine {
     /// Re-run the `INITIATE` phase with `{ "resend": true }` to dispatch a fresh OTP challenge
     /// without creating a new attempt or re-reserving a slot.
     pub async fn resend_otp(&self, attempt_id: &str) -> Result<RailResult, EngineError> {
-        let current = self.get_attempt(attempt_id).await?;
+        let mut current = self.get_attempt(attempt_id).await?;
         let steps = self.flow.get_steps(FlowPhase::Initiate, &current).await?;
         if steps.is_empty() {
             return Ok(RailResult::persisted(current));
@@ -1286,20 +1538,10 @@ impl RailEngine {
         let mut input = Map::new();
         input.insert("resend".to_owned(), Value::Bool(true));
         let execution = self
-            .run_phase(FlowPhase::Initiate, &current, &input)
+            .run_phase(FlowPhase::Initiate, &mut current, &input)
             .await?;
-        let refreshed = self
-            .store
-            .update_attempt(
-                &current.id,
-                AttemptPatch {
-                    public_outputs: Some(execution.outputs.public.clone()),
-                    ..AttemptPatch::default()
-                },
-            )
-            .await
-            .unwrap_or(current);
-        Ok(self.to_result(&refreshed, &execution))
+        let _ = self.persist_phase_outputs(&mut current, &execution).await;
+        Ok(self.to_result(&current, &execution))
     }
 
     /// Execute the read-only `SETTLEMENT_FETCH` phase to retrieve gateway settlement statements
@@ -1309,9 +1551,9 @@ impl RailEngine {
         attempt_id: &str,
         extra_input: &Map<String, Value>,
     ) -> Result<Map<String, Value>, EngineError> {
-        let current = self.get_attempt(attempt_id).await?;
+        let mut current = self.get_attempt(attempt_id).await?;
         let execution = self
-            .run_phase(FlowPhase::SettlementFetch, &current, extra_input)
+            .run_phase(FlowPhase::SettlementFetch, &mut current, extra_input)
             .await?;
         Ok(execution.outputs.public)
     }
@@ -1465,13 +1707,12 @@ impl RailEngine {
     /// `GAP-015`: the gateway capture of an AML-held attempt is verified, so the money is escrowed.
     async fn escrow_held_capture(&self, attempt: &Attempt) -> Result<SlotCommit, EngineError> {
         let mut journal_entry_id = attempt.ledger_entry_id.clone();
-        if let Some(ledger) = &self.ledger {
+        let mut updated = if let Some(ledger) = &self.ledger {
             if attempt.ownership_mode != OwnershipMode::MerchantDirect && journal_entry_id.is_none()
             {
                 let posted = ledger.post_scenario(held_escrow_posting(attempt)).await?;
                 journal_entry_id = Some(posted.entry_id.clone());
-                let _ = self
-                    .store
+                self.store
                     .update_attempt(
                         &attempt.id,
                         AttemptPatch {
@@ -1480,10 +1721,13 @@ impl RailEngine {
                             ..AttemptPatch::default()
                         },
                     )
-                    .await?;
+                    .await?
+            } else {
+                attempt.clone()
             }
-        }
-        let mut updated = self.get_attempt(&attempt.id).await?;
+        } else {
+            attempt.clone()
+        };
         updated.substatus = Some(AML_HOLD_SUBSTATUS.to_owned());
         if let Some(entry) = &journal_entry_id {
             updated.ledger_entry_id = Some(entry.clone());
@@ -1516,11 +1760,16 @@ impl RailEngine {
     /// path share one tail (transition event, sealed `trustedSuccessObserved`, P2 late-success case,
     /// reporting evaluation).
     pub async fn after_finalize(&self, outcome: &FinalizeOutcome) -> Result<(), EngineError> {
+        let already_sealed = self.take_trusted_sealed(&outcome.attempt.id);
         match outcome.commit.outcome {
             SlotOutcome::Held => {
                 self.publish(&outcome.attempt, Some(AML_HOLD_SUBSTATUS));
-                // A held capture is not settled: a context seal failure must not fail the confirm.
-                self.seal_trusted_success(&outcome.attempt, false).await
+                if already_sealed {
+                    Ok(())
+                } else {
+                    // A held capture is not settled: a context seal failure must not fail the confirm.
+                    self.seal_trusted_success(&outcome.attempt, false).await
+                }
             }
             SlotOutcome::Suspense => {
                 self.publish(&outcome.attempt, Some(SUSPENSE_SETTLEMENT_SUBSTATUS));
@@ -1528,7 +1777,9 @@ impl RailEngine {
             }
             SlotOutcome::Committed => {
                 self.publish(&outcome.attempt, None);
-                self.seal_trusted_success(&outcome.attempt, true).await?;
+                if !already_sealed {
+                    self.seal_trusted_success(&outcome.attempt, true).await?;
+                }
                 if matches!(
                     outcome.previous_status,
                     PaymentStatus::Failed | PaymentStatus::Expired
@@ -1587,10 +1838,11 @@ impl RailEngine {
                 };
             }
         };
+        let mut updated = attempt.clone();
         let written = self
             .store
-            .update_attempt(
-                &attempt.id,
+            .update_attempt_in_place(
+                &mut updated,
                 AttemptPatch {
                     context_ciphertext: Some(sealed),
                     ..AttemptPatch::default()
@@ -1668,9 +1920,82 @@ impl RailEngine {
         patch.status = Some(next);
         patch.expected_status = Some(attempt.status);
         let substatus = patch.substatus.clone();
-        let updated = self.store.update_attempt(&attempt.id, patch).await?;
-        *attempt = updated;
+        self.store.update_attempt_in_place(attempt, patch).await?;
         self.publish(attempt, substatus.as_deref());
+        Ok(())
+    }
+
+    fn seal_execution_context(
+        &self,
+        attempt: &mut Attempt,
+        execution: &mut PhaseExecution,
+        mark_trusted_success: bool,
+    ) -> Result<bool, EngineError> {
+        let Some(mut state) = execution.state.take() else {
+            return Ok(false);
+        };
+        if mark_trusted_success {
+            state.insert(TRUSTED_SUCCESS_OBSERVED.to_owned(), Value::Bool(true));
+        }
+        let ciphertext = if let Some(vault) = &self.vault {
+            let plaintext = serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned());
+            Some(
+                vault
+                    .seal(&plaintext, "attempt-context")
+                    .map_err(|error| EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error))?,
+            )
+        } else {
+            None
+        };
+        if let Some(ciphertext) = &ciphertext {
+            attempt.context_ciphertext = Some(ciphertext.clone());
+            attempt.context = Map::new();
+            execution.context_ciphertext = Some(ciphertext.clone());
+            Ok(mark_trusted_success)
+        } else {
+            attempt.context = state;
+            Ok(false)
+        }
+    }
+
+    fn mark_trusted_sealed(&self, attempt_id: &str) {
+        const SEALED_TTL: StdDuration = StdDuration::from_secs(300);
+        const MAX_ENTRIES: usize = 4_096;
+        let now = Instant::now();
+        let mut map = self
+            .sealed_trusted_attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() > 256 {
+            map.retain(|_, inserted_at| now.saturating_duration_since(*inserted_at) < SEALED_TTL);
+            if map.len() >= MAX_ENTRIES {
+                map.clear();
+            }
+        }
+        map.insert(attempt_id.to_owned(), now);
+    }
+
+    fn take_trusted_sealed(&self, attempt_id: &str) -> bool {
+        self.sealed_trusted_attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(attempt_id)
+            .is_some()
+    }
+
+    async fn persist_phase_outputs(
+        &self,
+        attempt: &mut Attempt,
+        execution: &PhaseExecution,
+    ) -> Result<(), EngineError> {
+        if execution.step_count == 0 {
+            return Ok(());
+        }
+        let patch = with_phase_outputs(AttemptPatch::default(), execution);
+        if patch == AttemptPatch::default() {
+            return Ok(());
+        }
+        self.store.update_attempt_in_place(attempt, patch).await?;
         Ok(())
     }
 
@@ -1747,36 +2072,34 @@ impl RailEngine {
         Ok(())
     }
 
-    async fn record_logs(
+    fn collect_logs(
         &self,
         attempt: &Attempt,
         phase: FlowPhase,
         index: usize,
         result: &StepExecutionResult,
-    ) -> Result<(), EngineError> {
+        out: &mut Vec<crate::ports::StepLogRecord>,
+    ) {
         for (log_index, log) in result.logs.iter().enumerate() {
             let response_text = match &log.response {
                 Some(Value::String(text)) => text.clone(),
                 Some(Value::Null) | None => String::new(),
                 Some(value) => serde_json::to_string(value).unwrap_or_default(),
             };
-            self.store
-                .record_step(crate::ports::StepLogRecord {
-                    attempt_id: attempt.id.clone(),
-                    gateway_version_id: attempt.gateway_version_id.clone(),
-                    phase,
-                    step_id: log.step_id.clone(),
-                    step_order: u32::try_from(index * 100 + log_index).unwrap_or(u32::MAX),
-                    redacted_request: log.request.clone().unwrap_or(Value::Null),
-                    redacted_response_text: response_text,
-                    http_status: log.http_status,
-                    duration_ms: log.duration_ms,
-                    outcome: log.outcome.clone(),
-                    created_at: self.clock.now(),
-                })
-                .await?;
+            out.push(crate::ports::StepLogRecord {
+                attempt_id: attempt.id.clone(),
+                gateway_version_id: attempt.gateway_version_id.clone(),
+                phase,
+                step_id: log.step_id.clone(),
+                step_order: u32::try_from(index * 100 + log_index).unwrap_or(u32::MAX),
+                redacted_request: log.request.clone().unwrap_or(Value::Null),
+                redacted_response_text: response_text,
+                http_status: log.http_status,
+                duration_ms: log.duration_ms,
+                outcome: log.outcome.clone(),
+                created_at: self.clock.now(),
+            });
         }
-        Ok(())
     }
 
     fn to_result(&self, attempt: &Attempt, execution: &PhaseExecution) -> RailResult {
@@ -1788,6 +2111,7 @@ impl RailEngine {
             client_action: execution.client_action.clone(),
             settlement: None,
             outputs: execution.outputs.public.clone(),
+            deferred_phase_patch: None,
         }
     }
 
@@ -1806,6 +2130,7 @@ impl RailEngine {
                 settlement: None,
                 outputs,
                 attempt,
+                deferred_phase_patch: None,
             },
             SlotOutcome::Suspense => RailResult {
                 status: PaymentStatus::Succeeded,
@@ -1815,6 +2140,7 @@ impl RailEngine {
                 settlement: Some(Settlement::Suspense),
                 outputs,
                 attempt,
+                deferred_phase_patch: None,
             },
             SlotOutcome::Committed => RailResult {
                 status: PaymentStatus::Succeeded,
@@ -1824,6 +2150,7 @@ impl RailEngine {
                 settlement: Some(Settlement::Normal),
                 outputs,
                 attempt,
+                deferred_phase_patch: None,
             },
         }
     }
@@ -1859,6 +2186,42 @@ struct PhaseExecution {
     step_count: usize,
     outputs: StepOutputs,
     client_action: Option<Value>,
+    context_ciphertext: Option<String>,
+    merged_public_outputs: Option<Map<String, Value>>,
+    state: Option<Map<String, Value>>,
+}
+
+fn with_phase_outputs(mut patch: AttemptPatch, execution: &PhaseExecution) -> AttemptPatch {
+    if let Some(ciphertext) = &execution.context_ciphertext {
+        patch.context_ciphertext = Some(ciphertext.clone());
+    }
+    if let Some(public) = &execution.merged_public_outputs {
+        patch.public_outputs = Some(public.clone());
+    }
+    if let Some(amount) = execution.outputs.settled_amount {
+        patch.settled_amount = Some(amount);
+    }
+    if let Some(reference) = &execution.outputs.provider_reference {
+        patch.provider_reference = Some(reference.clone());
+    }
+    if let Some(reference) = &execution.outputs.network_reference {
+        patch.network_reference = Some(reference.clone());
+    }
+    patch
+}
+
+fn is_otp_challenge_action(client_action: Option<&Value>) -> bool {
+    let Some(action) = client_action else {
+        return true;
+    };
+    let kind = action
+        .get("type")
+        .or_else(|| action.get("kind"))
+        .and_then(Value::as_str);
+    !matches!(
+        kind,
+        Some("REDIRECT_URL" | "EMBEDDED_URL" | "QR_CODE" | "PUSH_APPROVAL")
+    )
 }
 
 fn merge_outputs(target: &mut StepOutputs, source: &StepOutputs) {
@@ -2498,5 +2861,122 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].method, HttpMethod::Get);
         assert_eq!(requests[0].url, "https://api.example/settlement");
+    }
+
+    #[derive(Default)]
+    struct TestVault {
+        seals: Mutex<Vec<String>>,
+        opens: Mutex<usize>,
+    }
+
+    impl VaultPort for TestVault {
+        fn seal(&self, plaintext: &str, _key_id: &str) -> Result<String, String> {
+            self.seals
+                .lock()
+                .expect("seals lock")
+                .push(plaintext.to_owned());
+            Ok(format!("sealed:{plaintext}"))
+        }
+
+        fn open(&self, sealed: &str, _key_id: &str) -> Result<String, String> {
+            *self.opens.lock().expect("opens lock") += 1;
+            sealed
+                .strip_prefix("sealed:")
+                .map(str::to_owned)
+                .ok_or_else(|| "invalid ciphertext".to_owned())
+        }
+    }
+
+    struct SubmitFlow;
+
+    #[async_trait::async_trait]
+    impl FlowProvider for SubmitFlow {
+        async fn get_steps(
+            &self,
+            phase: FlowPhase,
+            _attempt: &Attempt,
+        ) -> Result<Vec<FlowStep>, EngineError> {
+            let step = match phase {
+                FlowPhase::Submit => Some(
+                    FlowStep::json("submit", HttpMethod::Post, "https://api.example/submit")
+                        .side_effect(SideEffect::MovesMoney),
+                ),
+                _ => None,
+            };
+            Ok(step.into_iter().collect())
+        }
+    }
+
+    struct SubmitEgress;
+
+    #[async_trait::async_trait]
+    impl EgressPort for SubmitEgress {
+        async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+            let payload = json!({
+                "status": "SUCCESS",
+                "reference": "ORD-1",
+                "amount": "100",
+                "currency": "LYD",
+                "environment": "LIVE",
+            });
+            Ok(EgressResponse {
+                status: 200,
+                headers: std::collections::BTreeMap::new(),
+                raw_text: payload.to_string(),
+                data: payload,
+                url: request.url,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn confirm_seals_trusted_success_once_and_skips_after_finalize_seal() {
+        let store = TestStore::new(PaymentStatus::AwaitingCustomer);
+        let slots = Arc::new(TestSlots::default());
+        let vault = Arc::new(TestVault::default());
+        let executor = StepExecutor::new(
+            Arc::new(SubmitEgress),
+            Arc::new(crate::clock::SystemClock),
+            Arc::new(crate::clock::OsRng),
+        )
+        .with_options(crate::step::StepExecutorOptions {
+            allowed_hosts: None,
+            allow_any_host: true,
+            ..crate::step::StepExecutorOptions::default()
+        });
+        let engine = RailEngine::new(RailEngineOptions {
+            store: store.clone(),
+            slots,
+            flow: Arc::new(SubmitFlow),
+            executor: Arc::new(executor),
+            clock: Arc::new(crate::clock::SystemClock),
+            vault: Some(vault.clone()),
+            ledger: None,
+            credentials: Some(Arc::new(TestCredentials)),
+            transition_sink: None,
+            callback_verifier: None,
+            callback_inbox: None,
+            reconciliation: None,
+            cases: None,
+            reporting: None,
+            pan_field_names: Vec::new(),
+        });
+
+        let result = engine
+            .confirm("a1", &Map::new(), ConfirmOptions::claimed(None))
+            .await
+            .expect("confirm");
+        assert_eq!(result.status, PaymentStatus::Succeeded);
+        assert_eq!(vault.seals.lock().expect("seals lock").len(), 1);
+        assert_eq!(*vault.opens.lock().expect("opens lock"), 0);
+        let sealed_payload: Value =
+            serde_json::from_str(&vault.seals.lock().expect("seals lock")[0]).expect("json");
+        assert_eq!(sealed_payload[TRUSTED_SUCCESS_OBSERVED], json!(true));
+        let persisted = store.attempt.lock().expect("store lock").clone();
+        assert!(persisted
+            .context_ciphertext
+            .as_deref()
+            .is_some_and(|c| c.contains(TRUSTED_SUCCESS_OBSERVED)));
+        assert!(!engine.take_trusted_sealed("a1"));
     }
 }

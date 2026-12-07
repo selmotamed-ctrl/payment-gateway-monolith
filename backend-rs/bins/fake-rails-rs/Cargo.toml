@@ -13,6 +13,7 @@ mimalloc = ["dep:mimalloc"]
 [dependencies]
 pg-http.workspace = true
 ntex.workspace = true
+reqwest.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
 clap.workspace = true

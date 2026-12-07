@@ -93,7 +93,7 @@ pub struct Sampler {
 
 impl Sampler {
     pub async fn start(target: &SshTarget, db: &str) -> Result<Self> {
-        if !target.key_exists() {
+        if !target.is_available() {
             bail!("SSH key {} is missing", target.key.display());
         }
         if !is_safe_identifier(db) {
@@ -117,38 +117,56 @@ impl Sampler {
             'wal_records', (SELECT wal_records FROM pg_stat_wal)\
         );";
         let script = SAMPLER_SCRIPT.replace("__DB__", db).replace("__SQL__", sql);
-        let mut command = Command::new("ssh");
-        command
-            .arg("-i")
-            .arg(&target.key)
-            .arg("-p")
-            .arg(target.port.to_string())
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
-            .arg("StrictHostKeyChecking=accept-new")
-            .arg("-o")
-            .arg("ConnectTimeout=10")
-            .arg("-o")
-            .arg("LogLevel=ERROR")
-            .arg(format!("{}@{}", target.user, target.host))
-            .arg("sudo -S -p '' bash -s")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command.spawn().context("cannot start the SSH sampler")?;
-        {
-            let stdin = child.stdin.as_mut().context("sampler stdin")?;
-            let password = target
-                .sudo_password
-                .as_deref()
-                .context("the sampler needs DEPLOY_SUDO_PASSWORD")?;
-            stdin.write_all(password.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.write_all(script.as_bytes()).await?;
-            stdin.shutdown().await.ok();
-        }
+        let mut child = if target.local {
+            let mut command = Command::new("bash");
+            command
+                .arg("-s")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let mut child = command.spawn().context("cannot start the local sampler")?;
+            {
+                let stdin = child.stdin.as_mut().context("sampler stdin")?;
+                stdin.write_all(script.as_bytes()).await?;
+                stdin.shutdown().await.ok();
+            }
+            child
+        } else {
+            let mut command = Command::new("ssh");
+            command
+                .arg("-i")
+                .arg(&target.key)
+                .arg("-p")
+                .arg(target.port.to_string())
+                .arg("-o")
+                .arg("BatchMode=yes")
+                .arg("-o")
+                .arg("StrictHostKeyChecking=accept-new")
+                .arg("-o")
+                .arg("ConnectTimeout=10")
+                .arg("-o")
+                .arg("LogLevel=ERROR")
+                .arg(format!("{}@{}", target.user, target.host))
+                .arg("sudo -S -p '' bash -s")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let mut child = command.spawn().context("cannot start the SSH sampler")?;
+            {
+                let stdin = child.stdin.as_mut().context("sampler stdin")?;
+                let password = target
+                    .sudo_password
+                    .as_deref()
+                    .context("the sampler needs DEPLOY_SUDO_PASSWORD")?;
+                stdin.write_all(password.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.write_all(script.as_bytes()).await?;
+                stdin.shutdown().await.ok();
+            }
+            child
+        };
         let stdout = child.stdout.take().context("sampler stdout")?;
         let stderr = child.stderr.take();
         if let Some(stderr) = stderr {
@@ -191,6 +209,7 @@ for u in $UNITS; do
     CG[$u]=$cg
   fi
 done
+CLK_TCK=$(getconf CLK_TCK 2>/dev/null || echo 100)
 while true; do
   ts=$(date +%s)
   read -r _ c_user c_nice c_system c_idle c_iowait c_irq c_softirq c_steal _ < /proc/stat
@@ -202,15 +221,50 @@ while true; do
   ncpu=$(nproc)
   read -r net_rx net_tx < <(awk 'NR > 2 {gsub(":", "", $1); if ($1 != "lo") {rx += $2; tx += $10}} END {print rx + 0, tx + 0}' /proc/net/dev)
   svc="{"
-  for u in "${!CG[@]}"; do
-    cg=${CG[$u]}
-    cpu_usec=$(awk '/^usage_usec/ {print $2}' "/sys/fs/cgroup$cg/cpu.stat" 2>/dev/null || true)
-    mem_bytes=$(cat "/sys/fs/cgroup$cg/memory.current" 2>/dev/null || true)
-    svc="$svc\"$u\":{\"cpu_usec\":${cpu_usec:-0},\"mem_bytes\":${mem_bytes:-0}},"
-  done
+  if [ ${#CG[@]} -gt 0 ]; then
+    for u in "${!CG[@]}"; do
+      cg=${CG[$u]}
+      cpu_usec=$(awk '/^usage_usec/ {print $2}' "/sys/fs/cgroup$cg/cpu.stat" 2>/dev/null || true)
+      mem_bytes=$(cat "/sys/fs/cgroup$cg/memory.current" 2>/dev/null || true)
+      svc="$svc\"$u\":{\"cpu_usec\":${cpu_usec:-0},\"mem_bytes\":${mem_bytes:-0}},"
+    done
+  else
+    declare -A PROC_CPU=()
+    declare -A PROC_MEM=()
+    for pid_dir in /proc/[0-9]*; do
+      pid=${pid_dir#/proc/}
+      comm=$(cat "$pid_dir/comm" 2>/dev/null || true)
+      case "$comm" in
+        core-rs|pg-core-back) key="pg-core-back" ;;
+        admin-edge|pg-admin-edge) key="pg-admin-edge" ;;
+        merchant-edge|pg-merchant-edge) key="pg-merchant-edge" ;;
+        checkout-edge|pg-checkout-edge) key="pg-checkout-edge" ;;
+        fake-rails-rs) key="fake-rails-rs" ;;
+        postgres) key="postgres" ;;
+        redis-server|valkey-server) key="redis" ;;
+        pgbouncer) key="pgbouncer" ;;
+        *) continue ;;
+      esac
+      ticks=$(awk -F') ' 'NF>=2 {split($2, a, " "); print a[12] + a[13]}' "$pid_dir/stat" 2>/dev/null || echo 0)
+      mem_b=$(awk '/^Pss:/ {print $2 * 1024; found=1; exit} /^Rss:/ && !found {rss=$2 * 1024} END {if (!found) print rss + 0}' "$pid_dir/smaps_rollup" 2>/dev/null || echo 0)
+      cpu_us=$(( ${ticks:-0} * 1000000 / CLK_TCK ))
+      PROC_CPU[$key]=$(( ${PROC_CPU[$key]:-0} + cpu_us ))
+      PROC_MEM[$key]=$(( ${PROC_MEM[$key]:-0} + ${mem_b:-0} ))
+    done
+    for key in "${!PROC_CPU[@]}"; do
+      svc="$svc\"$key\":{\"cpu_usec\":${PROC_CPU[$key]},\"mem_bytes\":${PROC_MEM[$key]}},"
+    done
+    unset PROC_CPU PROC_MEM
+  fi
   svc="${svc%,}}"
   if [ "$svc" = "{" ]; then svc="{}"; fi
-  pg=$(sudo -u postgres psql -d __DB__ -At -c "__SQL__" 2>/dev/null | tr -d '\n' || true)
+  if [ -n "${DATABASE_URL:-}" ]; then
+    pg=$(psql "$DATABASE_URL" -At -c "__SQL__" 2>/dev/null | tr -d '\n' || true)
+  elif sudo -n -u postgres true 2>/dev/null; then
+    pg=$(sudo -u postgres psql -d __DB__ -At -c "__SQL__" 2>/dev/null | tr -d '\n' || true)
+  else
+    pg=$(psql -d __DB__ -At -c "__SQL__" 2>/dev/null | tr -d '\n' || true)
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$ts" "$load" "$mem_avail" "$swap_free" "$cpu_total" "$c_idle" "$c_iowait" \
     "$mem_total" "$ncpu" "$net_rx" "$net_tx" "$svc" "$pg"

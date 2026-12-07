@@ -210,6 +210,9 @@ fn persona(rail: &RailDescriptor, index: usize) -> Persona {
 
 /// Seeds the five test personas of every rail and its clearing pool, idempotently.
 pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
+    if db.default_accounts_seeded() {
+        return Ok(());
+    }
     let now = now_iso();
     let today = db.business_date();
     db.transaction(|connection| {
@@ -253,7 +256,9 @@ pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
             }
         }
         Ok(())
-    })
+    })?;
+    db.mark_default_accounts_seeded();
+    Ok(())
 }
 
 #[derive(Debug, Default, Clone)]
@@ -400,11 +405,10 @@ fn by_rail_identifier(
 ) -> ApiResult<Option<Account>> {
     let account = if let Some(merchant_id) = merchant_id {
         connection
-            .query_row(
+            .prepare_cached(
                 "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
-                params![rail_code, identifier, merchant_id],
-                Account::from_row,
-            )
+            )?
+            .query_row(params![rail_code, identifier, merchant_id], Account::from_row)
             .optional()?
     } else {
         None
@@ -412,29 +416,27 @@ fn by_rail_identifier(
     if account.is_some() {
         return Ok(account);
     }
+    let sql = if merchant_id.is_some() {
+        "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1"
+    } else {
+        "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? LIMIT 1"
+    };
     Ok(connection
-        .query_row(
-            if merchant_id.is_some() {
-                "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1"
-            } else {
-                "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? LIMIT 1"
-            },
-            params![rail_code, identifier],
-            Account::from_row,
-        )
+        .prepare_cached(sql)?
+        .query_row(params![rail_code, identifier], Account::from_row)
         .optional()?)
 }
 
 /// Creates the merchant-owned copies of the shared presets (idempotent, same identifiers).
 pub fn ensure_merchant_presets(db: &Db, merchant_id: &str) -> ApiResult<()> {
-    if merchant_id.is_empty() {
+    if merchant_id.is_empty() || db.is_merchant_seeded(merchant_id) {
         return Ok(());
     }
     ensure_default_accounts(db)?;
     let now = now_iso();
     let today = db.business_date();
     db.transaction(|connection| {
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare_cached(
             "SELECT * FROM fake_accounts WHERE merchant_id IS NULL ORDER BY created_at ASC, identifier ASC",
         )?;
         let globals: Vec<Account> = statement
@@ -473,7 +475,9 @@ pub fn ensure_merchant_presets(db: &Db, merchant_id: &str) -> ApiResult<()> {
             )?;
         }
         Ok(())
-    })
+    })?;
+    db.mark_merchant_seeded(merchant_id.to_owned());
+    Ok(())
 }
 
 fn materialize_global_for_merchant(
@@ -483,14 +487,16 @@ fn materialize_global_for_merchant(
     today: &str,
 ) -> ApiResult<Account> {
     let now = now_iso();
-    connection.execute(
-        "INSERT OR IGNORE INTO fake_accounts (
-            id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
-            holder_name, secret_pin, expiry, currency, available_balance_lyd,
-            reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
-            status, static_otp, preset_fault, notes, created_at, updated_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?, '0.0000', ?, '0.0000', ?, ?, ?, ?, ?, ?, ?)",
-        params![
+    connection
+        .prepare_cached(
+            "INSERT OR IGNORE INTO fake_accounts (
+                id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                holder_name, secret_pin, expiry, currency, available_balance_lyd,
+                reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
+                status, static_otp, preset_fault, notes, created_at, updated_at
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?, '0.0000', ?, '0.0000', ?, ?, ?, ?, ?, ?, ?)",
+        )?
+        .execute(params![
             uuid_v7(),
             global.rail_code,
             global.gateway_code,
@@ -510,16 +516,29 @@ fn materialize_global_for_merchant(
             global.notes,
             now,
             now
-        ],
-    )?;
+        ])?;
     Ok(connection
-        .query_row(
+        .prepare_cached(
             "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id = ?",
+        )?
+        .query_row(
             params![global.rail_code, global.identifier, merchant_id],
             Account::from_row,
         )
         .optional()?
         .unwrap_or_else(|| global.clone()))
+}
+
+fn fast_accounts_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("FAKE_RAILS_FAST_ACCOUNTS")
+            .ok()
+            .is_some_and(|value| {
+                let trimmed = value.trim();
+                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+            })
+    })
 }
 
 pub struct AutoCreate<'a> {
@@ -529,8 +548,151 @@ pub struct AutoCreate<'a> {
     pub merchant_id: Option<&'a str>,
 }
 
+pub fn find_or_auto_create_account_conn(
+    connection: &Connection,
+    today: &str,
+    input: &AutoCreate<'_>,
+) -> ApiResult<Account> {
+    let merchant_id = input
+        .merchant_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let clean: String = input
+        .identifier
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if !clean.is_empty() {
+        if let Some(exact) = by_rail_identifier(connection, input.rail_code, &clean, merchant_id)? {
+            if let Some(merchant_id) = merchant_id {
+                if exact.merchant_id.is_none() {
+                    return materialize_global_for_merchant(connection, &exact, merchant_id, today);
+                }
+            }
+            return Ok(exact);
+        }
+        let by_gateway = if let Some(merchant_id) = merchant_id {
+            connection
+                .prepare_cached(
+                    "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
+                )?
+                .query_row(params![input.gateway_code, clean, merchant_id], Account::from_row)
+                .optional()?
+        } else {
+            connection
+                .prepare_cached(
+                    "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? LIMIT 1",
+                )?
+                .query_row(params![input.gateway_code, clean], Account::from_row)
+                .optional()?
+        };
+        if let Some(account) = by_gateway {
+            return Ok(account);
+        }
+        if let Some(merchant_id) = merchant_id {
+            let shared = connection
+                .prepare_cached(
+                    "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
+                )?
+                .query_row(params![input.gateway_code, clean], Account::from_row)
+                .optional()?;
+            if let Some(shared) = shared {
+                return materialize_global_for_merchant(connection, &shared, merchant_id, today);
+            }
+        }
+
+        if fast_accounts_enabled() {
+            let reused = if let Some(merchant_id) = merchant_id {
+                connection
+                    .prepare_cached(
+                        "SELECT * FROM fake_accounts
+                         WHERE rail_code = ? AND status = 'ACTIVE' AND merchant_id = ?
+                         ORDER BY created_at ASC, identifier ASC LIMIT 1",
+                    )?
+                    .query_row(params![input.rail_code, merchant_id], Account::from_row)
+                    .optional()?
+            } else {
+                connection
+                    .prepare_cached(
+                        "SELECT * FROM fake_accounts
+                         WHERE rail_code = ? AND status = 'ACTIVE'
+                         ORDER BY created_at ASC, identifier ASC LIMIT 1",
+                    )?
+                    .query_row(params![input.rail_code], Account::from_row)
+                    .optional()?
+            };
+            if let Some(account) = reused {
+                return Ok(account);
+            }
+        }
+
+        let now = now_iso();
+        let id = uuid_v7();
+        let rail = resolve_rail(input.rail_code);
+        let spec = rail.map(|rail| instrument_for_rail(rail, rail_index(rail), rail.gateway_code));
+        connection
+            .prepare_cached(
+                "INSERT INTO fake_accounts (
+                    id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                    holder_name, secret_pin, expiry, currency, available_balance_lyd,
+                    reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
+                    status, static_otp, preset_fault, notes, created_at, updated_at
+                 ) VALUES (?,?,?,?,?,?,?,?, '12/28', 'LYD', '2500.0000', '0.0000', '5000.0000', '0.0000', ?, 'ACTIVE', NULL, NULL, 'Auto-created on checkout', ?, ?)",
+            )?
+            .execute(params![
+                id,
+                input.rail_code,
+                input.gateway_code,
+                merchant_id,
+                spec.as_ref().map_or("MOBILE_WALLET", |s| s.instrument_type),
+                clean,
+                format!("Ad-hoc Test Account ({clean})"),
+                spec.as_ref().map_or("1234", |s| s.pin),
+                today,
+                now,
+                now
+            ])?;
+        return get_account_in(connection, &id)?.ok_or_else(|| {
+            ApiError::new(500, "FAKE_ACCOUNT_CREATE_FAILED", "account not created")
+        });
+    }
+
+    let fallback = if let Some(merchant_id) = merchant_id {
+        connection
+            .prepare_cached(
+                "SELECT * FROM fake_accounts
+                 WHERE (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE' AND merchant_id = ?
+                 ORDER BY created_at ASC, identifier ASC LIMIT 1",
+            )?
+            .query_row(
+                params![input.rail_code, input.gateway_code, merchant_id],
+                Account::from_row,
+            )
+            .optional()?
+    } else {
+        connection
+            .prepare_cached(
+                "SELECT * FROM fake_accounts
+                 WHERE (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE'
+                 ORDER BY created_at ASC, identifier ASC LIMIT 1",
+            )?
+            .query_row(
+                params![input.rail_code, input.gateway_code],
+                Account::from_row,
+            )
+            .optional()?
+    };
+    fallback.ok_or_else(|| {
+        ApiError::new(
+            409,
+            "FAKE_ACCOUNT_NOT_FOUND",
+            format!("No fake account available for rail={}", input.rail_code),
+        )
+    })
+}
+
 pub fn find_or_auto_create_account(db: &Db, input: &AutoCreate<'_>) -> ApiResult<Account> {
-    ensure_default_accounts(db)?;
     let merchant_id = input
         .merchant_id
         .map(str::trim)
@@ -538,122 +700,8 @@ pub fn find_or_auto_create_account(db: &Db, input: &AutoCreate<'_>) -> ApiResult
     if let Some(merchant_id) = merchant_id {
         ensure_merchant_presets(db, merchant_id)?;
     }
-    let clean: String = input
-        .identifier
-        .unwrap_or_default()
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
     let today = db.business_date();
-    db.transaction(|connection| {
-        if !clean.is_empty() {
-            if let Some(exact) = by_rail_identifier(connection, input.rail_code, &clean, merchant_id)? {
-                if let Some(merchant_id) = merchant_id {
-                    if exact.merchant_id.is_none() {
-                        return materialize_global_for_merchant(
-                            connection,
-                            &exact,
-                            merchant_id,
-                            &today,
-                        );
-                    }
-                }
-                return Ok(exact);
-            }
-            let by_gateway = if let Some(merchant_id) = merchant_id {
-                connection
-                    .query_row(
-                        "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
-                        params![input.gateway_code, clean, merchant_id],
-                        Account::from_row,
-                    )
-                    .optional()?
-            } else {
-                connection
-                    .query_row(
-                        "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? LIMIT 1",
-                        params![input.gateway_code, clean],
-                        Account::from_row,
-                    )
-                    .optional()?
-            };
-            if let Some(account) = by_gateway {
-                return Ok(account);
-            }
-            if let Some(merchant_id) = merchant_id {
-                let shared = connection
-                    .query_row(
-                        "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
-                        params![input.gateway_code, clean],
-                        Account::from_row,
-                    )
-                    .optional()?;
-                if let Some(shared) = shared {
-                    return materialize_global_for_merchant(
-                        connection,
-                        &shared,
-                        merchant_id,
-                        &today,
-                    );
-                }
-            }
-
-            let now = now_iso();
-            let id = uuid_v7();
-            let rail = resolve_rail(input.rail_code);
-            let spec = rail.map(|rail| {
-                instrument_for_rail(rail, rail_index(rail), rail.gateway_code)
-            });
-            connection.execute(
-                "INSERT INTO fake_accounts (
-                    id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
-                    holder_name, secret_pin, expiry, currency, available_balance_lyd,
-                    reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
-                    status, static_otp, preset_fault, notes, created_at, updated_at
-                 ) VALUES (?,?,?,?,?,?,?,?, '12/28', 'LYD', '2500.0000', '0.0000', '5000.0000', '0.0000', ?, 'ACTIVE', NULL, NULL, 'Auto-created on checkout', ?, ?)",
-                params![
-                    id,
-                    input.rail_code,
-                    input.gateway_code,
-                    merchant_id,
-                    spec.as_ref().map_or("MOBILE_WALLET", |s| s.instrument_type),
-                    clean,
-                    format!("Ad-hoc Test Account ({clean})"),
-                    spec.as_ref().map_or("1234", |s| s.pin),
-                    today,
-                    now,
-                    now
-                ],
-            )?;
-            return get_account_in(connection, &id)?
-                .ok_or_else(|| ApiError::new(500, "FAKE_ACCOUNT_CREATE_FAILED", "account not created"));
-        }
-
-        let fallback = if let Some(merchant_id) = merchant_id {
-            connection.query_row(
-                "SELECT * FROM fake_accounts
-                 WHERE (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE' AND merchant_id = ?
-                 ORDER BY created_at ASC, identifier ASC LIMIT 1",
-                params![input.rail_code, input.gateway_code, merchant_id],
-                Account::from_row,
-            ).optional()?
-        } else {
-            connection.query_row(
-                "SELECT * FROM fake_accounts
-                 WHERE (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE'
-                 ORDER BY created_at ASC, identifier ASC LIMIT 1",
-                params![input.rail_code, input.gateway_code],
-                Account::from_row,
-            ).optional()?
-        };
-        fallback.ok_or_else(|| {
-            ApiError::new(
-                409,
-                "FAKE_ACCOUNT_NOT_FOUND",
-                format!("No fake account available for rail={}", input.rail_code),
-            )
-        })
-    })
+    db.transaction(|connection| find_or_auto_create_account_conn(connection, &today, input))
 }
 
 fn rail_index(rail: &RailDescriptor) -> usize {
@@ -663,13 +711,32 @@ fn rail_index(rail: &RailDescriptor) -> usize {
         .unwrap_or(0)
 }
 
+pub(crate) fn adhoc_instrument_spec(rail_code: &str) -> (&'static str, &'static str) {
+    let Some(rail) = resolve_rail(rail_code) else {
+        return ("MOBILE_WALLET", "1234");
+    };
+    let spec = instrument_for_rail(rail, rail_index(rail), rail.gateway_code);
+    (spec.instrument_type, spec.pin)
+}
+
+pub fn list_all_accounts(db: &Db) -> ApiResult<Vec<Account>> {
+    db.with(|connection| {
+        let mut statement = connection.prepare_cached(
+            "SELECT * FROM fake_accounts ORDER BY created_at ASC, identifier ASC",
+        )?;
+        let rows = statement.query_map([], Account::from_row)?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            accounts.push(row?);
+        }
+        Ok(accounts)
+    })
+}
+
 fn get_account_in(connection: &Connection, id: &str) -> ApiResult<Option<Account>> {
     Ok(connection
-        .query_row(
-            "SELECT * FROM fake_accounts WHERE id = ?",
-            params![id],
-            Account::from_row,
-        )
+        .prepare_cached("SELECT * FROM fake_accounts WHERE id = ?")?
+        .query_row(params![id], Account::from_row)
         .optional()?)
 }
 
@@ -678,10 +745,11 @@ fn roll_daily_spent(connection: &Connection, account: &Account, today: &str) -> 
         return Ok(account.clone());
     }
     let now = now_iso();
-    connection.execute(
-        "UPDATE fake_accounts SET daily_spent_lyd = '0.0000', daily_spent_date = ?, updated_at = ? WHERE id = ?",
-        params![today, now, account.id],
-    )?;
+    connection
+        .prepare_cached(
+            "UPDATE fake_accounts SET daily_spent_lyd = '0.0000', daily_spent_date = ?, updated_at = ? WHERE id = ?",
+        )?
+        .execute(params![today, now, account.id])?;
     let mut rolled = account.clone();
     rolled.daily_spent_lyd = "0.0000".to_owned();
     rolled.daily_spent_date = Some(today.to_owned());
@@ -697,7 +765,7 @@ pub struct HoldResult {
     pub account: Account,
 }
 
-fn decline_for_status(account: &Account) -> Option<HoldResult> {
+pub(crate) fn decline_for_status(account: &Account) -> Option<HoldResult> {
     if account.status == "ACTIVE" {
         return None;
     }
@@ -729,12 +797,14 @@ fn insert_movement(
     reason: &str,
     actor: &str,
 ) -> ApiResult<()> {
-    connection.execute(
-        "INSERT INTO fake_account_movements (
-            id, account_id, transaction_id, direction, amount_lyd,
-            available_before_lyd, available_after_lyd, reason, actor, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        params![
+    connection
+        .prepare_cached(
+            "INSERT INTO fake_account_movements (
+                id, account_id, transaction_id, direction, amount_lyd,
+                available_before_lyd, available_after_lyd, reason, actor, created_at
+             ) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        )?
+        .execute(params![
             uuid_v7(),
             account_id,
             transaction_id,
@@ -745,8 +815,7 @@ fn insert_movement(
             reason,
             actor,
             now_iso()
-        ],
-    )?;
+        ])?;
     Ok(())
 }
 
@@ -760,10 +829,15 @@ pub struct Reserve<'a> {
 }
 
 /// INITIATE: validates status/balance/daily limit and atomically moves the amount from available
-/// to reserved. Repeating the call for the same transaction is idempotent.
-pub fn reserve_account_funds(db: &Db, input: &Reserve<'_>) -> ApiResult<HoldResult> {
-    let account = find_or_auto_create_account(
-        db,
+/// to reserved on an explicit connection (used inside a caller-owned transaction).
+pub fn reserve_account_funds_conn(
+    connection: &Connection,
+    today: &str,
+    input: &Reserve<'_>,
+) -> ApiResult<HoldResult> {
+    let account = find_or_auto_create_account_conn(
+        connection,
+        today,
         &AutoCreate {
             rail_code: input.rail_code,
             gateway_code: input.gateway_code,
@@ -771,84 +845,99 @@ pub fn reserve_account_funds(db: &Db, input: &Reserve<'_>) -> ApiResult<HoldResu
             merchant_id: input.merchant_id,
         },
     )?;
-    let today = db.business_date();
-    db.transaction(|connection| {
-        let account = roll_daily_spent(connection, &account, &today)?;
-        if let Some(decline) = decline_for_status(&account) {
-            return Ok(decline);
+    let account = roll_daily_spent(connection, &account, today)?;
+    if let Some(decline) = decline_for_status(&account) {
+        return Ok(decline);
+    }
+    let requested = micros(input.amount_lyd);
+    let available = micros(&account.available_balance_lyd);
+    let reserved = micros(&account.reserved_balance_lyd);
+    let remaining_daily = micros(&account.daily_limit_lyd) - micros(&account.daily_spent_lyd);
+    let existing: Option<(String, String, String)> = connection
+        .prepare_cached(
+            "SELECT id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
+        )?
+        .query_row(params![input.transaction_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    if existing.is_none() {
+        if available < requested {
+            return Ok(HoldResult {
+                allowed: false,
+                decline_code: Some("INSUFFICIENT_FUNDS"),
+                decline_message: Some(format!(
+                    "Account {} available balance ({} LYD) is less than requested ({} LYD)",
+                    account.identifier, account.available_balance_lyd, input.amount_lyd
+                )),
+                account: account.clone(),
+            });
         }
-        let requested = micros(input.amount_lyd);
-        let available = micros(&account.available_balance_lyd);
-        let reserved = micros(&account.reserved_balance_lyd);
-        let remaining_daily = micros(&account.daily_limit_lyd) - micros(&account.daily_spent_lyd);
-        let existing: Option<(String, String, String)> = connection
-            .query_row(
-                "SELECT id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
-                params![input.transaction_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        if existing.is_none() {
-            if available < requested {
-                return Ok(HoldResult {
-                    allowed: false,
-                    decline_code: Some("INSUFFICIENT_FUNDS"),
-                    decline_message: Some(format!(
-                        "Account {} available balance ({} LYD) is less than requested ({} LYD)",
-                        account.identifier, account.available_balance_lyd, input.amount_lyd
-                    )),
-                    account: account.clone(),
-                });
-            }
-            if requested > remaining_daily {
-                return Ok(HoldResult {
-                    allowed: false,
-                    decline_code: Some("LIMIT_EXCEEDED"),
-                    decline_message: Some(format!(
-                        "Account {} daily limit exceeded (limit {} LYD, spent {} LYD)",
-                        account.identifier, account.daily_limit_lyd, account.daily_spent_lyd
-                    )),
-                    account: account.clone(),
-                });
-            }
-            let now = now_iso();
-            let next_available = lyd(available - requested);
-            let next_reserved = lyd(reserved + requested);
-            connection.execute(
+        if requested > remaining_daily {
+            return Ok(HoldResult {
+                allowed: false,
+                decline_code: Some("LIMIT_EXCEEDED"),
+                decline_message: Some(format!(
+                    "Account {} daily limit exceeded (limit {} LYD, spent {} LYD)",
+                    account.identifier, account.daily_limit_lyd, account.daily_spent_lyd
+                )),
+                account: account.clone(),
+            });
+        }
+        let now = now_iso();
+        let next_available = lyd(available - requested);
+        let next_reserved = lyd(reserved + requested);
+        connection
+            .prepare_cached(
                 "UPDATE fake_accounts SET available_balance_lyd = ?, reserved_balance_lyd = ?, updated_at = ? WHERE id = ?",
-                params![next_available, next_reserved, now, account.id],
-            )?;
-            let expires_at =
-                (chrono::Utc::now() + chrono::Duration::minutes(15)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            connection.execute(
+            )?
+            .execute(params![next_available, next_reserved, now, account.id])?;
+        let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(15))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        connection
+            .prepare_cached(
                 "INSERT INTO fake_account_holds (id, account_id, transaction_id, amount_lyd, state, expires_at, created_at, updated_at)
                  VALUES (?, ?, ?, ?, 'HELD', ?, ?, ?)",
-                params![uuid_v7(), account.id, input.transaction_id, lyd(requested), expires_at, now, now],
-            )?;
-            insert_movement(
-                connection,
-                &account.id,
-                Some(input.transaction_id),
-                "HOLD",
-                &lyd(requested),
-                &account.available_balance_lyd,
-                &next_available,
-                "Payment initiated hold",
-                "switch",
-            )?;
-        }
-        connection.execute(
-            "UPDATE fake_transactions SET account_id = ?, held_amount_lyd = ?, updated_at = ? WHERE id = ?",
-            params![account.id, lyd(requested), now_iso(), input.transaction_id],
+            )?
+            .execute(params![uuid_v7(), account.id, input.transaction_id, lyd(requested), expires_at, now, now])?;
+        insert_movement(
+            connection,
+            &account.id,
+            Some(input.transaction_id),
+            "HOLD",
+            &lyd(requested),
+            &account.available_balance_lyd,
+            &next_available,
+            "Payment initiated hold",
+            "switch",
         )?;
-        let refreshed = get_account_in(connection, &account.id)?.unwrap_or(account.clone());
-        Ok(HoldResult {
-            allowed: true,
-            decline_code: None,
-            decline_message: None,
-            account: refreshed,
-        })
+    }
+    connection
+        .prepare_cached(
+            "UPDATE fake_transactions SET account_id = ?, held_amount_lyd = ?, updated_at = ? WHERE id = ?",
+        )?
+        .execute(params![account.id, lyd(requested), now_iso(), input.transaction_id])?;
+    let refreshed = get_account_in(connection, &account.id)?.unwrap_or(account.clone());
+    Ok(HoldResult {
+        allowed: true,
+        decline_code: None,
+        decline_message: None,
+        account: refreshed,
     })
+}
+
+/// INITIATE: validates status/balance/daily limit and atomically moves the amount from available
+/// to reserved. Repeating the call for the same transaction is idempotent.
+pub fn reserve_account_funds(db: &Db, input: &Reserve<'_>) -> ApiResult<HoldResult> {
+    if let Some(merchant_id) = input
+        .merchant_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        ensure_merchant_presets(db, merchant_id)?;
+    }
+    let today = db.business_date();
+    db.transaction(|connection| reserve_account_funds_conn(connection, &today, input))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -866,13 +955,15 @@ fn add_clearing_entry(
     amount_lyd: &str,
     gateway_fee_lyd: &str,
 ) -> ApiResult<()> {
-    connection.execute(
-        "INSERT INTO fake_clearing_entries (
-            id, transaction_id, gateway_code, rail_code, account_id,
-            our_reference, provider_reference, currency, status, entry_type,
-            amount_lyd, gateway_fee_lyd, settled_at, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
-        params![
+    connection
+        .prepare_cached(
+            "INSERT INTO fake_clearing_entries (
+                id, transaction_id, gateway_code, rail_code, account_id,
+                our_reference, provider_reference, currency, status, entry_type,
+                amount_lyd, gateway_fee_lyd, settled_at, created_at
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+        )?
+        .execute(params![
             uuid_v7(),
             transaction_id,
             gateway_code,
@@ -886,8 +977,7 @@ fn add_clearing_entry(
             amount_lyd,
             gateway_fee_lyd,
             now_iso()
-        ],
-    )?;
+        ])?;
     let delta = if entry_type == "REFUND" {
         -micros(amount_lyd)
     } else {
@@ -898,34 +988,150 @@ fn add_clearing_entry(
     } else {
         0
     };
-    connection.execute(
-        "INSERT OR IGNORE INTO fake_merchant_clearing_pools (
-            id, gateway_code, rail_code, pending_settlement_lyd, settled_lyd,
-            accumulated_gateway_fee_lyd, tx_count, updated_at
-         ) VALUES (?,?,?,'0.0000','0.0000','0.0000',0,?)",
-        params![uuid_v7(), gateway_code, rail_code, now_iso()],
-    )?;
-    let (pending, accumulated): (String, String) = connection.query_row(
-        "SELECT pending_settlement_lyd, accumulated_gateway_fee_lyd
-         FROM fake_merchant_clearing_pools WHERE gateway_code = ? AND rail_code = ?",
-        params![gateway_code, rail_code],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    connection.execute(
-        "UPDATE fake_merchant_clearing_pools
-            SET pending_settlement_lyd = ?, accumulated_gateway_fee_lyd = ?,
-                tx_count = tx_count + ?, updated_at = ?
-          WHERE gateway_code = ? AND rail_code = ?",
-        params![
+    connection
+        .prepare_cached(
+            "INSERT OR IGNORE INTO fake_merchant_clearing_pools (
+                id, gateway_code, rail_code, pending_settlement_lyd, settled_lyd,
+                accumulated_gateway_fee_lyd, tx_count, updated_at
+             ) VALUES (?,?,?,'0.0000','0.0000','0.0000',0,?)",
+        )?
+        .execute(params![uuid_v7(), gateway_code, rail_code, now_iso()])?;
+    let (pending, accumulated): (String, String) = connection
+        .prepare_cached(
+            "SELECT pending_settlement_lyd, accumulated_gateway_fee_lyd
+             FROM fake_merchant_clearing_pools WHERE gateway_code = ? AND rail_code = ?",
+        )?
+        .query_row(params![gateway_code, rail_code], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    connection
+        .prepare_cached(
+            "UPDATE fake_merchant_clearing_pools
+                SET pending_settlement_lyd = ?, accumulated_gateway_fee_lyd = ?,
+                    tx_count = tx_count + ?, updated_at = ?
+              WHERE gateway_code = ? AND rail_code = ?",
+        )?
+        .execute(params![
             lyd(micros(&pending) + delta),
             lyd(micros(&accumulated) + fee),
             i64::from(entry_type == "CAPTURE"),
             now_iso(),
             gateway_code,
             rail_code
-        ],
-    )?;
+        ])?;
     Ok(())
+}
+
+/// SUBMIT / hosted APPROVE on an explicit connection (used inside a caller-owned transaction).
+pub fn capture_hold_conn(
+    connection: &Connection,
+    today: &str,
+    transaction_id: &str,
+    settled_override: Option<&str>,
+) -> ApiResult<Option<Account>> {
+    let hold: Option<(String, String, String, String)> = connection
+        .prepare_cached(
+            "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
+        )?
+        .query_row(params![transaction_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()?;
+    let Some((hold_id, account_id, hold_state, hold_amount)) = hold else {
+        return Ok(None);
+    };
+    let Some(found) = get_account_in(connection, &account_id)? else {
+        return Ok(None);
+    };
+    if hold_state == "CAPTURED" {
+        return Ok(Some(found));
+    }
+    let account = roll_daily_spent(connection, &found, today)?;
+    let transaction = connection
+        .prepare_cached(
+            "SELECT gateway_code, rail_code, our_reference, provider_reference, currency, gateway_fee_lyd
+             FROM fake_transactions WHERE id = ?",
+        )?
+        .query_row(params![transaction_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .optional()?;
+    let held_micros = micros(&hold_amount);
+    let captured = settled_override.map_or(held_micros, micros);
+    let reserved = micros(&account.reserved_balance_lyd);
+    let available = micros(&account.available_balance_lyd);
+    let extra = captured - held_micros;
+    if extra > available {
+        return Err(ApiError::new(
+            409,
+            "CAPTURE_EXCEEDS_AVAILABLE",
+            "The captured amount exceeds the available test balance",
+        ));
+    }
+    let next_available = available - extra;
+    let next_reserved = if reserved >= held_micros {
+        reserved - held_micros
+    } else {
+        0
+    };
+    let next_spent = micros(&account.daily_spent_lyd) + captured;
+    let now = now_iso();
+    connection
+        .prepare_cached(
+            "UPDATE fake_accounts
+                SET available_balance_lyd = ?, reserved_balance_lyd = ?, daily_spent_lyd = ?, daily_spent_date = ?, updated_at = ?
+              WHERE id = ?",
+        )?
+        .execute(params![
+            lyd(next_available),
+            lyd(next_reserved),
+            lyd(next_spent),
+            today,
+            now,
+            account.id
+        ])?;
+    connection
+        .prepare_cached(
+            "UPDATE fake_account_holds SET state = 'CAPTURED', updated_at = ? WHERE id = ?",
+        )?
+        .execute(params![now, hold_id])?;
+    insert_movement(
+        connection,
+        &account.id,
+        Some(transaction_id),
+        "CAPTURE",
+        &lyd(captured),
+        &account.available_balance_lyd,
+        &lyd(next_available),
+        "Payment confirmed & settled",
+        "switch",
+    )?;
+    if let Some((gateway_code, rail_code, our_reference, provider_reference, currency, fee)) =
+        transaction
+    {
+        add_clearing_entry(
+            connection,
+            transaction_id,
+            &gateway_code,
+            &rail_code,
+            Some(&account.id),
+            Some(&our_reference),
+            Some(&provider_reference),
+            &currency,
+            "PAID",
+            "CAPTURE",
+            &lyd(captured),
+            &fee,
+        )?;
+    }
+    get_account_in(connection, &account.id)
 }
 
 /// SUBMIT / hosted APPROVE: captures the held amount and credits the clearing pool.
@@ -936,162 +1142,171 @@ pub fn capture_hold(
 ) -> ApiResult<Option<Account>> {
     let today = db.business_date();
     db.transaction(|connection| {
-        let hold: Option<(String, String, String)> = connection
-            .query_row(
-                "SELECT id, account_id, state FROM fake_account_holds WHERE transaction_id = ?",
-                params![transaction_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let Some((hold_id, account_id, hold_state)) = hold else {
-            return Ok(None);
-        };
-        let Some(found) = get_account_in(connection, &account_id)? else {
-            return Ok(None);
-        };
-        if hold_state == "CAPTURED" {
-            return Ok(Some(found));
-        }
-        let account = roll_daily_spent(connection, &found, &today)?;
-        let transaction = connection
-            .query_row(
-                "SELECT gateway_code, rail_code, our_reference, provider_reference, currency, gateway_fee_lyd
-                 FROM fake_transactions WHERE id = ?",
-                params![transaction_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let (held, hold_amount): (String, String) = connection.query_row(
-            "SELECT id, amount_lyd FROM fake_account_holds WHERE id = ?",
-            params![hold_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let _ = held;
-        let held_micros = micros(&hold_amount);
-        let captured = settled_override.map_or(held_micros, micros);
-        let reserved = micros(&account.reserved_balance_lyd);
-        let available = micros(&account.available_balance_lyd);
-        let extra = captured - held_micros;
-        if extra > available {
-            return Err(ApiError::new(
-                409,
-                "CAPTURE_EXCEEDS_AVAILABLE",
-                "The captured amount exceeds the available test balance",
-            ));
-        }
-        let next_available = available - extra;
-        let next_reserved = if reserved >= held_micros {
-            reserved - held_micros
-        } else {
-            0
-        };
-        let next_spent = micros(&account.daily_spent_lyd) + captured;
-        let now = now_iso();
-        connection.execute(
-            "UPDATE fake_accounts
-                SET available_balance_lyd = ?, reserved_balance_lyd = ?, daily_spent_lyd = ?, daily_spent_date = ?, updated_at = ?
-              WHERE id = ?",
-            params![
-                lyd(next_available),
-                lyd(next_reserved),
-                lyd(next_spent),
-                today,
-                now,
-                account.id
-            ],
-        )?;
-        connection.execute(
-            "UPDATE fake_account_holds SET state = 'CAPTURED', updated_at = ? WHERE id = ?",
-            params![now, hold_id],
-        )?;
-        insert_movement(
-            connection,
-            &account.id,
-            Some(transaction_id),
-            "CAPTURE",
-            &lyd(captured),
-            &account.available_balance_lyd,
-            &lyd(next_available),
-            "Payment confirmed & settled",
-            "switch",
-        )?;
-        if let Some((gateway_code, rail_code, our_reference, provider_reference, currency, fee)) =
-            transaction
-        {
-            add_clearing_entry(
-                connection,
-                transaction_id,
-                &gateway_code,
-                &rail_code,
-                Some(&account.id),
-                Some(&our_reference),
-                Some(&provider_reference),
-                &currency,
-                "PAID",
-                "CAPTURE",
-                &lyd(captured),
-                &fee,
-            )?;
-        }
-        get_account_in(connection, &account.id)
+        capture_hold_conn(connection, &today, transaction_id, settled_override)
     })
+}
+
+/// CANCEL / DECLINE / expiry on an explicit connection (used inside a caller-owned transaction).
+pub fn release_hold_conn(
+    connection: &Connection,
+    transaction_id: &str,
+    reason: &str,
+) -> ApiResult<Option<Account>> {
+    let hold: Option<(String, String, String, String)> = connection
+        .prepare_cached(
+            "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
+        )?
+        .query_row(params![transaction_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()?;
+    let Some((hold_id, account_id, hold_state, amount)) = hold else {
+        return Ok(None);
+    };
+    let Some(account) = get_account_in(connection, &account_id)? else {
+        return Ok(None);
+    };
+    if hold_state != "HELD" {
+        return Ok(Some(account));
+    }
+    let held = micros(&amount);
+    let available = micros(&account.available_balance_lyd);
+    let reserved = micros(&account.reserved_balance_lyd);
+    let next_available = available + held;
+    let next_reserved = if reserved >= held { reserved - held } else { 0 };
+    let now = now_iso();
+    connection
+        .prepare_cached(
+            "UPDATE fake_accounts SET available_balance_lyd = ?, reserved_balance_lyd = ?, updated_at = ? WHERE id = ?",
+        )?
+        .execute(params![lyd(next_available), lyd(next_reserved), now, account.id])?;
+    connection
+        .prepare_cached(
+            "UPDATE fake_account_holds SET state = 'RELEASED', updated_at = ? WHERE id = ?",
+        )?
+        .execute(params![now, hold_id])?;
+    insert_movement(
+        connection,
+        &account.id,
+        Some(transaction_id),
+        "RELEASE",
+        &amount,
+        &account.available_balance_lyd,
+        &lyd(next_available),
+        reason,
+        "switch",
+    )?;
+    get_account_in(connection, &account.id)
 }
 
 /// CANCEL / DECLINE / expiry: returns the held amount to the available balance.
 pub fn release_hold(db: &Db, transaction_id: &str, reason: &str) -> ApiResult<Option<Account>> {
-    db.transaction(|connection| {
-        let hold: Option<(String, String, String, String)> = connection
-            .query_row(
-                "SELECT id, account_id, state, amount_lyd FROM fake_account_holds WHERE transaction_id = ?",
-                params![transaction_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?;
-        let Some((hold_id, account_id, hold_state, amount)) = hold else {
-            return Ok(None);
-        };
-        let Some(account) = get_account_in(connection, &account_id)? else {
-            return Ok(None);
-        };
-        if hold_state != "HELD" {
-            return Ok(Some(account));
+    db.transaction(|connection| release_hold_conn(connection, transaction_id, reason))
+}
+
+/// REFUND on an explicit connection (used inside a caller-owned transaction).
+pub fn refund_transaction_conn(
+    connection: &Connection,
+    transaction_id: &str,
+    amount_lyd: Option<&str>,
+    reason: &str,
+) -> ApiResult<Option<Account>> {
+    let transaction = connection
+        .query_row(
+            "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
+             FROM fake_transactions WHERE id = ?",
+            params![transaction_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((account_id, gateway_code, rail_code, our_reference, provider_reference, currency)) =
+        transaction
+    else {
+        return Ok(None);
+    };
+    let Some(account_id) = account_id else {
+        return Ok(None);
+    };
+    let Some(account) = get_account_in(connection, &account_id)? else {
+        return Ok(None);
+    };
+    let mut captured = 0i64;
+    let mut refunded = 0i64;
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT entry_type, amount_lyd FROM fake_clearing_entries WHERE transaction_id = ?",
+        )?;
+        let rows = statement.query_map(params![transaction_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (entry_type, amount) = row?;
+            match entry_type.as_str() {
+                "CAPTURE" => captured += micros(&amount),
+                "REFUND" => refunded += micros(&amount),
+                _ => {}
+            }
         }
-        let held = micros(&amount);
-        let available = micros(&account.available_balance_lyd);
-        let reserved = micros(&account.reserved_balance_lyd);
-        let next_available = available + held;
-        let next_reserved = if reserved >= held { reserved - held } else { 0 };
-        let now = now_iso();
-        connection.execute(
-            "UPDATE fake_accounts SET available_balance_lyd = ?, reserved_balance_lyd = ?, updated_at = ? WHERE id = ?",
-            params![lyd(next_available), lyd(next_reserved), now, account.id],
-        )?;
-        connection.execute(
-            "UPDATE fake_account_holds SET state = 'RELEASED', updated_at = ? WHERE id = ?",
-            params![now, hold_id],
-        )?;
-        insert_movement(
-            connection,
-            &account.id,
-            Some(transaction_id),
-            "RELEASE",
-            &amount,
-            &account.available_balance_lyd,
-            &lyd(next_available),
-            reason,
-            "switch",
-        )?;
-        get_account_in(connection, &account.id)
-    })
+    }
+    let requested = amount_lyd.map_or(captured - refunded, micros);
+    if requested <= 0 {
+        return Err(ApiError::new(
+            409,
+            "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+            "The transaction has nothing left to refund",
+        ));
+    }
+    if refunded + requested > captured {
+        return Err(ApiError::new(
+            409,
+            "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+            format!(
+                "Refund {} LYD would exceed the captured amount {} LYD",
+                lyd(requested),
+                lyd(captured)
+            ),
+        ));
+    }
+    let next_available = micros(&account.available_balance_lyd) + requested;
+    connection.execute(
+        "UPDATE fake_accounts SET available_balance_lyd = ?, updated_at = ? WHERE id = ?",
+        params![lyd(next_available), now_iso(), account.id],
+    )?;
+    insert_movement(
+        connection,
+        &account.id,
+        Some(transaction_id),
+        "REFUND_CREDIT",
+        &lyd(requested),
+        &account.available_balance_lyd,
+        &lyd(next_available),
+        reason,
+        "switch",
+    )?;
+    add_clearing_entry(
+        connection,
+        transaction_id,
+        &gateway_code,
+        &rail_code,
+        Some(&account.id),
+        Some(&our_reference),
+        Some(&provider_reference),
+        &currency,
+        "REFUNDED",
+        "REFUND",
+        &lyd(requested),
+        "0.0000",
+    )?;
+    get_account_in(connection, &account.id)
 }
 
 /// REFUND: credits the customer back; can never exceed the captured amount.
@@ -1102,102 +1317,7 @@ pub fn refund_transaction(
     reason: &str,
 ) -> ApiResult<Option<Account>> {
     db.transaction(|connection| {
-        let transaction = connection
-            .query_row(
-                "SELECT account_id, gateway_code, rail_code, our_reference, provider_reference, currency
-                 FROM fake_transactions WHERE id = ?",
-                params![transaction_id],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((account_id, gateway_code, rail_code, our_reference, provider_reference, currency)) =
-            transaction
-        else {
-            return Ok(None);
-        };
-        let Some(account_id) = account_id else {
-            return Ok(None);
-        };
-        let Some(account) = get_account_in(connection, &account_id)? else {
-            return Ok(None);
-        };
-        let mut captured = 0i64;
-        let mut refunded = 0i64;
-        {
-            let mut statement = connection.prepare(
-                "SELECT entry_type, amount_lyd FROM fake_clearing_entries WHERE transaction_id = ?",
-            )?;
-            let rows = statement.query_map(params![transaction_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (entry_type, amount) = row?;
-                match entry_type.as_str() {
-                    "CAPTURE" => captured += micros(&amount),
-                    "REFUND" => refunded += micros(&amount),
-                    _ => {}
-                }
-            }
-        }
-        let requested = amount_lyd.map_or(captured - refunded, micros);
-        if requested <= 0 {
-            return Err(ApiError::new(
-                409,
-                "REFUND_EXCEEDS_CAPTURED_AMOUNT",
-                "The transaction has nothing left to refund",
-            ));
-        }
-        if refunded + requested > captured {
-            return Err(ApiError::new(
-                409,
-                "REFUND_EXCEEDS_CAPTURED_AMOUNT",
-                format!(
-                    "Refund {} LYD would exceed the captured amount {} LYD",
-                    lyd(requested),
-                    lyd(captured)
-                ),
-            ));
-        }
-        let next_available = micros(&account.available_balance_lyd) + requested;
-        connection.execute(
-            "UPDATE fake_accounts SET available_balance_lyd = ?, updated_at = ? WHERE id = ?",
-            params![lyd(next_available), now_iso(), account.id],
-        )?;
-        insert_movement(
-            connection,
-            &account.id,
-            Some(transaction_id),
-            "REFUND_CREDIT",
-            &lyd(requested),
-            &account.available_balance_lyd,
-            &lyd(next_available),
-            reason,
-            "switch",
-        )?;
-        add_clearing_entry(
-            connection,
-            transaction_id,
-            &gateway_code,
-            &rail_code,
-            Some(&account.id),
-            Some(&our_reference),
-            Some(&provider_reference),
-            &currency,
-            "REFUNDED",
-            "REFUND",
-            &lyd(requested),
-            "0.0000",
-        )?;
-        get_account_in(connection, &account.id)
+        refund_transaction_conn(connection, transaction_id, amount_lyd, reason)
     })
 }
 
@@ -1367,9 +1487,9 @@ pub fn reset_accounts(db: &Db, merchant_id: Option<&str>) -> ApiResult<i64> {
     let removed = db.transaction(|connection| {
         let rows: Vec<String> = {
             let mut statement = if merchant_id.is_some() {
-                connection.prepare("SELECT id FROM fake_accounts WHERE merchant_id = ?")?
+                connection.prepare_cached("SELECT id FROM fake_accounts WHERE merchant_id = ?")?
             } else {
-                connection.prepare("SELECT id FROM fake_accounts WHERE merchant_id IS NOT NULL")?
+                connection.prepare_cached("SELECT id FROM fake_accounts WHERE merchant_id IS NOT NULL")?
             };
             let mapped = if let Some(merchant_id) = merchant_id {
                 statement.query_map(params![merchant_id], |row| row.get::<_, String>(0))?
@@ -1399,7 +1519,10 @@ pub fn reset_accounts(db: &Db, merchant_id: Option<&str>) -> ApiResult<i64> {
         )?;
         Ok(rows.len() as i64)
     })?;
-    if merchant_id.is_none() {
+    if let Some(merchant_id) = merchant_id {
+        db.clear_merchant_seeded(merchant_id);
+    } else {
+        db.clear_default_accounts_seeded();
         ensure_default_accounts(db)?;
     }
     Ok(removed)

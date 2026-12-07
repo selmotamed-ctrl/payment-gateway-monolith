@@ -21,11 +21,44 @@
 #![forbid(unsafe_code)]
 
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::LedgerError;
+
+/// One `(gl_account_id, shard_id)` daily balance delta folded in Rust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyBalanceDelta {
+    pub gl_account_id: Uuid,
+    pub shard_id: i16,
+    pub debit_total: Decimal,
+    pub credit_total: Decimal,
+    pub net_balance: Decimal,
+    pub line_count: i64,
+}
+
+/// Upsert of pre-folded deltas into the projection (zero joins, no `to_regclass` round-trip).
+const APPLY_DELTAS_SQL: &str = "INSERT INTO rm_ledger_daily_balances
+     (balance_date, gl_account_id, currency, shard_id, debit_total, credit_total, net_balance, line_count)
+ SELECT $1::date,
+        t.gl_account_id,
+        $2::char(3),
+        t.shard_id,
+        t.debit_total,
+        t.credit_total,
+        t.net_balance,
+        t.line_count
+   FROM unnest($3::uuid[], $4::smallint[], $5::numeric[], $6::numeric[], $7::numeric[], $8::bigint[])
+        AS t(gl_account_id, shard_id, debit_total, credit_total, net_balance, line_count)
+  ORDER BY t.gl_account_id, t.shard_id
+ ON CONFLICT (balance_date, gl_account_id, currency, shard_id) DO UPDATE
+   SET debit_total  = rm_ledger_daily_balances.debit_total  + EXCLUDED.debit_total,
+       credit_total = rm_ledger_daily_balances.credit_total + EXCLUDED.credit_total,
+       net_balance  = rm_ledger_daily_balances.net_balance  + EXCLUDED.net_balance,
+       line_count   = rm_ledger_daily_balances.line_count   + EXCLUDED.line_count,
+       updated_at   = now()";
 
 /// Upsert of one entry's lines into the projection, bucketed by the entry's UTC date.
 const APPLY_ENTRY_SQL: &str = "INSERT INTO rm_ledger_daily_balances
@@ -97,6 +130,45 @@ pub async fn apply_entry_to_daily_balances(
         .execute(&mut *conn)
         .await?;
     Ok(done.rows_affected())
+}
+
+/// Add one freshly inserted entry's pre-folded deltas to `rm_ledger_daily_balances`.
+///
+/// Must run in the transaction that inserted the lines, exactly once per entry. Uses a single
+/// `unnest` upsert with zero joins and no `to_regclass` round-trip. Returns `Ok(0)` if `deltas`
+/// is empty or if `rm_ledger_daily_balances` is absent (SQLSTATE `42P01`).
+pub async fn apply_entry_deltas_to_daily_balances(
+    conn: &mut PgConnection,
+    balance_date: NaiveDate,
+    currency: &str,
+    deltas: &[DailyBalanceDelta],
+) -> Result<u64, LedgerError> {
+    if deltas.is_empty() {
+        return Ok(0);
+    }
+    let account_ids: Vec<Uuid> = deltas.iter().map(|d| d.gl_account_id).collect();
+    let shard_ids: Vec<i16> = deltas.iter().map(|d| d.shard_id).collect();
+    let debit_totals: Vec<Decimal> = deltas.iter().map(|d| d.debit_total).collect();
+    let credit_totals: Vec<Decimal> = deltas.iter().map(|d| d.credit_total).collect();
+    let net_balances: Vec<Decimal> = deltas.iter().map(|d| d.net_balance).collect();
+    let line_counts: Vec<i64> = deltas.iter().map(|d| d.line_count).collect();
+
+    match sqlx::query(APPLY_DELTAS_SQL)
+        .bind(balance_date)
+        .bind(currency)
+        .bind(account_ids.as_slice())
+        .bind(shard_ids.as_slice())
+        .bind(debit_totals.as_slice())
+        .bind(credit_totals.as_slice())
+        .bind(net_balances.as_slice())
+        .bind(line_counts.as_slice())
+        .execute(&mut *conn)
+        .await
+    {
+        Ok(done) => Ok(done.rows_affected()),
+        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42P01") => Ok(0),
+        Err(error) => Err(LedgerError::Db(error)),
+    }
 }
 
 /// Result of [`rebuild_daily_balances`].
@@ -173,6 +245,10 @@ mod tests {
         }
         assert!(APPLY_ENTRY_SQL
             .contains("ON CONFLICT (balance_date, gl_account_id, currency, shard_id)"));
+        assert!(APPLY_DELTAS_SQL
+            .contains("ON CONFLICT (balance_date, gl_account_id, currency, shard_id)"));
+        assert!(APPLY_DELTAS_SQL.contains("FROM unnest("));
+        assert!(!APPLY_DELTAS_SQL.contains("JOIN"));
         assert!(!REBUILD_INSERT_SQL.contains("ON CONFLICT"));
     }
 

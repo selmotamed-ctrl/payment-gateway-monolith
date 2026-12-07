@@ -1,0 +1,34 @@
+  calls  | total_ms | mean_ms |  rows   |                                                      sql                                                       
+---------+----------+---------+---------+----------------------------------------------------------------------------------------------------------------
+   61991 |  41199.7 |    0.66 |   61991 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, applicati
+   61862 |  36611.9 |    0.59 |   61862 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1, public_outputs = $2, provider_referen
+   61862 |  35785.7 |    0.58 |   61862 | SELECT COUNT(*), COALESCE(SUM( CASE WHEN direction::text = $19 THEN amount ELSE -amount END ), $20) FROM "jour
+   61862 |  33277.7 |    0.54 |   61862 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = js
+   61862 |  33073.5 |    0.53 |   61862 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_at = now(), next_
+   61991 |  30990.5 |    0.50 |   61991 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", context_ciphertext = $2, p
+   61991 |  30835.5 |    0.50 |   61991 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus" WHERE id = $2 AND status = 
+ 1962417 |  26776.2 |    0.01 | 1962417 | SELECT $2 FROM ONLY "public"."operator_cases" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+   61862 |  24873.7 |    0.40 |  309310 | INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) SE
+    1195 |  20357.4 |   17.04 |  185844 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, red
+   61862 |  20155.5 |    0.33 |  309310 | UPDATE gl_account_shards AS s SET current_balance = s.current_balance + t.delta, line_seq = s.line_seq + t.n, 
+   61991 |  10510.5 |    0.17 |   61991 | UPDATE payment_links SET active_locked_count = GREATEST($2, active_locked_count + $3) WHERE id = $1
+  123853 |   9886.7 |    0.08 |  123853 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id
+   61862 |   9343.5 |    0.15 |   61862 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id
+   61862 |   8819.2 |    0.14 |  309310 | INSERT INTO rm_ledger_daily_balances (balance_date, gl_account_id, currency, shard_id, debit_total, credit_tot
+   61862 |   8749.2 |    0.14 |   61862 | INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description, payload_hash) VALUES ($1, now(), $
+   61862 |   6489.8 |    0.10 |   61862 | UPDATE payment_links SET state = CASE WHEN infinite_use = $2 AND confirmed_count + $3 >= use_count THEN $4 ELS
+   61991 |   5471.7 |    0.09 |   61991 | INSERT INTO attempt_groups (id, link_id, customer_fingerprint, updated_at) VALUES ($1, $2, $3, now()) ON CONFL
+   61991 |   5349.9 |    0.09 |   61991 | INSERT INTO payment_attempt_details (attempt_id, client_action, public_outputs, rail_metadata) VALUES ($1, $2:
+   21059 |   4696.4 |    0.22 |   21059 | INSERT INTO payment_links (id, created_at, updated_at, key, title, description, application_id, wallet_id, amo
+   61991 |   3596.2 |    0.06 |   61991 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url, pl.amount, pl.currency::te
+   61862 |   3545.2 |    0.06 |   61862 | SELECT pa.id, pa.reference, pa.status::text AS status, pa.substatus, pa.total_charged_amount, pa.currency::tex
+   61862 |   2923.3 |    0.05 |   61862 | SELECT pl.env::text AS link_env, a.status::text AS application_status, w.status::text AS wallet_status, m.stat
+    2223 |   2669.2 |    1.20 |  144912 | INSERT INTO merchant_events (merchant_id, application_id, event_type, schema_version, payload_json, created_at
+   61991 |   2637.7 |    0.04 |   61991 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json, created_at) VALUES 
+   61862 |   2630.8 |    0.04 |   61862 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json) VALUES ($4, $5, $1,
+   61991 |   2327.5 |    0.04 |   61991 | SELECT pl.id, pl.application_id, a.status::text AS application_status, pl.wallet_id, w.status::text AS wallet_
+   61857 |   2288.2 |    0.04 |   61857 | SELECT id, account_type::text AS account_type, owner_id, gateway_id, credential_set_id, env, currency::text AS
+   61991 |   1830.9 |    0.03 |       0 | SELECT $3 AS present FROM payment_attempts pa JOIN payment_links pl ON pl.id = pa.link_id WHERE pl.key = $1 AN
+    1195 |   1743.1 |    1.46 |  123853 | INSERT INTO gateway_wire_logs (id, created_at, attempt_id, gateway_id, phase, method, url, request_headers_jso
+(30 rows)
+

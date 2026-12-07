@@ -1,0 +1,11 @@
+# Round 3 — Batch Plan
+
+**Date:** 2026-12-07
+**Goal:** Eliminate the 246.3s duplicate `load_daily_processed` in `commerce_writes.rs`, fix `W3` `429` mislabeling & raise local bench rate limits, eliminate `fake-rails-rs` `network_reference` linear scan & double `spawn_blocking` / sync-fsync overhead, batch `pg-flow-engine` step logs (`UNNEST`) & cut `payment_attempts` / `LOAD_ATTEMPT_SQL` round-trips, fix `pg-bench ledger` pool URL override, and tune edge connection pooling + `pg-guard` AML index keys.
+
+## Disjoint Write Slices
+- **Coordinator:** `.local/pgctl/pgctl.toml` (`pay_rate_limit_max=10000000`), `db/migrations/20261207030000_r3_aml_cov_indexes/migration.sql`, `db/migrations.sha256`, `bins/core-rs/src/migrate/history.rs` & `tests/migrate_pg.rs` (`62 -> 63`).
+- **Writer R3-1 (`bins/fake-rails-rs/src/**`, `bins/pg-bench/src/**`):** `idx_fake_tx_network`, `prepare_cached`, `FAKE_RAILS_NO_SYNC=true`, read-only SQLite pool, `OnceLock` `route_table()`, single `spawn_blocking` coalesced handler, `FAKE_RAILS_WORKERS=8`; fix `pg-bench ledger` pool override & `pg-bench` `load.rs` `429` vs `NO_VISIBLE_RAILS`.
+- **Writer R3-2 (`bins/core-rs/src/routes/checkout.rs`, `checkout/{visible_rails,pay}.rs`, `merchant/commerce_writes.rs`):** Delete duplicate uncached `load_visible_catalog`/`load_daily_processed` in `commerce_writes.rs` and reuse `visible_rails`; gate `pay.rs` `load_daily_processed` on `rail_has_daily_cap`; add 1s `LoadedLink` cache in `pay.rs`.
+- **Writer R3-3 (`crates/pg-flow-engine/src/**`, `bins/core-rs/src/routes/checkout/initiate_writes.rs`):** Batch `attempt_step_logs` + `gateway_wire_logs` via `UNNEST` once per phase; add `initiate_with_attempt` & remove `current_status()` in `initiate_writes.rs`; skip redundant `FINALIZING` write inside `PgFinalizeTransaction` & use `update_attempt_in_place` in `finalize_success_with`; fold/simplify `seal_trusted_success`.
+- **Writer R3-4 (`crates/pg-guard/src/pipeline.rs`, `bins/{checkout,merchant}-edge/src/**`, `bins/pgctl/src/commands_local.rs`):** Cache `application_id` single-merchant check to skip 2nd `UNION ALL` branch, `AML_WINDOW_CACHE_MS=5000`; `pool_max_idle_per_host(256)` + `60s` idle timeout + static headers + zero-alloc `merchant-edge` routing; emit `FAKE_RAILS_NO_SYNC=true` and `FAKE_RAILS_WORKERS=8` in `pgctl local`.

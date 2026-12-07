@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex as StdMutex, PoisonError};
+use std::sync::{Mutex as StdMutex, OnceLock, PoisonError};
 
 use chrono::Utc;
 use redis::aio::ConnectionManager;
@@ -55,9 +55,24 @@ pub struct SlidingWindowDecision {
     pub used_fallback: bool,
 }
 
+/// Upper bound on in-memory fallback buckets so a Redis outage cannot exhaust process memory.
+const MAX_MEMORY_BUCKETS: usize = 16_384;
+
+static SLIDING_WINDOW_SCRIPT: OnceLock<redis::Script> = OnceLock::new();
+
+fn sliding_window_script() -> &'static redis::Script {
+    SLIDING_WINDOW_SCRIPT.get_or_init(|| redis::Script::new(SLIDING_WINDOW_LUA))
+}
+
+#[derive(Debug, Default)]
+struct Bucket {
+    timestamps: VecDeque<i64>,
+    expires_at_ms: i64,
+}
+
 #[derive(Debug, Default)]
 pub struct MemorySlidingWindow {
-    buckets: StdMutex<HashMap<String, VecDeque<i64>>>,
+    buckets: StdMutex<HashMap<String, Bucket>>,
 }
 
 impl MemorySlidingWindow {
@@ -70,18 +85,31 @@ impl MemorySlidingWindow {
         limit: u64,
     ) -> SlidingWindowDecision {
         let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        if !guard.contains_key(key) && guard.len() >= MAX_MEMORY_BUCKETS {
+            guard.retain(|_, bucket| bucket.expires_at_ms > now_ms);
+            if guard.len() >= MAX_MEMORY_BUCKETS {
+                if let Some(evict_key) = guard
+                    .iter()
+                    .min_by_key(|(_, bucket)| bucket.expires_at_ms)
+                    .map(|(bucket_key, _)| bucket_key.clone())
+                {
+                    guard.remove(&evict_key);
+                }
+            }
+        }
         let entry = guard.entry(key.to_owned()).or_default();
+        entry.expires_at_ms = entry.expires_at_ms.max(now_ms.saturating_add(window_ms));
         let cutoff = now_ms - window_ms;
-        while let Some(&front) = entry.front() {
+        while let Some(&front) = entry.timestamps.front() {
             if front <= cutoff {
-                entry.pop_front();
+                entry.timestamps.pop_front();
             } else {
                 break;
             }
         }
-        let used = u64::try_from(entry.len()).unwrap_or(u64::MAX);
+        let used = u64::try_from(entry.timestamps.len()).unwrap_or(u64::MAX);
         if used >= limit {
-            let oldest = entry.front().copied().unwrap_or(now_ms);
+            let oldest = entry.timestamps.front().copied().unwrap_or(now_ms);
             let retry = ((oldest + window_ms) - now_ms).max(1) as u64;
             return SlidingWindowDecision {
                 allowed: false,
@@ -90,7 +118,7 @@ impl MemorySlidingWindow {
                 used_fallback: true,
             };
         }
-        entry.push_back(now_ms);
+        entry.timestamps.push_back(now_ms);
         SlidingWindowDecision {
             allowed: true,
             remaining: limit.saturating_sub(used + 1),
@@ -145,7 +173,7 @@ async fn eval_redis_sliding_window(
     limit: u64,
 ) -> Result<SlidingWindowDecision, redis::RedisError> {
     let member = Uuid::new_v4().to_string();
-    let result: Vec<i64> = redis::Script::new(SLIDING_WINDOW_LUA)
+    let result: Vec<i64> = sliding_window_script()
         .key(key)
         .arg(now_ms)
         .arg(window_ms)
@@ -186,5 +214,31 @@ mod tests {
         // Once t=1_000 falls out of [11_001 - 10_000, 11_001], slot opens.
         let d4 = win.check_at(key, 11_001, 10_000, 2);
         assert!(d4.allowed);
+    }
+
+    #[test]
+    fn memory_sliding_window_bounds_buckets_and_evicts_expired() {
+        let win = MemorySlidingWindow::default();
+        for i in 0..MAX_MEMORY_BUCKETS {
+            let key = format!("ratelimit:expired:{i}");
+            let decision = win.check_at(&key, 1_000, 500, 5);
+            assert!(decision.allowed);
+        }
+        // All prior buckets expire at t=1_500; inserting at t=2_000 evicts them.
+        let fresh = win.check_at("ratelimit:fresh", 2_000, 500, 5);
+        assert!(fresh.allowed);
+        let guard = win.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(guard.len(), 1);
+        assert!(guard.contains_key("ratelimit:fresh"));
+        drop(guard);
+
+        // Even with non-expired buckets, the map never exceeds MAX_MEMORY_BUCKETS.
+        for i in 0..(MAX_MEMORY_BUCKETS + 32) {
+            let key = format!("ratelimit:active:{i}");
+            let decision = win.check_at(&key, 2_100, 60_000, 5);
+            assert!(decision.allowed);
+        }
+        let guard = win.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(guard.len(), MAX_MEMORY_BUCKETS);
     }
 }

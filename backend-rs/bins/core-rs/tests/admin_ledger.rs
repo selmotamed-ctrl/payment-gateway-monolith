@@ -89,7 +89,7 @@ async fn call(
     let path_only = path.split('?').next().unwrap_or(path);
     let request = test_request(method, path, headers);
     if let Some(route) = routes::find(method, path_only) {
-        return dispatch(state, request.to_http_request(), route).await;
+        return dispatch(state, request.to_http_request(), route.clone()).await;
     }
     let route = routes::mounted_routes()
         .into_iter()

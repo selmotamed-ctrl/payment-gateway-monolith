@@ -296,6 +296,25 @@ pub fn track_body(config: &PgctlConfig, name: &str) -> String {
     .to_string()
 }
 
+fn htpasswd_script(user: &str, file: &str) -> String {
+    format!(
+        "set -eu\n\
+         IFS= read -r pw\n\
+         hash=$(printf '%s' \"$pw\" | openssl passwd -6 -stdin)\n\
+         umask 027\n\
+         printf '%s:%s\\n' {user} \"$hash\" > {file}.tmp\n\
+         if id -gn http >/dev/null 2>&1 || getent group http >/dev/null 2>&1; then\n\
+         \x20 chgrp http {file}.tmp 2>/dev/null || true\n\
+         else\n\
+         \x20 chgrp www-data {file}.tmp 2>/dev/null || true\n\
+         fi\n\
+         chmod 0640 {file}.tmp\n\
+         mv {file}.tmp {file}",
+        user = shell_quote(user),
+        file = shell_quote(file),
+    )
+}
+
 fn checked(
     runner: &mut RemoteRunner,
     label: &str,
@@ -389,11 +408,7 @@ pub fn deploy(
                 "uat_studio basic-auth user/password contain an invalid character".to_owned(),
             );
         }
-        let script = format!(
-            "set -eu\nIFS= read -r pw\nhash=$(printf '%s' \"$pw\" | openssl passwd -6 -stdin)\numask 027\nprintf '%s:%s\\n' {user} \"$hash\" > {file}.tmp\nchgrp www-data {file}.tmp 2>/dev/null || true\nchmod 0640 {file}.tmp\nmv {file}.tmp {file}",
-            user = shell_quote(user),
-            file = shell_quote(UAT_HTPASSWD)
-        );
+        let script = htpasswd_script(user, UAT_HTPASSWD);
         let out = runner
             .run_privileged_with_stdin(
                 &script,
@@ -579,5 +594,13 @@ mod tests {
         let mail = mail_unit(&config());
         assert!(mail.contains("--smtp-host 127.0.0.1"));
         assert!(mail.contains("DynamicUser=true"));
+    }
+
+    #[test]
+    fn htpasswd_script_prefers_http_group_then_www_data() {
+        let script = htpasswd_script("tester", UAT_HTPASSWD);
+        assert!(script.contains("id -gn http"));
+        assert!(script.contains("chgrp http"));
+        assert!(script.contains("chgrp www-data"));
     }
 }

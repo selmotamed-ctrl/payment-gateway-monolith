@@ -51,6 +51,10 @@ pub const GL_ACCOUNT_SHARD_COUNT: i16 = 16;
 /// `HOT_SYSTEM_SHARD_WIDTH` (decision D6).
 pub const HOT_SYSTEM_SHARD_WIDTH: i16 = 128;
 
+/// `MERCHANT_WALLET_SHARD_WIDTH`: newly provisioned merchant wallets start with 64 credit shards
+/// (debits remain pinned to shard 0 in `pg-ledger`, matching R6 migration widening).
+pub const MERCHANT_WALLET_SHARD_WIDTH: i16 = 64;
+
 /// `CURRENCY_SCOPED_GL_ACCOUNT_TYPES` in the TypeScript order.
 pub const CURRENCY_SCOPED_GL_ACCOUNT_TYPES: [enums::GlAccountType; 11] = [
     enums::GlAccountType::Treasury,
@@ -76,12 +80,17 @@ pub fn system_gl_account_seed_key(account_type: &str, currency: &str) -> String 
     }
 }
 
-/// `seededShardWidth`: hot system accounts 128, wallets 1, every other account 16.
+/// `seededShardWidth`: hot system accounts 128, wallets 64, every other account 16.
 #[must_use]
 pub fn seeded_shard_width(account_type: &str) -> i16 {
     match account_type {
-        "MERCHANT_WALLET" => 1,
-        "TREASURY" | "GATEWAY_CLEARING" | "PLATFORM_INCOME" => HOT_SYSTEM_SHARD_WIDTH,
+        "MERCHANT_WALLET" => MERCHANT_WALLET_SHARD_WIDTH,
+        "TREASURY"
+        | "GATEWAY_CLEARING"
+        | "PLATFORM_INCOME"
+        | "GATEWAY_FEE_EXPENSE"
+        | "GATEWAY_FEE_ACCRUAL"
+        | "PROVIDER_FEE_EXPENSE" => HOT_SYSTEM_SHARD_WIDTH,
         _ => GL_ACCOUNT_SHARD_COUNT,
     }
 }
@@ -765,7 +774,10 @@ mod tests {
         assert_eq!(seeded_shard_width("TREASURY"), 128);
         assert_eq!(seeded_shard_width("GATEWAY_CLEARING"), 128);
         assert_eq!(seeded_shard_width("PLATFORM_INCOME"), 128);
-        assert_eq!(seeded_shard_width("MERCHANT_WALLET"), 1);
+        assert_eq!(seeded_shard_width("GATEWAY_FEE_EXPENSE"), 128);
+        assert_eq!(seeded_shard_width("GATEWAY_FEE_ACCRUAL"), 128);
+        assert_eq!(seeded_shard_width("PROVIDER_FEE_EXPENSE"), 128);
+        assert_eq!(seeded_shard_width("MERCHANT_WALLET"), 64);
         assert_eq!(seeded_shard_width("SUSPENSE"), 16);
     }
 

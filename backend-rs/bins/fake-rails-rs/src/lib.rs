@@ -28,6 +28,7 @@ pub mod sdk;
 pub mod state;
 pub mod statements;
 pub mod tls;
+pub mod tx_store;
 pub mod webhook;
 
 pub use config::Config;

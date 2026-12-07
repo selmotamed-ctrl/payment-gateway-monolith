@@ -629,15 +629,30 @@ impl TransformPipeline {
                 Ok(Value::from(number))
             }
             "to_number" => {
+                use std::str::FromStr as _;
+                if let Value::Number(number) = value {
+                    return Ok(Value::Number(number));
+                }
                 let text = match &value {
                     Value::String(text) => text.trim().to_owned(),
-                    Value::Number(number) => number.to_string(),
                     Value::Bool(boolean) => boolean.to_string(),
                     Value::Null => "0".to_owned(),
                     other => stringify_value(other),
                 };
-                let parsed = text.parse::<f64>().unwrap_or(f64::NAN);
-                Ok(serde_json::Number::from_f64(parsed).map_or(Value::Null, Value::Number))
+                if text.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let parsed = text
+                    .parse::<i64>()
+                    .ok()
+                    .map(serde_json::Number::from)
+                    .or_else(|| {
+                        Decimal::from_str(&text)
+                            .ok()
+                            .and_then(|d| serde_json::Number::from_str(&d.to_string()).ok())
+                    })
+                    .or_else(|| serde_json::Number::from_str(&text).ok());
+                Ok(parsed.map_or(Value::Null, Value::Number))
             }
             "to_string" => Ok(Value::String(stringify_value(&value))),
             "concat" => {
@@ -1712,5 +1727,36 @@ mod tests {
             decimal_to_plain_string(parse_decimal(&json!("-0.000")).expect("decimal")),
             "0"
         );
+    }
+
+    #[test]
+    fn to_number_parses_without_f64_and_rejects_non_finite() {
+        let pipeline = pipeline();
+        let empty = Map::new();
+        let context = TransformContext::with_values(&empty);
+        let pipes = [TransformPipe::no_args("to_number")];
+        assert_eq!(
+            pipeline.apply(json!("42"), &pipes, &context).expect("int"),
+            json!(42)
+        );
+        assert_eq!(
+            pipeline
+                .apply(json!("1.5"), &pipes, &context)
+                .expect("decimal"),
+            json!(1.5)
+        );
+        assert_eq!(
+            pipeline.apply(Value::Null, &pipes, &context).expect("null"),
+            json!(0)
+        );
+        for non_finite in ["NaN", "Infinity", "-Infinity", "inf", "abc", ""] {
+            assert_eq!(
+                pipeline
+                    .apply(json!(non_finite), &pipes, &context)
+                    .expect("non-finite"),
+                Value::Null,
+                "expected Null for {non_finite:?}"
+            );
+        }
     }
 }

@@ -511,30 +511,35 @@ impl OutboxConsumer for MerchantWebhookFanout {
         // The insert is idempotent for one webhook event id: a relay that re-runs the batch (a
         // consumer failure rolls the transaction back and retries) must not duplicate the event.
         let now = self.now.unwrap_or_else(Utc::now);
-        for candidate in &candidates {
-            let payload_json: Value =
-                serde_json::from_str(&candidate.body).unwrap_or_else(|_| json!({}));
-            sqlx::query(
-                "INSERT INTO merchant_events
-                     (merchant_id, application_id, event_type, schema_version, payload_json, created_at)
-                 SELECT $1::uuid, $2::uuid, $3, '1.0', $4::jsonb, $5
-                  WHERE NOT EXISTS (
-                        SELECT 1 FROM merchant_events
-                         WHERE event_type = $3
-                           AND payload_json->>'id' = $6
-                           AND created_at >= $5 - interval '1 day'
-                  )",
-            )
-            .bind(candidate.merchant_id)
-            .bind(candidate.application_id)
-            .bind(&candidate.event_type)
-            .bind(payload_json)
-            .bind(now)
-            .bind(&candidate.event_id)
-            .execute(&mut *conn)
-            .await
-            .map_err(failed)?;
-        }
+        let event_merchant_ids: Vec<Uuid> = candidates.iter().map(|c| c.merchant_id).collect();
+        let event_application_ids: Vec<Option<Uuid>> =
+            candidates.iter().map(|c| c.application_id).collect();
+        let event_types: Vec<&str> = candidates.iter().map(|c| c.event_type.as_str()).collect();
+        let event_bodies: Vec<&str> = candidates.iter().map(|c| c.body.as_str()).collect();
+        let event_ids: Vec<&str> = candidates.iter().map(|c| c.event_id.as_str()).collect();
+        sqlx::query(
+            "INSERT INTO merchant_events
+                 (merchant_id, application_id, event_type, schema_version, payload_json, created_at)
+             SELECT DISTINCT ON (t.event_type, t.event_id)
+                    t.merchant_id, t.application_id, t.event_type, '1.0', t.payload_json::jsonb, $6
+               FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[])
+                 AS t(merchant_id, application_id, event_type, payload_json, event_id)
+              WHERE NOT EXISTS (
+                    SELECT 1 FROM merchant_events m
+                     WHERE m.event_type = t.event_type
+                       AND m.payload_json->>'id' = t.event_id
+                       AND m.created_at >= $6 - interval '1 day'
+              )",
+        )
+        .bind(&event_merchant_ids)
+        .bind(&event_application_ids)
+        .bind(&event_types)
+        .bind(&event_bodies)
+        .bind(&event_ids)
+        .bind(now)
+        .execute(&mut *conn)
+        .await
+        .map_err(failed)?;
 
         if !self.deliveries_enabled {
             return Ok(());

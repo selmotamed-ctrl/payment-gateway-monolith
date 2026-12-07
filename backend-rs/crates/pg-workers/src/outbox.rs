@@ -359,6 +359,9 @@ pub struct OutboxRelayWorker {
     policy_jitter_pct: std::sync::atomic::AtomicI32,
     /// `worker_controls.batch_size` for this tick (`F2.3`).
     control_batch_size: std::sync::atomic::AtomicI64,
+    /// True when the previous drain found pending events; skips the redundant idle `EXISTS`
+    /// probe while actively draining a backlog.
+    last_batch_nonempty: std::sync::atomic::AtomicBool,
 }
 
 impl OutboxRelayWorker {
@@ -374,6 +377,7 @@ impl OutboxRelayWorker {
             policy_max_attempts: std::sync::atomic::AtomicI32::new(max_attempts),
             policy_jitter_pct: std::sync::atomic::AtomicI32::new(0),
             control_batch_size: std::sync::atomic::AtomicI64::new(batch_size),
+            last_batch_nonempty: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -479,6 +483,21 @@ impl OutboxRelayWorker {
     }
 
     async fn drain_in_transaction(&self) -> Result<DrainOutcome, WorkerError> {
+        if !self
+            .last_batch_nonempty
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let has_pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NULL AND ($1::text[] IS NULL OR topic = ANY($1::text[])))",
+            )
+            .bind(self.config.topics.as_deref())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(relay_error)?;
+            if !has_pending {
+                return Ok(DrainOutcome::default());
+            }
+        }
         let mut tx = self.pool.begin().await.map_err(relay_error)?;
         let rows = sqlx::query_as::<_, OutboxRow>(RELAY_SELECT_SQL)
             .bind(self.batch_size())
@@ -488,9 +507,15 @@ impl OutboxRelayWorker {
             .map_err(relay_error)?;
         let mut outcome = DrainOutcome::default();
         if rows.is_empty() {
+            self.last_batch_nonempty
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             tx.commit().await.map_err(relay_error)?;
             return Ok(outcome);
         }
+        self.last_batch_nonempty.store(
+            i64::try_from(rows.len()).unwrap_or(0) >= self.batch_size(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
         let mut known = Vec::new();
         let mut unknown = Vec::new();

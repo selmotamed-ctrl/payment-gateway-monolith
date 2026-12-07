@@ -83,8 +83,8 @@ pub use engine::{
 };
 pub use error::{codes, EngineError};
 pub use finalize::{
-    build_confirmation_posting, finalize_success_with, held_escrow_posting, idempotent_commit,
-    FinalizeOutcome, FinalizeUnit,
+    build_confirmation_posting, finalize_success_with, finalize_success_with_patch,
+    held_escrow_posting, idempotent_commit, FinalizeOutcome, FinalizeUnit,
 };
 pub use jsregex::{JsRegex, RegexError};
 pub use materialize::{

@@ -1,0 +1,304 @@
+{
+  "meta": {
+    "run_id": "r0-checkout-page",
+    "deployment": "pg-local-bench",
+    "environment": "development",
+    "target_host": "127.0.0.1",
+    "profile": "as-deployed",
+    "scenario": "checkout-page",
+    "closed_loop": true,
+    "checkout_base": "http://127.0.0.1:14103",
+    "merchant_base": "http://127.0.0.1:14102",
+    "source_sha256": "238ed219f23db553b8dedfd7f793bb90e88365572c75732326b2c297f69d0b28",
+    "started_at": "2026-12-06T22:06:39.659109546+00:00",
+    "finished_at": "2026-12-06T22:07:05.664400714+00:00"
+  },
+  "fixtures": {
+    "merchant_email": "dev-merchant@payment-gateway.local",
+    "token_id": "01a24d65-10f6-723f-a6cd-ac7d3860acfb",
+    "link_count": 64,
+    "route_override": false,
+    "velocity_relaxed": false,
+    "limits_raised": false,
+    "fake_rails_clean": false
+  },
+  "preflight": {
+    "checks": [
+      {
+        "name": "checkout health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "merchant health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "admin health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "fake-rails health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "network RTT",
+        "ok": true,
+        "detail": "checkout /health median 0.0 ms over 5 probes"
+      },
+      {
+        "name": "SSH",
+        "ok": false,
+        "detail": "no SSH key; skipping route-health, database and service-env checks"
+      }
+    ],
+    "blockers": [],
+    "checkout_rtt_ms": 0.034231,
+    "details": null
+  },
+  "stages": [
+    {
+      "target_rate": 16.0,
+      "achieved_rate": 5038.375,
+      "success": 40306,
+      "failure": 1,
+      "dropped": 0,
+      "cutoff": 11,
+      "duration_s": 8.0,
+      "closed_loop": true,
+      "target_concurrency": 16,
+      "started_at": 1796594801,
+      "finished_at": 1796594809,
+      "p50_ms": 3.131,
+      "p90_ms": 3.766,
+      "p95_ms": 3.985,
+      "p99_ms": 4.543,
+      "p999_ms": 13.582,
+      "max_ms": 22.925,
+      "statuses": {
+        "200": 40306
+      },
+      "errors": {
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_VlBqcqXhTV2451_m failed": 1
+      },
+      "payment_statuses": {
+        "PENDING": 40306
+      }
+    },
+    {
+      "target_rate": 32.0,
+      "achieved_rate": 5189.0,
+      "success": 41506,
+      "failure": 6,
+      "dropped": 0,
+      "cutoff": 31,
+      "duration_s": 8.0,
+      "closed_loop": true,
+      "target_concurrency": 32,
+      "started_at": 1796594809,
+      "finished_at": 1796594817,
+      "p50_ms": 6.096,
+      "p90_ms": 6.797,
+      "p95_ms": 7.062,
+      "p99_ms": 7.823,
+      "p999_ms": 13.212,
+      "max_ms": 20.788,
+      "statuses": {
+        "200": 41506
+      },
+      "errors": {
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_Fye_uNFWQbSycACT failed": 1,
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_JREl2zgmT6GeSfGP failed": 1,
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_NabCU5HdQjqmJhBA failed": 1,
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_aH6HWmirTHKt67EC failed": 2,
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_g16l-4Z3Rnyj2ycD failed": 1
+      },
+      "payment_statuses": {
+        "PENDING": 41506
+      }
+    },
+    {
+      "target_rate": 64.0,
+      "achieved_rate": 5170.125,
+      "success": 41360,
+      "failure": 1,
+      "dropped": 0,
+      "cutoff": 52,
+      "duration_s": 8.0,
+      "closed_loop": true,
+      "target_concurrency": 64,
+      "started_at": 1796594817,
+      "finished_at": 1796594825,
+      "p50_ms": 12.242,
+      "p90_ms": 13.263,
+      "p95_ms": 13.669,
+      "p99_ms": 15.304,
+      "p999_ms": 21.562,
+      "max_ms": 28.2,
+      "statuses": {
+        "200": 41360
+      },
+      "errors": {
+        "request to http://127.0.0.1:14103/api/v1/pay/pl_GqeW74xuSDa8vkIb failed": 1
+      },
+      "payment_statuses": {
+        "PENDING": 41360
+      }
+    }
+  ],
+  "stage_resources": [
+    {
+      "target_rate": 16.0,
+      "achieved_rate": 5038.375,
+      "success": 40306,
+      "failure": 1,
+      "dropped": 0,
+      "closed_loop": true,
+      "samples": 0,
+      "cpu_busy_pct_avg": 0.0,
+      "cpu_busy_pct_max": 0.0,
+      "iowait_pct_avg": 0.0,
+      "load_per_core_avg": 0.0,
+      "mem_used_pct_max": 0.0,
+      "db_backends_max": 0,
+      "db_connections_pct_max": 0.0,
+      "active_backends_max": 0,
+      "locks_waiting_avg": 0.0,
+      "locks_waiting_max": 0,
+      "commits_per_s": 0.0,
+      "wal_mb_per_s": 0.0,
+      "net_rx_mb_per_s": 0.0,
+      "net_tx_mb_per_s": 0.0,
+      "service_cpu_pct": {},
+      "tier_cpu_pct": {},
+      "requests_per_op": 1,
+      "network_floor_ms": 0.034231,
+      "server_p50_estimate_ms": 3.0967689999999997,
+      "server_p95_estimate_ms": 3.9507689999999998,
+      "server_p99_estimate_ms": 4.508769
+    },
+    {
+      "target_rate": 32.0,
+      "achieved_rate": 5189.0,
+      "success": 41506,
+      "failure": 6,
+      "dropped": 0,
+      "closed_loop": true,
+      "samples": 0,
+      "cpu_busy_pct_avg": 0.0,
+      "cpu_busy_pct_max": 0.0,
+      "iowait_pct_avg": 0.0,
+      "load_per_core_avg": 0.0,
+      "mem_used_pct_max": 0.0,
+      "db_backends_max": 0,
+      "db_connections_pct_max": 0.0,
+      "active_backends_max": 0,
+      "locks_waiting_avg": 0.0,
+      "locks_waiting_max": 0,
+      "commits_per_s": 0.0,
+      "wal_mb_per_s": 0.0,
+      "net_rx_mb_per_s": 0.0,
+      "net_tx_mb_per_s": 0.0,
+      "service_cpu_pct": {},
+      "tier_cpu_pct": {},
+      "requests_per_op": 1,
+      "network_floor_ms": 0.034231,
+      "server_p50_estimate_ms": 6.061769,
+      "server_p95_estimate_ms": 7.027769,
+      "server_p99_estimate_ms": 7.788769
+    },
+    {
+      "target_rate": 64.0,
+      "achieved_rate": 5170.125,
+      "success": 41360,
+      "failure": 1,
+      "dropped": 0,
+      "closed_loop": true,
+      "samples": 0,
+      "cpu_busy_pct_avg": 0.0,
+      "cpu_busy_pct_max": 0.0,
+      "iowait_pct_avg": 0.0,
+      "load_per_core_avg": 0.0,
+      "mem_used_pct_max": 0.0,
+      "db_backends_max": 0,
+      "db_connections_pct_max": 0.0,
+      "active_backends_max": 0,
+      "locks_waiting_avg": 0.0,
+      "locks_waiting_max": 0,
+      "commits_per_s": 0.0,
+      "wal_mb_per_s": 0.0,
+      "net_rx_mb_per_s": 0.0,
+      "net_tx_mb_per_s": 0.0,
+      "service_cpu_pct": {},
+      "tier_cpu_pct": {},
+      "requests_per_op": 1,
+      "network_floor_ms": 0.034231,
+      "server_p50_estimate_ms": 12.207769,
+      "server_p95_estimate_ms": 13.634769,
+      "server_p99_estimate_ms": 15.269769
+    }
+  ],
+  "scaling": {
+    "latency_slo_ms": 2500.0,
+    "stable_rate": 0.0,
+    "stable_achieved_rate": 0.0,
+    "stable_concurrency": null,
+    "first_breach_rate": 16.0,
+    "breach_concurrency": 16,
+    "breach_achieved_rate": 5038.375,
+    "breach_reason": "concurrency 16: 1 failures, first error Some(\"request to http://127.0.0.1:14103/api/v1/pay/pl_VlBqcqXhTV2451_m failed\")"
+  },
+  "stress": {
+    "closed_loop": true,
+    "max_achieved_rate": 5189.0,
+    "max_achieved_concurrency": 32,
+    "max_offered_rate": 64.0,
+    "last_efficiency_pct": 8078.3203125,
+    "plateau_detected": true,
+    "saturation_offered_rate": 16.0,
+    "saturation_achieved_rate": 5038.375,
+    "limiting_resource": "ERRORS",
+    "limiting_detail": "1 failed requests in this stage",
+    "cpu_headroom_pct": 100.0,
+    "mem_headroom_pct": 100.0,
+    "db_connection_headroom_pct": 100.0,
+    "per_tier_cpu_pct": {},
+    "hottest_tier": "",
+    "network_rtt_ms": 0.034231,
+    "network_floor_ms": 0.034231,
+    "raw_p50_ms": 3.131,
+    "server_p50_estimate_ms": 3.0967689999999997,
+    "network_share_pct": 1.0932928776748643,
+    "scale_expectations": [
+      {
+        "scenario": "Fix the failure before scaling",
+        "projected_rate": null,
+        "basis": "The run failed before the hardware maxed out: 1 failed requests in this stage. More capacity would only produce more failures.",
+        "confidence": "high"
+      }
+    ]
+  },
+  "server": {
+    "samples": 0,
+    "cpu_count": 0,
+    "max_load_1m": 0.0,
+    "max_cpu_busy_pct": 0.0,
+    "max_iowait_pct": 0.0,
+    "min_mem_available_kb": 0,
+    "max_mem_used_pct": 0.0,
+    "max_db_backends": 0,
+    "max_db_connections_pct": 0.0,
+    "max_locks_waiting": 0,
+    "xact_commit_delta": 0,
+    "xact_rollback_delta": 0,
+    "wal_bytes_delta": 0,
+    "deadlocks_delta": 0
+  },
+  "notes": [
+    "As-deployed profile: the checkout edge accepts 120 pay requests per 60000 ms per source IP; a full journey is multiple requests.",
+    "Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s."
+  ]
+}

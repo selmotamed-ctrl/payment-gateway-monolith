@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 use merchant_edge::app::AppState;
 use merchant_edge::config::EdgeConfig;
 use merchant_edge::routes::ROUTES;
-use merchant_edge::server::{handle, spawn_metrics_listener, METRICS_PREFIX};
+use merchant_edge::server::{edge_workers, handle, spawn_metrics_listener, METRICS_PREFIX};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -137,9 +137,7 @@ async fn serve_with_listener(
         || "disabled".to_owned(),
         |server| server.local_addr().to_string(),
     );
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
+    let workers = edge_workers();
     let listener = pg_http::net::service_listener(
         strip_ipv6_brackets(&bind_host),
         port,

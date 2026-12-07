@@ -6,15 +6,18 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, RwLock};
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::{params_from_iter, Connection, OpenFlags};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::chaos::Scenario;
 use crate::clock::BusinessZone;
 use crate::error::{ApiError, ApiResult};
 
@@ -32,12 +35,102 @@ pub fn uuid_v7() -> String {
     Uuid::now_v7().to_string()
 }
 
+const READ_POOL_SIZE: usize = 4;
+
+fn env_is_truthy(key: &str) -> bool {
+    std::env::var(key).ok().is_some_and(|value| {
+        let trimmed = value.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
+type WriteCallback = Box<dyn FnOnce(ApiResult<&mut Connection>) -> bool + Send>;
+
+struct WriteJob {
+    run: WriteCallback,
+}
+
+fn run_writer_loop(connection: Arc<Mutex<Connection>>, rx: mpsc::Receiver<WriteJob>) {
+    const MAX_BATCH: usize = 128;
+    while let Ok(first) = rx.recv() {
+        let mut batch = Vec::with_capacity(16);
+        batch.push(first);
+        while batch.len() < MAX_BATCH {
+            match rx.try_recv() {
+                Ok(job) => batch.push(job),
+                Err(_) => break,
+            }
+        }
+        let Ok(mut conn) = connection.lock() else {
+            for job in batch {
+                let _ = (job.run)(Err(ApiError::new(
+                    500,
+                    "DB_LOCK_POISONED",
+                    "The database lock is poisoned",
+                )));
+            }
+            continue;
+        };
+        if let Err(err) = conn.execute_batch("BEGIN IMMEDIATE") {
+            let msg = err.to_string();
+            for job in batch {
+                let _ = (job.run)(Err(ApiError::new(
+                    500,
+                    "DB_BEGIN_FAILED",
+                    format!("failed to begin SQLite write transaction: {msg}"),
+                )));
+            }
+            continue;
+        }
+        if batch.len() == 1 {
+            if let Some(job) = batch.pop() {
+                let ok = (job.run)(Ok(&mut conn));
+                if ok {
+                    if let Err(err) = conn.execute_batch("COMMIT") {
+                        tracing::error!(error = %err, "sqlite writer COMMIT failed");
+                        let _ = conn.execute_batch("ROLLBACK");
+                    }
+                } else {
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+            }
+        } else {
+            for job in batch {
+                let sp_ok = conn.execute_batch("SAVEPOINT batch_job").is_ok();
+                let ok = (job.run)(Ok(&mut conn));
+                if sp_ok {
+                    if ok {
+                        let _ = conn.execute_batch("RELEASE SAVEPOINT batch_job");
+                    } else {
+                        let _ = conn.execute_batch(
+                            "ROLLBACK TO SAVEPOINT batch_job; RELEASE SAVEPOINT batch_job",
+                        );
+                    }
+                }
+            }
+            if let Err(err) = conn.execute_batch("COMMIT") {
+                tracing::error!(error = %err, "sqlite group-commit COMMIT failed");
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Db {
     connection: Arc<Mutex<Connection>>,
+    writer_tx: Arc<Mutex<mpsc::Sender<WriteJob>>>,
+    read_pool: Arc<Vec<Mutex<Connection>>>,
+    read_cursor: Arc<AtomicUsize>,
     /// The configured business calendar. The emulator has a single store per process, so the
     /// zone travels with the handle instead of being re-read from the environment per request.
     business_zone: BusinessZone,
+    /// In-memory scenario cache keyed by canonical rail code, invalidated on save/reset.
+    scenario_cache: Arc<RwLock<HashMap<String, Arc<Scenario>>>>,
+    /// Guards `ensure_default_accounts` so it only seeds once at startup or after reset.
+    default_accounts_seeded: Arc<AtomicBool>,
+    /// Guards `ensure_merchant_presets` so each merchant_id is only seeded once or after reset.
+    seeded_merchants: Arc<RwLock<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for Db {
@@ -66,28 +159,82 @@ impl Db {
                 }
             }
         }
-        let connection = Connection::open(path).map_err(|error| {
+        let mut connection = Connection::open(path).map_err(|error| {
             ApiError::new(
                 500,
                 "DB_OPEN_FAILED",
                 format!("could not open the Fake Rails database: {error}"),
             )
         })?;
-        let db = Self {
-            connection: Arc::new(Mutex::new(connection)),
-            business_zone,
-        };
-        db.with(|connection| {
+        let fast_sync =
+            env_is_truthy("FAKE_RAILS_NO_SYNC") || env_is_truthy("FAKE_RAILS_FAST_TEST");
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;\n\
+             PRAGMA synchronous = NORMAL;\n\
+             PRAGMA foreign_keys = ON;\n\
+             PRAGMA busy_timeout = 5000;\n\
+             PRAGMA cache_size = -64000;\n\
+             PRAGMA temp_store = MEMORY;\n\
+             PRAGMA mmap_size = 268435456;",
+        )?;
+        connection.execute_batch(SCHEMA_SQL)?;
+        if fast_sync {
             connection.execute_batch(
-                "PRAGMA journal_mode = WAL;\n\
-                 PRAGMA synchronous = NORMAL;\n\
-                 PRAGMA foreign_keys = ON;\n\
-                 PRAGMA busy_timeout = 5000;",
+                "PRAGMA synchronous = OFF;\n\
+                 PRAGMA wal_autocheckpoint = 10000;\n\
+                 PRAGMA temp_store = MEMORY;\n\
+                 PRAGMA mmap_size = 268435456;\n\
+                 PRAGMA cache_size = -64000;",
             )?;
-            connection.execute_batch(SCHEMA_SQL)?;
-            migrate_legacy_schema(connection)?;
-            Ok(())
-        })?;
+        }
+        migrate_legacy_schema(&mut connection)?;
+        let connection = Arc::new(Mutex::new(connection));
+        let (writer_tx, writer_rx) = mpsc::channel::<WriteJob>();
+        let writer_conn = Arc::clone(&connection);
+        std::thread::Builder::new()
+            .name("fake-rails-db-writer".to_owned())
+            .spawn(move || run_writer_loop(writer_conn, writer_rx))
+            .map_err(|error| {
+                ApiError::new(
+                    500,
+                    "DB_WRITER_SPAWN_FAILED",
+                    format!("could not spawn Fake Rails writer thread: {error}"),
+                )
+            })?;
+        let mut db = Self {
+            connection,
+            writer_tx: Arc::new(Mutex::new(writer_tx)),
+            read_pool: Arc::new(Vec::new()),
+            read_cursor: Arc::new(AtomicUsize::new(0)),
+            business_zone,
+            scenario_cache: Arc::new(RwLock::new(HashMap::new())),
+            default_accounts_seeded: Arc::new(AtomicBool::new(false)),
+            seeded_merchants: Arc::new(RwLock::new(HashSet::new())),
+        };
+        if path != ":memory:" {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let mut readers = Vec::with_capacity(READ_POOL_SIZE);
+            for _ in 0..READ_POOL_SIZE {
+                let reader = Connection::open_with_flags(path, flags).map_err(|error| {
+                    ApiError::new(
+                        500,
+                        "DB_READ_OPEN_FAILED",
+                        format!("could not open Fake Rails read connection: {error}"),
+                    )
+                })?;
+                reader.execute_batch(
+                    "PRAGMA query_only = ON;\n\
+                     PRAGMA busy_timeout = 5000;\n\
+                     PRAGMA cache_size = -16000;\n\
+                     PRAGMA temp_store = MEMORY;\n\
+                     PRAGMA mmap_size = 268435456;",
+                )?;
+                readers.push(Mutex::new(reader));
+            }
+            db.read_pool = Arc::new(readers);
+        }
         Ok(db)
     }
 
@@ -116,16 +263,86 @@ impl Db {
         f(&mut guard)
     }
 
+    /// Runs a read-only closure on a round-robin connection from `read_pool`, falling back to
+    /// the writer connection when opened as `:memory:`. Never `.await` inside.
+    pub fn with_read<T>(&self, f: impl FnOnce(&mut Connection) -> ApiResult<T>) -> ApiResult<T> {
+        if self.read_pool.is_empty() {
+            return self.with(f);
+        }
+        let idx = self.read_cursor.fetch_add(1, Ordering::Relaxed) % self.read_pool.len();
+        let mut guard: MutexGuard<'_, Connection> = self.read_pool[idx].lock().map_err(|_| {
+            ApiError::new(
+                500,
+                "DB_READ_LOCK_POISONED",
+                "The read database lock is poisoned",
+            )
+        })?;
+        f(&mut guard)
+    }
+
+    pub(crate) fn cached_scenario(&self, canonical_code: &str) -> Option<Arc<Scenario>> {
+        self.scenario_cache
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(canonical_code).cloned())
+    }
+
+    pub(crate) fn cache_scenario(&self, canonical_code: String, scenario: Arc<Scenario>) {
+        if let Ok(mut guard) = self.scenario_cache.write() {
+            guard.insert(canonical_code, scenario);
+        }
+    }
+
+    pub(crate) fn clear_scenario_cache(&self) {
+        if let Ok(mut guard) = self.scenario_cache.write() {
+            guard.clear();
+        }
+    }
+
+    pub(crate) fn default_accounts_seeded(&self) -> bool {
+        self.default_accounts_seeded.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_default_accounts_seeded(&self) {
+        self.default_accounts_seeded.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn clear_default_accounts_seeded(&self) {
+        self.default_accounts_seeded.store(false, Ordering::Release);
+        if let Ok(mut guard) = self.seeded_merchants.write() {
+            guard.clear();
+        }
+    }
+
+    pub(crate) fn is_merchant_seeded(&self, merchant_id: &str) -> bool {
+        self.seeded_merchants
+            .read()
+            .ok()
+            .is_some_and(|guard| guard.contains(merchant_id))
+    }
+
+    pub(crate) fn mark_merchant_seeded(&self, merchant_id: String) {
+        if let Ok(mut guard) = self.seeded_merchants.write() {
+            guard.insert(merchant_id);
+        }
+    }
+
+    pub(crate) fn clear_merchant_seeded(&self, merchant_id: &str) {
+        if let Ok(mut guard) = self.seeded_merchants.write() {
+            guard.remove(merchant_id);
+        }
+    }
+
     pub fn execute(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<usize> {
         self.with(|connection| {
-            let mut statement = connection.prepare(sql)?;
+            let mut statement = connection.prepare_cached(sql)?;
             Ok(statement.execute(params_from_iter(params))?)
         })
     }
 
     pub fn query_json(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<Vec<Value>> {
         self.with(|connection| {
-            let mut statement = connection.prepare(sql)?;
+            let mut statement = connection.prepare_cached(sql)?;
             let mut rows = statement.query(params_from_iter(params))?;
             let mut output = Vec::new();
             while let Some(row) = rows.next()? {
@@ -136,12 +353,19 @@ impl Db {
     }
 
     pub fn query_one_json(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<Option<Value>> {
-        Ok(self.query_json(sql, params)?.into_iter().next())
+        self.with(|connection| {
+            let mut statement = connection.prepare_cached(sql)?;
+            let mut rows = statement.query(params_from_iter(params))?;
+            match rows.next()? {
+                Some(row) => Ok(Some(row_to_json(row)?)),
+                None => Ok(None),
+            }
+        })
     }
 
     pub fn count(&self, sql: &str, params: Vec<SqlValue>) -> ApiResult<i64> {
         self.with(|connection| {
-            let mut statement = connection.prepare(sql)?;
+            let mut statement = connection.prepare_cached(sql)?;
             let value: i64 = statement.query_row(params_from_iter(params), |row| row.get(0))?;
             Ok(value)
         })
@@ -161,6 +385,131 @@ impl Db {
                 }
             }
         })
+    }
+
+    async fn enqueue_write<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        let job = WriteJob {
+            run: Box::new(move |conn_res| match conn_res {
+                Ok(conn) => {
+                    let res = f(conn);
+                    let ok = res.is_ok();
+                    let _ = resp_tx.send(res);
+                    ok
+                }
+                Err(err) => {
+                    let _ = resp_tx.send(Err(err));
+                    false
+                }
+            }),
+        };
+        {
+            let sender = self.writer_tx.lock().map_err(|_| {
+                ApiError::new(
+                    500,
+                    "DB_WRITER_LOCK_POISONED",
+                    "The database writer channel lock is poisoned",
+                )
+            })?;
+            sender.send(job).map_err(|_| {
+                ApiError::new(
+                    500,
+                    "DB_WRITER_STOPPED",
+                    "The database writer thread has stopped",
+                )
+            })?;
+        }
+        resp_rx.await.map_err(|_| {
+            ApiError::new(
+                500,
+                "DB_WRITER_DROPPED",
+                "database writer dropped response before completing job",
+            )
+        })?
+    }
+
+    /// Runs a database write closure on the dedicated single-writer background thread (coalesced
+    /// into a group-commit transaction when multiple jobs are queued).
+    pub async fn with_async<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.enqueue_write(f).await
+    }
+
+    /// Runs a `BEGIN IMMEDIATE` transaction on the dedicated single-writer background thread
+    /// (coalesced into a group-commit transaction when multiple jobs are queued).
+    pub async fn transaction_async<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.enqueue_write(f).await
+    }
+
+    /// Runs a blocking read-only database closure on Tokio's blocking thread pool using
+    /// `read_pool` so concurrent reads do not contend on the writer mutex.
+    pub async fn read_async<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        F: FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || db.with_read(f))
+            .await
+            .map_err(|error| {
+                ApiError::new(
+                    500,
+                    "DB_TASK_JOIN_FAILED",
+                    format!("database read task failed: {error}"),
+                )
+            })?
+    }
+
+    pub async fn execute_async(&self, sql: String, params: Vec<SqlValue>) -> ApiResult<usize> {
+        self.with_async(move |connection| {
+            let mut statement = connection.prepare_cached(&sql)?;
+            Ok(statement.execute(params_from_iter(params))?)
+        })
+        .await
+    }
+
+    pub async fn query_json_async(
+        &self,
+        sql: String,
+        params: Vec<SqlValue>,
+    ) -> ApiResult<Vec<Value>> {
+        self.read_async(move |connection| {
+            let mut statement = connection.prepare_cached(&sql)?;
+            let mut rows = statement.query(params_from_iter(params))?;
+            let mut output = Vec::new();
+            while let Some(row) = rows.next()? {
+                output.push(row_to_json(row)?);
+            }
+            Ok(output)
+        })
+        .await
+    }
+
+    pub async fn query_one_json_async(
+        &self,
+        sql: String,
+        params: Vec<SqlValue>,
+    ) -> ApiResult<Option<Value>> {
+        self.read_async(move |connection| {
+            let mut statement = connection.prepare_cached(&sql)?;
+            let mut rows = statement.query(params_from_iter(params))?;
+            match rows.next()? {
+                Some(row) => Ok(Some(row_to_json(row)?)),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 }
 
@@ -352,7 +701,7 @@ pub fn insert_transaction_conn(
     connection: &rusqlite::Connection,
     row: &Transaction,
 ) -> ApiResult<()> {
-    connection.execute(
+    let mut statement = connection.prepare_cached(
         "INSERT OR REPLACE INTO fake_transactions (
             id, gateway_code, rail_code, env, our_reference, provider_reference, network_reference,
             idempotency_key, requested_amount_wire, normalized_amount_lyd, settled_amount_lyd,
@@ -361,53 +710,91 @@ pub fn insert_transaction_conn(
             status, assigned_fail_phase, assigned_failure_mode, inquiry_override_status,
             return_url, cancel_url, webhook_url, is_seeded_historical, created_at, updated_at
          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        rusqlite::params![
-            row.id,
-            row.gateway_code,
-            row.rail_code,
-            row.env,
-            row.our_reference,
-            row.provider_reference,
-            row.network_reference,
-            row.idempotency_key,
-            row.requested_amount_wire,
-            row.normalized_amount_lyd,
-            row.settled_amount_lyd,
-            row.gateway_fee_lyd,
-            row.currency,
-            row.collection_mode,
-            row.customer_identifier_masked,
-            row.expected_otp,
-            row.merchant_id,
-            row.qr_payload,
-            row.deep_link_url,
-            row.redirect_url,
-            row.account_id,
-            row.held_amount_lyd,
-            row.status,
-            row.assigned_fail_phase,
-            row.assigned_failure_mode,
-            row.inquiry_override_status,
-            row.return_url,
-            row.cancel_url,
-            row.webhook_url,
-            row.is_seeded_historical,
-            row.created_at,
-            row.updated_at,
-        ],
     )?;
+    statement.execute(rusqlite::params![
+        row.id,
+        row.gateway_code,
+        row.rail_code,
+        row.env,
+        row.our_reference,
+        row.provider_reference,
+        row.network_reference,
+        row.idempotency_key,
+        row.requested_amount_wire,
+        row.normalized_amount_lyd,
+        row.settled_amount_lyd,
+        row.gateway_fee_lyd,
+        row.currency,
+        row.collection_mode,
+        row.customer_identifier_masked,
+        row.expected_otp,
+        row.merchant_id,
+        row.qr_payload,
+        row.deep_link_url,
+        row.redirect_url,
+        row.account_id,
+        row.held_amount_lyd,
+        row.status,
+        row.assigned_fail_phase,
+        row.assigned_failure_mode,
+        row.inquiry_override_status,
+        row.return_url,
+        row.cancel_url,
+        row.webhook_url,
+        row.is_seeded_historical,
+        row.created_at,
+        row.updated_at,
+    ])?;
     Ok(())
 }
 
+fn find_transaction_conn(
+    connection: &Connection,
+    sql: &str,
+    params: Vec<SqlValue>,
+) -> ApiResult<Option<Transaction>> {
+    let mut statement = connection.prepare_cached(sql)?;
+    let mut rows = statement.query(params_from_iter(params))?;
+    match rows.next()? {
+        Some(row) => Ok(Some(Transaction::from_row(row)?)),
+        None => Ok(None),
+    }
+}
+
 fn find_transaction(db: &Db, sql: &str, params: Vec<SqlValue>) -> ApiResult<Option<Transaction>> {
-    db.with(|connection| {
-        let mut statement = connection.prepare(sql)?;
-        let mut rows = statement.query(params_from_iter(params))?;
-        match rows.next()? {
-            Some(row) => Ok(Some(Transaction::from_row(row)?)),
-            None => Ok(None),
-        }
-    })
+    db.with(|connection| find_transaction_conn(connection, sql, params))
+}
+
+pub fn find_transaction_by_reference_conn(
+    connection: &Connection,
+    gateway_code: &str,
+    reference: &str,
+) -> ApiResult<Option<Transaction>> {
+    if let Some(tx) = find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND our_reference = ?
+         ORDER BY created_at DESC LIMIT 1",
+        vec![text(gateway_code), text(reference)],
+    )? {
+        return Ok(Some(tx));
+    }
+    if let Some(tx) = find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND provider_reference = ?
+         LIMIT 1",
+        vec![text(gateway_code), text(reference)],
+    )? {
+        return Ok(Some(tx));
+    }
+    find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND network_reference = ?
+         ORDER BY created_at DESC LIMIT 1",
+        vec![text(gateway_code), text(reference)],
+    )
 }
 
 pub fn find_transaction_by_reference(
@@ -484,9 +871,12 @@ const TRANSACTION_COLUMNS: &[&str] = &[
     "is_seeded_historical",
 ];
 
-/// Updates the given columns and always refreshes `updated_at`. Column names are validated
-/// against the table's own allowlist, so no caller can inject SQL.
-pub fn update_transaction(db: &Db, id: &str, patch: &[(&str, Value)]) -> ApiResult<()> {
+/// Updates the given columns on an explicit connection (used inside a caller-owned transaction).
+pub fn update_transaction_conn(
+    connection: &Connection,
+    id: &str,
+    patch: &[(&str, Value)],
+) -> ApiResult<()> {
     let mut assignments = Vec::new();
     let mut params = Vec::new();
     for (column, value) in patch {
@@ -506,14 +896,19 @@ pub fn update_transaction(db: &Db, id: &str, patch: &[(&str, Value)]) -> ApiResu
     assignments.push("updated_at = ?".to_owned());
     params.push(text(now_iso()));
     params.push(text(id));
-    db.execute(
-        &format!(
-            "UPDATE fake_transactions SET {} WHERE id = ?",
-            assignments.join(", ")
-        ),
-        params,
-    )?;
+    let sql = format!(
+        "UPDATE fake_transactions SET {} WHERE id = ?",
+        assignments.join(", ")
+    );
+    let mut statement = connection.prepare_cached(&sql)?;
+    statement.execute(params_from_iter(params))?;
     Ok(())
+}
+
+/// Updates the given columns and always refreshes `updated_at`. Column names are validated
+/// against the table's own allowlist, so no caller can inject SQL.
+pub fn update_transaction(db: &Db, id: &str, patch: &[(&str, Value)]) -> ApiResult<()> {
+    db.with(|connection| update_transaction_conn(connection, id, patch))
 }
 
 pub struct NewStepEvent<'a> {
@@ -547,33 +942,40 @@ pub struct SeedStepEvent {
     pub created_at: String,
 }
 
-pub fn insert_step_event(db: &Db, event: &NewStepEvent<'_>) -> ApiResult<String> {
+pub fn insert_step_event_new_conn(
+    connection: &Connection,
+    event: &NewStepEvent<'_>,
+) -> ApiResult<String> {
     let id = uuid_v7();
     // S-SEC-10: the write layer enforces redaction too, so a future caller cannot bypass it.
     let request_headers_json = crate::redact::redact_headers_json(event.request_headers_json)
         .unwrap_or_else(|| event.request_headers_json.to_owned());
-    db.execute(
+    let mut statement = connection.prepare_cached(
         "INSERT OR REPLACE INTO fake_step_events (
             id, transaction_id, gateway_code, phase, method, path, request_headers_json,
             request_body_raw, response_status, response_body_raw, injected_fault, duration_ms, created_at
          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        vec![
-            text(id.clone()),
-            event.transaction_id.map_or(SqlValue::Null, text),
-            text(event.gateway_code),
-            text(event.phase),
-            text(event.method),
-            text(event.path),
-            text(request_headers_json),
-            text(event.request_body_raw),
-            event.response_status.map_or(SqlValue::Null, int),
-            event.response_body_raw.map_or(SqlValue::Null, text),
-            event.injected_fault.map_or(SqlValue::Null, text),
-            int(event.duration_ms),
-            text(now_iso()),
-        ],
     )?;
+    statement.execute(params_from_iter(vec![
+        text(id.clone()),
+        event.transaction_id.map_or(SqlValue::Null, text),
+        text(event.gateway_code),
+        text(event.phase),
+        text(event.method),
+        text(event.path),
+        text(request_headers_json),
+        text(event.request_body_raw),
+        event.response_status.map_or(SqlValue::Null, int),
+        event.response_body_raw.map_or(SqlValue::Null, text),
+        event.injected_fault.map_or(SqlValue::Null, text),
+        int(event.duration_ms),
+        text(now_iso()),
+    ]))?;
     Ok(id)
+}
+
+pub fn insert_step_event(db: &Db, event: &NewStepEvent<'_>) -> ApiResult<String> {
+    db.with(|connection| insert_step_event_new_conn(connection, event))
 }
 
 /// Inserts a seeded historical event on an explicit connection.
@@ -863,5 +1265,41 @@ mod tests {
         .expect("list");
         assert_eq!(total, 1);
         assert_eq!(rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn read_pool_serves_file_backed_reads_with_query_only() {
+        let path = std::env::temp_dir().join(format!(
+            "fake-rails-read-pool-{}.sqlite",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let db = Db::open(path.to_string_lossy().as_ref()).expect("open");
+        assert_eq!(db.read_pool.len(), READ_POOL_SIZE);
+        let row = transaction("READ-POOL-1");
+        insert_transaction(&db, &row).expect("insert");
+        let found = db
+            .query_one_json_async(
+                "SELECT our_reference FROM fake_transactions WHERE our_reference = ?".to_owned(),
+                vec![text("READ-POOL-1")],
+            )
+            .await
+            .expect("query_one")
+            .expect("row");
+        assert_eq!(
+            found["our_reference"],
+            Value::String("READ-POOL-1".to_owned())
+        );
+        let query_only: i64 = db
+            .read_async(|conn| Ok(conn.query_row("PRAGMA query_only", [], |r| r.get(0))?))
+            .await
+            .expect("pragma");
+        assert_eq!(query_only, 1);
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.to_string_lossy()));
+        }
     }
 }

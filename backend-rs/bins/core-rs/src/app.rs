@@ -41,25 +41,32 @@ pub async fn dispatch(
 ) -> HttpResponse {
     let request_id = RequestId::from_incoming(http::incoming_request_id(&request).as_deref());
     http::attach_request_id(&request, &request_id);
+    // Extract and cache `PeerIdentity` once per request before meta/channel/auth checks.
+    let edge_cn = auth::edge_common_name(&request);
     let mut meta = http::RequestMeta::new(
         request_id,
         Started::now(),
         request.method().as_str(),
         logging::logged_path(request.path()),
     );
-    meta.peer = http::peer_ip(&request);
-    meta.set_edge_cn(crate::auth::edge_common_name(&request));
+    meta.peer = http::peer_ip_with_edge_cn(&request, edge_cn.as_deref());
+    meta.set_edge_cn(edge_cn);
 
     let response = if let Some(error) = http::declared_body_error(&request) {
         http::error_response(&request, error)
     } else {
-        route(state.as_ref(), &request, payload).await
+        route(state.as_ref(), &request, &mut meta, payload).await
     };
 
     http::finish(&meta, state.log_sink.as_deref(), response)
 }
 
-async fn route(state: &AppState, request: &HttpRequest, payload: Payload) -> HttpResponse {
+async fn route(
+    state: &AppState,
+    request: &HttpRequest,
+    meta: &mut http::RequestMeta,
+    payload: Payload,
+) -> HttpResponse {
     let method = request.method().as_str();
     // Express serves HEAD from a GET handler.
     let lookup_method = if method == "HEAD" { "GET" } else { method };
@@ -67,6 +74,7 @@ async fn route(state: &AppState, request: &HttpRequest, payload: Payload) -> Htt
         // Every inventory route is mounted; a path outside it gets the same 404 Express serves.
         return http::not_found_response(method, request.path());
     };
+    meta.set_route_pattern(&route.policy.path);
 
     // The CN table applies to `/internal/*`; `/health` accepts any valid certificate.
     if pg_mtls::allowed_channel_cns(request.path()).is_some() {
@@ -75,7 +83,7 @@ async fn route(state: &AppState, request: &HttpRequest, payload: Payload) -> Htt
         }
     }
 
-    let principal = match routes::authorize(state, &route, request).await {
+    let principal = match routes::authorize(state, route, request).await {
         Ok(principal) => principal,
         Err(error) => return http::error_response(request, error),
     };

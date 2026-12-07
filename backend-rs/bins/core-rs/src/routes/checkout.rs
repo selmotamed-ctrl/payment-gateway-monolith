@@ -113,7 +113,11 @@ mod pay;
 pub(crate) mod return_cooldown;
 pub mod service;
 mod sse;
-mod visible_rails;
+pub(crate) mod visible_rails;
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use chrono::{NaiveDateTime, SecondsFormat, Utc};
 use ntex::web::types::Payload;
@@ -333,6 +337,7 @@ pub(super) struct LoadedLink {
     pub fee_bearer: String,
     pub split_ratio_json: Option<Value>,
     pub state: String,
+    pub infinite_use: bool,
     pub env: String,
     pub expires_at: Option<NaiveDateTime>,
     pub rail_whitelist: Option<Value>,
@@ -348,7 +353,7 @@ pub(super) async fn load_link(pool: &PgPool, key: &str) -> Result<Option<LoadedL
     let row = sqlx::query(
         "SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url,
                 pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer,
-                pl.split_ratio_json, pl.state::text AS state, pl.env::text AS env, pl.expires_at,
+                pl.split_ratio_json, pl.state::text AS state, pl.infinite_use, pl.env::text AS env, pl.expires_at,
                 pl.rail_whitelist,
                 a.merchant_id, a.rail_whitelist AS application_rail_whitelist,
                 a.redirect_domain_allowlist,
@@ -378,6 +383,7 @@ pub(super) async fn load_link(pool: &PgPool, key: &str) -> Result<Option<LoadedL
         fee_bearer: get_string(&row, "fee_bearer")?,
         split_ratio_json: get_opt_json(&row, "split_ratio_json")?,
         state: get_string(&row, "state")?,
+        infinite_use: row.try_get("infinite_use").map_err(database_error)?,
         env: get_string(&row, "env")?,
         expires_at: get_opt_naive(&row, "expires_at")?,
         rail_whitelist: get_opt_json(&row, "rail_whitelist")?,
@@ -387,6 +393,84 @@ pub(super) async fn load_link(pool: &PgPool, key: &str) -> Result<Option<LoadedL
         merchant_contact_phone: get_opt_string(&row, "contact_phone")?,
         merchant_contact_email: get_opt_string(&row, "contact_email")?,
     }))
+}
+
+const CHECKOUT_LINK_CACHE_MAX_ENTRIES: usize = 4_096;
+
+struct LoadedLinkCacheEntry {
+    fetched_at: Instant,
+    link: Arc<LoadedLink>,
+}
+
+static CHECKOUT_LINK_CACHE: OnceLock<RwLock<HashMap<String, LoadedLinkCacheEntry>>> =
+    OnceLock::new();
+
+fn checkout_link_cache() -> &'static RwLock<HashMap<String, LoadedLinkCacheEntry>> {
+    CHECKOUT_LINK_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn checkout_link_cache_ttl() -> Duration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("CHECKOUT_LINK_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(1_000)
+    });
+    Duration::from_millis(millis)
+}
+
+/// Short-TTL bounded process-local cache for read-only `GET /pay/:linkKey` lookups of reusable
+/// (`infinite_use`) links. Single-use links are never cached so terminal state transitions
+/// (confirmed/cancelled/expired) are observed immediately; write/confirm paths always call
+/// [`load_link`] directly.
+#[allow(dead_code)]
+pub(super) fn invalidate_link_cache(key: &str) {
+    let mut guard = checkout_link_cache()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    guard.remove(key);
+}
+
+pub(super) async fn load_link_cached(
+    pool: &PgPool,
+    key: &str,
+) -> Result<Option<Arc<LoadedLink>>, ApiError> {
+    let ttl = checkout_link_cache_ttl();
+    if !ttl.is_zero() {
+        let guard = checkout_link_cache()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.get(key) {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(Some(Arc::clone(&entry.link)));
+            }
+        }
+    }
+
+    let Some(link) = load_link(pool, key).await? else {
+        return Ok(None);
+    };
+    let link = Arc::new(link);
+    if !ttl.is_zero() && link.infinite_use {
+        let mut guard = checkout_link_cache()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.len() >= CHECKOUT_LINK_CACHE_MAX_ENTRIES && !guard.contains_key(key) {
+            guard.retain(|_, entry| entry.fetched_at.elapsed() < ttl);
+            if guard.len() >= CHECKOUT_LINK_CACHE_MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            key.to_owned(),
+            LoadedLinkCacheEntry {
+                fetched_at: Instant::now(),
+                link: Arc::clone(&link),
+            },
+        );
+    }
+    Ok(Some(link))
 }
 
 /// `assertPlaneMatchesLink` (`checkout.ts:317`).

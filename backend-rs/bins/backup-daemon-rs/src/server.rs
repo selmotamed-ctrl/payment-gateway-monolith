@@ -1391,6 +1391,7 @@ pub async fn serve_with_options(
             },
         ))
     })
+    .workers(config.http_workers)
     .graceful_shutdown_timeout(ntex::time::Seconds(10));
     let listener = pg_http::net::service_listener(
         strip_ipv6_brackets(&config.bind_host),

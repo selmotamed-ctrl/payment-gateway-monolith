@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -376,6 +377,8 @@ pub struct Scenario {
     pub auto_approve_async_after_sec: Option<f64>,
     #[serde(rename = "webhookBehavior", default)]
     pub webhook_behavior: WebhookBehavior,
+    #[serde(rename = "bypassMagicTriggers", default)]
+    pub bypass_magic_triggers: bool,
 }
 
 fn default_true() -> bool {
@@ -606,6 +609,7 @@ pub fn default_scenario(rail: &RailDescriptor) -> Scenario {
         latency_ms: Latency::default(),
         auto_approve_async_after_sec: None,
         webhook_behavior: WebhookBehavior::default(),
+        bypass_magic_triggers: false,
     }
 }
 
@@ -675,25 +679,36 @@ pub fn auto_approval_delays(db: &Db) -> ApiResult<HashMap<String, f64>> {
         .collect())
 }
 
-/// Reads one rail scenario.
+/// Reads one rail scenario into the in-memory `Arc<Scenario>` cache.
 ///
 /// This is a read-only lookup: the defaults are seeded once by `AppState::new` (and by
 /// [`list_scenarios`], [`save_scenario`] and [`reset_all_scenarios`]). A missing row falls back
 /// to the descriptor default, so callers never need a write.
-pub fn get_scenario(db: &Db, code: &str) -> ApiResult<Scenario> {
+pub fn get_scenario_cached(db: &Db, code: &str) -> ApiResult<Arc<Scenario>> {
     let canonical = canonical_rail_code(code);
+    if let Some(cached) = db.cached_scenario(&canonical) {
+        return Ok(cached);
+    }
     let row = db.query_one_json(
         "SELECT config_json FROM fake_rail_scenarios WHERE rail_code = ?",
         vec![text(canonical.clone())],
     )?;
-    if let Some(scenario) = row
+    let scenario = row
         .and_then(|row| row.get("config_json").cloned())
         .and_then(|value| value.as_str().map(str::to_owned))
         .and_then(|raw| serde_json::from_str::<Scenario>(&raw).ok())
-    {
-        return Ok(scenario);
-    }
-    Ok(resolve_rail(code).map_or_else(|| default_scenario(&RAIL_DESCRIPTORS[0]), default_scenario))
+        .unwrap_or_else(|| {
+            resolve_rail(code)
+                .map_or_else(|| default_scenario(&RAIL_DESCRIPTORS[0]), default_scenario)
+        });
+    let arc = Arc::new(scenario);
+    db.cache_scenario(canonical, Arc::clone(&arc));
+    Ok(arc)
+}
+
+/// Reads one rail scenario.
+pub fn get_scenario(db: &Db, code: &str) -> ApiResult<Scenario> {
+    Ok((*get_scenario_cached(db, code)?).clone())
 }
 
 pub fn save_scenario(db: &Db, scenario: &Scenario) -> ApiResult<Scenario> {
@@ -720,11 +735,13 @@ pub fn save_scenario(db: &Db, scenario: &Scenario) -> ApiResult<Scenario> {
             text(now_iso()),
         ],
     )?;
+    db.cache_scenario(canonical, Arc::new(normalized.clone()));
     Ok(normalized)
 }
 
 pub fn reset_all_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
     db.execute("DELETE FROM fake_rail_scenarios", vec![])?;
+    db.clear_scenario_cache();
     ensure_default_scenarios(db)?;
     list_scenarios(db)
 }
@@ -849,27 +866,35 @@ const PHONE_SUFFIX_TRIGGERS: [(&str, FailureMode, &str); 5] = [
     ),
 ];
 
-fn flatten(value: &Value, output: &mut Vec<String>) {
+fn visit_value_strs(value: &Value, f: &mut impl FnMut(&str) -> bool) -> bool {
     match value {
-        Value::Null => {}
-        Value::String(text) => output.push(text.clone()),
-        Value::Number(number) => output.push(number.to_string()),
-        Value::Bool(flag) => output.push(flag.to_string()),
-        Value::Array(items) => {
-            for item in items {
-                flatten(item, output);
-            }
-        }
-        Value::Object(object) => {
-            for item in object.values() {
-                flatten(item, output);
-            }
-        }
+        Value::Null | Value::Bool(_) => false,
+        Value::String(text) => f(text),
+        Value::Number(number) => f(&number.to_string()),
+        Value::Array(items) => items.iter().any(|item| visit_value_strs(item, f)),
+        Value::Object(object) => object.values().any(|item| visit_value_strs(item, f)),
     }
 }
 
-fn digits_only(value: &str) -> String {
-    value.chars().filter(char::is_ascii_digit).collect()
+fn visit_all_inputs(body: &Value, raw_body: &str, mut f: impl FnMut(&str) -> bool) -> bool {
+    visit_value_strs(body, &mut f) || f(raw_body)
+}
+
+fn ends_with_phone_suffix(value: &str, suffix: &str) -> bool {
+    let suffix_bytes = suffix.as_bytes();
+    let mut idx = suffix_bytes.len();
+    for byte in value.bytes().rev() {
+        if byte.is_ascii_digit() {
+            if idx == 0 {
+                return true;
+            }
+            idx -= 1;
+            if byte != suffix_bytes[idx] {
+                return false;
+            }
+        }
+    }
+    idx == 0
 }
 
 fn token_delimited(haystack: &str, needle: &str) -> bool {
@@ -893,43 +918,54 @@ fn token_delimited(haystack: &str, needle: &str) -> bool {
 /// Deterministic magic inputs (the 15-scenario sandbox contract).
 #[must_use]
 pub fn detect_magic_trigger(body: &Value, raw_body: &str) -> Option<MagicTrigger> {
-    let mut values = Vec::new();
-    flatten(body, &mut values);
-    values.push(raw_body.to_owned());
-    let joined = values.join(" ");
-    for value in &values {
+    let mut found = None;
+    visit_all_inputs(body, raw_body, |value| {
         let trimmed = value.trim();
         if let Some((_, mode, reason)) = OTP_TRIGGERS.iter().find(|(otp, _, _)| *otp == trimmed) {
-            return Some(MagicTrigger {
+            found = Some(MagicTrigger {
                 failure_mode: *mode,
                 phase: FailPhase::Submit,
                 reason,
             });
+            return true;
         }
+        false
+    });
+    if found.is_some() {
+        return found;
     }
-    for (otp, mode, reason) in OTP_TRIGGERS {
-        if token_delimited(&joined, otp) {
-            return Some(MagicTrigger {
-                failure_mode: mode,
-                phase: FailPhase::Submit,
-                reason,
-            });
+
+    visit_all_inputs(body, raw_body, |value| {
+        for (otp, mode, reason) in OTP_TRIGGERS {
+            if token_delimited(value, otp) {
+                found = Some(MagicTrigger {
+                    failure_mode: mode,
+                    phase: FailPhase::Submit,
+                    reason,
+                });
+                return true;
+            }
         }
+        false
+    });
+    if found.is_some() {
+        return found;
     }
-    for value in &values {
-        let digits = digits_only(value);
-        if let Some((_, mode, reason)) = PHONE_SUFFIX_TRIGGERS
-            .iter()
-            .find(|(suffix, _, _)| digits.ends_with(*suffix))
-        {
-            return Some(MagicTrigger {
-                failure_mode: *mode,
-                phase: FailPhase::Submit,
-                reason,
-            });
+
+    visit_all_inputs(body, raw_body, |value| {
+        for (suffix, mode, reason) in PHONE_SUFFIX_TRIGGERS {
+            if ends_with_phone_suffix(value, suffix) {
+                found = Some(MagicTrigger {
+                    failure_mode: mode,
+                    phase: FailPhase::Submit,
+                    reason,
+                });
+                return true;
+            }
         }
-    }
-    None
+        false
+    });
+    found
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1003,14 +1039,16 @@ pub fn evaluate(
     phase: FailPhase,
     pinned: Option<(Option<FailPhase>, Option<FailureMode>)>,
 ) -> Option<ChaosDecision> {
-    if let Some(magic) = detect_magic_trigger(body, raw_body) {
-        if magic.phase == phase {
-            return Some(ChaosDecision {
-                failure_mode: magic.failure_mode,
-                phase,
-                source: "MAGIC_INPUT",
-                reason: magic.reason.to_owned(),
-            });
+    if !config.bypass_magic_triggers {
+        if let Some(magic) = detect_magic_trigger(body, raw_body) {
+            if magic.phase == phase {
+                return Some(ChaosDecision {
+                    failure_mode: magic.failure_mode,
+                    phase,
+                    source: "MAGIC_INPUT",
+                    reason: magic.reason.to_owned(),
+                });
+            }
         }
     }
     if !config.enabled {
@@ -1119,10 +1157,13 @@ pub fn merge_scenario(base: &Scenario, patch: &Value) -> Scenario {
             merged.webhook_behavior.corrupt_signature_chance_percent = value.clamp(0.0, 100.0);
         }
     }
+    if let Some(value) = patch.get("bypassMagicTriggers").and_then(Value::as_bool) {
+        merged.bypass_magic_triggers = value;
+    }
     merged
 }
 
-pub const PRESETS: [&str; 4] = ["healthy", "flaky", "timeout_on_confirm", "outage"];
+pub const PRESETS: [&str; 5] = ["healthy", "clean", "flaky", "timeout_on_confirm", "outage"];
 
 #[must_use]
 pub fn apply_preset(base: &Scenario, preset: &str) -> Option<Scenario> {
@@ -1131,10 +1172,17 @@ pub fn apply_preset(base: &Scenario, preset: &str) -> Option<Scenario> {
         "healthy" => {
             scenario.enabled = true;
             scenario.overall_failure_chance_percent = 0.0;
+            scenario.bypass_magic_triggers = false;
             scenario.latency_ms = Latency {
                 min: 20.0,
                 max: 120.0,
             };
+        }
+        "clean" => {
+            scenario.enabled = true;
+            scenario.overall_failure_chance_percent = 0.0;
+            scenario.bypass_magic_triggers = true;
+            scenario.latency_ms = Latency { min: 0.0, max: 0.0 };
         }
         "flaky" => {
             scenario.enabled = true;
@@ -1349,5 +1397,24 @@ mod tests {
             auto_approval_delays(&db).expect("delays").is_empty(),
             "a zero delay means disabled"
         );
+    }
+
+    #[test]
+    fn clean_preset_zeroes_latency_and_bypasses_magic_triggers() {
+        let base = default_scenario(&RAIL_DESCRIPTORS[0]);
+        let clean = apply_preset(&base, "clean").expect("clean preset");
+        assert!(clean.enabled);
+        assert_eq!(clean.overall_failure_chance_percent, 0.0);
+        assert_eq!(clean.latency_ms.min, 0.0);
+        assert_eq!(clean.latency_ms.max, 0.0);
+        assert!(clean.bypass_magic_triggers);
+        assert!(evaluate(
+            &json!({"phone": "0911239901", "otp": "000000"}),
+            "",
+            &clean,
+            FailPhase::Submit,
+            None,
+        )
+        .is_none());
     }
 }

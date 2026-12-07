@@ -18,7 +18,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -39,7 +39,7 @@ const DEFAULT_CANARY_PERCENT: &str = "5";
 
 /// One `rails` row projected for the resolver.
 #[derive(Debug, Clone)]
-pub(super) struct RailRecord {
+pub(crate) struct RailRecord {
     pub id: Uuid,
     pub code: String,
     pub name_ar: Option<String>,
@@ -49,11 +49,13 @@ pub(super) struct RailRecord {
     pub display_order: i32,
     pub collection_mode: Option<String>,
     pub help_guide: Option<Value>,
+    pub instructions_ar: Option<String>,
+    pub instructions_en: Option<String>,
 }
 
 /// One `rail_routes` row projected for the resolver.
 #[derive(Debug, Clone)]
-pub(super) struct RouteRecord {
+pub(crate) struct RouteRecord {
     pub id: Uuid,
     pub rail_id: Uuid,
     pub gateway_id: Uuid,
@@ -76,30 +78,126 @@ pub(super) struct RouteRecord {
     pub daily_processed: Decimal,
 }
 
-/// One verified `credential_sets` row (only the columns routing reads).
+/// One verified `credential_sets` row (only the columns routing/initiate reads).
 #[derive(Debug, Clone)]
-pub(super) struct CredentialSetRecord {
+pub(crate) struct CredentialSetRecord {
     pub id: Uuid,
     pub gateway_id: Uuid,
     pub env: String,
     pub owner_type: String,
     pub owner_merchant_id: Option<Uuid>,
+    pub settlement_target: Option<String>,
 }
 
-/// One `commission_profiles` row (the catalog selects the hierarchy columns only).
+/// One `commission_profiles` row (hierarchy + fee calculation columns).
 #[derive(Debug, Clone)]
-pub(super) struct CommissionProfileRecord {
+pub(crate) struct CommissionProfileRecord {
     pub id: Uuid,
     pub merchant_id: Option<Uuid>,
     pub application_id: Option<Uuid>,
     pub rail_code: String,
     pub effective_from: NaiveDateTime,
     pub effective_to: Option<NaiveDateTime>,
+    pub calc_type: String,
+    pub flat_fee: Decimal,
+    pub percentage_rate: Decimal,
+    pub min_fee: Decimal,
+    pub max_fee: Option<Decimal>,
+    pub tiers_json: Option<Value>,
+    pub rounding_mode: Option<String>,
+}
+
+/// One `rail_fields` row used by both checkout summary (`pay`) and form validation (`initiate`).
+#[derive(Debug, Clone)]
+pub(crate) struct RailFieldRecord {
+    pub key: String,
+    pub field_type: String,
+    pub label_ar: String,
+    pub label_en: String,
+    pub placeholder_ar: Option<String>,
+    pub placeholder_en: Option<String>,
+    pub checksum: Option<String>,
+    pub regex: Option<String>,
+    pub min_length: Option<i32>,
+    pub max_length: Option<i32>,
+    pub required: Option<bool>,
+    pub options_json: Option<Value>,
+    pub sensitivity: String,
+    pub normalizer: Option<Value>,
+}
+
+/// Process-local snapshot of checkout routing and configuration metadata (`A1-01`).
+#[derive(Debug, Clone)]
+pub(crate) struct CheckoutMetadata {
+    pub rails: Vec<RailRecord>,
+    pub routes: Vec<RouteRecord>,
+    pub credential_sets: Vec<CredentialSetRecord>,
+    pub commission_profiles: Vec<CommissionProfileRecord>,
+    pub rail_fields: HashMap<Uuid, Vec<RailFieldRecord>>,
+    pub gateway_timezone: String,
+    pub routing_policy: RouteHealthRouting,
+    pub support_config: Option<Value>,
+    pub active_gateway_versions: HashMap<Uuid, Uuid>,
+    pub gateway_session_ttls: HashMap<Uuid, i64>,
+}
+
+impl CheckoutMetadata {
+    #[must_use]
+    pub(crate) fn rail_has_daily_cap(&self, rail_code: &str) -> bool {
+        let Some(rail) = self.rails.iter().find(|rail| rail.code == rail_code) else {
+            return false;
+        };
+        self.routes
+            .iter()
+            .any(|route| route.rail_id == rail.id && route.daily_cap_amount.is_some())
+    }
+
+    #[must_use]
+    pub(crate) fn any_route_has_daily_cap(&self) -> bool {
+        self.routes
+            .iter()
+            .any(|route| route.daily_cap_amount.is_some())
+    }
+}
+
+struct MetadataCacheEntry {
+    fetched_at: Instant,
+    metadata: Arc<CheckoutMetadata>,
+}
+
+/// Short-TTL process-local cache for checkout metadata (`A1-01`).
+pub(super) struct CheckoutMetadataCache {
+    entry: RwLock<Option<MetadataCacheEntry>>,
+}
+
+impl CheckoutMetadataCache {
+    const fn new() -> Self {
+        Self {
+            entry: RwLock::new(None),
+        }
+    }
+}
+
+static CHECKOUT_METADATA_CACHE: OnceLock<CheckoutMetadataCache> = OnceLock::new();
+
+fn metadata_cache() -> &'static CheckoutMetadataCache {
+    CHECKOUT_METADATA_CACHE.get_or_init(CheckoutMetadataCache::new)
+}
+
+fn metadata_cache_ttl() -> Duration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("CHECKOUT_METADATA_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(2_000)
+    });
+    Duration::from_millis(millis)
 }
 
 /// `loadRailCatalog` output.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Catalog {
+pub(crate) struct Catalog {
     pub rails: Vec<RailRecord>,
     pub routes: Vec<RouteRecord>,
     pub credential_sets: Vec<CredentialSetRecord>,
@@ -146,7 +244,7 @@ pub(super) struct VisibleInput<'a> {
 
 /// The routing subset of the route-health policy.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct RouteHealthRouting {
+pub(crate) struct RouteHealthRouting {
     pub enabled: bool,
     pub canary_percent: Decimal,
     pub canary_max_amount: Option<Decimal>,
@@ -163,39 +261,113 @@ impl Default for RouteHealthRouting {
     }
 }
 
-/// `dailyProcessedAmountByRoute` + `loadRailCatalog`.
-///
-/// The four catalog reads run concurrently; the business-day window is computed by PostgreSQL
-/// (`date_trunc('day', now() AT TIME ZONE zone) AT TIME ZONE zone`) after reading the gateway
-/// timezone, exactly the two steps of `DailyRouteVolume.ts`.
-pub(super) async fn load_catalog(pool: &PgPool, now: DateTime<Utc>) -> Result<Catalog, ApiError> {
-    let (rails, routes, credential_sets, commission_profiles, timezone) = tokio::try_join!(
-        load_rails(pool),
-        load_routes(pool),
-        load_credential_sets(pool),
-        load_commission_profiles(pool),
-        load_gateway_timezone(pool),
-    )?;
-    let processed = load_daily_processed(pool, now, &timezone).await?;
-    let routes = routes
-        .into_iter()
-        .map(|mut route| {
-            route.daily_processed = processed.get(&route.id).copied().unwrap_or_default();
-            route
-        })
-        .collect();
-    Ok(Catalog {
+/// Load (or return from the short-TTL process-local cache) all checkout metadata (`A1-01`).
+pub(crate) async fn load_metadata(pool: &PgPool) -> Result<Arc<CheckoutMetadata>, ApiError> {
+    let ttl = metadata_cache_ttl();
+    if !ttl.is_zero() {
+        let guard = metadata_cache()
+            .entry
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = guard.as_ref() {
+            if cached.fetched_at.elapsed() < ttl {
+                return Ok(Arc::clone(&cached.metadata));
+            }
+        }
+    }
+
+    let (
         rails,
         routes,
         credential_sets,
         commission_profiles,
-    })
+        rail_fields,
+        gateway_timezone,
+        routing_policy,
+        support_config,
+        active_gateway_versions,
+        gateway_session_ttls,
+    ) = tokio::try_join!(
+        load_rails(pool),
+        load_routes(pool),
+        load_credential_sets(pool),
+        load_commission_profiles(pool),
+        load_all_rail_fields(pool),
+        load_gateway_timezone(pool),
+        load_routing_policy(pool),
+        load_support_setting(pool),
+        load_active_gateway_versions(pool),
+        load_gateway_session_ttls(pool),
+    )?;
+
+    let metadata = Arc::new(CheckoutMetadata {
+        rails,
+        routes,
+        credential_sets,
+        commission_profiles,
+        rail_fields,
+        gateway_timezone,
+        routing_policy,
+        support_config,
+        active_gateway_versions,
+        gateway_session_ttls,
+    });
+    if !ttl.is_zero() {
+        let mut guard = metadata_cache()
+            .entry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(MetadataCacheEntry {
+            fetched_at: Instant::now(),
+            metadata: Arc::clone(&metadata),
+        });
+    }
+    Ok(metadata)
+}
+
+/// Build a [`Catalog`] from cached [`CheckoutMetadata`] and optional daily processed totals.
+#[must_use]
+pub(crate) fn catalog_from_metadata(
+    metadata: &CheckoutMetadata,
+    processed: Option<&HashMap<Uuid, Decimal>>,
+) -> Catalog {
+    let routes = match processed {
+        Some(processed) => metadata
+            .routes
+            .iter()
+            .cloned()
+            .map(|mut route| {
+                route.daily_processed = processed.get(&route.id).copied().unwrap_or_default();
+                route
+            })
+            .collect(),
+        None => metadata.routes.clone(),
+    };
+    Catalog {
+        rails: metadata.rails.clone(),
+        routes,
+        credential_sets: metadata.credential_sets.clone(),
+        commission_profiles: metadata.commission_profiles.clone(),
+    }
+}
+
+/// `dailyProcessedAmountByRoute` + `loadRailCatalog`.
+///
+/// The catalog reads are backed by [`CheckoutMetadataCache`]; the business-day window is computed
+/// by PostgreSQL (`date_trunc('day', now() AT TIME ZONE zone) AT TIME ZONE zone`) using the cached
+/// gateway timezone.
+#[allow(dead_code)]
+pub(super) async fn load_catalog(pool: &PgPool, now: DateTime<Utc>) -> Result<Catalog, ApiError> {
+    let metadata = load_metadata(pool).await?;
+    let processed = load_daily_processed(pool, now, &metadata.gateway_timezone).await?;
+    Ok(catalog_from_metadata(&metadata, Some(processed.as_ref())))
 }
 
 async fn load_rails(pool: &PgPool) -> Result<Vec<RailRecord>, ApiError> {
     let rows = sqlx::query(
         "SELECT id, code, name_ar, name_en, currency::text AS currency, blocked, display_order,
-                collection_mode::text AS collection_mode, help_guide_json
+                collection_mode::text AS collection_mode, help_guide_json,
+                instructions_ar, instructions_en
            FROM rails
           ORDER BY display_order ASC, code ASC",
     )
@@ -214,6 +386,8 @@ async fn load_rails(pool: &PgPool) -> Result<Vec<RailRecord>, ApiError> {
                 display_order: read_i32(&row, "display_order")?,
                 collection_mode: read_opt_string(&row, "collection_mode")?,
                 help_guide: read_opt_json(&row, "help_guide_json")?,
+                instructions_ar: read_opt_string(&row, "instructions_ar")?,
+                instructions_en: read_opt_string(&row, "instructions_en")?,
             })
         })
         .collect()
@@ -264,7 +438,7 @@ async fn load_routes(pool: &PgPool) -> Result<Vec<RouteRecord>, ApiError> {
 async fn load_credential_sets(pool: &PgPool) -> Result<Vec<CredentialSetRecord>, ApiError> {
     let rows = sqlx::query(
         "SELECT id, gateway_id, env::text AS env, owner_type::text AS owner_type,
-                owner_merchant_id
+                owner_merchant_id, settlement_target::text AS settlement_target
            FROM credential_sets
           WHERE status = 'VERIFIED'
           ORDER BY created_at ASC, id ASC",
@@ -280,6 +454,7 @@ async fn load_credential_sets(pool: &PgPool) -> Result<Vec<CredentialSetRecord>,
                 env: read_string(&row, "env")?,
                 owner_type: read_string(&row, "owner_type")?,
                 owner_merchant_id: read_opt_uuid(&row, "owner_merchant_id")?,
+                settlement_target: read_opt_string(&row, "settlement_target")?,
             })
         })
         .collect()
@@ -287,7 +462,9 @@ async fn load_credential_sets(pool: &PgPool) -> Result<Vec<CredentialSetRecord>,
 
 async fn load_commission_profiles(pool: &PgPool) -> Result<Vec<CommissionProfileRecord>, ApiError> {
     let rows = sqlx::query(
-        "SELECT id, merchant_id, application_id, rail_code, effective_from, effective_to
+        "SELECT id, merchant_id, application_id, rail_code, effective_from, effective_to,
+                calc_type::text AS calc_type, flat_fee, percentage_rate, min_fee, max_fee,
+                tiers_json, rounding_mode
            FROM commission_profiles
           ORDER BY created_at ASC, id ASC",
     )
@@ -303,9 +480,102 @@ async fn load_commission_profiles(pool: &PgPool) -> Result<Vec<CommissionProfile
                 rail_code: read_string(&row, "rail_code")?,
                 effective_from: read_naive(&row, "effective_from")?,
                 effective_to: read_opt_naive(&row, "effective_to")?,
+                calc_type: read_string(&row, "calc_type")?,
+                flat_fee: read_decimal(&row, "flat_fee")?,
+                percentage_rate: read_decimal(&row, "percentage_rate")?,
+                min_fee: read_decimal(&row, "min_fee")?,
+                max_fee: read_opt_decimal(&row, "max_fee")?,
+                tiers_json: read_opt_json(&row, "tiers_json")?,
+                rounding_mode: read_opt_string(&row, "rounding_mode")?,
             })
         })
         .collect()
+}
+
+async fn load_all_rail_fields(
+    pool: &PgPool,
+) -> Result<HashMap<Uuid, Vec<RailFieldRecord>>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT rail_id, key, type::text AS type, label_ar, label_en, placeholder_ar,
+                placeholder_en, checksum::text AS checksum, regex, min_length, max_length,
+                required, options_json, sensitivity::text AS sensitivity, normalizer
+           FROM rail_fields
+          ORDER BY rail_id ASC, order_index ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let mut by_rail: HashMap<Uuid, Vec<RailFieldRecord>> = HashMap::new();
+    for row in rows {
+        let rail_id = read_uuid(&row, "rail_id")?;
+        let record = RailFieldRecord {
+            key: read_string(&row, "key")?,
+            field_type: read_string(&row, "type")?,
+            label_ar: read_string(&row, "label_ar")?,
+            label_en: read_string(&row, "label_en")?,
+            placeholder_ar: read_opt_string(&row, "placeholder_ar")?,
+            placeholder_en: read_opt_string(&row, "placeholder_en")?,
+            checksum: read_opt_string(&row, "checksum")?,
+            regex: read_opt_string(&row, "regex")?,
+            min_length: read_opt_i32(&row, "min_length")?,
+            max_length: read_opt_i32(&row, "max_length")?,
+            required: read_opt_bool(&row, "required")?,
+            options_json: read_opt_json(&row, "options_json")?,
+            sensitivity: read_string(&row, "sensitivity")?,
+            normalizer: read_opt_json(&row, "normalizer")?,
+        };
+        by_rail.entry(rail_id).or_default().push(record);
+    }
+    Ok(by_rail)
+}
+
+async fn load_support_setting(pool: &PgPool) -> Result<Option<Value>, ApiError> {
+    let row = sqlx::query(
+        "SELECT value_json FROM platform_settings
+          WHERE key = 'checkout.support_config'
+          ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
+    match row {
+        Some(row) => read_opt_json(&row, "value_json"),
+        None => Ok(None),
+    }
+}
+
+async fn load_active_gateway_versions(pool: &PgPool) -> Result<HashMap<Uuid, Uuid>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT id, active_version_id FROM gateways WHERE active_version_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let mut versions = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let gateway_id = read_uuid(&row, "id")?;
+        let version_id = read_uuid(&row, "active_version_id")?;
+        versions.insert(gateway_id, version_id);
+    }
+    Ok(versions)
+}
+
+async fn load_gateway_session_ttls(pool: &PgPool) -> Result<HashMap<Uuid, i64>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT gateway_version_id, session_ttl_seconds
+           FROM gateway_settings
+          WHERE gateway_version_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let mut ttls = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let version_id = read_uuid(&row, "gateway_version_id")?;
+        let ttl = read_i32(&row, "session_ttl_seconds")?;
+        ttls.insert(version_id, i64::from(ttl));
+    }
+    Ok(ttls)
 }
 
 /// `resolveGatewayTimezone`: first gateway setting ordered by `created_at`, default Tripoli.
@@ -327,19 +597,32 @@ async fn load_gateway_timezone(pool: &PgPool) -> Result<String, ApiError> {
 }
 
 /// Cache of the route daily totals. The value feeds route visibility and the daily-cap eligibility
-/// check, not the ledger balance, so a short staleness (default 1 s, `ROUTE_DAILY_TOTAL_CACHE_MS`)
+/// check, not the ledger balance, so a short staleness (default 10 s, `ROUTE_DAILY_TOTAL_CACHE_MS`)
 /// is accepted and avoids running the same day-wide aggregate for every checkout read. Set the
 /// TTL to 0 when a deployment requires an exact daily-cap boundary.
 struct DailyCacheEntry {
     key: String,
     fetched_at: Instant,
-    totals: HashMap<Uuid, Decimal>,
+    totals: Arc<HashMap<Uuid, Decimal>>,
 }
 
 static DAILY_CACHE: OnceLock<Mutex<Option<DailyCacheEntry>>> = OnceLock::new();
+static DAILY_CACHE_REFRESH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn daily_cache() -> &'static Mutex<Option<DailyCacheEntry>> {
     DAILY_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn daily_cache_refresh_lock() -> &'static tokio::sync::Mutex<()> {
+    DAILY_CACHE_REFRESH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn cached_daily_totals(key: &str, ttl: Duration) -> Option<Arc<HashMap<Uuid, Decimal>>> {
+    let guard = daily_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .as_ref()
+        .filter(|cached| cached.key == key && cached.fetched_at.elapsed() < ttl)
+        .map(|cached| Arc::clone(&cached.totals))
 }
 
 fn daily_cache_ttl() -> Duration {
@@ -348,7 +631,7 @@ fn daily_cache_ttl() -> Duration {
         std::env::var("ROUTE_DAILY_TOTAL_CACHE_MS")
             .ok()
             .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(1_000)
+            .unwrap_or(10_000)
     });
     Duration::from_millis(millis)
 }
@@ -366,23 +649,30 @@ fn daily_cache_key(now: DateTime<Utc>, timezone: &str) -> String {
 }
 
 /// `sumSucceededAmountByRouteInWindow` with the window from `dayWindowInTimeZone`.
-async fn load_daily_processed(
+pub(crate) async fn load_daily_processed(
     pool: &PgPool,
     now: DateTime<Utc>,
     timezone: &str,
-) -> Result<HashMap<Uuid, Decimal>, ApiError> {
+) -> Result<Arc<HashMap<Uuid, Decimal>>, ApiError> {
     let ttl = daily_cache_ttl();
     let key = daily_cache_key(now, timezone);
     if !ttl.is_zero() {
-        let guard = daily_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cached) = guard.as_ref() {
-            if cached.key == key && cached.fetched_at.elapsed() < ttl {
-                return Ok(cached.totals.clone());
-            }
+        if let Some(totals) = cached_daily_totals(&key, ttl) {
+            return Ok(totals);
         }
     }
+
+    // Coalesce concurrent cache-miss refreshes onto one DB scan while keeping the
+    // uncached (`ttl == 0`) path lock-free.
+    let _refresh_guard = if ttl.is_zero() {
+        None
+    } else {
+        let refresh_guard = daily_cache_refresh_lock().lock().await;
+        if let Some(totals) = cached_daily_totals(&key, ttl) {
+            return Ok(totals);
+        }
+        Some(refresh_guard)
+    };
 
     let rows = sqlx::query(
         "SELECT route_id,
@@ -391,10 +681,11 @@ async fn load_daily_processed(
           WHERE status = 'SUCCEEDED'
             AND route_id IS NOT NULL
             AND COALESCE(terminal_at, created_at)
-                >= (date_trunc('day', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2)
+                >= ((date_trunc('day', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2)
+                    AT TIME ZONE 'UTC')
             AND COALESCE(terminal_at, created_at)
-                < ((date_trunc('day', $1::timestamptz AT TIME ZONE $2) + interval '1 day')
-                    AT TIME ZONE $2)
+                < (((date_trunc('day', $1::timestamptz AT TIME ZONE $2) + interval '1 day')
+                    AT TIME ZONE $2) AT TIME ZONE 'UTC')
           GROUP BY route_id",
     )
     .bind(now)
@@ -408,6 +699,7 @@ async fn load_daily_processed(
         let amount = read_opt_decimal(&row, "processed_amount")?.unwrap_or_default();
         totals.insert(route_id, amount);
     }
+    let totals = Arc::new(totals);
     if !ttl.is_zero() {
         let mut guard = daily_cache()
             .lock()
@@ -415,7 +707,7 @@ async fn load_daily_processed(
         *guard = Some(DailyCacheEntry {
             key,
             fetched_at: Instant::now(),
-            totals: totals.clone(),
+            totals: Arc::clone(&totals),
         });
     }
     Ok(totals)
@@ -1051,8 +1343,18 @@ fn read_bool(row: &sqlx::postgres::PgRow, column: &str) -> Result<bool, ApiError
         .map_err(|_| decode_error(column))
 }
 
+fn read_opt_bool(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<bool>, ApiError> {
+    row.try_get::<Option<bool>, _>(column)
+        .map_err(|_| decode_error(column))
+}
+
 fn read_i32(row: &sqlx::postgres::PgRow, column: &str) -> Result<i32, ApiError> {
     row.try_get::<i32, _>(column)
+        .map_err(|_| decode_error(column))
+}
+
+fn read_opt_i32(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<i32>, ApiError> {
+    row.try_get::<Option<i32>, _>(column)
         .map_err(|_| decode_error(column))
 }
 
@@ -1103,7 +1405,7 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    fn route(id: Uuid, rail_id: Uuid, gateway_id: Uuid) -> RouteRecord {
+    pub(super) fn route(id: Uuid, rail_id: Uuid, gateway_id: Uuid) -> RouteRecord {
         RouteRecord {
             id,
             rail_id,
@@ -1134,6 +1436,7 @@ mod tests {
             env: "LIVE".to_owned(),
             owner_type: "PLATFORM".to_owned(),
             owner_merchant_id: None,
+            settlement_target: Some("PLATFORM_CLEARING".to_owned()),
         }
     }
 
@@ -1145,6 +1448,13 @@ mod tests {
             rail_code: rail_code.to_owned(),
             effective_from: NaiveDateTime::default(),
             effective_to: None,
+            calc_type: "FLAT".to_owned(),
+            flat_fee: Decimal::ZERO,
+            percentage_rate: Decimal::ZERO,
+            min_fee: Decimal::ZERO,
+            max_fee: None,
+            tiers_json: None,
+            rounding_mode: None,
         }
     }
 
@@ -1253,6 +1563,8 @@ mod tests {
             display_order: 0,
             collection_mode: Some("OTP_PULL".to_owned()),
             help_guide: None,
+            instructions_ar: None,
+            instructions_en: None,
         };
         let mut eligible = route(Uuid::new_v4(), rail_id, gateway_id);
         eligible.scope = serde_json::json!({ "risk_tiers": ["STANDARD"] });
@@ -1351,5 +1663,71 @@ mod daily_cache_tests {
             daily_cache_key(before_midnight, "Africa/Tripoli"),
             daily_cache_key(before_midnight, "UTC")
         );
+    }
+
+    #[test]
+    fn metadata_detects_daily_cap_per_rail_and_hydrates_catalog() {
+        let capped_rail_id = Uuid::new_v4();
+        let uncapped_rail_id = Uuid::new_v4();
+        let gateway_id = Uuid::new_v4();
+        let capped_route_id = Uuid::new_v4();
+        let uncapped_route_id = Uuid::new_v4();
+
+        let mut capped_route = super::tests::route(capped_route_id, capped_rail_id, gateway_id);
+        capped_route.daily_cap_amount = Some(Decimal::from(500));
+        let uncapped_route = super::tests::route(uncapped_route_id, uncapped_rail_id, gateway_id);
+
+        let metadata = CheckoutMetadata {
+            rails: vec![
+                RailRecord {
+                    id: capped_rail_id,
+                    code: "CAPPED".to_owned(),
+                    name_ar: None,
+                    name_en: None,
+                    currency: "LYD".to_owned(),
+                    blocked: false,
+                    display_order: 0,
+                    collection_mode: Some("OTP_PULL".to_owned()),
+                    help_guide: None,
+                    instructions_ar: None,
+                    instructions_en: None,
+                },
+                RailRecord {
+                    id: uncapped_rail_id,
+                    code: "UNCAPPED".to_owned(),
+                    name_ar: None,
+                    name_en: None,
+                    currency: "LYD".to_owned(),
+                    blocked: false,
+                    display_order: 1,
+                    collection_mode: Some("OTP_PULL".to_owned()),
+                    help_guide: None,
+                    instructions_ar: None,
+                    instructions_en: None,
+                },
+            ],
+            routes: vec![capped_route, uncapped_route],
+            credential_sets: vec![],
+            commission_profiles: vec![],
+            rail_fields: HashMap::new(),
+            gateway_timezone: DEFAULT_GATEWAY_TIMEZONE.to_owned(),
+            routing_policy: RouteHealthRouting::default(),
+            support_config: None,
+            active_gateway_versions: HashMap::new(),
+            gateway_session_ttls: HashMap::new(),
+        };
+
+        assert!(metadata.rail_has_daily_cap("CAPPED"));
+        assert!(!metadata.rail_has_daily_cap("UNCAPPED"));
+        assert!(!metadata.rail_has_daily_cap("UNKNOWN"));
+
+        let mut processed = HashMap::new();
+        processed.insert(capped_route_id, Decimal::from(125));
+        let hydrated = catalog_from_metadata(&metadata, Some(&processed));
+        assert_eq!(hydrated.routes[0].daily_processed, Decimal::from(125));
+        assert_eq!(hydrated.routes[1].daily_processed, Decimal::ZERO);
+
+        let skipped = catalog_from_metadata(&metadata, None);
+        assert_eq!(skipped.routes[0].daily_processed, Decimal::ZERO);
     }
 }

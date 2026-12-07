@@ -19,7 +19,7 @@
 use serde_json::{Map, Value};
 
 use crate::error::GuardError;
-use crate::jsregex::JsRegex;
+use crate::jsregex::compile_cached;
 use crate::screening::sha256_hex;
 
 /// A `rail_fields` row as the initiate route loads it (`order_index asc`).
@@ -289,7 +289,7 @@ pub fn validate_rail_fields(
         }
         if let Some(pattern) = field.regex.as_deref() {
             if !pattern.is_empty() {
-                let regex = JsRegex::new(pattern)
+                let regex = compile_cached(pattern)
                     .map_err(|_| GuardError::rail_field_configuration_invalid(&field.key))?;
                 if !regex.is_match(&value) {
                     return Err(rail_field_error(

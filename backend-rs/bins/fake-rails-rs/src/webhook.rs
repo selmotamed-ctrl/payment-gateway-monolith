@@ -1,18 +1,16 @@
 //! Asynchronous outbound webhook dispatcher: delayed/duplicated/out-of-order/corrupt deliveries,
 //! retry backoff and the SSRF host allowlist. Ported from `engine/webhooks/WebhookDispatcher.ts`.
 //!
-//! Transport deviation: the Rust port speaks plain HTTP/1.1 over `tokio::net::TcpStream`
-//! (`https://` targets are recorded as failed deliveries; see README "Deviations").
+//! Transport: outbound HTTP/HTTPS webhook deliveries share a pooled `reqwest::Client`
+//! (`pool_max_idle_per_host(64)`, `pool_idle_timeout(30s)`, `tcp_nodelay(true)`, no redirects).
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use serde_json::{json, Map, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use serde_json::{json, Value};
 
 use crate::config::Config;
 use crate::crypto::{
@@ -20,7 +18,7 @@ use crate::crypto::{
     SigningRecipe,
 };
 use crate::db::{now_iso, text, uuid_v7, Db};
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::events::Hub;
 
 #[derive(Debug, Clone, Default)]
@@ -225,6 +223,8 @@ pub struct WebhookService {
     db: Db,
     config: Arc<Config>,
     hub: Hub,
+    client: reqwest::Client,
+    allowed_hosts: Vec<String>,
 }
 
 impl std::fmt::Debug for WebhookService {
@@ -233,10 +233,57 @@ impl std::fmt::Debug for WebhookService {
     }
 }
 
+/// A signed webhook delivery ready to be persisted in `fake_webhook_deliveries`.
+pub struct PreparedDelivery {
+    pub id: String,
+    pub transaction_id: String,
+    pub gateway_code: String,
+    pub event: String,
+    pub url: String,
+    pub request_headers_json: String,
+    pub headers: BTreeMap<String, String>,
+    pub request_body_raw: String,
+    pub signature_valid: bool,
+    pub scheduled_for: String,
+    pub delay_ms: u64,
+    pub created_at: String,
+}
+
+impl PreparedDelivery {
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "transaction_id": self.transaction_id,
+            "gateway_code": self.gateway_code,
+            "url": self.url,
+            "request_headers_json": self.request_headers_json,
+            "request_body_raw": self.request_body_raw,
+            "signature_valid": i64::from(self.signature_valid),
+            "attempt": 1,
+            "max_attempts": 3,
+            "state": "QUEUED",
+            "response_status": Value::Null,
+            "response_body_raw": Value::Null,
+            "scheduled_for": self.scheduled_for,
+            "sent_at": Value::Null,
+            "error": Value::Null,
+            "created_at": self.created_at,
+        })
+    }
+}
+
 impl WebhookService {
     #[must_use]
     pub fn new(db: Db, config: Arc<Config>, hub: Hub) -> Self {
-        Self { db, config, hub }
+        let allowed_hosts = allowed_webhook_hosts(&config);
+        let client = build_webhook_client();
+        Self {
+            db,
+            config,
+            hub,
+            client,
+            allowed_hosts,
+        }
     }
 
     /// Re-arms every delivery that was queued before a restart.
@@ -262,7 +309,8 @@ impl WebhookService {
         }
     }
 
-    pub fn dispatch(&self, input: &DispatchInput<'_>) -> ApiResult<Vec<Value>> {
+    /// Builds and signs all deliveries for a dispatch without touching the database.
+    pub fn prepare_dispatch(&self, input: &DispatchInput<'_>) -> ApiResult<Vec<PreparedDelivery>> {
         let behavior = input.behavior.normalized();
         let url = input.url.map_or_else(
             || default_url(&self.config, input.transaction),
@@ -271,7 +319,7 @@ impl WebhookService {
         let mut deliveries = Vec::new();
         let copies = behavior.duplicate_count.clamp(1.0, 5.0) as i64;
         for _ in 0..copies {
-            deliveries.push(self.enqueue(
+            deliveries.push(self.prepare_one(
                 input.transaction,
                 input.event,
                 &input.payload,
@@ -294,7 +342,7 @@ impl WebhookService {
                 pending_behavior.delay_seconds += 2.0;
                 pending_behavior.duplicate_count = 1.0;
                 pending_behavior.out_of_order_pending_after_paid = false;
-                deliveries.push(self.enqueue(
+                deliveries.push(self.prepare_one(
                     input.transaction,
                     "transaction.pending",
                     &pending,
@@ -307,7 +355,184 @@ impl WebhookService {
         Ok(deliveries)
     }
 
-    fn enqueue(
+    /// Inserts prepared deliveries on an explicit SQLite connection (used inside a caller-owned
+    /// transaction).
+    pub fn insert_deliveries_conn(
+        connection: &rusqlite::Connection,
+        deliveries: &[PreparedDelivery],
+    ) -> ApiResult<()> {
+        let mut statement = connection.prepare_cached(
+            "INSERT INTO fake_webhook_deliveries (
+                id, transaction_id, gateway_code, url, request_headers_json, request_body_raw,
+                signature_valid, attempt, max_attempts, state, response_status, response_body_raw,
+                scheduled_for, sent_at, error, created_at
+             ) VALUES (?,?,?,?,?,?,?,1,3,'QUEUED',NULL,NULL,?,NULL,NULL,?)",
+        )?;
+        for delivery in deliveries {
+            statement.execute(rusqlite::params![
+                delivery.id,
+                delivery.transaction_id,
+                delivery.gateway_code,
+                delivery.url,
+                delivery.request_headers_json,
+                delivery.request_body_raw,
+                i64::from(delivery.signature_valid),
+                delivery.scheduled_for,
+                delivery.created_at,
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// Broadcasts `webhook.queued` and spawns delivery timers after the transaction commits.
+    pub fn finalize_dispatch(&self, deliveries: &[PreparedDelivery]) -> Vec<Value> {
+        let mut values = Vec::with_capacity(deliveries.len());
+        for delivery in deliveries {
+            self.hub.broadcast(
+                "webhook.queued",
+                json!({
+                    "type": "webhook.queued",
+                    "deliveryId": delivery.id,
+                    "transactionId": delivery.transaction_id,
+                    "gatewayCode": delivery.gateway_code,
+                    "event": delivery.event,
+                    "state": "QUEUED",
+                    "detail": {
+                        "scheduledFor": delivery.scheduled_for,
+                        "signatureValid": delivery.signature_valid
+                    },
+                }),
+            );
+            self.schedule(delivery.id.clone(), delivery.delay_ms);
+            values.push(delivery.to_json());
+        }
+        values
+    }
+
+    /// Broadcasts `webhook.queued` and spawns in-memory delivery tasks without touching SQLite.
+    pub fn finalize_dispatch_in_memory(&self, deliveries: Vec<PreparedDelivery>) -> Vec<Value> {
+        let mut values = Vec::with_capacity(deliveries.len());
+        for delivery in deliveries {
+            self.hub.broadcast(
+                "webhook.queued",
+                json!({
+                    "type": "webhook.queued",
+                    "deliveryId": delivery.id,
+                    "transactionId": delivery.transaction_id,
+                    "gatewayCode": delivery.gateway_code,
+                    "event": delivery.event,
+                    "state": "QUEUED",
+                    "detail": {
+                        "scheduledFor": delivery.scheduled_for,
+                        "signatureValid": delivery.signature_valid
+                    },
+                }),
+            );
+            values.push(delivery.to_json());
+            let service = self.clone();
+            tokio::spawn(async move {
+                service.deliver_in_memory(delivery).await;
+            });
+        }
+        values
+    }
+
+    async fn deliver_in_memory(&self, delivery: PreparedDelivery) {
+        if delivery.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delivery.delay_ms)).await;
+        }
+        if !webhook_target_allowed(&delivery.url, &self.allowed_hosts) {
+            self.hub.broadcast(
+                "webhook.failed",
+                json!({
+                    "type": "webhook.failed",
+                    "deliveryId": delivery.id,
+                    "transactionId": delivery.transaction_id,
+                    "gatewayCode": delivery.gateway_code,
+                    "event": delivery.event,
+                    "state": "FAILED",
+                    "detail": { "error": "webhook target host is not allowed" },
+                }),
+            );
+            return;
+        }
+        const MAX_ATTEMPTS: i64 = 3;
+        let timeout = Duration::from_millis(self.config.webhook_timeout_ms);
+        for attempt in 1..=MAX_ATTEMPTS {
+            match http_post_with_client(
+                &self.client,
+                &delivery.url,
+                &delivery.headers,
+                &delivery.request_body_raw,
+                timeout,
+            )
+            .await
+            {
+                Ok((status, _response_body)) => {
+                    let state = if (200..300).contains(&status) {
+                        "SENT"
+                    } else if attempt >= MAX_ATTEMPTS {
+                        "FAILED"
+                    } else {
+                        "QUEUED"
+                    };
+                    self.hub.broadcast(
+                        if state == "SENT" {
+                            "webhook.sent"
+                        } else {
+                            "webhook.failed"
+                        },
+                        json!({
+                            "type": if state == "SENT" { "webhook.sent" } else { "webhook.failed" },
+                            "deliveryId": delivery.id,
+                            "transactionId": delivery.transaction_id,
+                            "gatewayCode": delivery.gateway_code,
+                            "event": delivery.event,
+                            "state": state,
+                            "detail": { "status": status },
+                        }),
+                    );
+                    if state != "QUEUED" {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let state = if attempt >= MAX_ATTEMPTS {
+                        "FAILED"
+                    } else {
+                        "QUEUED"
+                    };
+                    self.hub.broadcast(
+                        "webhook.failed",
+                        json!({
+                            "type": "webhook.failed",
+                            "deliveryId": delivery.id,
+                            "transactionId": delivery.transaction_id,
+                            "gatewayCode": delivery.gateway_code,
+                            "event": delivery.event,
+                            "state": state,
+                            "detail": { "error": error },
+                        }),
+                    );
+                    if state != "QUEUED" {
+                        return;
+                    }
+                }
+            }
+            let next_attempt = attempt + 1;
+            let delay_ms = 1000u64.saturating_mul(1u64 << (next_attempt.saturating_sub(1).min(6)));
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+
+    pub fn dispatch(&self, input: &DispatchInput<'_>) -> ApiResult<Vec<Value>> {
+        let deliveries = self.prepare_dispatch(input)?;
+        self.db
+            .transaction(|connection| Self::insert_deliveries_conn(connection, &deliveries))?;
+        Ok(self.finalize_dispatch(&deliveries))
+    }
+
+    fn prepare_one(
         &self,
         transaction: &crate::db::Transaction,
         event: &str,
@@ -315,7 +540,7 @@ impl WebhookService {
         url: &str,
         behavior: &WebhookBehavior,
         extra_headers: &BTreeMap<String, String>,
-    ) -> ApiResult<Value> {
+    ) -> ApiResult<PreparedDelivery> {
         let profile = profile_for(&transaction.gateway_code);
         let mut prng =
             crate::chaos::Prng::new(&format!("{}:{}:{}", transaction.id, event, uuid_v7()));
@@ -332,74 +557,66 @@ impl WebhookService {
             Some(&raw_body),
             Some(&timestamp),
         )?;
-        let mut headers = Map::new();
-        headers.insert("content-type".to_owned(), json!("application/json"));
+        let mut headers = BTreeMap::new();
+        headers.insert("content-type".to_owned(), "application/json".to_owned());
         headers.insert(
             "x-fake-rails-signature-valid".to_owned(),
-            json!(if corrupt { "false" } else { "true" }),
+            if corrupt { "false" } else { "true" }.to_owned(),
         );
-        headers.insert("x-fake-rails-event".to_owned(), json!(event));
-        headers.insert(profile.signature_header.to_owned(), json!(signature));
+        headers.insert("x-fake-rails-event".to_owned(), event.to_owned());
+        headers.insert(profile.signature_header.to_owned(), signature);
         if let Some(timestamp_header) = profile.timestamp_header {
-            headers.insert(timestamp_header.to_owned(), json!(timestamp));
+            headers.insert(timestamp_header.to_owned(), timestamp);
         }
         for (key, value) in extra_headers {
-            headers.insert(key.clone(), json!(value));
+            headers.insert(key.clone(), value.clone());
         }
+        let request_headers_json =
+            serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
+        let delay_ms = (behavior.delay_seconds.max(0.0) * 1000.0) as u64;
         let scheduled_for = (chrono::Utc::now()
             + chrono::Duration::milliseconds((behavior.delay_seconds.max(0.0) * 1000.0) as i64))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let id = uuid_v7();
         let created_at = now_iso();
-        self.db.execute(
-            "INSERT INTO fake_webhook_deliveries (
-                id, transaction_id, gateway_code, url, request_headers_json, request_body_raw,
-                signature_valid, attempt, max_attempts, state, response_status, response_body_raw,
-                scheduled_for, sent_at, error, created_at
-             ) VALUES (?,?,?,?,?,?,?,1,3,'QUEUED',NULL,NULL,?,NULL,NULL,?)",
-            vec![
-                text(id.clone()),
-                text(transaction.id.clone()),
-                text(transaction.gateway_code.clone()),
-                text(url),
-                text(Value::Object(headers.clone()).to_string()),
-                text(raw_body),
-                crate::db::int(i64::from(!corrupt)),
-                text(scheduled_for.clone()),
-                text(created_at),
-            ],
-        )?;
-        self.hub.broadcast(
-            "webhook.queued",
-            json!({
-                "type": "webhook.queued",
-                "deliveryId": id,
-                "transactionId": transaction.id,
-                "gatewayCode": transaction.gateway_code,
-                "event": event,
-                "state": "QUEUED",
-                "detail": { "scheduledFor": scheduled_for, "signatureValid": !corrupt },
-            }),
-        );
-        self.schedule(
-            id.clone(),
-            (behavior.delay_seconds.max(0.0) * 1000.0) as u64,
-        );
-        self.get(&id)?
-            .ok_or_else(|| ApiError::new(500, "DELIVERY_NOT_STORED", "delivery vanished"))
+        Ok(PreparedDelivery {
+            id,
+            transaction_id: transaction.id.clone(),
+            gateway_code: transaction.gateway_code.clone(),
+            event: event.to_owned(),
+            url: url.to_owned(),
+            request_headers_json,
+            headers,
+            request_body_raw: raw_body,
+            signature_valid: !corrupt,
+            scheduled_for,
+            delay_ms,
+            created_at,
+        })
     }
 
     fn schedule(&self, delivery_id: String, delay_ms: u64) {
         let service = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            let _ = service.send(&delivery_id).await;
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let _ = service.send_background(&delivery_id).await;
         });
+    }
+
+    /// Sends one queued delivery in the background without re-fetching the updated row.
+    async fn send_background(&self, delivery_id: &str) -> ApiResult<()> {
+        self.send_inner(delivery_id, false).await.map(|_| ())
     }
 
     /// Sends one queued delivery (or returns it unchanged when already sent).
     pub async fn send(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
-        let Some(row) = self.get(delivery_id)? else {
+        self.send_inner(delivery_id, true).await
+    }
+
+    async fn send_inner(&self, delivery_id: &str, fetch_result: bool) -> ApiResult<Option<Value>> {
+        let Some(row) = self.get_async(delivery_id).await? else {
             return Ok(None);
         };
         if row["state"] == "SENT" {
@@ -412,22 +629,29 @@ impl WebhookService {
             .as_str()
             .and_then(|raw| serde_json::from_str(raw).ok())
             .unwrap_or_default();
-        if !webhook_target_allowed(&url, &allowed_webhook_hosts(&self.config)) {
-            self.db.execute(
-                "UPDATE fake_webhook_deliveries SET state = 'FAILED', error = ? WHERE id = ?",
-                vec![
-                    text("webhook target host is not allowed"),
-                    text(delivery_id),
-                ],
-            )?;
-            return self.get(delivery_id);
+        if !webhook_target_allowed(&url, &self.allowed_hosts) {
+            self.db
+                .execute_async(
+                    "UPDATE fake_webhook_deliveries SET state = 'FAILED', error = ? WHERE id = ?"
+                        .to_owned(),
+                    vec![
+                        text("webhook target host is not allowed"),
+                        text(delivery_id),
+                    ],
+                )
+                .await?;
+            return if fetch_result {
+                self.get_async(delivery_id).await
+            } else {
+                Ok(None)
+            };
         }
         let body = row["request_body_raw"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
         let timeout = Duration::from_millis(self.config.webhook_timeout_ms);
-        match http_post(&url, &headers, &body, timeout).await {
+        match http_post_with_client(&self.client, &url, &headers, &body, timeout).await {
             Ok((status, response_body)) => {
                 let state = if (200..300).contains(&status) {
                     "SENT"
@@ -436,18 +660,21 @@ impl WebhookService {
                 } else {
                     "QUEUED"
                 };
-                self.db.execute(
-                    "UPDATE fake_webhook_deliveries
-                        SET state = ?, response_status = ?, response_body_raw = ?, sent_at = ?, error = NULL
-                      WHERE id = ?",
-                    vec![
-                        text(state),
-                        crate::db::int(i64::from(status)),
-                        text(response_body.chars().take(4000).collect::<String>()),
-                        text(now_iso()),
-                        text(delivery_id),
-                    ],
-                )?;
+                self.db
+                    .execute_async(
+                        "UPDATE fake_webhook_deliveries
+                            SET state = ?, response_status = ?, response_body_raw = ?, sent_at = ?, error = NULL
+                          WHERE id = ?"
+                            .to_owned(),
+                        vec![
+                            text(state),
+                            crate::db::int(i64::from(status)),
+                            text(response_body.chars().take(4000).collect::<String>()),
+                            text(now_iso()),
+                            text(delivery_id),
+                        ],
+                    )
+                    .await?;
                 self.hub.broadcast(
                     if state == "SENT" {
                         "webhook.sent"
@@ -465,7 +692,7 @@ impl WebhookService {
                     }),
                 );
                 if state == "QUEUED" {
-                    self.retry(delivery_id, attempt + 1)?;
+                    self.retry_async(delivery_id, attempt + 1).await?;
                 }
             }
             Err(error) => {
@@ -474,15 +701,18 @@ impl WebhookService {
                 } else {
                     "QUEUED"
                 };
-                self.db.execute(
-                    "UPDATE fake_webhook_deliveries SET state = ?, error = ?, sent_at = ? WHERE id = ?",
-                    vec![
-                        text(state),
-                        text(error.clone()),
-                        text(now_iso()),
-                        text(delivery_id),
-                    ],
-                )?;
+                self.db
+                    .execute_async(
+                        "UPDATE fake_webhook_deliveries SET state = ?, error = ?, sent_at = ? WHERE id = ?"
+                            .to_owned(),
+                        vec![
+                            text(state),
+                            text(error.clone()),
+                            text(now_iso()),
+                            text(delivery_id),
+                        ],
+                    )
+                    .await?;
                 self.hub.broadcast(
                     "webhook.failed",
                     json!({
@@ -496,27 +726,43 @@ impl WebhookService {
                     }),
                 );
                 if state == "QUEUED" {
-                    self.retry(delivery_id, attempt + 1)?;
+                    self.retry_async(delivery_id, attempt + 1).await?;
                 }
             }
         }
-        self.get(delivery_id)
+        if fetch_result {
+            self.get_async(delivery_id).await
+        } else {
+            Ok(None)
+        }
     }
 
-    fn retry(&self, delivery_id: &str, next_attempt: i64) -> ApiResult<()> {
+    async fn retry_async(&self, delivery_id: &str, next_attempt: i64) -> ApiResult<()> {
         let delay_ms = 1000u64.saturating_mul(1u64 << (next_attempt.saturating_sub(1).min(6)));
         let scheduled = (chrono::Utc::now() + chrono::Duration::milliseconds(delay_ms as i64))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        self.db.execute(
-            "UPDATE fake_webhook_deliveries SET attempt = ?, scheduled_for = ? WHERE id = ?",
-            vec![
-                crate::db::int(next_attempt),
-                text(scheduled),
-                text(delivery_id),
-            ],
-        )?;
+        self.db
+            .execute_async(
+                "UPDATE fake_webhook_deliveries SET attempt = ?, scheduled_for = ? WHERE id = ?"
+                    .to_owned(),
+                vec![
+                    crate::db::int(next_attempt),
+                    text(scheduled),
+                    text(delivery_id),
+                ],
+            )
+            .await?;
         self.schedule(delivery_id.to_owned(), delay_ms);
         Ok(())
+    }
+
+    pub async fn get_async(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
+        self.db
+            .query_one_json_async(
+                "SELECT * FROM fake_webhook_deliveries WHERE id = ?".to_owned(),
+                vec![text(delivery_id)],
+            )
+            .await
     }
 
     pub fn get(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
@@ -596,16 +842,30 @@ fn validate_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
     Ok(())
 }
 
-fn curl_post_args(
+fn build_webhook_client() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(false)
+        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_nodelay(true)
+        .build()
+        .expect("webhook reqwest::Client")
+}
+
+/// Pooled HTTP/HTTPS POST using a shared `reqwest::Client` (no redirects, capped response).
+pub async fn http_post_with_client(
+    client: &reqwest::Client,
     url: &str,
     headers: &BTreeMap<String, String>,
-    response_path: &std::path::Path,
+    body: &str,
     timeout: Duration,
-) -> Result<Vec<String>, String> {
+) -> Result<(u16, String), String> {
     let parsed = url::Url::parse(url).map_err(|error| error.to_string())?;
-    if parsed.scheme() != "https" {
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(format!(
-            "the curl transport only handles https, not '{}'",
+            "unsupported webhook scheme '{}': only http and https are delivered",
             parsed.scheme()
         ));
     }
@@ -613,205 +873,47 @@ fn curl_post_args(
         return Err("webhook URL has no host".to_owned());
     }
     validate_headers(headers)?;
-    let seconds = timeout.as_secs().max(1).to_string();
-    let connect = timeout.as_secs().clamp(1, 10).to_string();
-    let mut args = vec![
-        "--silent".to_owned(),
-        "--show-error".to_owned(),
-        "--max-time".to_owned(),
-        seconds,
-        "--connect-timeout".to_owned(),
-        connect,
-        // TLS only, no downgrade and no redirect to another host.
-        "--proto".to_owned(),
-        "=https".to_owned(),
-        "--tlsv1.3".to_owned(),
-        "--max-redirs".to_owned(),
-        "0".to_owned(),
-        "--request".to_owned(),
-        "POST".to_owned(),
-        "--output".to_owned(),
-        response_path.to_string_lossy().into_owned(),
-        "--write-out".to_owned(),
-        "%{http_code}".to_owned(),
-    ];
-    for (key, value) in headers {
-        args.push("--header".to_owned());
-        args.push(format!("{key}: {value}"));
-    }
-    args.push("--data-binary".to_owned());
-    args.push("@-".to_owned());
-    args.push(url.to_owned());
-    Ok(args)
-}
 
-async fn https_post(
-    url: &str,
-    headers: &BTreeMap<String, String>,
-    body: &str,
-    timeout: Duration,
-) -> Result<(u16, String), String> {
-    let response_path = std::env::temp_dir().join(format!(
-        "fake-rails-webhook-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    let args = curl_post_args(url, headers, &response_path, timeout)?;
-    let child = tokio::process::Command::new("curl")
-        .args(&args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&response_path).await;
-            return Err(format!(
-                "HTTPS webhook delivery needs the curl CLI (or a TLS client): {error}"
-            ));
+    let mut request = client.post(url).timeout(timeout);
+    let mut has_content_type = false;
+    for (key, value) in headers {
+        if key.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
         }
-    };
-    let write_result = match child.stdin.take() {
-        Some(mut input) => input
-            .write_all(body.as_bytes())
-            .await
-            .map_err(|error| error.to_string()),
-        None => Ok(()),
-    };
-    if let Err(error) = write_result {
-        let _ = tokio::fs::remove_file(&response_path).await;
-        return Err(format!("webhook body could not be written: {error}"));
+        request = request.header(key.as_str(), value.as_str());
     }
-    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
-            let _ = tokio::fs::remove_file(&response_path).await;
-            return Err(error.to_string());
-        }
-        Err(_) => {
-            let _ = tokio::fs::remove_file(&response_path).await;
-            return Err(format!(
-                "webhook request timed out after {}ms",
-                timeout.as_millis()
-            ));
-        }
-    };
-    let status_text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let response = tokio::fs::File::open(&response_path).await;
-    let mut response_body = String::new();
-    if let Ok(file) = response {
-        let mut limited = file.take(64 * 1024);
-        let mut bytes = Vec::new();
-        if limited.read_to_end(&mut bytes).await.is_ok() {
-            response_body = String::from_utf8_lossy(&bytes).into_owned();
-        }
+    if !has_content_type {
+        request = request.header("content-type", "application/json");
     }
-    let _ = tokio::fs::remove_file(&response_path).await;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "curl failed: {}",
-            detail.trim().chars().take(300).collect::<String>()
-        ));
-    }
-    let status = status_text
-        .parse::<u16>()
-        .map_err(|_| format!("curl did not report an HTTP status (got '{status_text}')"))?;
+
+    let response = request
+        .body(body.to_owned())
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_timeout() {
+                "webhook delivery timed out".to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+    let capped = &bytes[..bytes.len().min(64 * 1024)];
+    let response_body: String = String::from_utf8_lossy(capped).chars().take(4000).collect();
     Ok((status, response_body))
 }
 
-/// Minimal HTTP/1.1 POST: plain HTTP over `tokio::net::TcpStream`, HTTPS through the `openssl`
-/// compatible `curl` CLI (TLS 1.3, no redirects, capped response).
+/// Pooled HTTP/HTTPS POST using a process-wide fallback `reqwest::Client`.
 pub async fn http_post(
     url: &str,
     headers: &BTreeMap<String, String>,
     body: &str,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
-    let parsed = url::Url::parse(url).map_err(|error| error.to_string())?;
-    if parsed.scheme() == "https" {
-        return https_post(url, headers, body, timeout).await;
-    }
-    if parsed.scheme() != "http" {
-        return Err(format!(
-            "unsupported webhook scheme '{}': only http and https are delivered",
-            parsed.scheme()
-        ));
-    }
-    validate_headers(headers)?;
-    let host = parsed
-        .host_str()
-        .ok_or("webhook URL has no host")?
-        .to_owned();
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let path = if parsed.path().is_empty() {
-        "/".to_owned()
-    } else {
-        parsed.path().to_owned()
-    };
-    let path = parsed
-        .query()
-        .map_or(path.clone(), |query| format!("{path}?{query}"));
-    let request_headers = headers.clone();
-    let body_owned = body.to_owned();
-    let exchange = async move {
-        let mut stream = TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut request =
-            format!("POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n");
-        let mut has_content_type = false;
-        for (key, value) in &request_headers {
-            if key.eq_ignore_ascii_case("content-type") {
-                has_content_type = true;
-            }
-            request.push_str(&format!("{key}: {value}\r\n"));
-        }
-        if !has_content_type {
-            request.push_str("content-type: application/json\r\n");
-        }
-        request.push_str(&format!("Content-Length: {}\r\n\r\n", body_owned.len()));
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|error| error.to_string())?;
-        stream
-            .write_all(body_owned.as_bytes())
-            .await
-            .map_err(|error| error.to_string())?;
-        stream.flush().await.map_err(|error| error.to_string())?;
-        let mut response = Vec::new();
-        let mut buffer = [0u8; 8192];
-        loop {
-            let read = stream
-                .read(&mut buffer)
-                .await
-                .map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
-            }
-            response.extend_from_slice(&buffer[..read]);
-            if response.len() > 64 * 1024 {
-                break;
-            }
-        }
-        let text = String::from_utf8_lossy(&response).into_owned();
-        let status = text
-            .split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse::<u16>().ok())
-            .ok_or_else(|| "malformed HTTP response".to_owned())?;
-        let body = text
-            .split_once("\r\n\r\n")
-            .map(|(_, body)| body.chars().take(4000).collect::<String>())
-            .unwrap_or_default();
-        Ok::<(u16, String), String>((status, body))
-    };
-    tokio::time::timeout(timeout, exchange)
-        .await
-        .map_err(|_| "webhook delivery timed out".to_owned())?
+    static FALLBACK_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = FALLBACK_CLIENT.get_or_init(build_webhook_client);
+    http_post_with_client(client, url, headers, body, timeout).await
 }
 
 #[cfg(test)]
@@ -856,33 +958,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn curl_transport_is_tls_only_and_never_follows_redirects() {
-        let args = curl_post_args(
-            "https://hook.lab.internal:9443/a?b=1",
-            &BTreeMap::from([("X-Test".to_owned(), "value".to_owned())]),
-            std::path::Path::new("/tmp/response"),
-            Duration::from_secs(5),
-        )
-        .expect("args");
-        let pairs: Vec<(&str, &str)> = args
-            .windows(2)
-            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
-            .collect();
-        assert!(pairs.contains(&("--proto", "=https")));
-        assert!(pairs.contains(&("--max-redirs", "0")));
-        assert!(args.contains(&"--tlsv1.3".to_owned()));
-        assert_eq!(
-            args.last().map(String::as_str),
-            Some("https://hook.lab.internal:9443/a?b=1")
-        );
-        assert!(curl_post_args(
-            "http://hook.lab.internal/a",
+    #[tokio::test]
+    async fn unsupported_scheme_is_rejected_before_connecting() {
+        let error = http_post(
+            "ftp://hook.lab.internal/a",
             &BTreeMap::new(),
-            std::path::Path::new("/tmp/response"),
-            Duration::from_secs(5),
+            "{}",
+            Duration::from_millis(200),
         )
-        .is_err());
+        .await
+        .expect_err("unsupported scheme");
+        assert!(error.contains("unsupported webhook scheme"), "{error}");
     }
 
     #[tokio::test]

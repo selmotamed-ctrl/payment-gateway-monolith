@@ -37,7 +37,10 @@ use crate::inbound::{
     CoreInboundEnvironment,
 };
 use crate::monetary::assert_no_monetary_fields;
-use crate::routes::{under_pay_prefix, Route, RouteMatch};
+use crate::routes::{
+    has_prefix_segments, is_health_path, iter_path_segments, Route, RouteMatch, INBOUND_PREFIX,
+    PAY_PREFIX,
+};
 use crate::validation::{
     parse_cancel, parse_capture, parse_client_event, parse_confirm, parse_inbound_params,
     parse_initiate, parse_resend, parse_sandbox_create, parse_sandbox_patch,
@@ -253,14 +256,11 @@ impl EdgeService {
 
     #[must_use]
     pub fn classify(&self, meta: &RequestMeta) -> Classification {
-        let segments = meta.segments();
-        if segments.len() == 1
-            && segments[0].eq_ignore_ascii_case("health")
-            && (meta.method == Method::GET || meta.method == Method::HEAD)
+        if (meta.method == Method::GET || meta.method == Method::HEAD) && is_health_path(&meta.path)
         {
             return Classification::Health;
         }
-        if crate::routes::under_inbound_prefix(&segments) {
+        if has_prefix_segments(&meta.path, INBOUND_PREFIX) {
             return Classification::Inbound;
         }
         Classification::Api
@@ -269,8 +269,7 @@ impl EdgeService {
     /// `app.use("/api/v1/pay", payLimiter)`: runs before the JSON parser for any path under the
     /// mount, including an unknown sub-path.
     pub fn check_pay_limiter(&self, meta: &RequestMeta) -> Option<HttpResponse> {
-        let segments = meta.segments();
-        if !under_pay_prefix(&segments) {
+        if !has_prefix_segments(&meta.path, PAY_PREFIX) {
             return None;
         }
         let key = self.config.limiter_key(meta.client_ip(&self.config));
@@ -338,8 +337,7 @@ impl EdgeService {
                 );
         }
 
-        let segments = meta.segments();
-        let inbound_segments: Vec<&str> = segments.iter().skip(3).map(String::as_str).collect();
+        let inbound_segments: Vec<&str> = iter_path_segments(&meta.path).skip(3).collect();
         // The limiter is keyed on the raw path (Express `req.path`), the validation and the core
         // path use the `decodeURIComponent` form.
         let client_key = self.config.limiter_key(meta.client_ip(&self.config));
@@ -482,8 +480,8 @@ impl EdgeService {
                 let path = format!("/internal/checkout/pay/{}", encode_uri_component(&link_key));
                 let call =
                     self.api_call(meta, Plane::from_link_key(&link_key), CoreMethod::Get, path);
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::Initiate => {
                 assert_no_monetary_fields(body.as_value())?;
@@ -501,8 +499,8 @@ impl EdgeService {
                         path,
                     )
                     .with_body(serde_json::to_vec(&payload).unwrap_or_default());
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::CREATED, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::CREATED, response.body))
             }
             Route::AttemptLogs => {
                 let (link_key, attempt_id) = self.link_and_attempt(matched)?;
@@ -513,8 +511,8 @@ impl EdgeService {
                 );
                 let call =
                     self.api_call(meta, Plane::from_link_key(&link_key), CoreMethod::Get, path);
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::AttemptStatus => {
                 let (link_key, attempt_id) = self.link_and_attempt(matched)?;
@@ -555,8 +553,8 @@ impl EdgeService {
                         path,
                     )
                     .with_body(serde_json::to_vec(&payload).unwrap_or_default());
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::SandboxAccountsList => {
                 let link_key = validate_link_key(require_param(&matched.link_key)?)?;
@@ -574,8 +572,8 @@ impl EdgeService {
                 let call = self
                     .api_call(meta, Plane::Sandbox, CoreMethod::Get, path)
                     .with_query(query);
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::SandboxAccountsCreate => {
                 let link_key = validate_link_key(require_param(&matched.link_key)?)?;
@@ -588,8 +586,8 @@ impl EdgeService {
                 let call = self
                     .api_call(meta, Plane::Sandbox, CoreMethod::Post, path)
                     .with_body(serde_json::to_vec(&payload).unwrap_or_default());
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::CREATED, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::CREATED, response.body))
             }
             Route::SandboxAccountMovements => {
                 let (link_key, account_id) = self.link_and_account(matched)?;
@@ -600,8 +598,8 @@ impl EdgeService {
                     encode_uri_component(&account_id)
                 );
                 let call = self.api_call(meta, Plane::Sandbox, CoreMethod::Get, path);
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::SandboxAccountPatch => {
                 let (link_key, account_id) = self.link_and_account(matched)?;
@@ -615,8 +613,8 @@ impl EdgeService {
                 let call = self
                     .api_call(meta, Plane::Sandbox, CoreMethod::Patch, path)
                     .with_body(serde_json::to_vec(&payload).unwrap_or_default());
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::SandboxInspector => {
                 let (link_key, attempt_id) = self.link_and_attempt(matched)?;
@@ -627,8 +625,8 @@ impl EdgeService {
                     encode_uri_component(&attempt_id)
                 );
                 let call = self.api_call(meta, Plane::Sandbox, CoreMethod::Get, path);
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::SandboxSimulate => {
                 let (link_key, attempt_id) = self.link_and_attempt(matched)?;
@@ -642,8 +640,8 @@ impl EdgeService {
                 let call = self
                     .api_call(meta, Plane::Sandbox, CoreMethod::Post, path)
                     .with_body(serde_json::to_vec(&payload).unwrap_or_default());
-                let (_, _, value) = self.call_json(call).await?;
-                Ok(json_response(StatusCode::OK, &value))
+                let response = self.call_raw(call).await?;
+                Ok(raw_json_response(StatusCode::OK, response.body))
             }
             Route::Return => {
                 let token = validate_attempt_token(require_param(&matched.attempt_token)?)?;
@@ -682,18 +680,19 @@ impl EdgeService {
         )
     }
 
-    async fn call_json(
-        &self,
-        call: CoreCall,
-    ) -> Result<(u16, Vec<u8>, serde_json::Value), EdgeFailure> {
+    async fn call_raw(&self, call: CoreCall) -> Result<CoreResponse, EdgeFailure> {
         let response = self.core.call(call).await.map_err(map_pool_error)?;
-        let value = parse_json_buffer(&response.body);
         if response.status >= 400 {
+            let value = parse_json_buffer(&response.body);
             return Err(map_core_http_error(response.status, &value)
                 .with_relay_headers(crate::logging::rate_limit_headers(&response)));
         }
-        let serialized = serde_json::to_vec(&value).unwrap_or(response.body);
-        Ok((response.status, serialized, value))
+        Ok(response)
+    }
+
+    async fn call_json(&self, call: CoreCall) -> Result<serde_json::Value, EdgeFailure> {
+        let response = self.call_raw(call).await?;
+        Ok(parse_json_buffer(&response.body))
     }
 
     async fn handle_return(
@@ -732,7 +731,7 @@ impl EdgeService {
                 .unwrap_or_default(),
             );
         }
-        let (_, _, value) = self.call_json(call).await?;
+        let value = self.call_json(call).await?;
         let reference = value
             .get("reference")
             .and_then(serde_json::Value::as_str)
@@ -782,8 +781,12 @@ impl EdgeService {
             encode_uri_component(&public_id)
         );
         let call = self.api_call(meta, Plane::Live, CoreMethod::Get, path);
-        let (_, _, value) = self.call_json(call).await?;
-        let body = serde_json::to_vec(&value).unwrap_or_default();
+        let core_response = self.call_raw(call).await?;
+        let body = if core_response.body.is_empty() {
+            b"{}".to_vec()
+        } else {
+            core_response.body
+        };
         let mut response = HttpResponse::builder(StatusCode::OK);
         response.header("cache-control", "no-store");
         Ok(response
@@ -1017,6 +1020,18 @@ fn rate_limited_response(
 #[must_use]
 pub fn json_response(status: StatusCode, value: &serde_json::Value) -> HttpResponse {
     let body = serde_json::to_vec(value).unwrap_or_default();
+    let mut response = HttpResponse::builder(status);
+    response
+        .content_type("application/json; charset=utf-8")
+        .body(body)
+}
+
+fn raw_json_response(status: StatusCode, body: Vec<u8>) -> HttpResponse {
+    let body = if body.is_empty() {
+        b"{}".to_vec()
+    } else {
+        body
+    };
     let mut response = HttpResponse::builder(status);
     response
         .content_type("application/json; charset=utf-8")

@@ -395,6 +395,43 @@ async fn handle_authenticated(
     actor: &str,
     allow_auth_routes: bool,
 ) -> ApiResult<AppResponse> {
+    let segments: Vec<&str> = request
+        .path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if let ["webhooks", id, "send-now"] = segments.as_slice() {
+        if request.method == "POST" {
+            let delivery = state
+                .webhooks
+                .send(id)
+                .await?
+                .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+            return Ok(AppResponse::json(200, json!({"delivery": delivery})));
+        }
+    }
+    let state = state.clone();
+    let request = request.clone();
+    let actor = actor.to_owned();
+    tokio::task::spawn_blocking(move || {
+        handle_authenticated_sync(&state, &request, &actor, allow_auth_routes)
+    })
+    .await
+    .map_err(|error| {
+        ApiError::new(
+            500,
+            "PORTAL_TASK_JOIN_FAILED",
+            format!("portal worker task failed: {error}"),
+        )
+    })?
+}
+
+fn handle_authenticated_sync(
+    state: &AppState,
+    request: &IncomingRequest,
+    actor: &str,
+    allow_auth_routes: bool,
+) -> ApiResult<AppResponse> {
     let path = request.path.as_str();
     let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     match segments.as_slice() {
@@ -500,14 +537,6 @@ async fn handle_authenticated(
                 "webhook.replayed",
                 json!({"deliveryId": delivery["id"], "tamper": tamper}),
             );
-            Ok(AppResponse::json(200, json!({"delivery": delivery})))
-        }
-        ["webhooks", id, "send-now"] if request.method == "POST" => {
-            let delivery = state
-                .webhooks
-                .send(id)
-                .await?
-                .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
             Ok(AppResponse::json(200, json!({"delivery": delivery})))
         }
         ["webhooks", id, "fire"] if request.method == "POST" => fire_webhook(state, request, id),

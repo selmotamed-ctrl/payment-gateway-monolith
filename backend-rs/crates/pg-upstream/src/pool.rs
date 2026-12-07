@@ -82,33 +82,89 @@ pub fn select_node<'a>(
     policy: HealthPolicy,
     now_ms: u64,
 ) -> Option<&'a UpstreamNode> {
-    let half_open: Vec<&'a UpstreamNode> = nodes
+    if nodes.is_empty() {
+        return None;
+    }
+    if nodes.len() == 1 {
+        let node = &nodes[0];
+        if excluded.contains(node.url()) {
+            return None;
+        }
+        if node.half_open_ready(policy, now_ms) && node.try_claim_half_open(policy, now_ms) {
+            return Some(node);
+        }
+        return node.is_healthy(policy.failure_threshold).then_some(node);
+    }
+
+    let half_open_count = nodes
         .iter()
         .filter(|node| !excluded.contains(node.url()) && node.half_open_ready(policy, now_ms))
-        .collect();
-    if !half_open.is_empty() {
-        let start = next_cursor(cursor) % half_open.len() as u64;
-        for offset in 0..half_open.len() {
-            let index = (start as usize + offset) % half_open.len();
-            if let Some(node) = half_open.get(index).copied() {
-                if node.try_claim_half_open(policy, now_ms) {
-                    return Some(node);
-                }
+        .count();
+    if half_open_count > 0 {
+        let start = if half_open_count == 1 {
+            0
+        } else {
+            (next_cursor(cursor) % half_open_count as u64) as usize
+        };
+        for node in nodes
+            .iter()
+            .filter(|node| !excluded.contains(node.url()) && node.half_open_ready(policy, now_ms))
+            .skip(start)
+        {
+            if node.try_claim_half_open(policy, now_ms) {
+                return Some(node);
+            }
+        }
+        for node in nodes
+            .iter()
+            .filter(|node| !excluded.contains(node.url()) && node.half_open_ready(policy, now_ms))
+            .take(start)
+        {
+            if node.try_claim_half_open(policy, now_ms) {
+                return Some(node);
             }
         }
     }
 
-    let healthy: Vec<&'a UpstreamNode> = nodes
-        .iter()
-        .filter(|node| !excluded.contains(node.url()) && node.is_healthy(policy.failure_threshold))
-        .collect();
-    let least = healthy.iter().map(|node| node.in_flight()).min()?;
-    let tied: Vec<&'a UpstreamNode> = healthy
-        .into_iter()
-        .filter(|node| node.in_flight() == least)
-        .collect();
-    let index = next_cursor(cursor) % tied.len() as u64;
-    tied.get(index as usize).copied()
+    let mut least = usize::MAX;
+    let mut tied_count = 0usize;
+    for node in nodes {
+        if excluded.contains(node.url()) || !node.is_healthy(policy.failure_threshold) {
+            continue;
+        }
+        let in_flight = node.in_flight();
+        if in_flight < least {
+            least = in_flight;
+            tied_count = 1;
+        } else if in_flight == least {
+            tied_count += 1;
+        }
+    }
+    if tied_count == 0 {
+        return None;
+    }
+    let target = if tied_count == 1 {
+        0
+    } else {
+        (next_cursor(cursor) % tied_count as u64) as usize
+    };
+    let mut seen = 0usize;
+    let mut fallback = None;
+    for node in nodes {
+        if excluded.contains(node.url()) || !node.is_healthy(policy.failure_threshold) {
+            continue;
+        }
+        if node.in_flight() == least {
+            if seen == target {
+                return Some(node);
+            }
+            seen += 1;
+        }
+        if fallback.is_none() {
+            fallback = Some(node);
+        }
+    }
+    fallback
 }
 
 /// Whether any node could be selected, without claiming a half-open probe.
@@ -308,5 +364,41 @@ mod tests {
         assert!(!pool.has_selectable(&Exclusions::new(), 0));
         assert!(pool.has_selectable(&Exclusions::new(), 5_000));
         assert!(pool.select(&Exclusions::new(), 5_000).is_some());
+    }
+
+    #[test]
+    fn single_node_fast_path_respects_exclusions_and_half_open() {
+        let pool = pool(&["https://a"]);
+        let mut excluded = Exclusions::new();
+        let selected = pool.select(&excluded, 0).expect("healthy single node");
+        assert_eq!(selected.url(), "https://a");
+        excluded.insert("https://a");
+        assert!(pool.select(&excluded, 0).is_none());
+
+        eject(&pool.nodes()[0]);
+        assert!(pool.select(&Exclusions::new(), 4_999).is_none());
+        let probed = pool.select(&Exclusions::new(), 5_000).expect("half-open");
+        assert_eq!(probed.url(), "https://a");
+        // Second call while probe is in flight returns None.
+        assert!(pool.select(&Exclusions::new(), 5_000).is_none());
+    }
+
+    #[test]
+    fn multi_node_round_robins_multiple_half_open_probes() {
+        let pool = pool(&["https://a", "https://b"]);
+        eject(&pool.nodes()[0]);
+        eject(&pool.nodes()[1]);
+        let first = pool
+            .select(&Exclusions::new(), 5_000)
+            .expect("first probe")
+            .url()
+            .to_owned();
+        let second = pool
+            .select(&Exclusions::new(), 5_000)
+            .expect("second probe")
+            .url()
+            .to_owned();
+        assert_ne!(first, second);
+        assert!(pool.select(&Exclusions::new(), 5_000).is_none());
     }
 }

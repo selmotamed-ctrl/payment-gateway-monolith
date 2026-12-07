@@ -87,22 +87,33 @@ impl PathTemplate {
 /// Capture the parameters of a concrete path (static or `:param` segments).
 #[must_use]
 pub fn capture(template: &PathTemplate, path: &str, params: &mut BTreeMap<String, String>) -> bool {
-    let pieces: Vec<&str> = path.split('/').skip(1).collect();
-    if pieces.len() != template.segments.len() {
-        return false;
-    }
-    for (piece, segment) in pieces.iter().zip(&template.segments) {
+    let mut has_params = false;
+    let mut pieces = path.split('/').skip(1);
+    for segment in &template.segments {
+        let Some(piece) = pieces.next() else {
+            return false;
+        };
         match segment {
             PathSeg::Literal(text) => {
-                if piece != text {
+                if piece != *text {
                     return false;
                 }
             }
-            PathSeg::Param(name) => {
+            PathSeg::Param(_) => {
                 if piece.is_empty() {
                     return false;
                 }
-                let decoded = decode_uri_component(piece).unwrap_or_else(|| (*piece).to_owned());
+                has_params = true;
+            }
+        }
+    }
+    if pieces.next().is_some() {
+        return false;
+    }
+    if has_params {
+        for (piece, segment) in path.split('/').skip(1).zip(&template.segments) {
+            if let PathSeg::Param(name) = segment {
+                let decoded = decode_uri_component(piece).unwrap_or_else(|| piece.to_owned());
                 params.insert((*name).to_owned(), decoded);
             }
         }
@@ -394,7 +405,7 @@ async fn send_to_core(
         body: body_bytes,
         timeout_ms: None,
     };
-    let response: CoreResponse = app
+    let mut response: CoreResponse = app
         .transport
         .call(request)
         .await
@@ -406,21 +417,29 @@ async fn send_to_core(
             crate::access_log::rate_limit_headers(&response),
         ));
     }
-    let mut body_value = response.json_body();
-    let mut set_cookie = None;
-    if spec.capture_cookie && app.config.session_cookie_mode {
-        let config = pg_edge::SessionCookieConfig::for_channel(
-            pg_edge::SessionChannel::Merchant,
-            app.config.session_cookie_secure,
-        );
-        set_cookie = pg_edge::capture_session_token(&config, response.status, &mut body_value);
-    }
     let status = if spec.relay_status {
         response.status
     } else {
         spec.status
     };
-    let mut edge = EdgeResponse::json(status, &body_value);
+    let mut set_cookie = None;
+    let mut edge = if spec.capture_cookie {
+        let mut body_value = response.json_body();
+        if app.config.session_cookie_mode {
+            let config = pg_edge::SessionCookieConfig::for_channel(
+                pg_edge::SessionChannel::Merchant,
+                app.config.session_cookie_secure,
+            );
+            set_cookie = pg_edge::capture_session_token(&config, response.status, &mut body_value);
+        }
+        EdgeResponse::json(status, &body_value)
+    } else {
+        let raw = std::mem::take(&mut response.body);
+        let bytes = if raw.is_empty() { b"{}".to_vec() } else { raw };
+        let mut edge = EdgeResponse::bytes(status, bytes);
+        edge.set_header("content-type", "application/json; charset=utf-8");
+        edge
+    };
     for (name, value) in relayed_headers(&response) {
         edge.set_header(&name, &value);
     }

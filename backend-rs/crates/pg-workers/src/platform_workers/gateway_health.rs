@@ -786,7 +786,15 @@ pub const SAMPLES_DELETE_SQL: &str =
 pub const SAMPLES_INSERT_SQL: &str = "INSERT INTO gateway_health_samples
    (id, created_at, updated_at, route_id, window_start, successes, definitive_failures,
     ambiguous_unknowns, rate_limits_429, ignored_outcomes, p50_ms, p95_ms, p99_ms)
- VALUES (gen_random_uuid(), now(), now(), $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+ SELECT gen_random_uuid(), now(), now(), route_id, window_start, successes, definitive_failures,
+        ambiguous_unknowns, rate_limits_429, ignored_outcomes, p50_ms, p95_ms, p99_ms
+   FROM unnest(
+       $1::uuid[], $2::timestamp[], $3::int4[], $4::int4[], $5::int4[], $6::int4[], $7::int4[],
+       $8::int4[], $9::int4[], $10::int4[]
+   ) AS t(
+       route_id, window_start, successes, definitive_failures,
+       ambiguous_unknowns, rate_limits_429, ignored_outcomes, p50_ms, p95_ms, p99_ms
+   )";
 
 pub const ROUTES_SQL: &str =
     "SELECT id, status::text AS status, health_state::text AS health_state,
@@ -1210,22 +1218,47 @@ impl GatewayHealthWorker {
             .execute(&mut *tx)
             .await
             .map_err(health_error)?;
-        for (key, sample) in by_bucket {
-            let route_id = Uuid::parse_str(&key.route_id).map_err(|error| {
-                WorkerError::Failed(format!("route health: invalid route id: {error}"))
-            })?;
-            let counts = sample.counts;
+        if !by_bucket.is_empty() {
+            let count = by_bucket.len();
+            let mut route_ids = Vec::with_capacity(count);
+            let mut window_starts = Vec::with_capacity(count);
+            let mut successes = Vec::with_capacity(count);
+            let mut definitive_failures = Vec::with_capacity(count);
+            let mut ambiguous_unknowns = Vec::with_capacity(count);
+            let mut rate_limits_429 = Vec::with_capacity(count);
+            let mut ignored_outcomes = Vec::with_capacity(count);
+            let mut p50_ms = Vec::with_capacity(count);
+            let mut p95_ms = Vec::with_capacity(count);
+            let mut p99_ms = Vec::with_capacity(count);
+            for (key, sample) in by_bucket {
+                let route_id = Uuid::parse_str(&key.route_id).map_err(|error| {
+                    WorkerError::Failed(format!("route health: invalid route id: {error}"))
+                })?;
+                let counts = sample.counts;
+                route_ids.push(route_id);
+                window_starts.push(key.window_start);
+                successes.push(i32::try_from(counts.successes).unwrap_or(i32::MAX));
+                definitive_failures
+                    .push(i32::try_from(counts.definitive_failures).unwrap_or(i32::MAX));
+                ambiguous_unknowns
+                    .push(i32::try_from(counts.ambiguous_unknowns).unwrap_or(i32::MAX));
+                rate_limits_429.push(i32::try_from(counts.rate_limits_429).unwrap_or(i32::MAX));
+                ignored_outcomes.push(i32::try_from(counts.ignored_outcomes).unwrap_or(i32::MAX));
+                p50_ms.push(percentile(&sample.durations, 0.5));
+                p95_ms.push(percentile(&sample.durations, 0.95));
+                p99_ms.push(percentile(&sample.durations, 0.99));
+            }
             sqlx::query(SAMPLES_INSERT_SQL)
-                .bind(route_id)
-                .bind(key.window_start)
-                .bind(i32::try_from(counts.successes).unwrap_or(i32::MAX))
-                .bind(i32::try_from(counts.definitive_failures).unwrap_or(i32::MAX))
-                .bind(i32::try_from(counts.ambiguous_unknowns).unwrap_or(i32::MAX))
-                .bind(i32::try_from(counts.rate_limits_429).unwrap_or(i32::MAX))
-                .bind(i32::try_from(counts.ignored_outcomes).unwrap_or(i32::MAX))
-                .bind(percentile(&sample.durations, 0.5))
-                .bind(percentile(&sample.durations, 0.95))
-                .bind(percentile(&sample.durations, 0.99))
+                .bind(route_ids)
+                .bind(window_starts)
+                .bind(successes)
+                .bind(definitive_failures)
+                .bind(ambiguous_unknowns)
+                .bind(rate_limits_429)
+                .bind(ignored_outcomes)
+                .bind(p50_ms)
+                .bind(p95_ms)
+                .bind(p99_ms)
                 .execute(&mut *tx)
                 .await
                 .map_err(health_error)?;
@@ -1389,7 +1422,7 @@ impl GatewayHealthWorker {
         let computed_changed = *computed != route.computed;
         let next_probe_successes = if computed_changed { 0 } else { probe_successes };
         let next_probe_failures = if computed_changed { 0 } else { probe_failures };
-        let (effective, conflict) = {
+        let (effective, conflict, state_changed, previous_conflict) = {
             let mut tx = self.pool.begin().await.map_err(health_error)?;
             let row = sqlx::query(LOCK_ROUTE_SQL)
                 .bind(route.id)
@@ -1420,7 +1453,10 @@ impl GatewayHealthWorker {
                 *computed
             };
             let conflict = override_active && override_state != Some(*computed);
+            let previous_conflict = override_active && override_state != Some(current_computed);
             let effective_changed = effective != current_state;
+            let state_changed =
+                computed_changed || effective_changed || (*computed != current_computed);
             let probe_target = if override_active && override_state != Some(HealthState::Healthy) {
                 override_state.unwrap_or(*computed)
             } else {
@@ -1501,7 +1537,7 @@ impl GatewayHealthWorker {
                 write_system_audit(&mut tx, &audit).await?;
             }
             tx.commit().await.map_err(health_error)?;
-            (effective, conflict)
+            (effective, conflict, state_changed, previous_conflict)
         };
         if shadow {
             return Ok(());
@@ -1522,7 +1558,7 @@ impl GatewayHealthWorker {
                 now_naive,
             )
             .await?;
-        } else {
+        } else if state_changed || previous_conflict {
             self.clear_case(
                 &format!("route.health.override_conflict:{}", route.id),
                 now_naive,
@@ -1545,7 +1581,7 @@ impl GatewayHealthWorker {
                 now_naive,
             )
             .await?;
-        } else if !conflict {
+        } else if !conflict && state_changed {
             self.clear_case(
                 &format!("route.health:{}", route.id),
                 now_naive,

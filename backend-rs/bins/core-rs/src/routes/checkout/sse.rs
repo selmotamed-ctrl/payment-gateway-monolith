@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::OnceLock;
 use std::task::{Context, Poll};
 
@@ -144,19 +145,32 @@ fn sse_touched() -> &'static Mutex<HashMap<Uuid, chrono::DateTime<Utc>>> {
     SSE_RING_TOUCHED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Drop rings whose last frame is older than the 15-minute replay window. Called before every
-/// record/open so an idle process converges without a background timer.
+/// Minimum interval between `sweep_sse_rings` passes.
+const SSE_SWEEP_INTERVAL_SECS: i64 = 30;
+static SSE_LAST_SWEEP_SECS: AtomicI64 = AtomicI64::new(0);
+
+/// Drop rings whose last frame is older than the 15-minute replay window, throttled to at most
+/// once per 30 seconds without per-frame `HashSet` allocations.
 fn sweep_sse_rings(now: chrono::DateTime<Utc>) {
+    let now_secs = now.timestamp();
+    let last = SSE_LAST_SWEEP_SECS.load(Ordering::Relaxed);
+    if now_secs - last < SSE_SWEEP_INTERVAL_SECS {
+        return;
+    }
+    if SSE_LAST_SWEEP_SECS
+        .compare_exchange(last, now_secs, Ordering::SeqCst, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
     let Some(retention) = chrono::Duration::try_seconds(pg_edge::SSE_RING_RETENTION_SECONDS) else {
         return;
     };
     let mut touched = sse_touched().lock();
     touched.retain(|_, last| now - *last <= retention);
-    let live: std::collections::HashSet<Uuid> = touched.keys().copied().collect();
-    drop(touched);
     sse_rings()
         .lock()
-        .retain(|attempt_id, _| live.contains(attempt_id));
+        .retain(|attempt_id, _| touched.contains_key(attempt_id));
 }
 
 /// Remove one terminal attempt's ring after its terminal frame has been delivered. A reconnect
@@ -200,33 +214,36 @@ pub(super) fn open_with_replay(
     initial_substatus: Option<String>,
     last_event_id: Option<&str>,
 ) -> StatusStream {
-    sweep_sse_rings(Utc::now());
-    let replayed = sse_rings()
-        .lock()
-        .entry(attempt_id)
-        .or_default()
-        .replay_since(last_event_id, Utc::now());
+    if let Some(event_id) = last_event_id {
+        let now = Utc::now();
+        sweep_sse_rings(now);
+        let replayed = sse_rings()
+            .lock()
+            .get_mut(&attempt_id)
+            .map(|ring| ring.replay_since(Some(event_id), now))
+            .unwrap_or_default();
 
-    if last_event_id.is_some() && !replayed.is_empty() {
-        let (sender, receiver) = mpsc::channel(STREAM_BUFFER);
-        for item in &replayed {
-            let _ = sender.try_send(Bytes::from(item.encode_sse_frame()));
-        }
-        if is_terminal(&initial_status) {
+        if !replayed.is_empty() {
+            let (sender, receiver) = mpsc::channel(STREAM_BUFFER);
+            for item in &replayed {
+                let _ = sender.try_send(Bytes::from(item.encode_sse_frame()));
+            }
+            if is_terminal(&initial_status) {
+                return StatusStream { receiver };
+            }
+            let subscription = crate::state::realtime_bus().subscribe_attempt();
+            tokio::spawn(drive(
+                pool,
+                subscription,
+                attempt_id,
+                reference,
+                initial_status,
+                initial_substatus,
+                POLL_INTERVAL,
+                sender,
+            ));
             return StatusStream { receiver };
         }
-        let subscription = crate::state::realtime_bus().subscribe_attempt();
-        tokio::spawn(drive(
-            pool,
-            subscription,
-            attempt_id,
-            reference,
-            initial_status,
-            initial_substatus,
-            POLL_INTERVAL,
-            sender,
-        ));
-        return StatusStream { receiver };
     }
 
     open(
@@ -746,5 +763,28 @@ mod tests {
             String::from_utf8_lossy(&status_frame(id, "PG-REPLAY", "SUCCEEDED", None))
         );
         assert!(next_frame(&mut stream).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn open_with_replay_none_skips_ring_preallocation() {
+        let id = Uuid::now_v7();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/unused")
+            .expect("lazy pool");
+        let mut stream = open_with_replay(
+            pool,
+            id,
+            "PG-NOREPLAY".to_owned(),
+            "SUCCEEDED".to_owned(),
+            None,
+            None,
+        );
+        let f1 = next_frame(&mut stream).await.expect("terminal frame");
+        assert_eq!(
+            strip_id(&f1),
+            String::from_utf8_lossy(&status_frame(id, "PG-NOREPLAY", "SUCCEEDED", None))
+        );
+        assert!(next_frame(&mut stream).await.is_none());
+        assert!(!sse_rings().lock().contains_key(&id));
     }
 }

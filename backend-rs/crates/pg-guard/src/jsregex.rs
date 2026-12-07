@@ -19,7 +19,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// A compiled pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +118,11 @@ impl JsRegex {
             root,
             starts_anchored,
         })
+    }
+
+    /// Compile a pattern using a bounded (`512`-entry) process-wide cache.
+    pub fn compile_cached(pattern: &str) -> Result<Arc<Self>, RegexError> {
+        compile_cached(pattern)
     }
 
     /// `RegExp.test`: true when the pattern matches anywhere in the value.
@@ -583,6 +589,39 @@ fn ends(node: &Node, text: &[char], position: usize, len: usize) -> Vec<usize> {
     }
 }
 
+const REGEX_CACHE_MAX_ENTRIES: usize = 512;
+
+type CompiledRegexMap = HashMap<String, Result<Arc<JsRegex>, RegexError>>;
+
+static REGEX_CACHE: OnceLock<RwLock<CompiledRegexMap>> = OnceLock::new();
+
+/// Compile a pattern using a bounded (`512`-entry) process-wide cache.
+pub fn compile_cached(pattern: &str) -> Result<Arc<JsRegex>, RegexError> {
+    let cache = REGEX_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    {
+        let guard = cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get(pattern) {
+            return entry.clone();
+        }
+    }
+    let compiled = JsRegex::new(pattern).map(Arc::new);
+    let mut guard = cache
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = guard.get(pattern) {
+        return entry.clone();
+    }
+    if guard.len() >= REGEX_CACHE_MAX_ENTRIES {
+        if let Some(evict_key) = guard.keys().next().cloned() {
+            guard.remove(&evict_key);
+        }
+    }
+    guard.insert(pattern.to_owned(), compiled.clone());
+    compiled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,5 +683,24 @@ mod tests {
     fn arabic_literals_match() {
         assert!(matches("^مرحبا$", "مرحبا"));
         assert!(!matches("^مرحبا$", "مرحبا!"));
+    }
+
+    #[test]
+    fn compile_cached_reuses_arc_and_bounds_entries() {
+        let first = compile_cached("^[0-9]{4}$").expect("valid pattern");
+        let second = compile_cached("^[0-9]{4}$").expect("cached pattern");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(compile_cached(""), Err(RegexError::Empty));
+
+        for index in 0..(REGEX_CACHE_MAX_ENTRIES + 32) {
+            let pattern = format!("^tok_{index}$");
+            assert!(compile_cached(&pattern).is_ok());
+        }
+        let cache = REGEX_CACHE
+            .get()
+            .expect("cache initialized")
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(cache.len() <= REGEX_CACHE_MAX_ENTRIES);
     }
 }

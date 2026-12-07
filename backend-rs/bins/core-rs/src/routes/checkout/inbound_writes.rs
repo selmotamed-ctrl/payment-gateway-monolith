@@ -91,7 +91,6 @@ use super::{path_param, percent_decode};
 use crate::http;
 use crate::routes::checkout::service::CheckoutPorts;
 use crate::routes::common::database_error;
-use crate::routes::write_support;
 use crate::routes::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 
@@ -247,7 +246,7 @@ async fn process_inbound(
     }
 
     let dedupe_key = dedupe_key(&channel.id, raw_body);
-    let source_ip = write_support::client_ip(request).unwrap_or_else(|| "0.0.0.0".to_owned());
+    let source_ip = crate::http::client_ip(request).unwrap_or_else(|| "0.0.0.0".to_owned());
     let headers = collect_headers(request);
 
     if verified_event_exists(pool, &channel.id, &dedupe_key)

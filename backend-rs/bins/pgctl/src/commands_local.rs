@@ -1374,6 +1374,31 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             util::sanitize_component(&service.host)
         },
     );
+    let resources = local_resource_plan(&ctx.config);
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "CORE_WORKERS",
+        resources.pool_and_workers.core_workers.to_string(),
+    );
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "SQLX_MAX_CONNECTIONS",
+        resources.pool_and_workers.core_db_pool_max.to_string(),
+    );
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "WORKER_SQLX_MAX_CONNECTIONS",
+        resources.pool_and_workers.worker_db_pool_max.to_string(),
+    );
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "REQUEST_LOG_STDOUT",
+        "false".to_owned(),
+    );
     env.insert("LOG_LEVEL".to_owned(), "info".to_owned());
     env.insert(
         "EXECUTION_PLANE".to_owned(),
@@ -1563,6 +1588,20 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
             allowed_hosts.join(","),
         );
+        let fake_rails_base = fake_rails_endpoint(ctx)
+            .map(|(host, port)| format!("http://{}:{port}", normalize_host(&host)))
+            .unwrap_or_else(|| ctx.config.services.fake_rails.public_base_url.clone());
+        let insecure_http = fake_rails_base.trim_start().starts_with("http://")
+            && (ctx.config.services.core.is_test_server
+                || !ctx.config.is_production()
+                || ctx.config.services.fake_rails.allow_in_production);
+        if insecure_http {
+            env.insert(
+                "FAKE_RAILS_ALLOW_INSECURE_HTTP".to_owned(),
+                "true".to_owned(),
+            );
+            env.insert("ALLOW_PRIVATE_OUTBOUND_HOSTS".to_owned(), "true".to_owned());
+        }
         if let Some((host, port)) = fake_rails_endpoint(ctx) {
             env.insert(
                 "FAKE_RAILS_CONTROL_URL".to_owned(),
@@ -1926,11 +1965,75 @@ fn edge_env(
         "MTLS_CLIENT_KEY_PATH".to_owned(),
         ctx.cert(&format!("{}-client.key", role.cert_stem())),
     );
+    let resources = local_resource_plan(&ctx.config);
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "EDGE_WORKERS",
+        resources.pool_and_workers.edge_workers.to_string(),
+    );
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "REQUEST_LOG_STDOUT",
+        "false".to_owned(),
+    );
     env.insert(
         "TRUSTED_PROXY_CIDRS".to_owned(),
         cidr_list(&ctx.config.network.trusted_proxies),
     );
     Ok(env)
+}
+
+fn insert_unless_extra(
+    env: &mut EnvMap,
+    extra: &BTreeMap<String, String>,
+    key: &str,
+    value: String,
+) {
+    if !extra.contains_key(key) {
+        env.insert(key.to_owned(), value);
+    }
+}
+
+fn local_resource_plan(config: &PgctlConfig) -> pg_deploy_plan::resources::ResourcePlan {
+    let cpu_cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4);
+    let cpu_cores = u16::try_from(cpu_cores).unwrap_or(u16::MAX);
+    let ram_total_mb = read_local_ram_total_mb().unwrap_or(0);
+    local_resource_plan_with_hardware(config, cpu_cores, ram_total_mb)
+}
+
+fn local_resource_plan_with_hardware(
+    config: &PgctlConfig,
+    cpu_cores: u16,
+    ram_total_mb: u64,
+) -> pg_deploy_plan::resources::ResourcePlan {
+    let mut telemetry = BTreeMap::new();
+    for host in &config.hosts {
+        telemetry.insert(
+            host.name.clone(),
+            pg_deploy_plan::telemetry::HostTelemetry {
+                host: host.name.clone(),
+                cpu_cores,
+                ram_total_mb,
+                ..pg_deploy_plan::telemetry::HostTelemetry::default()
+            },
+        );
+    }
+    pg_deploy_plan::resources::ResourcePlan::compute(config, &telemetry)
+}
+
+fn read_local_ram_total_mb() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(kb / 1024);
+        }
+    }
+    None
 }
 
 fn checkout_front_base_url(ctx: &LocalContext) -> String {
@@ -1952,6 +2055,18 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
     env.insert("NODE_ENV".to_owned(), "production".to_owned());
     env.insert("HOST".to_owned(), host.clone());
     env.insert("PORT".to_owned(), service.port.to_string());
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "REQUEST_LOG_STDOUT",
+        "false".to_owned(),
+    );
+    insert_unless_extra(
+        &mut env,
+        &ctx.config.extra,
+        "FAKE_RAILS_WORKERS",
+        "8".to_owned(),
+    );
     env.insert("LOG_LEVEL".to_owned(), "info".to_owned());
     env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
     env.insert(
@@ -4405,6 +4520,61 @@ impl = "ts"
             .is_some_and(|path| path.ends_with("core-back.crt")));
         assert_eq!(env.get("PORT").map(String::as_str), Some("4010"));
         assert!(!env.contains_key("DATABASE_REPLICA_URLS"));
+        assert!(env
+            .get("CORE_WORKERS")
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|n| n >= 1));
+        assert!(env
+            .get("SQLX_MAX_CONNECTIONS")
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|n| n >= 1));
+        assert!(env
+            .get("WORKER_SQLX_MAX_CONNECTIONS")
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|n| n >= 1));
+        assert_eq!(
+            env.get("REQUEST_LOG_STDOUT").map(String::as_str),
+            Some("false")
+        );
+    }
+
+    #[test]
+    fn local_resource_plan_and_extra_overrides_work_as_expected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = development_config();
+        let plan = local_resource_plan_with_hardware(&config, 16, 31 * 1024);
+        assert_eq!(plan.pool_and_workers.core_workers, 8);
+        assert_eq!(plan.pool_and_workers.edge_workers, 4);
+        assert_eq!(plan.pool_and_workers.core_db_pool_max, 40);
+        assert_eq!(plan.pool_and_workers.worker_db_pool_max, 13);
+
+        config
+            .extra
+            .insert("REQUEST_LOG_STDOUT".to_owned(), "true".to_owned());
+        let ctx = test_context(config, dir.path());
+        let core_service = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-core-back-rs")
+            .expect("planned core");
+        let core = render_env(&ctx, core_service, ServiceKind::LiveCore).expect("core env");
+        assert_eq!(
+            core.get("REQUEST_LOG_STDOUT").map(String::as_str),
+            Some("true")
+        );
+
+        let edge_service = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-merchant-back")
+            .expect("planned merchant edge");
+        let edge = render_env(&ctx, edge_service, ServiceKind::MerchantEdge).expect("edge env");
+        assert_eq!(
+            edge.get("REQUEST_LOG_STDOUT").map(String::as_str),
+            Some("true")
+        );
     }
 
     #[test]
@@ -4518,6 +4688,14 @@ impl = "ts"
             Some(expected_cert.as_str())
         );
         assert_eq!(env.get("BIND_HOST").map(String::as_str), Some("127.0.0.1"));
+        assert!(env
+            .get("EDGE_WORKERS")
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|n| n >= 1));
+        assert_eq!(
+            env.get("REQUEST_LOG_STDOUT").map(String::as_str),
+            Some("false")
+        );
     }
 
     #[test]

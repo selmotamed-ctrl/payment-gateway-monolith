@@ -6,8 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -268,29 +269,90 @@ pub fn canonical_control_name(name: &str) -> Option<&'static str> {
         .map(|(_, worker)| *worker)
 }
 
-async fn read_worker_control(
-    pool: &PgPool,
+const WORKER_CONTROL_CACHE_TTL: Duration = Duration::from_secs(5);
+
+struct CachedControlTable {
+    fetched_at: Instant,
+    rows: HashMap<String, WorkerControlOverride>,
+}
+
+/// Shared 5-second cache of `worker_controls` rows across all workers in a runtime.
+pub struct WorkerControlCache {
+    pool: PgPool,
+    ttl: Duration,
+    state: tokio::sync::RwLock<Option<CachedControlTable>>,
+    refresh_lock: tokio::sync::Mutex<()>,
+}
+
+impl WorkerControlCache {
+    #[must_use]
+    pub fn new(pool: PgPool) -> Self {
+        Self::with_ttl(pool, WORKER_CONTROL_CACHE_TTL)
+    }
+
+    #[must_use]
+    pub fn with_ttl(pool: PgPool, ttl: Duration) -> Self {
+        Self {
+            pool,
+            ttl,
+            state: tokio::sync::RwLock::new(None),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    async fn get(
+        &self,
+        name: &str,
+        candidate_names_lower: &[String],
+    ) -> Option<WorkerControlOverride> {
+        {
+            let guard = self.state.read().await;
+            if let Some(table) = guard.as_ref() {
+                if table.fetched_at.elapsed() < self.ttl {
+                    return lookup_control(&table.rows, name, candidate_names_lower);
+                }
+            }
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        {
+            let guard = self.state.read().await;
+            if let Some(table) = guard.as_ref() {
+                if table.fetched_at.elapsed() < self.ttl {
+                    return lookup_control(&table.rows, name, candidate_names_lower);
+                }
+            }
+        }
+        let rows = fetch_all_worker_controls(&self.pool).await?;
+        let found = lookup_control(&rows, name, candidate_names_lower);
+        let mut guard = self.state.write().await;
+        *guard = Some(CachedControlTable {
+            fetched_at: Instant::now(),
+            rows,
+        });
+        found
+    }
+}
+
+fn lookup_control(
+    rows: &HashMap<String, WorkerControlOverride>,
     name: &str,
-    leader_key: &str,
+    candidate_names_lower: &[String],
 ) -> Option<WorkerControlOverride> {
-    let names = worker_control_names(name, leader_key);
-    let row = sqlx::query(
-        "SELECT name, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until, version
-           FROM worker_controls
-          WHERE lower(name) = ANY($1)
-          ORDER BY CASE WHEN name = $2 THEN 0 ELSE 1 END
-          LIMIT 1",
-    )
-    .bind(
-        names
-            .iter()
-            .map(|name| name.to_ascii_lowercase())
-            .collect::<Vec<_>>(),
-    )
-    .bind(name)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
+    let exact_lower = name.to_ascii_lowercase();
+    if let Some(entry) = rows.get(&exact_lower) {
+        if entry.stored_name == name {
+            return Some(entry.clone());
+        }
+    }
+    for candidate in candidate_names_lower {
+        if let Some(entry) = rows.get(candidate) {
+            return Some(entry.clone());
+        }
+    }
+    None
+}
+
+fn parse_worker_control_row(row: &sqlx::postgres::PgRow) -> Option<WorkerControlOverride> {
     let enabled: bool = row.try_get("enabled").ok()?;
     let stored_name: String = row.try_get("name").ok()?;
     let interval_ms: Option<i32> = row.try_get("interval_ms").ok();
@@ -311,6 +373,25 @@ async fn read_worker_control(
         dry_run: row.try_get("dry_run").unwrap_or(false),
         version: row.try_get("version").unwrap_or(1),
     })
+}
+
+async fn fetch_all_worker_controls(
+    pool: &PgPool,
+) -> Option<HashMap<String, WorkerControlOverride>> {
+    let rows = sqlx::query(
+        "SELECT name, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until, version
+           FROM worker_controls",
+    )
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    let mut map = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        if let Some(entry) = parse_worker_control_row(row) {
+            map.insert(entry.stored_name.to_ascii_lowercase(), entry);
+        }
+    }
+    Some(map)
 }
 
 impl WorkerControlOverride {
@@ -379,11 +460,16 @@ impl WorkerRuntime {
             shutdown_tx,
             shutdown_rx,
         } = self;
+        let control_cache = config
+            .control_pool
+            .clone()
+            .map(|pool| Arc::new(WorkerControlCache::new(pool)));
         let mut tasks = JoinSet::new();
         for (index, worker) in workers.into_iter().enumerate() {
             let snapshot = snapshot.clone();
             let leader = leader.clone();
             let config = config.clone();
+            let control_cache = control_cache.clone();
             let mut shutdown = shutdown_rx.clone();
             tasks.spawn(async move {
                 let jitter = if config.jitter_ms == 0 {
@@ -400,15 +486,18 @@ impl WorkerRuntime {
                     info!(worker = worker.name(), "worker disabled by WORKER_DISABLED");
                     return;
                 }
+                let control_names_lower: Vec<String> =
+                    worker_control_names(worker.name(), worker.leader_key())
+                        .into_iter()
+                        .map(|n| n.to_ascii_lowercase())
+                        .collect();
                 let mut tick = 0_u64;
                 loop {
                     if *shutdown.borrow() {
                         break;
                     }
-                    let control = match &config.control_pool {
-                        Some(pool) => {
-                            read_worker_control(pool, worker.name(), worker.leader_key()).await
-                        }
+                    let control = match &control_cache {
+                        Some(cache) => cache.get(worker.name(), &control_names_lower).await,
                         None => None,
                     };
                     let override_interval = control
@@ -450,19 +539,6 @@ impl WorkerRuntime {
                             Err(error) => {
                                 snapshot.record_failure(worker.name(), &error.to_string());
                                 warn!(worker = worker.name(), %error, "leader election failed");
-                                if sleep_or_shutdown(&mut shutdown, worker.interval()).await {
-                                    break;
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                    // Re-prove ownership every tick; fail closed without running.
-                    if worker.singleton() {
-                        match leader.verify(leader_key).await {
-                            Ok(true) => {}
-                            Ok(false) | Err(_) => {
-                                snapshot.set_leader(worker.name(), false);
                                 if sleep_or_shutdown(&mut shutdown, worker.interval()).await {
                                     break;
                                 }
@@ -714,6 +790,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingLeader {
         acquired: std::sync::Mutex<Vec<String>>,
+        verified: std::sync::Mutex<Vec<String>>,
         released: std::sync::Mutex<Vec<String>>,
     }
 
@@ -723,7 +800,8 @@ mod tests {
             self.acquired.lock().expect("lock").push(worker.to_owned());
             Ok(true)
         }
-        async fn verify(&self, _worker: &str) -> Result<bool, WorkerError> {
+        async fn verify(&self, worker: &str) -> Result<bool, WorkerError> {
+            self.verified.lock().expect("lock").push(worker.to_owned());
             Ok(true)
         }
         async fn release(&self, worker: &str) -> Result<(), WorkerError> {
@@ -880,21 +958,20 @@ mod tests {
         .bind(&control_name)
         .execute(&pool)
         .await;
-        // The control is re-read on a one-second poll while disabled, so allow two poll
-        // windows plus the 100 ms tick interval.
-        tokio::time::sleep(Duration::from_millis(2400)).await;
+        // The control cache refreshes every 5 seconds, so allow one cache window plus tick interval.
+        tokio::time::sleep(Duration::from_millis(5_300)).await;
         let after_enable = ticks.load(Ordering::SeqCst);
         assert!(
             after_enable >= 1,
             "the worker must resume when its control row is enabled (observed {after_enable})"
         );
 
-        // Disabled again: the tick count must freeze.
+        // Disabled again: the tick count must freeze once the cache refreshes.
         let _ = sqlx::query("UPDATE worker_controls SET enabled = false WHERE name = $1")
             .bind(&control_name)
             .execute(&pool)
             .await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(5_200)).await;
         let frozen = ticks.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(
@@ -954,7 +1031,51 @@ mod tests {
             "TS and Rust must contend on `worker:<ClassName>`: {acquired:?}"
         );
         assert!(!acquired.is_empty());
+        let verified = leader.verified.lock().expect("lock").clone();
+        assert!(
+            verified.is_empty(),
+            "try_acquire returning Ok(true) should skip immediate verify: {verified:?}"
+        );
         let released = leader.released.lock().expect("lock").clone();
         assert!(released.contains(&"LedgerInvariantWorker".to_owned()));
+    }
+
+    #[test]
+    fn lookup_control_prefers_exact_name_over_alias() {
+        let mut rows = HashMap::new();
+        rows.insert(
+            "outbox-relay".to_owned(),
+            WorkerControlOverride {
+                stored_name: "outbox-relay".to_owned(),
+                enabled: false,
+                interval_ms: Some(1_000),
+                paused_until: None,
+                batch_size: None,
+                concurrency: None,
+                dry_run: false,
+                version: 1,
+            },
+        );
+        rows.insert(
+            "outboxrelayworker".to_owned(),
+            WorkerControlOverride {
+                stored_name: "OutboxRelayWorker".to_owned(),
+                enabled: true,
+                interval_ms: Some(250),
+                paused_until: None,
+                batch_size: Some(50),
+                concurrency: None,
+                dry_run: false,
+                version: 2,
+            },
+        );
+        let candidates: Vec<String> =
+            worker_control_names("OutboxRelayWorker", "OutboxRelayWorker")
+                .into_iter()
+                .map(|n| n.to_ascii_lowercase())
+                .collect();
+        let found = lookup_control(&rows, "OutboxRelayWorker", &candidates).expect("found");
+        assert_eq!(found.stored_name, "OutboxRelayWorker");
+        assert!(found.enabled);
     }
 }

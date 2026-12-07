@@ -1,0 +1,31 @@
+                    indexrelname                    | idx_scan | idx_tup_read | idx_tup_fetch |    size    
+----------------------------------------------------+----------+--------------+---------------+------------
+ payment_attempts_pkey                              |   963516 |      2102378 |       1100873 | 4312 kB
+ payment_attempts_link_id_idempotency_key_key       |   158972 |            0 |             0 | 34 MB
+ payment_attempts_link_id_created_at_idx            |    34054 |      4472210 |       4044401 | 5272 kB
+ payment_attempts_active_expiry_partial_idx         |     5175 |      1139890 |        366539 | 15 MB
+ payment_attempts_merchant_id_status_created_at_idx |       16 |      1248725 |        960604 | 18 MB
+ payment_attempts_status_created_at_idx             |       12 |        55360 |            28 | 14 MB
+ payment_attempts_succeeded_settled_at_idx          |       12 |       657684 |        657419 | 4680 kB
+ payment_attempts_aml_merchant_cov_idx              |        4 |        70871 |         28099 | 46 MB
+ payment_attempts_status_next_check_at_idx          |        4 |        55476 |           110 | 11 MB
+ payment_attempts_application_id_created_at_idx     |        3 |       350533 |        186763 | 3992 kB
+ payment_attempts_first_terminal_at_route_id_idx    |        2 |       211751 |             0 | 6424 kB
+ payment_attempts_active_poll_partial_idx           |        1 |            0 |             0 | 22 MB
+ payment_attempts_aml_application_cov_idx           |        1 |            0 |             0 | 47 MB
+ payment_attempts_wallet_id_idx                     |        1 |       131604 |         18615 | 2560 kB
+ payment_attempts_created_at_tz_idx                 |        0 |            0 |             0 | 2904 kB
+ payment_attempts_created_brin_idx                  |        0 |            0 |             0 | 32 kB
+ payment_attempts_first_unknown_at_route_id_idx     |        0 |            0 |             0 | 2752 kB
+ payment_attempts_gateway_ref_idx                   |        0 |            0 |             0 | 8192 bytes
+ payment_attempts_gateway_version_id_idx            |        0 |            0 |             0 | 2680 kB
+ payment_attempts_ledger_entry_id_key               |        0 |            0 |             0 | 6376 kB
+ payment_attempts_merchant_keyset_cov_idx           |        0 |            0 |             0 | 66 MB
+ payment_attempts_network_ref_idx                   |        0 |            0 |             0 | 8192 bytes
+ payment_attempts_provider_ref_idx                  |        0 |            0 |             0 | 3416 kB
+ payment_attempts_rail_id_created_at_idx            |        0 |            0 |             0 | 3984 kB
+ payment_attempts_reference_key                     |        0 |            0 |             0 | 6304 kB
+ payment_attempts_route_id_status_idx               |        0 |            0 |             0 | 4008 kB
+ payment_attempts_trgm_search_idx                   |        0 |            0 |             0 | 124 MB
+(27 rows)
+

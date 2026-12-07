@@ -1,0 +1,34 @@
+ calls | total_ms | mean_ms | rows  |                                                      sql                                                       
+-------+----------+---------+-------+----------------------------------------------------------------------------------------------------------------
+   257 |   2410.2 |    9.38 |   257 | SELECT route_id, SUM(total_charged_amount) AS processed_amount FROM payment_attempts WHERE status = $3 AND rou
+   108 |   2228.8 |   20.64 |   108 | SELECT count(*)::bigint AS count, COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, $1)), $2)::tex
+ 97624 |   2194.8 |    0.02 | 97624 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url, pl.amount, pl.currency::te
+ 35423 |   1637.5 |    0.05 | 35423 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id
+  2345 |    994.3 |    0.42 |  2345 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_at = now(), next_
+  2345 |    950.6 |    0.41 |  2345 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1, public_outputs = $2, provider_referen
+  2376 |    870.1 |    0.37 |  2376 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, applicati
+  2345 |    864.6 |    0.37 |  2345 | SELECT COUNT(*), COALESCE(SUM( CASE WHEN direction::text = $19 THEN amount ELSE -amount END ), $20) FROM "jour
+  2345 |    788.3 |    0.34 |  2345 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = js
+  2345 |    780.0 |    0.33 |  2345 | UPDATE payment_attempts SET substatus = $4, updated_at = now() WHERE id = $1::uuid AND status = $2::text::"Att
+  4752 |    773.5 |    0.16 |  4752 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1, public_outputs = $2 WHERE id = $3
+  2376 |    760.1 |    0.32 |  2376 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", public_outputs = $2 WHERE 
+  2345 |    733.2 |    0.31 | 11725 | INSERT INTO gl_account_shards AS s (gl_account_id, shard_id, current_balance, line_seq, updated_at) SELECT t.g
+  2376 |    660.5 |    0.28 |  2376 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus" WHERE id = $2 AND status = 
+  7097 |    548.5 |    0.08 |  7097 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, red
+  2345 |    505.1 |    0.22 |  2345 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1 WHERE id = $2
+  2345 |    504.2 |    0.22 | 11725 | INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) SE
+    10 |    422.0 |   42.20 |     0 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, 
+  2376 |    418.4 |    0.18 |  2376 | UPDATE payment_attempts SET last_otp_sent_at = now(), updated_at = now() WHERE id = $1 AND last_otp_sent_at IS
+ 94604 |    400.1 |    0.00 | 94604 | SELECT $2 FROM ONLY "public"."operator_cases" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+ 11818 |    392.4 |    0.03 | 11818 | INSERT INTO worker_cursors (name, cursor_value, updated_at) VALUES ($1, $2, now()) ON CONFLICT (name) DO UPDAT
+   543 |    255.7 |    0.47 |   543 | UPDATE payment_attempts SET next_check_at = $2, updated_at = now() WHERE id = $1
+  2345 |    229.6 |    0.10 |  2345 | UPDATE payment_links SET state = CASE WHEN infinite_use = $2 AND confirmed_count + $3 >= use_count THEN $4 ELS
+  4721 |    228.8 |    0.05 |  4721 | INSERT INTO payment_attempt_details (attempt_id, client_action, public_outputs, rail_metadata) VALUES ($1, $2:
+  2345 |    211.0 |    0.09 | 11725 | INSERT INTO rm_ledger_daily_balances (balance_date, gl_account_id, currency, shard_id, debit_total, credit_tot
+  2345 |    177.8 |    0.08 |  2345 | INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description, payload_hash) VALUES ($1, now(), $
+  2376 |    172.3 |    0.07 |  2376 | UPDATE payment_links SET active_locked_count = GREATEST($2, active_locked_count + $3) WHERE id = $1
+  4721 |    154.5 |    0.03 |  4721 | INSERT INTO gateway_wire_logs (id, created_at, attempt_id, gateway_id, phase, method, url, request_headers_jso
+  2345 |    142.8 |    0.06 | 14070 | SELECT id, account_type::text AS account_type, owner_id, gateway_id, credential_set_id, env, currency::text AS
+  2376 |    123.7 |    0.05 |  2376 | INSERT INTO attempt_groups (id, link_id, customer_fingerprint, updated_at) VALUES ($1, $2, $3, now()) ON CONFL
+(30 rows)
+

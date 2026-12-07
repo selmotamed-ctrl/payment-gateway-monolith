@@ -340,6 +340,9 @@ pub struct ProvisionApplyArgs {
     /// Write the JSON plan to this path as well.
     #[arg(long, value_name = "PATH")]
     pub out: Option<PathBuf>,
+    /// Restrict execution to comma-separated host IDs.
+    #[arg(long, value_delimiter = ',', value_name = "NODES")]
+    pub nodes: Vec<String>,
     /// Connection and secret-store settings.
     #[command(flatten)]
     pub exec: ProvisionExecArgs,
@@ -811,6 +814,9 @@ pub struct UpArgs {
     /// Ignore Rust & SPA SHA-256 build caches and force rebuilds.
     #[arg(long)]
     pub rebuild: bool,
+    /// Use fast release build settings (thin LTO, 16 codegen units, no debuginfo/strip).
+    #[arg(long)]
+    pub fast_build: bool,
     /// Explicit repository root containing `backend-rs/Cargo.toml`.
     #[arg(long, value_name = "PATH")]
     pub repo_root: Option<PathBuf>,

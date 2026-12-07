@@ -172,35 +172,14 @@ impl FsBlobStore {
         &self.root_dir
     }
 
-    fn resolve(&self, bucket: BucketTier, rel_path: &str) -> Result<PathBuf, StorageError> {
-        let safe = sanitize_rel_path(rel_path)?;
-        let bucket_root = self.root_dir.join(bucket.dir_name());
-        let resolved = bucket_root.join(&safe);
-        // Normalise lexically; no symlink resolution (the store never creates symlinks).
-        let mut normalised = PathBuf::new();
-        for component in resolved.components() {
-            match component {
-                Component::ParentDir => {
-                    normalised.pop();
-                }
-                Component::CurDir => {}
-                other => normalised.push(other.as_os_str()),
-            }
-        }
-        if !normalised.starts_with(&bucket_root) {
-            return Err(StorageError::Traversal(rel_path.to_owned()));
-        }
-        Ok(normalised)
-    }
-}
-
-#[async_trait]
-impl BlobStore for FsBlobStore {
-    async fn put(
+    /// Write a blob atomically, reusing a caller-verified SHA-256 hex digest when provided so
+    /// verified PUTs do not hash the payload twice.
+    pub async fn put_with_sha256(
         &self,
         bucket: BucketTier,
         rel_path: &str,
         data: &[u8],
+        known_sha256_hex: Option<&str>,
     ) -> Result<(u64, String), StorageError> {
         let target = self.resolve(bucket, rel_path)?;
         if let Some(parent) = target.parent() {
@@ -232,8 +211,44 @@ impl BlobStore for FsBlobStore {
                 let _ = directory.sync_all().await;
             }
         }
-        let digest = Sha256::digest(data);
-        Ok((data.len() as u64, hex::encode(digest)))
+        let sha256_hex = match known_sha256_hex {
+            Some(existing) => existing.to_owned(),
+            None => hex::encode(Sha256::digest(data)),
+        };
+        Ok((data.len() as u64, sha256_hex))
+    }
+
+    fn resolve(&self, bucket: BucketTier, rel_path: &str) -> Result<PathBuf, StorageError> {
+        let safe = sanitize_rel_path(rel_path)?;
+        let bucket_root = self.root_dir.join(bucket.dir_name());
+        let resolved = bucket_root.join(&safe);
+        // Normalise lexically; no symlink resolution (the store never creates symlinks).
+        let mut normalised = PathBuf::new();
+        for component in resolved.components() {
+            match component {
+                Component::ParentDir => {
+                    normalised.pop();
+                }
+                Component::CurDir => {}
+                other => normalised.push(other.as_os_str()),
+            }
+        }
+        if !normalised.starts_with(&bucket_root) {
+            return Err(StorageError::Traversal(rel_path.to_owned()));
+        }
+        Ok(normalised)
+    }
+}
+
+#[async_trait]
+impl BlobStore for FsBlobStore {
+    async fn put(
+        &self,
+        bucket: BucketTier,
+        rel_path: &str,
+        data: &[u8],
+    ) -> Result<(u64, String), StorageError> {
+        self.put_with_sha256(bucket, rel_path, data, None).await
     }
 
     async fn read_bytes(
@@ -380,14 +395,20 @@ impl BlobStore for FsBlobStore {
         let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
         let latency_ms = (latency_ms * 100.0).round() / 100.0;
         match result {
-            Ok(()) => BlobHealthReport {
-                ok: true,
-                mode,
-                root_dir_or_url: root,
-                free_bytes: free_bytes(&self.root_dir),
-                latency_ms,
-                error: None,
-            },
+            Ok(()) => {
+                let root_dir = self.root_dir.clone();
+                let free = tokio::task::spawn_blocking(move || free_bytes(&root_dir))
+                    .await
+                    .unwrap_or(0);
+                BlobHealthReport {
+                    ok: true,
+                    mode,
+                    root_dir_or_url: root,
+                    free_bytes: free,
+                    latency_ms,
+                    error: None,
+                }
+            }
             Err(error) => BlobHealthReport {
                 ok: false,
                 mode,

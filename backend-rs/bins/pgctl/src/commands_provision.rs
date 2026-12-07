@@ -55,6 +55,7 @@ fn run_plan(cli: &Cli, args: &ProvisionPlanArgs, apply: bool) -> Report {
         false,
         args.out.as_deref(),
         &args.exec,
+        &[],
     )
 }
 
@@ -68,6 +69,7 @@ fn run_apply(cli: &Cli, args: &ProvisionApplyArgs) -> Report {
         true,
         args.out.as_deref(),
         &args.exec,
+        &args.nodes,
     )
 }
 
@@ -81,6 +83,7 @@ fn execute(
     allow_all_execute: bool,
     out: Option<&Path>,
     exec: &ProvisionExecArgs,
+    nodes: &[String],
 ) -> Report {
     let loaded = match crate::config_load::load_deployment_source(cli, file.as_deref(), None) {
         Ok(loaded) => loaded,
@@ -106,18 +109,27 @@ fn execute(
     // MinIO). `pgctl up` provisions these before the release binaries exist; the object-storage
     // and backup daemons (which run release binaries) and Nginx follow in later stages.
     if target.eq_ignore_ascii_case("storage-tiers") && allow_all_execute && execute {
-        return apply_all_filtered(
+        return apply_all_filtered_for_nodes(
             cli,
             &loaded.config,
             &effective_path,
             mode,
             &effective_exec,
             true,
+            nodes,
         );
     }
     if target.eq_ignore_ascii_case("all") {
         if allow_all_execute && execute {
-            return apply_all(cli, &loaded.config, &effective_path, mode, &effective_exec);
+            return apply_all_filtered_for_nodes(
+                cli,
+                &loaded.config,
+                &effective_path,
+                mode,
+                &effective_exec,
+                false,
+                nodes,
+            );
         }
         return execute_all(cli, &effective_path, mode, execute, out);
     }
@@ -239,7 +251,7 @@ fn execute(
                 }
             }
         };
-        return execute_plan_with_bindings(
+        return execute_plan_with_bindings_for_nodes(
             &plan,
             &loaded.config,
             &effective_exec,
@@ -248,6 +260,7 @@ fn execute(
             stderr,
             target.as_str(),
             &bindings,
+            nodes,
         );
     }
     Report {
@@ -288,9 +301,34 @@ pub(crate) fn execute_plan_with_bindings(
     args: &ProvisionExecArgs,
     cli: &Cli,
     plan_json: String,
+    stderr: Vec<String>,
+    target_label: &str,
+    bindings: &BTreeMap<String, Vec<CredentialBinding>>,
+) -> Report {
+    execute_plan_with_bindings_for_nodes(
+        plan,
+        config,
+        args,
+        cli,
+        plan_json,
+        stderr,
+        target_label,
+        bindings,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_plan_with_bindings_for_nodes(
+    plan: &ProvisionPlan,
+    config: &PgctlConfig,
+    args: &ProvisionExecArgs,
+    cli: &Cli,
+    plan_json: String,
     mut stderr: Vec<String>,
     target_label: &str,
     bindings: &BTreeMap<String, Vec<CredentialBinding>>,
+    nodes: &[String],
 ) -> Report {
     if !plan.is_applicable() {
         for finding in plan.findings.iter().filter(|finding| finding.is_error()) {
@@ -344,6 +382,9 @@ pub(crate) fn execute_plan_with_bindings(
 
     let mut reports: Vec<HostReport> = Vec::new();
     for host_plan in &plan.hosts {
+        if !crate::orchestrate::host_selected(nodes, &host_plan.id) {
+            continue;
+        }
         let Some(host) = find_configured_host(config, host_plan) else {
             stderr.push(format!(
                 "host '{}' ({}) in the provision plan is not in pgctl.toml hosts[]",
@@ -727,6 +768,7 @@ fn execute_all(cli: &Cli, path: &Path, mode: &str, execute: bool, out: Option<&P
 }
 
 /// Apply all enabled targets sequentially in dependency order (`pgctl provision apply --target all`).
+#[allow(dead_code)]
 pub(crate) fn apply_all(
     cli: &Cli,
     config: &PgctlConfig,
@@ -734,9 +776,10 @@ pub(crate) fn apply_all(
     mode: &str,
     exec: &ProvisionExecArgs,
 ) -> Report {
-    apply_all_filtered(cli, config, compiled_toml, mode, exec, false)
+    apply_all_filtered_for_nodes(cli, config, compiled_toml, mode, exec, false, &[])
 }
 
+#[allow(dead_code)]
 pub(crate) fn apply_all_filtered(
     cli: &Cli,
     config: &PgctlConfig,
@@ -744,6 +787,18 @@ pub(crate) fn apply_all_filtered(
     mode: &str,
     exec: &ProvisionExecArgs,
     storage_only: bool,
+) -> Report {
+    apply_all_filtered_for_nodes(cli, config, compiled_toml, mode, exec, storage_only, &[])
+}
+
+fn apply_all_filtered_for_nodes(
+    cli: &Cli,
+    config: &PgctlConfig,
+    compiled_toml: &Path,
+    mode: &str,
+    exec: &ProvisionExecArgs,
+    storage_only: bool,
+    nodes: &[String],
 ) -> Report {
     let mut order = Vec::new();
     if config.database.is_managed() {
@@ -793,6 +848,7 @@ pub(crate) fn apply_all_filtered(
             false,
             None,
             exec,
+            nodes,
         );
         stderr.extend(rep.stderr);
         if rep.exit != EXIT_OK {

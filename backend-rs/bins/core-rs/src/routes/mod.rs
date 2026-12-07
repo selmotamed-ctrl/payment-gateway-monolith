@@ -209,6 +209,66 @@ pub fn path_matches(template: &str, path: &str) -> bool {
     }
 }
 
+struct DispatchIndex {
+    routes: Vec<MountedRoute>,
+    static_routes: std::collections::HashMap<(String, String), usize>,
+    dynamic_by_method_len: std::collections::HashMap<(String, usize), Vec<usize>>,
+}
+
+impl DispatchIndex {
+    fn build() -> Self {
+        let routes = mounted_routes();
+        let mut static_routes = std::collections::HashMap::with_capacity(routes.len());
+        let mut dynamic_by_method_len: std::collections::HashMap<(String, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (idx, route) in routes.iter().enumerate() {
+            let method = route.policy.method.to_ascii_uppercase();
+            let path = &route.policy.path;
+            if path.split('/').any(|seg| seg.starts_with(':')) {
+                let seg_count = path.split('/').count();
+                dynamic_by_method_len
+                    .entry((method, seg_count))
+                    .or_default()
+                    .push(idx);
+            } else {
+                static_routes.entry((method, path.clone())).or_insert(idx);
+            }
+        }
+        Self {
+            routes,
+            static_routes,
+            dynamic_by_method_len,
+        }
+    }
+
+    fn find(&self, method: &str, path: &str) -> Option<&MountedRoute> {
+        let upper = if method.bytes().all(|b| !b.is_ascii_lowercase()) {
+            std::borrow::Cow::Borrowed(method)
+        } else {
+            std::borrow::Cow::Owned(method.to_ascii_uppercase())
+        };
+        if let Some(&idx) = self
+            .static_routes
+            .get(&(upper.as_ref().to_owned(), path.to_owned()))
+        {
+            return self.routes.get(idx);
+        }
+        let seg_count = path.split('/').count();
+        if let Some(candidates) = self
+            .dynamic_by_method_len
+            .get(&(upper.into_owned(), seg_count))
+        {
+            for &idx in candidates {
+                let route = &self.routes[idx];
+                if path_matches(&route.policy.path, path) {
+                    return Some(route);
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Find a mounted route by method and request path.
 ///
 /// A static path always wins over a template with the same segment count (for example
@@ -219,19 +279,9 @@ pub fn path_matches(template: &str, path: &str) -> bool {
 /// The table is built once per process: the dispatcher calls this for every request, and the
 /// route list is immutable after startup.
 #[must_use]
-pub fn find(method: &str, path: &str) -> Option<MountedRoute> {
-    static TABLE: std::sync::OnceLock<Vec<MountedRoute>> = std::sync::OnceLock::new();
-    let routes = TABLE.get_or_init(mounted_routes);
-    routes
-        .iter()
-        .find(|route| route.policy.method.eq_ignore_ascii_case(method) && route.policy.path == path)
-        .or_else(|| {
-            routes.iter().find(|route| {
-                route.policy.method.eq_ignore_ascii_case(method)
-                    && path_matches(&route.policy.path, path)
-            })
-        })
-        .cloned()
+pub fn find(method: &str, path: &str) -> Option<&'static MountedRoute> {
+    static INDEX: std::sync::OnceLock<DispatchIndex> = std::sync::OnceLock::new();
+    INDEX.get_or_init(DispatchIndex::build).find(method, path)
 }
 
 /// The channel name of a route policy (for the channel-health body).

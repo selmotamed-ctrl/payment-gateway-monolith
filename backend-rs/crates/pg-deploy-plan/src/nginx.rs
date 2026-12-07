@@ -2182,7 +2182,9 @@ fn build_host_steps(
         ));
     }
 
-    // 2. Ensure base directories exist (always idempotent; fresh mode also creates ACME/SSL dirs).
+    // 2. Ensure base directories exist (always idempotent; fresh mode also creates ACME/SSL dirs)
+    // and ensure `/etc/nginx/nginx.conf` includes `/etc/nginx/sites-enabled/*.conf;` inside `http {`
+    // (Arch Linux ships `/etc/nginx/nginx.conf` without a `sites-enabled` include).
     let mut dirs_script = format!(
         "set -eu\ninstall -d -m 0755 {NGINX_SITES_AVAILABLE_DIR} {NGINX_SITES_ENABLED_DIR}"
     );
@@ -2193,6 +2195,11 @@ fn build_host_steps(
         let _ = write!(dirs_script, " {SELF_SIGNED_SSL_DIR}");
     }
     dirs_script.push('\n');
+    dirs_script.push_str(
+        "if [ -f /etc/nginx/nginx.conf ] && ! grep -qE '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/(\\*|\\*\\.conf);' /etc/nginx/nginx.conf; then\n\
+         \x20 awk '/^[[:space:]]*http[[:space:]]*\\{/ && !done { print; print \"    include /etc/nginx/sites-enabled/*.conf;\"; done=1; next } { print }' /etc/nginx/nginx.conf > /etc/nginx/nginx.conf.pgtmp && mv /etc/nginx/nginx.conf.pgtmp /etc/nginx/nginx.conf\n\
+         fi\n",
+    );
     steps.push(script_step(
         "nginx-dirs",
         "ensure Nginx site, ACME and TLS directories exist",
@@ -3232,6 +3239,28 @@ mod tests {
                 "{}",
                 site.config_path
             );
+        }
+    }
+
+    #[test]
+    fn nginx_dirs_ensures_sites_enabled_include_in_nginx_conf() {
+        let plan = plan_nginx(&full_production_config(), ProvisionMode::Update);
+        let dirs_step = plan
+            .hosts
+            .iter()
+            .flat_map(|h| h.steps.iter())
+            .find(|s| s.id == "nginx-dirs")
+            .expect("nginx-dirs step");
+        match &dirs_step.apply {
+            crate::storage::model::StepApply::RunScript(spec) => {
+                assert!(spec.script.contains(NGINX_SITES_AVAILABLE_DIR));
+                assert!(spec.script.contains(NGINX_SITES_ENABLED_DIR));
+                assert!(spec
+                    .script
+                    .contains("include /etc/nginx/sites-enabled/*.conf;"));
+                assert!(spec.script.contains("/etc/nginx/nginx.conf"));
+            }
+            other => panic!("expected RunScript step, got {other:?}"),
         }
     }
 }

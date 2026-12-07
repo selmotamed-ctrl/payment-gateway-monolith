@@ -332,8 +332,11 @@ fn build_client(paths: &MtlsPaths, timeout_ms: u64) -> Result<Client, String> {
         .add_root_certificate(certificate)
         .identity(identity)
         .redirect(reqwest::redirect::Policy::none())
-        .pool_idle_timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(64)
+        .connect_timeout(Duration::from_millis(timeout_ms))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(256)
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
         .timeout(Duration::from_millis(timeout_ms))
         .build()
         .map_err(|error| format!("core mTLS client could not be built: {error}"))
@@ -375,6 +378,43 @@ impl AttemptError {
     }
 }
 
+async fn send_reqwest_with_retry(
+    client: &Client,
+    method: CoreMethod,
+    url: reqwest::Url,
+    headers: &HeaderSet,
+    body: Option<&[u8]>,
+    timeout_ms: u64,
+) -> Result<reqwest::Response, AttemptError> {
+    let reqwest_method = to_reqwest_method(method);
+    let timeout = Duration::from_millis(timeout_ms);
+    let is_replay_safe = matches!(
+        method,
+        CoreMethod::Get | CoreMethod::Head | CoreMethod::Options
+    );
+    let mut retried = false;
+    loop {
+        let mut builder = client
+            .request(reqwest_method.clone(), url.clone())
+            .timeout(timeout);
+        for (name, value) in headers.entries() {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(body) = body {
+            builder = builder.body(body.to_vec());
+        }
+        match builder.send().await {
+            Ok(response) => return Ok(response),
+            Err(error)
+                if !retried && is_replay_safe && !error.is_connect() && !error.is_timeout() =>
+            {
+                retried = true;
+            }
+            Err(error) => return Err(AttemptError::transport(&error)),
+        }
+    }
+}
+
 async fn send_once(
     client: &Client,
     request: &CoreRequest,
@@ -391,19 +431,8 @@ async fn send_once(
         &request.query,
     )
     .map_err(AttemptError::local)?;
-    let mut builder = client
-        .request(to_reqwest_method(request.method), url)
-        .timeout(Duration::from_millis(timeout_ms));
-    for (name, value) in headers.entries() {
-        builder = builder.header(name.as_str(), value.as_str());
-    }
-    if let Some(body) = body {
-        builder = builder.body(body.to_vec());
-    }
-    let response = builder
-        .send()
-        .await
-        .map_err(|error| AttemptError::transport(&error))?;
+    let response =
+        send_reqwest_with_retry(client, request.method, url, headers, body, timeout_ms).await?;
     let status = response.status().as_u16();
     let headers = collect_headers(response.headers());
     let mut stream = response.bytes_stream();
@@ -438,16 +467,8 @@ async fn send_stream(
         &request.query,
     )
     .map_err(AttemptError::local)?;
-    let mut builder = client
-        .request(to_reqwest_method(request.method), url)
-        .timeout(Duration::from_millis(timeout_ms));
-    for (name, value) in headers.entries() {
-        builder = builder.header(name.as_str(), value.as_str());
-    }
-    let response = builder
-        .send()
-        .await
-        .map_err(|error| AttemptError::transport(&error))?;
+    let response =
+        send_reqwest_with_retry(client, request.method, url, headers, None, timeout_ms).await?;
     let status = response.status().as_u16();
     let headers = collect_headers(response.headers());
     let stream: CoreByteStream = Box::pin(
@@ -654,7 +675,7 @@ pub mod test_support {
         pub fn push_response(&self, response: CoreResponse) {
             self.state
                 .lock()
-                .expect("lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .responses
                 .push_back(Ok(response));
         }
@@ -662,7 +683,7 @@ pub mod test_support {
         pub fn push_error(&self, error: PoolError) {
             self.state
                 .lock()
-                .expect("lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .responses
                 .push_back(Err(error));
         }

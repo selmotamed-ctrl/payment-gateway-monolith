@@ -94,40 +94,19 @@ impl ReqwestSender {
         // `reqwest` is built with `rustls-no-provider`: install the ring provider once before
         // any client is constructed, or the first TLS handshake panics.
         pg_mtls::install_crypto_provider();
-        let mut pem = std::fs::read(&config.mtls_client_cert).map_err(|error| {
-            anyhow::anyhow!(
-                "MTLS_CLIENT_CERT_PATH cannot be read ({}): {error}",
-                config.mtls_client_cert.display()
-            )
-        })?;
-        if !pem.ends_with(b"\n") {
-            pem.push(b'\n');
-        }
-        pem.extend_from_slice(&std::fs::read(&config.mtls_client_key).map_err(|error| {
-            anyhow::anyhow!(
-                "MTLS_CLIENT_KEY_PATH cannot be read ({}): {error}",
-                config.mtls_client_key.display()
-            )
-        })?);
-        let ca = std::fs::read(&config.mtls_ca_cert).map_err(|error| {
-            anyhow::anyhow!(
-                "MTLS_CA_CERT_PATH cannot be read ({}): {error}",
-                config.mtls_ca_cert.display()
-            )
-        })?;
-        let identity = reqwest::Identity::from_pem(&pem).map_err(|error| {
-            anyhow::anyhow!("client certificate/key are not a valid PEM pair: {error}")
-        })?;
-        let root = reqwest::Certificate::from_pem(&ca).map_err(|error| {
-            anyhow::anyhow!("internal CA is not a valid PEM certificate: {error}")
-        })?;
+        let tls = pg_mtls::client_config(&pg_mtls::ClientTlsPaths {
+            ca_cert: config.mtls_ca_cert.clone(),
+            client_cert: config.mtls_client_cert.clone(),
+            client_key: config.mtls_client_key.clone(),
+        })
+        .map_err(|error| anyhow::anyhow!("mTLS client configuration failed: {error}"))?;
         let client = reqwest::Client::builder()
-            .add_root_certificate(root)
-            .identity(identity)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .max_tls_version(reqwest::tls::Version::TLS_1_3)
-            .pool_idle_timeout(Duration::from_secs(30))
+            .use_preconfigured_tls(tls.config.as_ref().clone())
+            .connect_timeout(Duration::from_millis(config.request_timeout_ms))
+            .pool_idle_timeout(Duration::from_secs(4))
             .pool_max_idle_per_host(64)
+            .tcp_nodelay(true)
+            .tcp_keepalive(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| anyhow::anyhow!("mTLS client build failed: {error}"))?;

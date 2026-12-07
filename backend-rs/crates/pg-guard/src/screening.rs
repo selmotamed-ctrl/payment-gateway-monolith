@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
@@ -214,6 +215,118 @@ pub struct WatchlistEntry {
 pub struct PublishedWatchlist {
     pub version: String,
     pub entries: Vec<WatchlistEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedName {
+    normalized: String,
+    tokens: Vec<String>,
+    token_set: BTreeSet<String>,
+    chars: Vec<char>,
+}
+
+impl NormalizedName {
+    fn new(raw: &str) -> Self {
+        let normalized = normalize_arabic_name(raw);
+        let tokens: Vec<String> = if normalized.is_empty() {
+            Vec::new()
+        } else {
+            normalized
+                .split(' ')
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let token_set: BTreeSet<String> = tokens.iter().cloned().collect();
+        let chars: Vec<char> = normalized.chars().collect();
+        Self {
+            normalized,
+            tokens,
+            token_set,
+            chars,
+        }
+    }
+}
+
+fn normalized_name_similarity(a: &NormalizedName, b: &NormalizedName) -> u8 {
+    if a.normalized.is_empty() || b.normalized.is_empty() {
+        return 0;
+    }
+    if a.normalized == b.normalized {
+        return 100;
+    }
+    let overlap = a
+        .tokens
+        .iter()
+        .filter(|token| b.token_set.contains(token.as_str()))
+        .count();
+    if overlap == a.tokens.len() || overlap == b.tokens.len() {
+        return 92;
+    }
+    let shared = b
+        .tokens
+        .iter()
+        .filter(|token| a.token_set.contains(token.as_str()))
+        .count();
+    let union_len = a.token_set.union(&b.token_set).count();
+    if shared * 10 >= union_len * 6 {
+        return 88;
+    }
+    let longest = a.chars.len().max(b.chars.len());
+    if longest == 0 {
+        return 0;
+    }
+    let distance = levenshtein(&a.chars, &b.chars);
+    let numerator = (longest as i64 - distance as i64) * 100;
+    let rounded = (numerator + (longest as i64) / 2) / (longest as i64);
+    rounded.clamp(0, 100) as u8
+}
+
+/// One pre-normalized watch-list entry for hot-path screening.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledWatchlistEntry {
+    pub raw: WatchlistEntry,
+    normalized_names: Vec<(String, NormalizedName)>,
+    normalized_identifiers: Vec<String>,
+}
+
+/// A pre-compiled watch list with pre-normalized Arabic names, tokens, and identifiers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledWatchlist {
+    pub version: String,
+    pub entries: Vec<CompiledWatchlistEntry>,
+}
+
+impl CompiledWatchlist {
+    /// Compile a [`PublishedWatchlist`] by pre-normalizing all names, tokens, and identifiers.
+    #[must_use]
+    pub fn compile(published: PublishedWatchlist) -> Self {
+        let entries = published
+            .entries
+            .into_iter()
+            .map(|raw| {
+                let normalized_names = raw
+                    .names
+                    .iter()
+                    .map(|name| (name.clone(), NormalizedName::new(name)))
+                    .collect();
+                let normalized_identifiers = raw
+                    .identifiers
+                    .iter()
+                    .map(|identifier| normalize_identifier(identifier))
+                    .collect();
+                CompiledWatchlistEntry {
+                    raw,
+                    normalized_names,
+                    normalized_identifiers,
+                }
+            })
+            .collect();
+        Self {
+            version: published.version,
+            entries,
+        }
+    }
 }
 
 /// The ECMAScript `\s` set (WhiteSpace + LineTerminator), which differs from `char::is_whitespace`
@@ -630,6 +743,23 @@ pub trait ScreeningProbe {
     fn set_list_versions(&mut self, versions: BTreeMap<String, String>) {
         let _ = versions;
     }
+
+    /// Publishes a pre-compiled watch list, avoiding per-request normalization on the hot path.
+    fn set_compiled_watchlist(&mut self, watchlist: Arc<CompiledWatchlist>) {
+        self.set_entries(
+            watchlist
+                .entries
+                .iter()
+                .map(|entry| entry.raw.clone())
+                .collect(),
+        );
+        let mut versions = BTreeMap::new();
+        versions.insert(
+            ScreeningListType::InternalWatchlist.as_str().to_owned(),
+            watchlist.version.clone(),
+        );
+        self.set_list_versions(versions);
+    }
 }
 
 /// `publishWatchlist`: parse the setting and render it into the provider.
@@ -653,6 +783,7 @@ pub fn publish_watchlist(
 pub struct InternalWatchlistProvider {
     code: String,
     entries: Vec<WatchlistEntry>,
+    compiled: Option<Arc<CompiledWatchlist>>,
     potential_threshold: u8,
     confirmed_threshold: u8,
     versions: BTreeMap<String, String>,
@@ -668,6 +799,7 @@ impl Default for InternalWatchlistProvider {
         Self {
             code: "INTERNAL_WATCHLIST".to_owned(),
             entries: Vec::new(),
+            compiled: None,
             potential_threshold: 75,
             confirmed_threshold: 90,
             versions,
@@ -689,6 +821,7 @@ impl InternalWatchlistProvider {
         Self {
             code: provider_code.unwrap_or(default.code),
             entries,
+            compiled: None,
             potential_threshold: potential_score_threshold.unwrap_or(75),
             confirmed_threshold: confirmed_score_threshold.unwrap_or(90),
             versions: list_versions.unwrap_or(default.versions),
@@ -711,42 +844,85 @@ impl InternalWatchlistProvider {
     #[must_use]
     pub fn lookup(&self, subject: &ScreeningSubject) -> ScreeningResult {
         let mut matches = Vec::new();
-        let mut subject_names: Vec<&str> = subject.names.iter().map(String::as_str).collect();
-        subject_names.extend(subject.aliases.iter().map(String::as_str));
+        let subject_names: Vec<NormalizedName> = subject
+            .names
+            .iter()
+            .chain(subject.aliases.iter())
+            .map(|name| NormalizedName::new(name))
+            .collect();
         let subject_identifier = subject.identifier.as_deref().map(normalize_identifier);
-        for entry in &self.entries {
-            let mut best: u8 = 0;
-            let mut best_name = String::new();
-            for candidate in &entry.names {
-                for name in &subject_names {
-                    let score = name_similarity(candidate, name);
-                    if score > best {
-                        best = score;
-                        best_name.clone_from(candidate);
+
+        if let Some(compiled) = &self.compiled {
+            for entry in &compiled.entries {
+                let mut best: u8 = 0;
+                let mut best_name = String::new();
+                for (candidate, candidate_norm) in &entry.normalized_names {
+                    for name_norm in &subject_names {
+                        let score = normalized_name_similarity(candidate_norm, name_norm);
+                        if score > best {
+                            best = score;
+                            best_name.clone_from(candidate);
+                        }
                     }
                 }
-            }
-            if let Some(identifier) = &subject_identifier {
-                let hit = entry
-                    .identifiers
-                    .iter()
-                    .any(|entry_identifier| normalize_identifier(entry_identifier) == *identifier);
-                if hit {
-                    best = 100;
-                    if best_name.is_empty() {
-                        best_name.clone_from(identifier);
+                if let Some(identifier) = &subject_identifier {
+                    let hit = entry
+                        .normalized_identifiers
+                        .iter()
+                        .any(|entry_identifier| entry_identifier == identifier);
+                    if hit {
+                        best = 100;
+                        if best_name.is_empty() {
+                            best_name.clone_from(identifier);
+                        }
                     }
                 }
+                if best >= self.potential_threshold {
+                    matches.push(ScreeningMatch {
+                        list_type: entry.raw.list_type,
+                        list_name: entry.raw.list_name.clone(),
+                        list_entry_ref: entry.raw.entry_ref.clone(),
+                        matched_name: best_name,
+                        score: best,
+                        attributes: entry.raw.attributes.clone().unwrap_or_default(),
+                    });
+                }
             }
-            if best >= self.potential_threshold {
-                matches.push(ScreeningMatch {
-                    list_type: entry.list_type,
-                    list_name: entry.list_name.clone(),
-                    list_entry_ref: entry.entry_ref.clone(),
-                    matched_name: best_name,
-                    score: best,
-                    attributes: entry.attributes.clone().unwrap_or_default(),
-                });
+        } else {
+            for entry in &self.entries {
+                let mut best: u8 = 0;
+                let mut best_name = String::new();
+                for candidate in &entry.names {
+                    let candidate_norm = NormalizedName::new(candidate);
+                    for name_norm in &subject_names {
+                        let score = normalized_name_similarity(&candidate_norm, name_norm);
+                        if score > best {
+                            best = score;
+                            best_name.clone_from(candidate);
+                        }
+                    }
+                }
+                if let Some(identifier) = &subject_identifier {
+                    let hit = entry.identifiers.iter().any(|entry_identifier| {
+                        normalize_identifier(entry_identifier) == *identifier
+                    });
+                    if hit {
+                        best = 100;
+                        if best_name.is_empty() {
+                            best_name.clone_from(identifier);
+                        }
+                    }
+                }
+                if best >= self.potential_threshold {
+                    matches.push(ScreeningMatch {
+                        list_type: entry.list_type,
+                        list_name: entry.list_name.clone(),
+                        list_entry_ref: entry.entry_ref.clone(),
+                        matched_name: best_name,
+                        score: best,
+                        attributes: entry.attributes.clone().unwrap_or_default(),
+                    });
+                }
             }
         }
         let highest_score = matches.iter().map(|hit| hit.score).max();
@@ -784,10 +960,21 @@ impl ScreeningProbe for InternalWatchlistProvider {
 
     fn set_entries(&mut self, entries: Vec<WatchlistEntry>) {
         self.entries = entries;
+        self.compiled = None;
     }
 
     fn set_list_versions(&mut self, versions: BTreeMap<String, String>) {
         self.versions = versions;
+    }
+
+    fn set_compiled_watchlist(&mut self, watchlist: Arc<CompiledWatchlist>) {
+        let mut versions = BTreeMap::new();
+        versions.insert(
+            ScreeningListType::InternalWatchlist.as_str().to_owned(),
+            watchlist.version.clone(),
+        );
+        self.versions = versions;
+        self.compiled = Some(watchlist);
     }
 }
 
@@ -1395,6 +1582,47 @@ mod tests {
         assert_eq!(
             confirmed_match_severity(ScreeningListType::Pep),
             Severity::High
+        );
+    }
+
+    #[test]
+    fn compiled_watchlist_matches_uncompiled_lookup() {
+        let published = PublishedWatchlist {
+            version: "v42".to_owned(),
+            entries: vec![WatchlistEntry {
+                entry_ref: "WL-1".to_owned(),
+                list_type: ScreeningListType::InternalWatchlist,
+                list_name: "Sanctions".to_owned(),
+                names: vec!["أحمد محمد".to_owned()],
+                identifiers: vec!["091-1234567".to_owned()],
+                attributes: None,
+            }],
+        };
+        let compiled = Arc::new(CompiledWatchlist::compile(published.clone()));
+
+        let mut plain_provider = InternalWatchlistProvider::default();
+        plain_provider.set_entries(published.entries);
+        plain_provider.set_list_versions(BTreeMap::from([(
+            ScreeningListType::InternalWatchlist.as_str().to_owned(),
+            published.version,
+        )]));
+
+        let mut compiled_provider = InternalWatchlistProvider::default();
+        compiled_provider.set_compiled_watchlist(compiled);
+
+        let subject = ScreeningSubject {
+            subject_type: ScreeningSubjectType::Merchant,
+            subject_id: "m-1".to_owned(),
+            names: vec!["احمد محمد".to_owned()],
+            identifier: Some("٠٩١١٢٣٤٥٦٧".to_owned()),
+            date_of_birth: None,
+            nationality: None,
+            aliases: Vec::new(),
+        };
+
+        assert_eq!(
+            compiled_provider.lookup(&subject),
+            plain_provider.lookup(&subject)
         );
     }
 }

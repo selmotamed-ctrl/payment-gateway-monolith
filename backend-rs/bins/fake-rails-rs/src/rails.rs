@@ -11,16 +11,17 @@ use std::time::Instant;
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{
-    capture_hold, refund_transaction, release_hold, reserve_account_funds, Reserve,
+    capture_hold_conn, ensure_merchant_presets, refund_transaction_conn, release_hold_conn,
+    reserve_account_funds_conn, Reserve,
 };
 use crate::chaos::{
-    assign_fate, evaluate, latency_for, resolve_rail, FailPhase, FailureMode, RailDescriptor,
-    Scenario,
+    assign_fate, evaluate, get_scenario_cached, latency_for, resolve_rail, FailPhase, FailureMode,
+    RailDescriptor, Scenario,
 };
 use crate::crypto::derive_otp;
 use crate::db::{
-    find_transaction_by_reference, insert_step_event, insert_transaction, now_iso,
-    update_transaction, uuid_v7, NewStepEvent, Transaction,
+    find_transaction_by_reference_conn, insert_step_event_new_conn, insert_transaction_conn,
+    now_iso, update_transaction_conn, uuid_v7, NewStepEvent, Transaction,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::money::{lyd, mask_customer, micros, normalize_amount};
@@ -181,7 +182,12 @@ static STATEMENT_CODE_SETS: [&[&str]; 22] = [
     &["neompay"],
 ];
 
-fn route_table() -> Vec<RailRoute> {
+fn route_table() -> &'static [RailRoute] {
+    static ROUTES: std::sync::OnceLock<Vec<RailRoute>> = std::sync::OnceLock::new();
+    ROUTES.get_or_init(build_route_table).as_slice()
+}
+
+fn build_route_table() -> Vec<RailRoute> {
     let mut routes = vec![
         // Edfali / Sadad / MobiCash OTP pull
         RailRoute {
@@ -832,7 +838,7 @@ struct RailContext<'a> {
     state: &'a AppState,
     request: &'a RailRequest,
     descriptor: &'static RailDescriptor,
-    scenario: Scenario,
+    scenario: std::sync::Arc<Scenario>,
     transaction: Transaction,
     phase: FailPhase,
     body: Value,
@@ -876,33 +882,10 @@ impl RailContext<'_> {
         base
     }
 
-    fn success_response(
-        &mut self,
-        status: &str,
-        extra: Map<String, Value>,
-    ) -> ApiResult<RailResponse> {
-        let settled = (status == "PAID").then(|| self.transaction.normalized_amount_lyd.clone());
-        update_transaction(
-            &self.state.db,
-            &self.transaction.id,
-            &[
-                ("status", json!(status)),
-                ("settled_amount_lyd", json!(settled)),
-            ],
-        )?;
-        self.transaction.status = status.to_owned();
-        self.transaction.settled_amount_lyd = settled;
-        let mut body = self.success_base();
-        body.insert("status".to_owned(), json!(status));
-        body.insert("success".to_owned(), json!(true));
-        body.insert("ActionCode".to_owned(), json!("00"));
-        for (key, value) in extra {
-            body.insert(key, value);
-        }
-        Ok(RailResponse::json(200, Value::Object(body)))
-    }
-
-    fn dispatch_success_webhook(&self, event: &str) -> ApiResult<()> {
+    fn prepare_success_webhook(
+        &self,
+        event: &str,
+    ) -> ApiResult<Vec<crate::webhook::PreparedDelivery>> {
         let mut payload = self.success_base();
         payload.insert("event".to_owned(), json!(event));
         payload.insert("status".to_owned(), json!("PAID"));
@@ -914,7 +897,7 @@ impl RailContext<'_> {
             status: "PAID".to_owned(),
             ..self.transaction.clone()
         };
-        self.state.webhooks.dispatch(&DispatchInput {
+        self.state.webhooks.prepare_dispatch(&DispatchInput {
             transaction: &transaction,
             event,
             payload: Value::Object(payload),
@@ -932,20 +915,17 @@ impl RailContext<'_> {
                     .corrupt_signature_chance_percent,
             },
             headers: BTreeMap::new(),
-        })?;
-        Ok(())
+        })
     }
 }
 
-fn awaiting_body(
-    context: &mut RailContext<'_>,
-    extra: Map<String, Value>,
-) -> ApiResult<RailResponse> {
-    update_transaction(
-        &context.state.db,
-        &context.transaction.id,
-        &[("status", json!("AWAITING_ACTION"))],
-    )?;
+struct RailAction {
+    response: RailResponse,
+    patch: Vec<(&'static str, Value)>,
+    webhook_event: Option<&'static str>,
+}
+
+fn awaiting_body_values(context: &mut RailContext<'_>, extra: Map<String, Value>) -> RailResponse {
     context.transaction.status = "AWAITING_ACTION".to_owned();
     let mut body = Map::new();
     body.insert("reference".to_owned(), json!(context.reference));
@@ -982,7 +962,33 @@ fn awaiting_body(
     for (key, value) in extra {
         body.insert(key, value);
     }
-    Ok(RailResponse::json(200, Value::Object(body)))
+    RailResponse::json(200, Value::Object(body))
+}
+
+fn success_response_action(
+    context: &mut RailContext<'_>,
+    status: &str,
+    extra: Map<String, Value>,
+    webhook_event: Option<&'static str>,
+) -> RailAction {
+    let settled = (status == "PAID").then(|| context.transaction.normalized_amount_lyd.clone());
+    context.transaction.status = status.to_owned();
+    context.transaction.settled_amount_lyd = settled.clone();
+    let mut body = context.success_base();
+    body.insert("status".to_owned(), json!(status));
+    body.insert("success".to_owned(), json!(true));
+    body.insert("ActionCode".to_owned(), json!("00"));
+    for (key, value) in extra {
+        body.insert(key, value);
+    }
+    RailAction {
+        response: RailResponse::json(200, Value::Object(body)),
+        patch: vec![
+            ("status", json!(status)),
+            ("settled_amount_lyd", json!(settled)),
+        ],
+        webhook_event,
+    }
 }
 
 fn failure_body(context: &RailContext<'_>, code: &str, message: &str) -> Value {
@@ -1040,34 +1046,113 @@ fn account_decline(context: &RailContext<'_>, code: &str, message: &str) -> Rail
     RailResponse::json(200, Value::Object(body))
 }
 
-fn record_rail_event(context: &RailContext<'_>, response: &RailResponse) {
+async fn record_rail_event_async(context: &RailContext<'_>, response: &RailResponse) {
+    let duration_ms = context.started_at.elapsed().as_millis() as i64;
+    if should_skip_step_events(context.state) {
+        broadcast_rail_event(context, response, None, duration_ms);
+        return;
+    }
+    let db = context.state.db.clone();
+    let tx_id = context.transaction.id.clone();
+    let gateway_code = context.descriptor.gateway_code;
+    let phase = context.phase.as_str();
+    let method = context.request.method.clone();
+    let path = context.request.path.clone();
     // S-SEC-10: never persist bearer tokens, cookies or API keys from the inbound request.
     let headers = crate::redact::redact_headers(&context.request.headers);
     let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
-    let duration_ms = context.started_at.elapsed().as_millis() as i64;
-    let event_id = insert_step_event(
-        &context.state.db,
+    let request_body_raw: String = context.request.raw_body.chars().take(200_000).collect();
+    let response_status = Some(i64::from(response.status));
+    let response_body_raw: String = response.body_text().chars().take(200_000).collect();
+    let injected_fault = context
+        .fault
+        .as_ref()
+        .map(|fault| fault.failure_mode.as_str());
+    let event_id = db
+        .with_async(move |connection| {
+            insert_step_event_new_conn(
+                connection,
+                &NewStepEvent {
+                    transaction_id: Some(&tx_id),
+                    gateway_code,
+                    phase,
+                    method: &method,
+                    path: &path,
+                    request_headers_json: &headers_json,
+                    request_body_raw: &request_body_raw,
+                    response_status,
+                    response_body_raw: Some(&response_body_raw),
+                    injected_fault,
+                    duration_ms,
+                },
+            )
+        })
+        .await
+        .ok();
+    broadcast_rail_event(context, response, event_id, duration_ms);
+}
+
+fn skip_step_events() -> bool {
+    static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| {
+        std::env::var("FAKE_RAILS_SKIP_STEP_EVENTS")
+            .ok()
+            .is_some_and(|value| {
+                let trimmed = value.trim();
+                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+            })
+    })
+}
+
+fn should_skip_step_events(state: &AppState) -> bool {
+    state.tx_store.is_some() || skip_step_events()
+}
+
+struct PrecomputedRequestAudit {
+    headers_json: String,
+    request_body_raw: String,
+}
+
+fn precompute_request_audit(request: &RailRequest, skip: bool) -> PrecomputedRequestAudit {
+    if skip || skip_step_events() {
+        return PrecomputedRequestAudit {
+            headers_json: String::new(),
+            request_body_raw: String::new(),
+        };
+    }
+    // S-SEC-10: never persist bearer tokens, cookies or API keys from the inbound request.
+    let headers = crate::redact::redact_headers(&request.headers);
+    let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
+    let request_body_raw: String = request.raw_body.chars().take(200_000).collect();
+    PrecomputedRequestAudit {
+        headers_json,
+        request_body_raw,
+    }
+}
+
+fn insert_step_event_for_context(
+    connection: &rusqlite::Connection,
+    context: &RailContext<'_>,
+    audit: &PrecomputedRequestAudit,
+    response: &RailResponse,
+    duration_ms: i64,
+) -> Option<String> {
+    if skip_step_events() {
+        return None;
+    }
+    let response_body_raw: String = response.body_text().chars().take(200_000).collect();
+    insert_step_event_new_conn(
+        connection,
         &NewStepEvent {
             transaction_id: Some(&context.transaction.id),
             gateway_code: context.descriptor.gateway_code,
             phase: context.phase.as_str(),
             method: &context.request.method,
             path: &context.request.path,
-            request_headers_json: &headers_json,
-            request_body_raw: &context
-                .request
-                .raw_body
-                .chars()
-                .take(200_000)
-                .collect::<String>(),
+            request_headers_json: &audit.headers_json,
+            request_body_raw: &audit.request_body_raw,
             response_status: Some(i64::from(response.status)),
-            response_body_raw: Some(
-                &response
-                    .body_text()
-                    .chars()
-                    .take(200_000)
-                    .collect::<String>(),
-            ),
+            response_body_raw: Some(&response_body_raw),
             injected_fault: context
                 .fault
                 .as_ref()
@@ -1075,7 +1160,15 @@ fn record_rail_event(context: &RailContext<'_>, response: &RailResponse) {
             duration_ms,
         },
     )
-    .ok();
+    .ok()
+}
+
+fn broadcast_rail_event(
+    context: &RailContext<'_>,
+    response: &RailResponse,
+    event_id: Option<String>,
+    duration_ms: i64,
+) {
     context.state.hub.broadcast(
         "rail.request",
         json!({
@@ -1097,35 +1190,170 @@ fn record_rail_event(context: &RailContext<'_>, response: &RailResponse) {
     );
 }
 
-fn resolve_or_create(
-    state: &AppState,
+fn commit_action_conn(
+    connection: &rusqlite::Connection,
+    context: &RailContext<'_>,
+    audit: &PrecomputedRequestAudit,
+    action: RailAction,
+    today: &str,
+    duration_ms: i64,
+) -> ApiResult<(
+    RailResponse,
+    Option<String>,
+    Vec<crate::webhook::PreparedDelivery>,
+)> {
+    let RailAction {
+        response,
+        patch,
+        webhook_event,
+    } = action;
+    let prepared_deliveries = match webhook_event {
+        Some(event) => context.prepare_success_webhook(event)?,
+        None => Vec::new(),
+    };
+    let outcome_status = response
+        .body
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if !patch.is_empty() {
+        update_transaction_conn(connection, &context.transaction.id, &patch)?;
+    }
+    apply_account_outcome_conn(connection, today, &context.transaction.id, &outcome_status);
+    if !prepared_deliveries.is_empty() {
+        crate::webhook::WebhookService::insert_deliveries_conn(connection, &prepared_deliveries)?;
+    }
+    let event_id =
+        insert_step_event_for_context(connection, context, audit, &response, duration_ms);
+    Ok((response, event_id, prepared_deliveries))
+}
+
+async fn commit_rail_outcome(
+    context: &RailContext<'_>,
+    action: RailAction,
+) -> ApiResult<RailResponse> {
+    let RailAction {
+        response,
+        patch,
+        webhook_event,
+    } = action;
+    let prepared_deliveries = match webhook_event {
+        Some(event) => context.prepare_success_webhook(event)?,
+        None => Vec::new(),
+    };
+    let duration_ms = context.started_at.elapsed().as_millis() as i64;
+    let outcome_status = response
+        .body
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let today = context.state.db.business_date();
+
+    if let Some(store) = &context.state.tx_store {
+        if !patch.is_empty() {
+            store.apply_patch(
+                &context.transaction.gateway_code,
+                &context.transaction.our_reference,
+                &patch,
+            )?;
+        }
+        store.apply_account_outcome(&today, &context.transaction.id, &outcome_status);
+        if !prepared_deliveries.is_empty() {
+            context
+                .state
+                .webhooks
+                .finalize_dispatch_in_memory(prepared_deliveries);
+        }
+        broadcast_rail_event(context, &response, None, duration_ms);
+        return Ok(response);
+    }
+
+    let skip_events = should_skip_step_events(context.state);
+    let (headers_json, request_body_raw, response_body_raw) = if skip_events {
+        (String::new(), String::new(), String::new())
+    } else {
+        let headers = crate::redact::redact_headers(&context.request.headers);
+        let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
+        let request_body_raw: String = context.request.raw_body.chars().take(200_000).collect();
+        let response_body_raw: String = response.body_text().chars().take(200_000).collect();
+        (headers_json, request_body_raw, response_body_raw)
+    };
+    let tx_id = context.transaction.id.clone();
+    let gateway_code = context.descriptor.gateway_code;
+    let phase = context.phase.as_str();
+    let method = context.request.method.clone();
+    let path = context.request.path.clone();
+    let response_status = Some(i64::from(response.status));
+    let injected_fault = context
+        .fault
+        .as_ref()
+        .map(|fault| fault.failure_mode.as_str());
+    let patch_owned: Vec<(&'static str, Value)> = patch;
+
+    let (event_id, deliveries) = context
+        .state
+        .db
+        .transaction_async(move |connection| {
+            if !patch_owned.is_empty() {
+                update_transaction_conn(connection, &tx_id, &patch_owned)?;
+            }
+            apply_account_outcome_conn(connection, &today, &tx_id, &outcome_status);
+            if !prepared_deliveries.is_empty() {
+                crate::webhook::WebhookService::insert_deliveries_conn(
+                    connection,
+                    &prepared_deliveries,
+                )?;
+            }
+            let event_id = if skip_events {
+                None
+            } else {
+                insert_step_event_new_conn(
+                    connection,
+                    &NewStepEvent {
+                        transaction_id: Some(&tx_id),
+                        gateway_code,
+                        phase,
+                        method: &method,
+                        path: &path,
+                        request_headers_json: &headers_json,
+                        request_body_raw: &request_body_raw,
+                        response_status,
+                        response_body_raw: Some(&response_body_raw),
+                        injected_fault,
+                        duration_ms,
+                    },
+                )
+                .ok()
+            };
+            Ok((event_id, prepared_deliveries))
+        })
+        .await?;
+
+    if !deliveries.is_empty() {
+        context.state.webhooks.finalize_dispatch(&deliveries);
+    }
+    broadcast_rail_event(context, &response, event_id, duration_ms);
+    Ok(response)
+}
+
+fn build_new_transaction(
+    config: &crate::config::Config,
     request: &RailRequest,
     descriptor: &'static RailDescriptor,
-    params: &BTreeMap<String, String>,
+    reference: &str,
     scenario: &Scenario,
 ) -> ApiResult<Transaction> {
-    let path_reference = params
-        .get("ref")
-        .or_else(|| params.get("id"))
-        .or_else(|| params.get("uuid"))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .or_else(|| reference_from_path(&request.path));
-    let reference = path_reference.unwrap_or_else(|| extract_reference(&request.body, request));
-    if let Some(existing) =
-        find_transaction_by_reference(&state.db, descriptor.gateway_code, &reference)?
-    {
-        return Ok(existing);
-    }
     let wire = extract_amount(&request.body);
     let (requested_wire, normalized_lyd, _scale) = normalize_amount(descriptor.gateway_code, &wire);
     let customer = extract_customer(&request.body);
     let seed = format!("{}:{}", descriptor.rail_code, reference);
     let fate = assign_fate(scenario, &seed);
     let otp = derive_otp(
-        &state.config.seeder_token,
+        &config.seeder_token,
         descriptor.rail_code,
-        &reference,
+        reference,
         descriptor.otp_length,
     );
     let requested_webhook = deep_find(
@@ -1136,7 +1364,7 @@ fn resolve_or_create(
     if let Some(url) = &requested_webhook {
         if !crate::webhook::webhook_target_allowed(
             url,
-            &crate::webhook::allowed_webhook_hosts(&state.config),
+            &crate::webhook::allowed_webhook_hosts(config),
         ) {
             return Err(ApiError::new(
                 400,
@@ -1193,7 +1421,7 @@ fn resolve_or_create(
         gateway_code: descriptor.gateway_code.to_owned(),
         rail_code: descriptor.rail_code.to_owned(),
         env: env.to_owned(),
-        our_reference: reference.clone(),
+        our_reference: reference.to_owned(),
         provider_reference,
         network_reference,
         idempotency_key: request.header("idempotency-key").map(str::to_owned),
@@ -1238,36 +1466,111 @@ fn resolve_or_create(
         created_at: now_iso(),
         updated_at: now_iso(),
     };
-    insert_transaction(&state.db, &transaction)?;
     Ok(transaction)
 }
 
-fn apply_account_outcome(context: &RailContext<'_>, body: &Value) {
-    let status = body
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    match status.as_str() {
+fn apply_account_outcome_conn(
+    connection: &rusqlite::Connection,
+    today: &str,
+    transaction_id: &str,
+    status: &str,
+) {
+    match status {
         "PAID" | "SUCCEEDED" => {
-            let _ = capture_hold(&context.state.db, &context.transaction.id, None);
+            let _ = capture_hold_conn(connection, today, transaction_id, None);
         }
         "REFUNDED" => {
-            let _ = refund_transaction(
-                &context.state.db,
-                &context.transaction.id,
+            let _ = refund_transaction_conn(
+                connection,
+                transaction_id,
                 None,
                 "Refund returned to the test customer account",
             );
         }
         "FAILED" | "CANCELLED" => {
-            let _ = release_hold(
-                &context.state.db,
-                &context.transaction.id,
+            let _ = release_hold_conn(
+                connection,
+                transaction_id,
                 &format!("Rail answered {status}"),
             );
         }
         _ => {}
+    }
+}
+
+enum CoalescedStep {
+    Done {
+        transaction: Transaction,
+        fault: Option<crate::chaos::ChaosDecision>,
+        response: RailResponse,
+        event_id: Option<String>,
+        deliveries: Vec<crate::webhook::PreparedDelivery>,
+        duration_ms: i64,
+    },
+    ContinueAsync {
+        transaction: Transaction,
+        fault: Option<crate::chaos::ChaosDecision>,
+        delay: u64,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rail_context<'a>(
+    state: &'a AppState,
+    request: &'a RailRequest,
+    descriptor: &'static RailDescriptor,
+    scenario: std::sync::Arc<Scenario>,
+    transaction: Transaction,
+    phase: FailPhase,
+    fault: Option<crate::chaos::ChaosDecision>,
+    started_at: Instant,
+) -> RailContext<'a> {
+    let mut context = RailContext {
+        state,
+        request,
+        descriptor,
+        scenario,
+        transaction,
+        phase,
+        body: request.body.clone(),
+        reference: String::new(),
+        mode: String::new(),
+        fault,
+        started_at,
+    };
+    context
+        .reference
+        .clone_from(&context.transaction.our_reference);
+    context
+        .mode
+        .clone_from(&context.transaction.collection_mode);
+    context
+}
+
+fn run_pure_handler(handler: Handler, context: &mut RailContext<'_>) -> Option<RailAction> {
+    match handler {
+        Handler::OtpInitiate => Some(RailAction {
+            response: awaiting_body_values(context, Map::new()),
+            patch: vec![("status", json!("AWAITING_ACTION"))],
+            webhook_event: None,
+        }),
+        Handler::OtpConfirm => Some(otp_confirm(context)),
+        Handler::AsyncInitiate => Some(async_initiate(context)),
+        Handler::RedirectInitiate => Some(redirect_initiate(context)),
+        Handler::Inquiry => Some(RailAction {
+            response: inquiry(context),
+            patch: Vec::new(),
+            webhook_event: None,
+        }),
+        Handler::Refund => Some(refund(context)),
+        Handler::Cancel => Some(cancel(context)),
+        Handler::AsyncConfirm => Some(async_confirm(context)),
+        Handler::Token => Some(RailAction {
+            response: token_endpoint(context),
+            patch: Vec::new(),
+            webhook_event: None,
+        }),
+        Handler::LedgerExport | Handler::Statement => None,
     }
 }
 
@@ -1301,9 +1604,9 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         "evopay" => vec!["evopay", "evo_pay"],
         _ => vec![descriptor.gateway_code],
     };
-    let route = match_route(&table, &codes, &request.method, &request.path).or_else(|| {
+    let route = match_route(table, &codes, &request.method, &request.path).or_else(|| {
         match_route(
-            &table,
+            table,
             &codes,
             &request.method,
             request.path.trim_end_matches('/'),
@@ -1320,147 +1623,739 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         ));
     };
     let started_at = Instant::now();
-    let scenario = crate::chaos::get_scenario(&state.db, descriptor.rail_code)?;
-    let transaction = resolve_or_create(state, request, descriptor, &params, &scenario)?;
-    let pinned = (
-        transaction
-            .assigned_fail_phase
-            .as_deref()
-            .and_then(FailPhase::parse),
-        transaction
-            .assigned_failure_mode
-            .as_deref()
-            .and_then(FailureMode::parse),
-    );
-    let fault = evaluate(
-        &request.body,
-        &request.raw_body,
-        &scenario,
-        route.phase,
-        Some(pinned),
-    );
-    let mut context = RailContext {
-        state,
-        request,
-        descriptor,
-        scenario: scenario.clone(),
-        transaction,
-        phase: route.phase,
-        body: request.body.clone(),
-        reference: String::new(),
-        mode: String::new(),
-        fault: fault.clone(),
-        started_at,
+    let scenario = if let Some(cached) = state.db.cached_scenario(descriptor.rail_code) {
+        cached
+    } else {
+        let db = state.db.clone();
+        let rail_code = descriptor.rail_code;
+        tokio::task::spawn_blocking(move || get_scenario_cached(&db, rail_code))
+            .await
+            .map_err(|error| {
+                ApiError::new(
+                    500,
+                    "DB_TASK_JOIN_FAILED",
+                    format!("scenario lookup failed: {error}"),
+                )
+            })??
     };
-    context
-        .reference
-        .clone_from(&context.transaction.our_reference);
-    context
-        .mode
-        .clone_from(&context.transaction.collection_mode);
+    let path_reference = params
+        .get("ref")
+        .or_else(|| params.get("id"))
+        .or_else(|| params.get("uuid"))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| reference_from_path(&request.path));
+    let reference = path_reference.unwrap_or_else(|| extract_reference(&request.body, request));
+    let is_initiate = route.phase == FailPhase::Initiate;
+    if is_initiate && state.tx_store.is_none() {
+        if let Some(merchant_id) = request
+            .header("x-pg-merchant-id")
+            .or_else(|| request.header("x-merchant-id"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !state.db.is_merchant_seeded(merchant_id) {
+                let db = state.db.clone();
+                let merchant_id = merchant_id.to_owned();
+                tokio::task::spawn_blocking(move || ensure_merchant_presets(&db, &merchant_id))
+                    .await
+                    .map_err(|error| {
+                        ApiError::new(
+                            500,
+                            "DB_TASK_JOIN_FAILED",
+                            format!("merchant preset seed failed: {error}"),
+                        )
+                    })??;
+            }
+        }
+    }
 
-    if route.phase == FailPhase::Initiate && context.transaction.account_id.is_none() {
-        let identifier = extract_customer(&context.body)
-            .or_else(|| context.transaction.customer_identifier_masked.clone());
-        let merchant_id = context.transaction.merchant_id.clone().or_else(|| {
-            context
-                .request
-                .header("x-pg-merchant-id")
-                .map(str::to_owned)
-        });
-        let hold = reserve_account_funds(
-            &state.db,
-            &Reserve {
-                rail_code: descriptor.rail_code,
-                gateway_code: descriptor.gateway_code,
-                identifier: identifier.as_deref(),
-                transaction_id: &context.transaction.id,
-                amount_lyd: &context.transaction.normalized_amount_lyd,
-                merchant_id: merchant_id.as_deref(),
-            },
-        )?;
-        if !hold.allowed {
-            update_transaction(
-                &state.db,
-                &context.transaction.id,
-                &[("status", json!("FAILED"))],
+    let today = state.db.business_date();
+    let route_phase = route.phase;
+    let route_handler = route.handler;
+    let skip_events = should_skip_step_events(state);
+    let audit = precompute_request_audit(request, skip_events);
+
+    // For non-initiate requests (OtpConfirm, AsyncConfirm, Inquiry, etc.), look up the
+    // transaction on `tx_store` (when enabled) or `read_pool` first so fault evaluation,
+    // handler logic, webhook HMAC signing/JSON serialization, and header redaction all run
+    // outside the writer lock.
+    let existing_tx = if !is_initiate {
+        if let Some(store) = &state.tx_store {
+            if let Some(tx) = store.get_by_reference(descriptor.gateway_code, &reference) {
+                Some(tx)
+            } else {
+                let gateway_code = descriptor.gateway_code;
+                let ref_lookup = reference.clone();
+                state
+                    .db
+                    .read_async(move |connection| {
+                        find_transaction_by_reference_conn(connection, gateway_code, &ref_lookup)
+                    })
+                    .await?
+            }
+        } else {
+            let gateway_code = descriptor.gateway_code;
+            let ref_lookup = reference.clone();
+            state
+                .db
+                .read_async(move |connection| {
+                    find_transaction_by_reference_conn(connection, gateway_code, &ref_lookup)
+                })
+                .await?
+        }
+    } else {
+        None
+    };
+
+    let step = if let Some(tx) = existing_tx {
+        let pinned = (
+            tx.assigned_fail_phase.as_deref().and_then(FailPhase::parse),
+            tx.assigned_failure_mode
+                .as_deref()
+                .and_then(FailureMode::parse),
+        );
+        let fault = evaluate(
+            &request.body,
+            &request.raw_body,
+            &scenario,
+            route_phase,
+            Some(pinned),
+        );
+        let mut context = build_rail_context(
+            state,
+            request,
+            descriptor,
+            scenario.clone(),
+            tx,
+            route_phase,
+            fault,
+            started_at,
+        );
+        let delay = latency_for(
+            &scenario,
+            &format!("{}:{}", context.transaction.id, route_phase.as_str()),
+        );
+        let needs_timeout_hang = context
+            .fault
+            .as_ref()
+            .is_some_and(|f| f.failure_mode == FailureMode::TimeoutHangAboveStepTtl);
+        if delay > 0 || needs_timeout_hang {
+            CoalescedStep::ContinueAsync {
+                transaction: context.transaction,
+                fault: context.fault,
+                delay,
+            }
+        } else {
+            let duration_ms = started_at.elapsed().as_millis() as i64;
+            if let Some(decision) = apply_sync_hard_fault(&context) {
+                let event_id = if decision.abort || skip_events {
+                    None
+                } else {
+                    let db = state.db.clone();
+                    let tx_id = context.transaction.id.clone();
+                    let gateway_code = descriptor.gateway_code;
+                    let phase = route_phase.as_str();
+                    let method = request.method.clone();
+                    let path = request.path.clone();
+                    let headers_json = audit.headers_json;
+                    let request_body_raw = audit.request_body_raw;
+                    let response_status = Some(i64::from(decision.status));
+                    let response_body_raw: String =
+                        decision.body_text().chars().take(200_000).collect();
+                    let injected_fault = context
+                        .fault
+                        .as_ref()
+                        .map(|fault| fault.failure_mode.as_str());
+                    db.with_async(move |connection| {
+                        Ok(insert_step_event_new_conn(
+                            connection,
+                            &NewStepEvent {
+                                transaction_id: Some(&tx_id),
+                                gateway_code,
+                                phase,
+                                method: &method,
+                                path: &path,
+                                request_headers_json: &headers_json,
+                                request_body_raw: &request_body_raw,
+                                response_status,
+                                response_body_raw: Some(&response_body_raw),
+                                injected_fault,
+                                duration_ms,
+                            },
+                        )
+                        .ok())
+                    })
+                    .await?
+                };
+                CoalescedStep::Done {
+                    transaction: context.transaction,
+                    fault: context.fault,
+                    response: decision,
+                    event_id,
+                    deliveries: Vec::new(),
+                    duration_ms,
+                }
+            } else {
+                let maybe_action = context
+                    .fault
+                    .clone()
+                    .and_then(|decision| finalize_fault(&mut context, &decision))
+                    .or_else(|| run_pure_handler(route_handler, &mut context));
+                if let Some(action) = maybe_action {
+                    let RailAction {
+                        response,
+                        patch,
+                        webhook_event,
+                    } = action;
+                    let prepared_deliveries = match webhook_event {
+                        Some(event) => context.prepare_success_webhook(event)?,
+                        None => Vec::new(),
+                    };
+                    let outcome_status = response
+                        .body
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_ascii_uppercase();
+                    if let Some(store) = &state.tx_store {
+                        if !patch.is_empty() {
+                            store.apply_patch(
+                                &context.transaction.gateway_code,
+                                &context.transaction.our_reference,
+                                &patch,
+                            )?;
+                        }
+                        store.apply_account_outcome(
+                            &today,
+                            &context.transaction.id,
+                            &outcome_status,
+                        );
+                        CoalescedStep::Done {
+                            transaction: context.transaction,
+                            fault: context.fault,
+                            response,
+                            event_id: None,
+                            deliveries: prepared_deliveries,
+                            duration_ms,
+                        }
+                    } else {
+                        let response_status = Some(i64::from(response.status));
+                        let response_body_raw: String = if skip_events {
+                            String::new()
+                        } else {
+                            response.body_text().chars().take(200_000).collect()
+                        };
+                        let tx_id = context.transaction.id.clone();
+                        let gateway_code = descriptor.gateway_code;
+                        let phase = route_phase.as_str();
+                        let method = request.method.clone();
+                        let path = request.path.clone();
+                        let headers_json = audit.headers_json;
+                        let request_body_raw = audit.request_body_raw;
+                        let injected_fault = context
+                            .fault
+                            .as_ref()
+                            .map(|fault| fault.failure_mode.as_str());
+                        let (event_id, deliveries) = state
+                            .db
+                            .transaction_async(move |connection| {
+                                if !patch.is_empty() {
+                                    update_transaction_conn(connection, &tx_id, &patch)?;
+                                }
+                                apply_account_outcome_conn(
+                                    connection,
+                                    &today,
+                                    &tx_id,
+                                    &outcome_status,
+                                );
+                                if !prepared_deliveries.is_empty() {
+                                    crate::webhook::WebhookService::insert_deliveries_conn(
+                                        connection,
+                                        &prepared_deliveries,
+                                    )?;
+                                }
+                                let event_id = if skip_events {
+                                    None
+                                } else {
+                                    insert_step_event_new_conn(
+                                        connection,
+                                        &NewStepEvent {
+                                            transaction_id: Some(&tx_id),
+                                            gateway_code,
+                                            phase,
+                                            method: &method,
+                                            path: &path,
+                                            request_headers_json: &headers_json,
+                                            request_body_raw: &request_body_raw,
+                                            response_status,
+                                            response_body_raw: Some(&response_body_raw),
+                                            injected_fault,
+                                            duration_ms,
+                                        },
+                                    )
+                                    .ok()
+                                };
+                                Ok((event_id, prepared_deliveries))
+                            })
+                            .await?;
+                        CoalescedStep::Done {
+                            transaction: context.transaction,
+                            fault: context.fault,
+                            response,
+                            event_id,
+                            deliveries,
+                            duration_ms,
+                        }
+                    }
+                } else {
+                    CoalescedStep::ContinueAsync {
+                        transaction: context.transaction,
+                        fault: context.fault,
+                        delay: 0,
+                    }
+                }
+            }
+        }
+    } else if let Some(store) = &state.tx_store {
+        let mut tx = match store.get_by_reference(descriptor.gateway_code, &reference) {
+            Some(existing) => existing,
+            None => {
+                build_new_transaction(&state.config, request, descriptor, &reference, &scenario)?
+            }
+        };
+        let mut declined_hold = None;
+        if is_initiate && tx.account_id.is_none() {
+            let identifier =
+                extract_customer(&request.body).or_else(|| tx.customer_identifier_masked.clone());
+            let merchant_id = tx
+                .merchant_id
+                .clone()
+                .or_else(|| request.header("x-pg-merchant-id").map(str::to_owned));
+            let hold = store.reserve_account_funds(
+                &today,
+                &Reserve {
+                    rail_code: descriptor.rail_code,
+                    gateway_code: descriptor.gateway_code,
+                    identifier: identifier.as_deref(),
+                    transaction_id: &tx.id,
+                    amount_lyd: &tx.normalized_amount_lyd,
+                    merchant_id: merchant_id.as_deref(),
+                },
             )?;
-            context.transaction.status = "FAILED".to_owned();
-            let declined = account_decline(
-                &context,
-                hold.decline_code.unwrap_or("INSUFFICIENT_FUNDS"),
-                hold.decline_message
-                    .as_deref()
-                    .unwrap_or("Declined by the test customer account"),
+            if !hold.allowed {
+                tx.status = "FAILED".to_owned();
+                declined_hold = Some((
+                    hold.decline_code.unwrap_or("INSUFFICIENT_FUNDS"),
+                    hold.decline_message
+                        .unwrap_or_else(|| "Declined by the test customer account".to_owned()),
+                ));
+            } else {
+                if let Some(static_otp) = &hold.account.static_otp {
+                    tx.expected_otp = Some(static_otp.clone());
+                }
+                tx.account_id = Some(hold.account.id);
+                tx.held_amount_lyd = Some(tx.normalized_amount_lyd.clone());
+            }
+        }
+        store.upsert(tx.clone());
+
+        let pinned = (
+            tx.assigned_fail_phase.as_deref().and_then(FailPhase::parse),
+            tx.assigned_failure_mode
+                .as_deref()
+                .and_then(FailureMode::parse),
+        );
+        let fault = evaluate(
+            &request.body,
+            &request.raw_body,
+            &scenario,
+            route_phase,
+            Some(pinned),
+        );
+        let mut context = build_rail_context(
+            state,
+            request,
+            descriptor,
+            scenario.clone(),
+            tx,
+            route_phase,
+            fault,
+            started_at,
+        );
+
+        if let Some((decline_code, decline_message)) = declined_hold {
+            let declined = account_decline(&context, decline_code, &decline_message);
+            let duration_ms = started_at.elapsed().as_millis() as i64;
+            CoalescedStep::Done {
+                transaction: context.transaction,
+                fault: context.fault,
+                response: declined,
+                event_id: None,
+                deliveries: Vec::new(),
+                duration_ms,
+            }
+        } else {
+            let delay = latency_for(
+                &scenario,
+                &format!("{}:{}", context.transaction.id, route_phase.as_str()),
             );
-            record_rail_event(&context, &declined);
-            return Ok(declined);
+            let needs_timeout_hang = context
+                .fault
+                .as_ref()
+                .is_some_and(|f| f.failure_mode == FailureMode::TimeoutHangAboveStepTtl);
+            if delay > 0 || needs_timeout_hang {
+                CoalescedStep::ContinueAsync {
+                    transaction: context.transaction,
+                    fault: context.fault,
+                    delay,
+                }
+            } else {
+                let duration_ms = started_at.elapsed().as_millis() as i64;
+                if let Some(decision) = apply_sync_hard_fault(&context) {
+                    CoalescedStep::Done {
+                        transaction: context.transaction,
+                        fault: context.fault,
+                        response: decision,
+                        event_id: None,
+                        deliveries: Vec::new(),
+                        duration_ms,
+                    }
+                } else {
+                    let maybe_action = context
+                        .fault
+                        .clone()
+                        .and_then(|decision| finalize_fault(&mut context, &decision))
+                        .or_else(|| run_pure_handler(route_handler, &mut context));
+                    if let Some(action) = maybe_action {
+                        let RailAction {
+                            response,
+                            patch,
+                            webhook_event,
+                        } = action;
+                        let prepared_deliveries = match webhook_event {
+                            Some(event) => context.prepare_success_webhook(event)?,
+                            None => Vec::new(),
+                        };
+                        let outcome_status = response
+                            .body
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_ascii_uppercase();
+                        if !patch.is_empty() {
+                            store.apply_patch(
+                                &context.transaction.gateway_code,
+                                &context.transaction.our_reference,
+                                &patch,
+                            )?;
+                        }
+                        store.apply_account_outcome(
+                            &today,
+                            &context.transaction.id,
+                            &outcome_status,
+                        );
+                        CoalescedStep::Done {
+                            transaction: context.transaction,
+                            fault: context.fault,
+                            response,
+                            event_id: None,
+                            deliveries: prepared_deliveries,
+                            duration_ms,
+                        }
+                    } else {
+                        CoalescedStep::ContinueAsync {
+                            transaction: context.transaction,
+                            fault: context.fault,
+                            delay: 0,
+                        }
+                    }
+                }
+            }
         }
-        if let Some(static_otp) = &hold.account.static_otp {
-            update_transaction(
-                &state.db,
-                &context.transaction.id,
-                &[("expected_otp", json!(static_otp))],
-            )?;
-            context.transaction.expected_otp = Some(static_otp.clone());
-        }
-        context.transaction.account_id = Some(hold.account.id.clone());
-    }
+    } else {
+        let state_owned = state.clone();
+        let request_owned = request.clone();
+        let scenario_for_tx = scenario.clone();
+        state
+            .db
+            .transaction_async(move |connection| {
+                let mut tx = match find_transaction_by_reference_conn(
+                    connection,
+                    descriptor.gateway_code,
+                    &reference,
+                )? {
+                    Some(existing) => existing,
+                    None => {
+                        let created = build_new_transaction(
+                            &state_owned.config,
+                            &request_owned,
+                            descriptor,
+                            &reference,
+                            &scenario_for_tx,
+                        )?;
+                        insert_transaction_conn(connection, &created)?;
+                        created
+                    }
+                };
+                let mut declined_hold = None;
+                if is_initiate && tx.account_id.is_none() {
+                    let identifier = extract_customer(&request_owned.body)
+                        .or_else(|| tx.customer_identifier_masked.clone());
+                    let merchant_id = tx
+                        .merchant_id
+                        .clone()
+                        .or_else(|| request_owned.header("x-pg-merchant-id").map(str::to_owned));
+                    let hold = reserve_account_funds_conn(
+                        connection,
+                        &today,
+                        &Reserve {
+                            rail_code: descriptor.rail_code,
+                            gateway_code: descriptor.gateway_code,
+                            identifier: identifier.as_deref(),
+                            transaction_id: &tx.id,
+                            amount_lyd: &tx.normalized_amount_lyd,
+                            merchant_id: merchant_id.as_deref(),
+                        },
+                    )?;
+                    if !hold.allowed {
+                        update_transaction_conn(
+                            connection,
+                            &tx.id,
+                            &[("status", json!("FAILED"))],
+                        )?;
+                        tx.status = "FAILED".to_owned();
+                        declined_hold = Some((
+                            hold.decline_code.unwrap_or("INSUFFICIENT_FUNDS"),
+                            hold.decline_message.unwrap_or_else(|| {
+                                "Declined by the test customer account".to_owned()
+                            }),
+                        ));
+                    } else {
+                        if let Some(static_otp) = &hold.account.static_otp {
+                            update_transaction_conn(
+                                connection,
+                                &tx.id,
+                                &[("expected_otp", json!(static_otp))],
+                            )?;
+                            tx.expected_otp = Some(static_otp.clone());
+                        }
+                        tx.account_id = Some(hold.account.id);
+                    }
+                }
 
-    let delay = latency_for(
-        &scenario,
-        &format!("{}:{}", context.transaction.id, route.phase.as_str()),
-    );
-    if delay > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-    }
+                let pinned = (
+                    tx.assigned_fail_phase.as_deref().and_then(FailPhase::parse),
+                    tx.assigned_failure_mode
+                        .as_deref()
+                        .and_then(FailureMode::parse),
+                );
+                let fault = evaluate(
+                    &request_owned.body,
+                    &request_owned.raw_body,
+                    &scenario_for_tx,
+                    route_phase,
+                    Some(pinned),
+                );
+                let mut context = build_rail_context(
+                    &state_owned,
+                    &request_owned,
+                    descriptor,
+                    scenario_for_tx.clone(),
+                    tx,
+                    route_phase,
+                    fault,
+                    started_at,
+                );
 
-    if let Some(decision) = apply_hard_fault(state, &context).await {
-        // TS returns without recording a step event when the socket is destroyed (499).
-        if !decision.abort {
-            record_rail_event(&context, &decision);
-        }
-        return Ok(decision);
-    }
-    if let Some(decision) = context.fault.clone() {
-        if let Some(business) = finalize_fault(&mut context, &decision)? {
-            apply_account_outcome(&context, &business.body);
-            record_rail_event(&context, &business);
-            return Ok(business);
-        }
-    }
+                if let Some((decline_code, decline_message)) = declined_hold {
+                    let declined = account_decline(&context, decline_code, &decline_message);
+                    let duration_ms = started_at.elapsed().as_millis() as i64;
+                    let event_id = insert_step_event_for_context(
+                        connection,
+                        &context,
+                        &audit,
+                        &declined,
+                        duration_ms,
+                    );
+                    return Ok(CoalescedStep::Done {
+                        transaction: context.transaction,
+                        fault: context.fault,
+                        response: declined,
+                        event_id,
+                        deliveries: Vec::new(),
+                        duration_ms,
+                    });
+                }
 
-    let result = match route.handler {
-        Handler::OtpInitiate => awaiting_body(&mut context, Map::new())?,
-        Handler::OtpConfirm => otp_confirm(&mut context).await?,
-        Handler::AsyncInitiate => async_initiate(&mut context)?,
-        Handler::RedirectInitiate => redirect_initiate(&mut context)?,
-        Handler::Inquiry => inquiry(&context),
-        Handler::Refund => refund(&mut context).await?,
-        Handler::Cancel => cancel(&mut context)?,
-        Handler::AsyncConfirm => async_confirm(&mut context).await?,
-        Handler::Token => token_endpoint(&context),
-        Handler::LedgerExport => ledger_export(state, &context)?,
-        Handler::Statement => statement(state, &context)?,
+                let delay = latency_for(
+                    &scenario_for_tx,
+                    &format!("{}:{}", context.transaction.id, route_phase.as_str()),
+                );
+                let needs_timeout_hang = context
+                    .fault
+                    .as_ref()
+                    .is_some_and(|f| f.failure_mode == FailureMode::TimeoutHangAboveStepTtl);
+                if delay > 0 || needs_timeout_hang {
+                    return Ok(CoalescedStep::ContinueAsync {
+                        transaction: context.transaction,
+                        fault: context.fault,
+                        delay,
+                    });
+                }
+
+                let duration_ms = started_at.elapsed().as_millis() as i64;
+                if let Some(decision) = apply_sync_hard_fault(&context) {
+                    let event_id = if decision.abort {
+                        None
+                    } else {
+                        insert_step_event_for_context(
+                            connection,
+                            &context,
+                            &audit,
+                            &decision,
+                            duration_ms,
+                        )
+                    };
+                    return Ok(CoalescedStep::Done {
+                        transaction: context.transaction,
+                        fault: context.fault,
+                        response: decision,
+                        event_id,
+                        deliveries: Vec::new(),
+                        duration_ms,
+                    });
+                }
+
+                if let Some(decision) = context.fault.clone() {
+                    if let Some(action) = finalize_fault(&mut context, &decision) {
+                        let (response, event_id, deliveries) = commit_action_conn(
+                            connection,
+                            &context,
+                            &audit,
+                            action,
+                            &today,
+                            duration_ms,
+                        )?;
+                        return Ok(CoalescedStep::Done {
+                            transaction: context.transaction,
+                            fault: context.fault,
+                            response,
+                            event_id,
+                            deliveries,
+                            duration_ms,
+                        });
+                    }
+                }
+
+                let Some(action) = run_pure_handler(route_handler, &mut context) else {
+                    return Ok(CoalescedStep::ContinueAsync {
+                        transaction: context.transaction,
+                        fault: context.fault,
+                        delay: 0,
+                    });
+                };
+                let (response, event_id, deliveries) =
+                    commit_action_conn(connection, &context, &audit, action, &today, duration_ms)?;
+                Ok(CoalescedStep::Done {
+                    transaction: context.transaction,
+                    fault: context.fault,
+                    response,
+                    event_id,
+                    deliveries,
+                    duration_ms,
+                })
+            })
+            .await?
     };
-    apply_account_outcome(&context, &result.body);
-    record_rail_event(&context, &result);
-    Ok(result)
+
+    match step {
+        CoalescedStep::Done {
+            transaction,
+            fault,
+            response,
+            event_id,
+            deliveries,
+            duration_ms,
+        } => {
+            if !deliveries.is_empty() {
+                if state.tx_store.is_some() {
+                    state.webhooks.finalize_dispatch_in_memory(deliveries);
+                } else {
+                    state.webhooks.finalize_dispatch(&deliveries);
+                }
+            }
+            if !response.abort {
+                let context = build_rail_context(
+                    state,
+                    request,
+                    descriptor,
+                    scenario,
+                    transaction,
+                    route.phase,
+                    fault,
+                    started_at,
+                );
+                broadcast_rail_event(&context, &response, event_id, duration_ms);
+            }
+            Ok(response)
+        }
+        CoalescedStep::ContinueAsync {
+            transaction,
+            fault,
+            delay,
+        } => {
+            let mut context = build_rail_context(
+                state,
+                request,
+                descriptor,
+                scenario,
+                transaction,
+                route.phase,
+                fault,
+                started_at,
+            );
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+
+            if let Some(decision) = apply_hard_fault(state, &context).await {
+                // TS returns without recording a step event when the socket is destroyed (499).
+                if !decision.abort {
+                    record_rail_event_async(&context, &decision).await;
+                }
+                return Ok(decision);
+            }
+            if let Some(decision) = context.fault.clone() {
+                if let Some(action) = finalize_fault(&mut context, &decision) {
+                    return commit_rail_outcome(&context, action).await;
+                }
+            }
+
+            let action = match run_pure_handler(route.handler, &mut context) {
+                Some(action) => action,
+                None => match route.handler {
+                    Handler::LedgerExport => RailAction {
+                        response: ledger_export(state, &context).await?,
+                        patch: Vec::new(),
+                        webhook_event: None,
+                    },
+                    Handler::Statement => RailAction {
+                        response: statement(state, &context).await?,
+                        patch: Vec::new(),
+                        webhook_event: None,
+                    },
+                    _ => unreachable!("all other handlers are pure"),
+                },
+            };
+            commit_rail_outcome(&context, action).await
+        }
+    }
 }
 
-async fn apply_hard_fault(state: &AppState, context: &RailContext<'_>) -> Option<RailResponse> {
+fn apply_sync_hard_fault(context: &RailContext<'_>) -> Option<RailResponse> {
     let fault = context.fault.as_ref()?;
     match fault.failure_mode {
-        FailureMode::TimeoutHangAboveStepTtl => {
-            tokio::time::sleep(std::time::Duration::from_millis(
-                state.config.timeout_hang_ms,
-            ))
-            .await;
-            Some(RailResponse::json(
-                504,
-                json!({"error": "gateway_timeout", "message": "Upstream switch did not respond"}),
-            ))
-        }
         FailureMode::SocketResetMidStream => {
             // TS destroys the socket before writing a response. The transport terminates the
             // accepted connection (the peer observes an RST, not a clean end of stream); the 499
@@ -1483,123 +2378,119 @@ async fn apply_hard_fault(state: &AppState, context: &RailContext<'_>) -> Option
     }
 }
 
+async fn apply_hard_fault(state: &AppState, context: &RailContext<'_>) -> Option<RailResponse> {
+    let fault = context.fault.as_ref()?;
+    match fault.failure_mode {
+        FailureMode::TimeoutHangAboveStepTtl => {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                state.config.timeout_hang_ms,
+            ))
+            .await;
+            Some(RailResponse::json(
+                504,
+                json!({"error": "gateway_timeout", "message": "Upstream switch did not respond"}),
+            ))
+        }
+        _ => apply_sync_hard_fault(context),
+    }
+}
+
 fn finalize_fault(
     context: &mut RailContext<'_>,
     fault: &crate::chaos::ChaosDecision,
-) -> ApiResult<Option<RailResponse>> {
+) -> Option<RailAction> {
     match fault.failure_mode {
         FailureMode::TerminalDeclineInsufficientFunds => {
-            update_transaction(
-                &context.state.db,
-                &context.transaction.id,
-                &[("status", json!("FAILED"))],
-            )?;
             context.transaction.status = "FAILED".to_owned();
-            Ok(Some(RailResponse::json(
-                200,
-                failure_body(context, "INSUFFICIENT_FUNDS", "Insufficient funds"),
-            )))
+            Some(RailAction {
+                response: RailResponse::json(
+                    200,
+                    failure_body(context, "INSUFFICIENT_FUNDS", "Insufficient funds"),
+                ),
+                patch: vec![("status", json!("FAILED"))],
+                webhook_event: None,
+            })
         }
         FailureMode::LimitExceededCustomerCeiling => {
-            update_transaction(
-                &context.state.db,
-                &context.transaction.id,
-                &[("status", json!("FAILED"))],
-            )?;
             context.transaction.status = "FAILED".to_owned();
-            Ok(Some(RailResponse::json(
-                200,
-                failure_body(context, "LIMIT_EXCEEDED", "Customer limit exceeded"),
-            )))
+            Some(RailAction {
+                response: RailResponse::json(
+                    200,
+                    failure_body(context, "LIMIT_EXCEEDED", "Customer limit exceeded"),
+                ),
+                patch: vec![("status", json!("FAILED"))],
+                webhook_event: None,
+            })
         }
         FailureMode::WrongOtpRetryable => {
-            update_transaction(
-                &context.state.db,
-                &context.transaction.id,
-                &[("status", json!("AWAITING_ACTION"))],
-            )?;
             context.transaction.status = "AWAITING_ACTION".to_owned();
             let mut body = context.success_base();
             body.insert("status".to_owned(), json!("AWAITING_CUSTOMER"));
             body.insert("error".to_owned(), json!("WRONG_OTP"));
             body.insert("message".to_owned(), json!("The OTP is incorrect"));
             body.insert("retryable".to_owned(), json!(true));
-            Ok(Some(RailResponse::json(200, Value::Object(body))))
+            Some(RailAction {
+                response: RailResponse::json(200, Value::Object(body)),
+                patch: vec![("status", json!("AWAITING_ACTION"))],
+                webhook_event: None,
+            })
         }
         FailureMode::AmountRoundingMismatch => {
             let settled = lyd(micros(&context.transaction.normalized_amount_lyd) + 500);
-            update_transaction(
-                &context.state.db,
-                &context.transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    ("settled_amount_lyd", json!(settled)),
-                ],
-            )?;
             context.transaction.status = "PAID".to_owned();
             context.transaction.settled_amount_lyd = Some(settled.clone());
             let mut body = context.success_base();
             body.insert("status".to_owned(), json!("PAID"));
             body.insert("settled_amount".to_owned(), json!(settled));
-            Ok(Some(RailResponse::json(200, Value::Object(body))))
+            Some(RailAction {
+                response: RailResponse::json(200, Value::Object(body)),
+                patch: vec![
+                    ("status", json!("PAID")),
+                    ("settled_amount_lyd", json!(settled)),
+                ],
+                webhook_event: None,
+            })
         }
         FailureMode::ConflictingWebhookVsInquiry => {
-            update_transaction(
-                &context.state.db,
-                &context.transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    ("inquiry_override_status", json!("FAILED")),
-                ],
-            )?;
             context.transaction.status = "PAID".to_owned();
             context.transaction.inquiry_override_status = Some("FAILED".to_owned());
             let mut body = context.success_base();
             body.insert("status".to_owned(), json!("PAID"));
-            // Fire-and-forget like the TS `void dispatchSuccessWebhook`.
-            let webhook_context = RailContext {
-                state: context.state,
-                request: context.request,
-                descriptor: context.descriptor,
-                scenario: context.scenario.clone(),
-                transaction: context.transaction.clone(),
-                phase: context.phase,
-                body: context.body.clone(),
-                reference: context.reference.clone(),
-                mode: context.mode.clone(),
-                fault: None,
-                started_at: context.started_at,
-            };
-            let _ = webhook_context.dispatch_success_webhook("payment.paid");
-            Ok(Some(RailResponse::json(200, Value::Object(body))))
+            Some(RailAction {
+                response: RailResponse::json(200, Value::Object(body)),
+                patch: vec![
+                    ("status", json!("PAID")),
+                    ("inquiry_override_status", json!("FAILED")),
+                ],
+                webhook_event: Some("payment.paid"),
+            })
         }
-        _ => Ok(None),
+        _ => None,
     }
 }
 
-async fn otp_confirm(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
+fn otp_confirm(context: &mut RailContext<'_>) -> RailAction {
     let provided = extract_otp(&context.body);
     let matches = provided
         .as_deref()
         .is_none_or(|otp| Some(otp) == context.transaction.expected_otp.as_deref());
     if !matches {
-        update_transaction(
-            &context.state.db,
-            &context.transaction.id,
-            &[("status", json!("AWAITING_ACTION"))],
-        )?;
         context.transaction.status = "AWAITING_ACTION".to_owned();
-        return Ok(RailResponse::json(
-            200,
-            json!({
-                "reference": context.reference,
-                "status": "AWAITING_CUSTOMER",
-                "success": false,
-                "error": "WRONG_OTP",
-                "message": "The OTP is incorrect",
-                "retryable": true,
-            }),
-        ));
+        return RailAction {
+            response: RailResponse::json(
+                200,
+                json!({
+                    "reference": context.reference,
+                    "status": "AWAITING_CUSTOMER",
+                    "success": false,
+                    "error": "WRONG_OTP",
+                    "message": "The OTP is incorrect",
+                    "retryable": true,
+                }),
+            ),
+            patch: vec![("status", json!("AWAITING_ACTION"))],
+            webhook_event: None,
+        };
     }
     let mut extra = Map::new();
     extra.insert(
@@ -1610,12 +2501,10 @@ async fn otp_confirm(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
         "transaction_id".to_owned(),
         json!(context.transaction.provider_reference),
     );
-    let response = context.success_response("PAID", extra)?;
-    context.dispatch_success_webhook("payment.paid")?;
-    Ok(response)
+    success_response_action(context, "PAID", extra, Some("payment.paid"))
 }
 
-fn async_initiate(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
+fn async_initiate(context: &mut RailContext<'_>) -> RailAction {
     let base = context.state.config.public_origin();
     let qr_payload = format!(
         "EMVCO|{}|{}|{}|LYD",
@@ -1624,14 +2513,6 @@ fn async_initiate(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
         context.transaction.normalized_amount_lyd
     );
     let deep_link = format!("{base}/hosted/redirect/{}", context.transaction.id);
-    update_transaction(
-        &context.state.db,
-        &context.transaction.id,
-        &[
-            ("qr_payload", json!(qr_payload)),
-            ("deep_link_url", json!(deep_link)),
-        ],
-    )?;
     context.transaction.qr_payload = Some(qr_payload.clone());
     context.transaction.deep_link_url = Some(deep_link.clone());
     let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(15))
@@ -1649,38 +2530,45 @@ fn async_initiate(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
         json!(context.transaction.expected_otp),
     );
     extra.insert("expires_at".to_owned(), json!(expires_at));
-    awaiting_body(context, extra)
+    RailAction {
+        response: awaiting_body_values(context, extra),
+        patch: vec![
+            ("qr_payload", json!(qr_payload)),
+            ("deep_link_url", json!(deep_link)),
+            ("status", json!("AWAITING_ACTION")),
+        ],
+        webhook_event: None,
+    }
 }
 
-fn redirect_initiate(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
+fn redirect_initiate(context: &mut RailContext<'_>) -> RailAction {
     let base = context.state.config.public_origin();
     let redirect_url = format!("{base}/hosted/redirect/{}", context.transaction.id);
-    update_transaction(
-        &context.state.db,
-        &context.transaction.id,
-        &[
+    context.transaction.status = "AWAITING_ACTION".to_owned();
+    context.transaction.redirect_url = Some(redirect_url.clone());
+    RailAction {
+        response: RailResponse::json(
+            200,
+            json!({
+                "reference": context.reference,
+                "our_reference": context.transaction.our_reference,
+                "provider_reference": context.transaction.provider_reference,
+                "transaction_id": context.transaction.provider_reference,
+                "status": "AWAITING_CUSTOMER",
+                "env": context.transaction.env,
+                "environment": context.transaction.env,
+                "redirect_url": redirect_url,
+                "return_url": context.transaction.return_url,
+                "cancel_url": context.transaction.cancel_url,
+                "expires_in_seconds": 900,
+            }),
+        ),
+        patch: vec![
             ("status", json!("AWAITING_ACTION")),
             ("redirect_url", json!(redirect_url)),
         ],
-    )?;
-    context.transaction.status = "AWAITING_ACTION".to_owned();
-    context.transaction.redirect_url = Some(redirect_url.clone());
-    Ok(RailResponse::json(
-        200,
-        json!({
-            "reference": context.reference,
-            "our_reference": context.transaction.our_reference,
-            "provider_reference": context.transaction.provider_reference,
-            "transaction_id": context.transaction.provider_reference,
-            "status": "AWAITING_CUSTOMER",
-            "env": context.transaction.env,
-            "environment": context.transaction.env,
-            "redirect_url": redirect_url,
-            "return_url": context.transaction.return_url,
-            "cancel_url": context.transaction.cancel_url,
-            "expires_in_seconds": 900,
-        }),
-    ))
+        webhook_event: None,
+    }
 }
 
 fn inquiry(context: &RailContext<'_>) -> RailResponse {
@@ -1711,71 +2599,70 @@ fn inquiry(context: &RailContext<'_>) -> RailResponse {
     )
 }
 
-async fn refund(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
+fn refund(context: &mut RailContext<'_>) -> RailAction {
     if context.transaction.status != "PAID" && context.transaction.status != "SUCCEEDED" {
-        return Ok(RailResponse::json(
+        return RailAction {
+            response: RailResponse::json(
+                200,
+                json!({
+                    "reference": context.reference,
+                    "status": "FAILED",
+                    "success": false,
+                    "error": "NOT_REFUNDABLE",
+                    "message": "The transaction is not in a refundable state",
+                }),
+            ),
+            patch: Vec::new(),
+            webhook_event: None,
+        };
+    }
+    context.transaction.status = "REFUNDED".to_owned();
+    context.transaction.settled_amount_lyd = Some("0.0000".to_owned());
+    RailAction {
+        response: RailResponse::json(
             200,
             json!({
                 "reference": context.reference,
-                "status": "FAILED",
-                "success": false,
-                "error": "NOT_REFUNDABLE",
-                "message": "The transaction is not in a refundable state",
+                "provider_reference": context.transaction.provider_reference,
+                "provider_refund_ref": format!("RF-{}", context.transaction.provider_reference),
+                "status": "REFUNDED",
+                "success": true,
+                "amount": context.transaction.normalized_amount_lyd,
+                "currency": context.transaction.currency,
             }),
-        ));
-    }
-    update_transaction(
-        &context.state.db,
-        &context.transaction.id,
-        &[
+        ),
+        patch: vec![
             ("status", json!("REFUNDED")),
             ("settled_amount_lyd", json!("0.0000")),
         ],
-    )?;
-    context.transaction.status = "REFUNDED".to_owned();
-    context.transaction.settled_amount_lyd = Some("0.0000".to_owned());
-    context.dispatch_success_webhook("payment.refunded")?;
-    Ok(RailResponse::json(
-        200,
-        json!({
-            "reference": context.reference,
-            "provider_reference": context.transaction.provider_reference,
-            "provider_refund_ref": format!("RF-{}", context.transaction.provider_reference),
-            "status": "REFUNDED",
-            "success": true,
-            "amount": context.transaction.normalized_amount_lyd,
-            "currency": context.transaction.currency,
-        }),
-    ))
+        webhook_event: Some("payment.refunded"),
+    }
 }
 
-fn cancel(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
-    update_transaction(
-        &context.state.db,
-        &context.transaction.id,
-        &[("status", json!("CANCELLED"))],
-    )?;
+fn cancel(context: &mut RailContext<'_>) -> RailAction {
     context.transaction.status = "CANCELLED".to_owned();
-    Ok(RailResponse::json(
-        200,
-        json!({
-            "reference": context.reference,
-            "provider_reference": context.transaction.provider_reference,
-            "status": "CANCELLED",
-            "success": true,
-        }),
-    ))
+    RailAction {
+        response: RailResponse::json(
+            200,
+            json!({
+                "reference": context.reference,
+                "provider_reference": context.transaction.provider_reference,
+                "status": "CANCELLED",
+                "success": true,
+            }),
+        ),
+        patch: vec![("status", json!("CANCELLED"))],
+        webhook_event: None,
+    }
 }
 
-async fn async_confirm(context: &mut RailContext<'_>) -> ApiResult<RailResponse> {
+fn async_confirm(context: &mut RailContext<'_>) -> RailAction {
     let mut extra = Map::new();
     extra.insert(
         "transaction_id".to_owned(),
         json!(context.transaction.provider_reference),
     );
-    let response = context.success_response("PAID", extra)?;
-    context.dispatch_success_webhook("payment.paid")?;
-    Ok(response)
+    success_response_action(context, "PAID", extra, Some("payment.paid"))
 }
 
 fn token_endpoint(context: &RailContext<'_>) -> RailResponse {
@@ -1790,14 +2677,18 @@ fn token_endpoint(context: &RailContext<'_>) -> RailResponse {
     )
 }
 
-fn ledger_export(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailResponse> {
-    let rows = state.db.query_json(
-        "SELECT provider_reference, our_reference, normalized_amount_lyd, settled_amount_lyd,
-                gateway_fee_lyd, status, created_at
-         FROM fake_transactions WHERE gateway_code = 'neompay'
-         ORDER BY created_at DESC LIMIT 5000",
-        vec![],
-    )?;
+async fn ledger_export(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailResponse> {
+    let rows = state
+        .db
+        .query_json_async(
+            "SELECT provider_reference, our_reference, normalized_amount_lyd, settled_amount_lyd,
+                    gateway_fee_lyd, status, created_at
+             FROM fake_transactions WHERE gateway_code = 'neompay'
+             ORDER BY created_at DESC LIMIT 5000"
+                .to_owned(),
+            vec![],
+        )
+        .await?;
     let entries: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -1824,22 +2715,28 @@ fn ledger_export(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailR
     ))
 }
 
-fn statement(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailResponse> {
+async fn statement(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailResponse> {
     let format = context
         .request
         .query
         .get("format")
         .map_or("csv", String::as_str)
         .to_ascii_lowercase();
-    let from = context.request.query.get("from").map(String::as_str);
-    let to = context.request.query.get("to").map(String::as_str);
-    let (content_type, body) = gateway_statement(
-        &state.db,
-        context.descriptor.gateway_code,
-        from,
-        to,
-        &format,
-    )?;
+    let from = context.request.query.get("from").cloned();
+    let to = context.request.query.get("to").cloned();
+    let db = state.db.clone();
+    let gateway_code = context.descriptor.gateway_code;
+    let (content_type, body) = tokio::task::spawn_blocking(move || {
+        gateway_statement(&db, gateway_code, from.as_deref(), to.as_deref(), &format)
+    })
+    .await
+    .map_err(|error| {
+        ApiError::new(
+            500,
+            "DB_TASK_JOIN_FAILED",
+            format!("statement export failed: {error}"),
+        )
+    })??;
     Ok(RailResponse::raw(200, &content_type, body))
 }
 

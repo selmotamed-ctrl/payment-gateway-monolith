@@ -18,6 +18,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
+
 use ntex::http::header::{HeaderName, HeaderValue};
 use ntex::web::HttpResponse;
 use serde_json::{Map, Value};
@@ -133,41 +135,59 @@ fn sensitive_key(name: &str) -> bool {
     SENSITIVE_KEY_PARTS.iter().any(|part| lower.contains(part))
 }
 
+const PATH_REDACTION_MARKERS: [(&str, usize); 5] = [
+    ("/inbound/", 3),
+    ("/pay/", 1),
+    ("/return/", 1),
+    ("/logs/", 1),
+    ("/verify/certificate/", 1),
+];
+
 /// Capability path segments: `/inbound/<gw>/<env>/<token>`, `/pay/<key>`, `/return/<token>`,
 /// `/logs/<attempt>`, `/verify/certificate/<id>`.
-fn redact_path(path: &str) -> String {
-    let mut value = path.to_owned();
-    value = replace_after(&value, "/inbound/", 3);
-    value = replace_after(&value, "/pay/", 1);
-    value = replace_after(&value, "/return/", 1);
-    value = replace_after(&value, "/logs/", 1);
-    value = replace_after(&value, "/verify/certificate/", 1);
-    value
-}
-
-/// Replaces the `index`-th path segment after `marker` with `[REDACTED]`.
-fn replace_after(value: &str, marker: &str, index: usize) -> String {
-    let Some(start) = value.find(marker) else {
-        return value.to_owned();
-    };
-    let mut search = start + marker.len();
-    for _ in 1..index {
-        match value[search..].find('/') {
-            Some(offset) => search += offset + 1,
-            None => return value.to_owned(),
+fn redact_path(path: &str) -> Cow<'_, str> {
+    let mut output: Option<String> = None;
+    let mut copied_up_to = 0usize;
+    let mut pos = 0usize;
+    while let Some(rel_slash) = path[pos..].find('/') {
+        let slash = pos + rel_slash;
+        let rest = &path[slash..];
+        let mut matched = None;
+        for &(marker, index) in &PATH_REDACTION_MARKERS {
+            if rest.starts_with(marker) {
+                matched = segment_range_after(path, slash + marker.len(), index);
+                break;
+            }
+        }
+        if let Some((seg_start, seg_end)) = matched {
+            let out = output.get_or_insert_with(|| String::with_capacity(path.len()));
+            out.push_str(&path[copied_up_to..seg_start]);
+            out.push_str(REDACTED);
+            copied_up_to = seg_end;
+            pos = seg_end;
+        } else {
+            pos = slash + 1;
         }
     }
-    let end = value[search..]
-        .find(['/', '?'])
-        .map_or(value.len(), |offset| search + offset);
-    if end <= search {
-        return value.to_owned();
+    match output {
+        Some(mut out) => {
+            out.push_str(&path[copied_up_to..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(path),
     }
-    let mut output = String::with_capacity(value.len());
-    output.push_str(&value[..search]);
-    output.push_str(REDACTED);
-    output.push_str(&value[end..]);
-    output
+}
+
+/// Returns the byte range `(start, end)` of the `index`-th segment starting at `start_pos`.
+fn segment_range_after(path: &str, mut search: usize, index: usize) -> Option<(usize, usize)> {
+    for _ in 1..index {
+        let offset = path[search..].find('/')?;
+        search += offset + 1;
+    }
+    let end = path[search..]
+        .find(['/', '?'])
+        .map_or(path.len(), |offset| search + offset);
+    (end > search).then_some((search, end))
 }
 
 /// `redactUrl`: mask capability segments and sensitive query values, truncate others to 64.
@@ -180,7 +200,7 @@ pub fn redact_url(url: &str) -> String {
     };
     let redacted_path = redact_path(path);
     let Some(query) = query else {
-        return redacted_path;
+        return redacted_path.into_owned();
     };
     let mut parts = Vec::new();
     for pair in query.split('&') {
@@ -209,7 +229,7 @@ pub fn redact_url(url: &str) -> String {
         }
     }
     if parts.is_empty() {
-        redacted_path
+        redacted_path.into_owned()
     } else {
         format!("{redacted_path}?{}", parts.join("&"))
     }
@@ -460,6 +480,11 @@ mod tests {
             redact_url("/api/v1/verify/certificate/opaquePublicId0123456789abcdef"),
             "/api/v1/verify/certificate/[REDACTED]"
         );
+        assert!(matches!(redact_path("/health"), Cow::Borrowed("/health")));
+        assert!(matches!(
+            redact_path("/api/v1/unknown"),
+            Cow::Borrowed("/api/v1/unknown")
+        ));
     }
 
     #[test]

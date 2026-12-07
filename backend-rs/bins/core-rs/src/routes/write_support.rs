@@ -72,7 +72,7 @@ impl AuditActor {
                 .as_deref()
                 .and_then(|value| Uuid::parse_str(value).ok()),
             request_id: crate::http::request_id(request),
-            client_ip: client_ip(request),
+            client_ip: crate::http::client_ip(request),
             user_agent: request
                 .headers()
                 .get("x-client-user-agent")
@@ -82,21 +82,11 @@ impl AuditActor {
     }
 }
 
-/// The edge-reported client IP (`x-real-client-ip`), falling back to the peer address when it is a
-/// valid IP. The mTLS front makes the header authoritative.
+/// The edge-reported client IP (`x-real-client-ip`) when the mTLS trust anchor allows it,
+/// falling back to the peer address (`S-SEC-05`).
 #[must_use]
 pub fn client_ip(request: &HttpRequest) -> Option<String> {
-    if let Some(value) = request
-        .headers()
-        .get("x-real-client-ip")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-    {
-        if value.parse::<std::net::IpAddr>().is_ok() {
-            return Some(value.to_owned());
-        }
-    }
-    request.peer_addr().map(|address| address.ip().to_string())
+    crate::http::client_ip(request)
 }
 
 /// Insert the compatibility `audit_log` row and, when the deployment has a dedicated audit

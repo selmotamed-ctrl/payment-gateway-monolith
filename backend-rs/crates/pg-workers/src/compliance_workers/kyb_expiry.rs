@@ -353,7 +353,9 @@ impl KybExpiryWorker {
             .checked_sub_signed(chrono::Duration::days(policy.expiry_grace_days.max(0)))
             .unwrap_or(today);
         let after = self.cursors.read(KYB_SUSPENSION_CURSOR).await?;
-        let after_id = after.and_then(|value| Uuid::parse_str(&value).ok());
+        let after_id = after
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok());
         let rows = sqlx::query(
             "SELECT id, legal_name, trade_name, business_category,
                     kyb_status::text AS kyb_status
@@ -423,9 +425,11 @@ impl KybExpiryWorker {
         } else {
             merchants.last().map(|merchant| merchant.id.to_string())
         };
-        self.cursors
-            .write(KYB_SUSPENSION_CURSOR, next.as_deref())
-            .await?;
+        if after != next {
+            self.cursors
+                .write(KYB_SUSPENSION_CURSOR, next.as_deref())
+                .await?;
+        }
         Ok(suspended)
     }
 

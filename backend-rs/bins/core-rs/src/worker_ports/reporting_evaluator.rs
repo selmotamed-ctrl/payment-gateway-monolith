@@ -34,7 +34,8 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use rust_decimal::Decimal;
@@ -58,6 +59,8 @@ const MAX_ATTEMPT_REPORTS: usize = 4_096;
 /// Concurrent evaluations per process. A full queue drops the evaluation (fail-open) instead of
 /// growing without bound.
 const MAX_CONCURRENT_EVALUATIONS: usize = 8;
+/// Default process-local TTL for the `reporting_rules` catalogue cache.
+const DEFAULT_RULES_CACHE_MS: u64 = 15_000;
 /// The six `goaml.*` settings `buildCanonicalReportContext` reads.
 const GOAML_SETTING_KEYS: [&str; 6] = [
     "goaml.rentity_id",
@@ -243,6 +246,15 @@ impl ReportingInner {
     ) -> Result<ReportingEvaluation, WorkerError> {
         let now = Utc::now();
         let now_naive = now.naive_utc();
+        let rules = load_rules_cached(&self.pool).await?;
+        let matching_rules: Vec<&ReportingRule> = rules
+            .iter()
+            .filter(|rule| rule_matches(rule, now, merchant_id, currency, amount))
+            .collect();
+        if matching_rules.is_empty() {
+            return Ok(ReportingEvaluation::default());
+        }
+
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         // Serialise concurrent evaluations of one attempt (confirm and a verified callback can
         // both reach the tail after a lost claim). The partial unique index is the second guard.
@@ -251,27 +263,10 @@ impl ReportingInner {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db_error)?;
-        let rules = load_rules(&mut tx).await?;
         let fired = self.fired_rule_ids(&mut tx, attempt_id).await?;
         let mut created: Vec<CreatedReport> = Vec::new();
         let mut skipped: Vec<Uuid> = Vec::new();
-        for rule in &rules {
-            if !is_effective(rule, now)
-                || !rule.currency.trim().eq_ignore_ascii_case(currency.trim())
-            {
-                continue;
-            }
-            if is_scheduled_return_rule(&rule.conditions) {
-                continue;
-            }
-            if let Some(threshold) = rule.threshold_amount {
-                if amount < threshold {
-                    continue;
-                }
-            }
-            if !conditions_match(&rule.conditions, merchant_id, currency, amount) {
-                continue;
-            }
+        for rule in matching_rules {
             if fired.contains(&rule.id) {
                 skipped.push(rule.id);
                 continue;
@@ -490,7 +485,60 @@ impl ReportingInner {
     }
 }
 
-async fn load_rules(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<ReportingRule>, WorkerError> {
+struct RulesCacheEntry {
+    rules: Arc<Vec<ReportingRule>>,
+    fetched_at: Instant,
+}
+
+static RULES_CACHE: OnceLock<RwLock<Option<RulesCacheEntry>>> = OnceLock::new();
+
+fn rules_cache() -> &'static RwLock<Option<RulesCacheEntry>> {
+    RULES_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn rules_cache_ttl() -> Duration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("REPORTING_RULES_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(DEFAULT_RULES_CACHE_MS)
+    });
+    Duration::from_millis(millis)
+}
+
+#[cfg(test)]
+fn clear_rules_cache() {
+    let mut guard = rules_cache()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
+async fn load_rules_cached(pool: &PgPool) -> Result<Arc<Vec<ReportingRule>>, WorkerError> {
+    let ttl = rules_cache_ttl();
+    if !ttl.is_zero() {
+        let guard = rules_cache().read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(Arc::clone(&entry.rules));
+            }
+        }
+    }
+    let rules = Arc::new(load_rules(pool).await?);
+    if !ttl.is_zero() {
+        let mut guard = rules_cache()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(RulesCacheEntry {
+            rules: Arc::clone(&rules),
+            fetched_at: Instant::now(),
+        });
+    }
+    Ok(rules)
+}
+
+async fn load_rules(pool: &PgPool) -> Result<Vec<ReportingRule>, WorkerError> {
     let rows = sqlx::query(
         "SELECT id, authority, report_type::text AS report_type, threshold_amount,
                 window_seconds, currency, conditions, source_reference, status::text AS status,
@@ -501,7 +549,7 @@ async fn load_rules(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<ReportingR
           LIMIT $1",
     )
     .bind(MAX_RULES as i64)
-    .fetch_all(&mut **tx)
+    .fetch_all(pool)
     .await
     .map_err(db_error)?;
     if rows.len() == MAX_RULES {
@@ -698,6 +746,28 @@ fn merchant_context_value(row: &sqlx::postgres::PgRow) -> Result<Value, WorkerEr
 
 fn money(value: Option<Decimal>) -> String {
     value.map_or_else(|| "0.0000".to_owned(), |value| format!("{value:.4}"))
+}
+
+/// Pure in-memory predicate check for a single `reporting_rules` row.
+fn rule_matches(
+    rule: &ReportingRule,
+    now: DateTime<Utc>,
+    merchant_id: Option<&str>,
+    currency: &str,
+    amount: Decimal,
+) -> bool {
+    if !is_effective(rule, now) || !rule.currency.trim().eq_ignore_ascii_case(currency.trim()) {
+        return false;
+    }
+    if is_scheduled_return_rule(&rule.conditions) {
+        return false;
+    }
+    if let Some(threshold) = rule.threshold_amount {
+        if amount < threshold {
+            return false;
+        }
+    }
+    conditions_match(&rule.conditions, merchant_id, currency, amount)
 }
 
 /// `isEffective`: `effectiveFrom <= now <= effectiveTo`.
@@ -953,6 +1023,54 @@ mod tests {
     }
 
     #[test]
+    fn rule_matches_checks_all_in_memory_predicates() {
+        let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        let base = rule(json!({ "merchantIds": ["m1"] }));
+        assert!(rule_matches(&base, now, Some("m1"), "lyd", amount("50000")));
+        assert!(!rule_matches(
+            &base,
+            now,
+            Some("m1"),
+            "USD",
+            amount("50000")
+        ));
+        assert!(!rule_matches(
+            &base,
+            now,
+            Some("m1"),
+            "LYD",
+            amount("49999.9999")
+        ));
+        assert!(!rule_matches(
+            &base,
+            now,
+            Some("m2"),
+            "LYD",
+            amount("50000")
+        ));
+        let scheduled = rule(json!({ "returnCode": "LTR" }));
+        assert!(!rule_matches(
+            &scheduled,
+            now,
+            Some("m1"),
+            "LYD",
+            amount("50000")
+        ));
+        let future = DateTime::parse_from_rfc3339("2025-12-31T23:59:59Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        assert!(!rule_matches(
+            &base,
+            future,
+            Some("m1"),
+            "LYD",
+            amount("50000")
+        ));
+    }
+
+    #[test]
     fn scheduled_returns_are_never_drafted_per_attempt() {
         assert!(is_scheduled_return_rule(&json!({ "returnCode": "LTR" })));
         assert!(!is_scheduled_return_rule(&json!({ "returnCode": "" })));
@@ -1077,6 +1195,7 @@ mod tests {
         .execute(&pool)
         .await
         .expect("insert test rule");
+        clear_rules_cache();
         let generator = test_generator(pool.clone());
         let evaluator = PgReportingEvaluator::new(pool.clone(), generator.clone());
         let first = evaluator
@@ -1142,6 +1261,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_failure_is_returned_and_never_writes_money_state() {
+        clear_rules_cache();
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(300))
             .connect_lazy("postgresql://pgw_app:unused@127.0.0.1:1/unused?connect_timeout=1")

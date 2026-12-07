@@ -13,9 +13,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{IsTerminal, Write};
+use std::fmt::Write as _;
+use std::io::{BufWriter, IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -89,10 +90,12 @@ pub fn format_duration(ms: f64) -> String {
     }
 }
 
+#[cfg(test)]
 struct Palette {
     enabled: bool,
 }
 
+#[cfg(test)]
 impl Palette {
     fn new(enabled: bool) -> Self {
         Self { enabled }
@@ -104,10 +107,6 @@ impl Palette {
         } else {
             text.to_owned()
         }
-    }
-
-    fn dim(&self, text: &str) -> String {
-        self.paint("2", text)
     }
 }
 
@@ -145,45 +144,179 @@ pub struct RequestLine<'a> {
     pub colour: bool,
 }
 
+static STDOUT_IS_TERMINAL: OnceLock<bool> = OnceLock::new();
+static REQUEST_LOG_STDOUT_ENABLED: OnceLock<bool> = OnceLock::new();
+static REQUEST_LOG_SENDER: OnceLock<Option<std::sync::mpsc::SyncSender<(u16, String)>>> =
+    OnceLock::new();
+
+const REQUEST_LOG_QUEUE_CAPACITY: usize = 4_096;
+
+/// Cached `std::io::stdout().is_terminal()`.
+#[must_use]
+pub fn stdout_is_terminal() -> bool {
+    *STDOUT_IS_TERMINAL.get_or_init(|| std::io::stdout().is_terminal())
+}
+
+/// Cached `REQUEST_LOG_STDOUT` toggle (defaults to `true`; `false` or `0` disables stdout/stderr
+/// request-line emission).
+#[must_use]
+pub fn request_log_stdout_enabled() -> bool {
+    *REQUEST_LOG_STDOUT_ENABLED.get_or_init(|| {
+        std::env::var("REQUEST_LOG_STDOUT")
+            .map(|value| {
+                let trimmed = value.trim();
+                !trimmed.eq_ignore_ascii_case("false") && trimmed != "0"
+            })
+            .unwrap_or(true)
+    })
+}
+
+fn request_log_sender() -> Option<&'static std::sync::mpsc::SyncSender<(u16, String)>> {
+    REQUEST_LOG_SENDER
+        .get_or_init(|| {
+            let (sender, receiver) =
+                std::sync::mpsc::sync_channel::<(u16, String)>(REQUEST_LOG_QUEUE_CAPACITY);
+            let spawned = std::thread::Builder::new()
+                .name("pg-request-log".to_owned())
+                .spawn(move || {
+                    while let Ok(first) = receiver.recv() {
+                        let mut batch = vec![first];
+                        while let Ok(item) = receiver.try_recv() {
+                            batch.push(item);
+                            if batch.len() >= 128 {
+                                break;
+                            }
+                        }
+                        let mut has_ok = false;
+                        let mut has_err = false;
+                        for (status, _) in &batch {
+                            if *status >= 400 {
+                                has_err = true;
+                            } else {
+                                has_ok = true;
+                            }
+                        }
+                        if has_ok {
+                            let mut stdout = BufWriter::new(std::io::stdout().lock());
+                            for (status, line) in &batch {
+                                if *status < 400 {
+                                    let _ = writeln!(stdout, "{line}");
+                                }
+                            }
+                            let _ = stdout.flush();
+                        }
+                        if has_err {
+                            let mut stderr = BufWriter::new(std::io::stderr().lock());
+                            for (status, line) in &batch {
+                                if *status >= 400 {
+                                    let _ = writeln!(stderr, "{line}");
+                                }
+                            }
+                            let _ = stderr.flush();
+                        }
+                    }
+                });
+            spawned.ok().map(|_| sender)
+        })
+        .as_ref()
+}
+
+fn write_painted(
+    output: &mut String,
+    colour: bool,
+    code: &str,
+    write_inner: impl FnOnce(&mut String),
+) {
+    if colour {
+        let _ = write!(output, "\x1b[{code}m");
+        write_inner(output);
+        output.push_str("\x1b[0m");
+    } else {
+        write_inner(output);
+    }
+}
+
+fn write_duration(output: &mut String, ms: f64) {
+    if ms < 1_000.0 {
+        let _ = write!(output, "{ms:.1}ms");
+    } else {
+        let _ = write!(output, "{:.2}s", ms / 1_000.0);
+    }
+}
+
 /// Format the terminal line exactly like the TS logger (ANSI only when `colour` is enabled).
 #[must_use]
 pub fn format_request_line(line: &RequestLine<'_>) -> String {
-    let palette = Palette::new(line.colour);
-    let started = line
-        .started_at
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    // `${method.padEnd(6)}${requestPath}` — no separator after the padded method.
-    let mut output = format!(
-        "{} {}{} {} {}",
-        palette.dim(&format!("{started} #{}", line.short)),
-        palette.paint(method_colour(line.method), &format!("{:<6}", line.method)),
-        line.path,
-        palette.paint(status_colour(line.status), &line.status.to_string()),
-        palette.dim(&format_duration(line.duration_ms)),
+    let mut output = String::with_capacity(160);
+    write_painted(&mut output, line.colour, "2", |out| {
+        let _ = write!(
+            out,
+            "{} #{}",
+            line.started_at.format("%Y-%m-%dT%H:%M:%S%.3fZ"),
+            line.short
+        );
+    });
+    output.push(' ');
+    write_painted(
+        &mut output,
+        line.colour,
+        method_colour(line.method),
+        |out| {
+            let _ = write!(out, "{:<6}", line.method);
+        },
     );
+    // `${method.padEnd(6)}${requestPath}` — no separator after the padded method.
+    output.push_str(line.path);
+    output.push(' ');
+    write_painted(
+        &mut output,
+        line.colour,
+        status_colour(line.status),
+        |out| {
+            let _ = write!(out, "{}", line.status);
+        },
+    );
+    output.push(' ');
+    write_painted(&mut output, line.colour, "2", |out| {
+        write_duration(out, line.duration_ms);
+    });
     if let Some(length) = line.content_length {
-        output.push_str(&format!(" {}", palette.dim(&format!("{length}b"))));
+        output.push(' ');
+        write_painted(&mut output, line.colour, "2", |out| {
+            let _ = write!(out, "{length}b");
+        });
     }
     if let Some(ip) = line.client_ip {
-        output.push_str(&format!(" {}", palette.dim(&format!("← {ip}"))));
+        output.push(' ');
+        write_painted(&mut output, line.colour, "2", |out| {
+            let _ = write!(out, "← {ip}");
+        });
     }
     output
 }
 
 /// Write one request line to stdout/stderr, matching the TS channel choice.
 pub fn emit_request_line(status: u16, line: &str) {
-    let colour = std::io::stdout().is_terminal();
-    let line = if colour {
-        line.to_owned()
-    } else {
+    if !request_log_stdout_enabled() {
+        return;
+    }
+    let colour = stdout_is_terminal();
+    let owned_line = if !colour && line.as_bytes().contains(&b'\x1b') {
         strip_ansi(line)
+    } else {
+        line.to_owned()
     };
+    if let Some(sender) = request_log_sender() {
+        // Best-effort non-blocking queue: drop if full so hot async workers never contend.
+        let _ = sender.try_send((status, owned_line));
+        return;
+    }
     if status >= 400 {
         let mut stderr = std::io::stderr().lock();
-        let _ = writeln!(stderr, "{line}");
+        let _ = writeln!(stderr, "{owned_line}");
     } else {
         let mut stdout = std::io::stdout().lock();
-        let _ = writeln!(stdout, "{line}");
+        let _ = writeln!(stdout, "{owned_line}");
     }
 }
 
@@ -383,6 +516,26 @@ mod tests {
     fn ansi_is_stripped_and_reapplied() {
         let painted = Palette::new(true).paint("32", "GET");
         assert_eq!(strip_ansi(&painted), "GET");
+
+        let started = DateTime::parse_from_rfc3339("2026-11-28T10:00:00Z")
+            .expect("date")
+            .with_timezone(&Utc);
+        let colored = format_request_line(&RequestLine {
+            started_at: started,
+            short: "abc123",
+            method: "POST",
+            path: "/internal/admin/health",
+            status: 201,
+            duration_ms: 12.34,
+            content_length: Some(42),
+            client_ip: Some("127.0.0.1"),
+            colour: true,
+        });
+        assert!(colored.contains("\x1b["));
+        assert_eq!(
+            strip_ansi(&colored),
+            "2026-11-28T10:00:00.000Z #abc123 POST  /internal/admin/health 201 12.3ms 42b ← 127.0.0.1"
+        );
     }
 
     #[test]

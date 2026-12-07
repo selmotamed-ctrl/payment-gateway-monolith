@@ -14,6 +14,7 @@ use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::events::Hub;
 use crate::net::{CidrAllowlist, TrustProxy};
+use crate::tx_store::ShardedTxStore;
 use crate::webhook::WebhookService;
 
 pub struct AppState {
@@ -21,6 +22,8 @@ pub struct AppState {
     pub db: Db,
     pub hub: Hub,
     pub webhooks: WebhookService,
+    /// Round 6 fast-test mode: 64-shard in-memory transaction & account store.
+    pub tx_store: Option<Arc<ShardedTxStore>>,
     /// The parsed `FAKE_RAILS_TRUST_PROXY` value (loopback by default).
     pub trust_proxy: TrustProxy,
     /// The parsed `FAKE_RAILS_ALLOWED_CIDRS` matcher, evaluated against the real TCP peer.
@@ -45,6 +48,7 @@ impl Clone for AppState {
             db: self.db.clone(),
             hub: self.hub.clone(),
             webhooks: self.webhooks.clone(),
+            tx_store: self.tx_store.clone(),
             trust_proxy: self.trust_proxy.clone(),
             allowlist: self.allowlist.clone(),
             used_tickets: self.used_tickets.clone(),
@@ -89,6 +93,12 @@ impl AppState {
         let db = Db::open_with_zone(&config.db_path, business_zone)?;
         crate::chaos::ensure_default_scenarios(&db)?;
         crate::accounts::ensure_default_accounts(&db)?;
+        let tx_store = if config.in_memory_tx {
+            let accounts = crate::accounts::list_all_accounts(&db)?;
+            Some(Arc::new(ShardedTxStore::new(accounts)))
+        } else {
+            None
+        };
         let hub = Hub::new();
         let config = Arc::new(config);
         let webhooks = WebhookService::new(db.clone(), config.clone(), hub.clone());
@@ -106,6 +116,7 @@ impl AppState {
             db,
             hub,
             webhooks,
+            tx_store,
             trust_proxy,
             allowlist,
             used_tickets: Arc::new(Mutex::new(HashMap::new())),

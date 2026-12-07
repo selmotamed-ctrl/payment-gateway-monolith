@@ -1,0 +1,62 @@
+  calls  | total_ms | mean_ms |  rows   |                                                      sql                                                       
+---------+----------+---------+---------+----------------------------------------------------------------------------------------------------------------
+   96513 |  60735.3 |    0.63 |   96513 | INSERT INTO payment_attempt  (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, applicati
+   96344 |  55151.5 |    0.57 |   96344 | UPDATE payment_attempt                                                                                        +
+         |          |         |         |    SET  tatu  = $1::"AttemptStatu ",                                                                          +
+         |          |         |         |        point_of_no_return = $2,                                                                               +
+         |          |         |         |        cu tomer_f
+   96344 |  48060.7 |    0.50 |   96344 | UPDATE payment_attempt  SET updated_at = now(),  tatu  = $1::text::"AttemptStatu ", terminal_at = now(), next_
+   96513 |  42550.4 |    0.44 |   96513 | UPDATE payment_attempt  SET updated_at = now(),  tatu  = $1::text::"AttemptStatu ", context_ciphertext = $2, p
+   96344 |  36192.9 |    0.38 |  481720 | INSERT INTO journal_line  (id, updated_at, entry_id, gl_account_id, direction, amount,  hard_id,  hard_ eq) SE
+   96344 |  29973.9 |    0.31 |  481720 | UPDATE gl_account_ hard  AS   SET current_balance =  .current_balance + t.delta, line_ eq =  .line_ eq + t.n, 
+ 3065997 |  29378.2 |    0.01 | 3065997 | SELECT $2 FROM ONLY "public"."merchant " x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+    2354 |  23077.5 |    9.80 |  230792 | SELECT id, topic, aggregate_type, aggregate_id, merchant_id, payload_j on, attempt                            +
+         |          |         |         |    FROM outbox_event                                                                                          +
+         |          |         |         |   WH
+    1455 |  21492.9 |   14.77 |  289370 | INSERT INTO attempt_ tep_log                                                                                  +
+         |          |         |         |     (id, updated_at, attempt_id, gateway_ver ion_id, pha e,  tep_id,  tep_order,
+   96513 |  17658.2 |    0.18 |   96513 | UPDATE payment_link  SET active_locked_count = GREATEST($2, active_locked_count + $3) WHERE id = $1
+    2366 |  16392.7 |    6.93 |    2366 | SELECT EXISTS(SELECT $2 FROM outbox_event  WHERE proce ed_at IS NULL AND parked_at IS NULL AND ($1::text[] IS 
+   96344 |  13415.0 |    0.14 |  481720 | INSERT INTO rm_ledger_daily_balance                                                                           +
+         |          |         |         |      (balance_date, gl_account_id, currency,  hard_id, debit_total, credi
+   96344 |  11964.0 |    0.12 |   96344 | INSERT INTO journal_entrie  (id, updated_at, ref_type, ref_id, de cription, payload_ha h) VALUES ($1, now(), $
+   96344 |   9642.3 |    0.10 |   96344 | SELECT                                                                                                        +
+         |          |         |         |     pa.id::text                                    AS id,                                                     +
+         |          |         |         |     pa.reference                             
+   96344 |   8675.1 |    0.09 |   96344 | SELECT                                                                                                        +
+         |          |         |         |     pa.id::text                                    AS id,                                                     +
+         |          |         |         |     pa.reference                             
+   96344 |   8439.0 |    0.09 |   96344 | UPDATE payment_link                                                                                           +
+         |          |         |         |    SET  tate = CASE WHEN infinite_u e = $2 AND confirmed_count + $3 >= u e_count THEN $4 
+   37935 |   8152.7 |    0.21 |   37935 | INSERT INTO payment_link  (id, created_at, updated_at, key, title, de cription, application_id, wallet_id, amo
+   96513 |   7762.1 |    0.08 |   96513 | INSERT INTO attempt_group  (id, link_id, cu tomer_fingerprint, updated_at) VALUES ($1, $2, $3, now()) ON CONFL
+   96513 |   7476.3 |    0.08 |   96513 | INSERT INTO payment_attempt_detail                                                                            +
+         |          |         |         |              (attempt_id, client_action, public_output , rail_metadata)                                       +
+         |          |         |         |   
+   96513 |   5768.9 |    0.06 |       0 | SELECT $3 AS pre ent FROM payment_attempt  pa JOIN payment_link  pl ON pl.id = pa.link_id WHERE pl.key = $1 AN
+   97369 |   5723.0 |    0.06 |   97369 | SELECT                                                                                                        +
+         |          |         |         |     pa.id::text                                    AS id,                                                     +
+         |          |         |         |     pa.reference                             
+   96513 |   4946.6 |    0.05 |       0 | SELECT pa.id, pa.reference, pa. tatu ::text AS  tatu , pa.public_output ,                                     +
+         |          |         |         |                 pad.client_action                                                                             +
+         |          |         |         |   
+    3493 |   4256.2 |    1.22 |  230792 | INSERT INTO merchant_event                                                                                    +
+         |          |         |         |                  (merchant_id, application_id, event_type,  chema_ver ion, payload
+   96513 |   3871.2 |    0.04 |   96513 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.de cription, pl.redirect_url,                           +
+         |          |         |         |                 pl.amount,
+   96513 |   3841.4 |    0.04 |   96513 | INSERT INTO outbox_event  (topic, aggregate_type, aggregate_id, merchant_id, payload_j on, created_at) VALUES 
+   96344 |   3739.0 |    0.04 |   96344 | INSERT INTO outbox_event  (topic, aggregate_type, aggregate_id, merchant_id, payload_j on)                    +
+         |          |         |         | VALUES ($4, $5, $1,
+    1455 |   2849.3 |    1.96 |  192857 | INSERT INTO gateway_wire_log                                                                                  +
+         |          |         |         |      (id, created_at, attempt_id, gateway_id, pha e, method, url,                                             +
+         |          |         |         |       reque t_
+   96344 |   2547.8 |    0.03 |   96344 | SELECT                                                                                                        +
+         |          |         |         |     COUNT(*),                                                                                                 +
+         |          |         |         |     COALESCE(SUM(                                                                                             +
+         |          |         |         |       CASE                                                                                                    +
+         |          |         |         |         WHEN direction::text = $20 THEN amount                                                                +
+         |          |         |         |         ELSE 
+   96513 |   2487.1 |    0.03 |   96513 | SELECT pl.id, pl.application_id, a. tatu ::text AS application_ tatu , pl.wallet_id, w. tatu ::text AS wallet_
+    2354 |   1720.7 |    0.73 |  230792 | UPDATE outbox_event  SET proce ed_at = now() WHERE id = ANY($1::bigint[])
+(30 rows)
+

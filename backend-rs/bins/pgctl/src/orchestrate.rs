@@ -388,6 +388,9 @@ fn service_matches_only(only: &[String], svc_name: &str) -> bool {
     if only.is_empty() {
         return true;
     }
+    if svc_name.ends_with("-nginx") && want_tier(only, &["nginx"]) {
+        return true;
+    }
     if svc_name.starts_with("pg-core-sandbox") {
         return want_tier(only, &["sandbox", "core-sandbox", "compute"]);
     }
@@ -411,6 +414,33 @@ fn service_matches_only(only: &[String], svc_name: &str) -> bool {
     }
     if svc_name.starts_with("pg-object-storage-daemon") {
         return want_tier(only, &["object-storage"]);
+    }
+    if svc_name.starts_with("pg-postgres") || svc_name.starts_with("postgresql") {
+        return want_tier(only, &["postgres", "storage"]);
+    }
+    if svc_name.starts_with("pg-pgbouncer") {
+        return want_tier(only, &["pgbouncer", "storage"]);
+    }
+    if svc_name.starts_with("pg-redis") {
+        return want_tier(only, &["redis", "storage"]);
+    }
+    if svc_name.starts_with("pg-audit-log") {
+        return want_tier(only, &["audit-log", "storage"]);
+    }
+    if svc_name.starts_with("pg-clamav") {
+        return want_tier(only, &["clamav", "storage"]);
+    }
+    if svc_name.starts_with("pg-minio") {
+        return want_tier(only, &["minio", "storage"]);
+    }
+    if svc_name.starts_with("pg-observability")
+        || svc_name.starts_with("prometheus")
+        || svc_name.starts_with("grafana")
+    {
+        return want_tier(only, &["observability"]);
+    }
+    if svc_name.starts_with("pg-uat-studio") {
+        return want_tier(only, &["uat-studio"]);
     }
     true
 }
@@ -723,7 +753,14 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         let strategy = resolve_strategy(loaded.config.deployment.build_strategy, &tel_refs);
         match strategy {
             EffectiveBuildStrategy::Local => {
-                match build_rust_release(repo, args.bin_dir.as_deref(), false, true) {
+                match build_rust_release(
+                    repo,
+                    args.bin_dir.as_deref(),
+                    false,
+                    true,
+                    &args.only,
+                    args.fast_build,
+                ) {
                     Ok((dir, _rebuilt)) => {
                         bin_dir = Some(dir);
                     }
@@ -1164,6 +1201,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 target: target.to_owned(),
                 mode: storage_mode_str.to_owned(),
                 out: None,
+                nodes: args.nodes.clone(),
                 exec: pexec.clone(),
             }),
         );
@@ -1600,6 +1638,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     target: target.to_owned(),
                     mode: storage_mode_str.to_owned(),
                     out: None,
+                    nodes: args.nodes.clone(),
                     exec: pexec.clone(),
                 }),
             );
@@ -2408,6 +2447,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 target: "nginx".to_owned(),
                 mode: storage_mode_str.to_owned(),
                 out: None,
+                nodes: args.nodes.clone(),
                 exec: pexec.clone(),
             }),
         );
@@ -2667,7 +2707,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     if !args.skip_verify {
         let checks: Vec<_> = verification_checks(&plan_data)
             .into_iter()
-            .filter(|c| host_selected(&args.nodes, &c.host))
+            .filter(|c| {
+                host_selected(&args.nodes, &c.host) && service_matches_only(&args.only, &c.service)
+            })
             .collect();
         let verify_report = match crate::commands_verify::verify_fleet_with_secrets(
             &loaded.config,
@@ -3254,6 +3296,15 @@ mod tests {
         assert!(!service_matches_only(
             &["merchant".to_owned()],
             "pg-core-back"
+        ));
+        assert!(service_matches_only(
+            &["nginx".to_owned()],
+            "pg-admin-nginx"
+        ));
+        assert!(!service_matches_only(&["core".to_owned()], "pg-postgres"));
+        assert!(service_matches_only(
+            &["postgres".to_owned()],
+            "pg-postgres"
         ));
         assert!(host_selected(&["app-1".to_owned()], "app-1"));
         assert!(!host_selected(&["app-1".to_owned()], "db-1"));

@@ -55,9 +55,7 @@ pub async fn serve(config: EdgeConfig, release: String, commit: String) -> std::
         || "disabled".to_owned(),
         |server| server.local_addr().to_string(),
     );
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
+    let workers = edge_workers();
     info!(
         bind = %bind,
         max_streams_per_ip = max_streams,
@@ -80,10 +78,25 @@ pub async fn serve(config: EdgeConfig, release: String, commit: String) -> std::
     .map_err(|error| std::io::Error::other(format!("{bind_host}:{port}: {error}")))
 }
 
+/// Number of ntex worker threads for the merchant edge (`EDGE_WORKERS`, clamped `>= 1`).
+pub fn edge_workers() -> usize {
+    std::env::var("EDGE_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|count| count.max(1))
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+        })
+}
+
 /// The body policy of the matched route, before reading a single byte.
-fn request_body_policy(state: &AppState, request: &IncomingRequest) -> Option<BodyPolicy> {
-    let (route, _) = crate::routes::match_route(&request.method, &request.path)?;
-    Some(body_policy(route, &request.path, &state.config))
+fn request_body_policy(state: &AppState, request: &mut IncomingRequest) -> Option<BodyPolicy> {
+    let matched = crate::routes::match_route(&request.method, &request.path)?;
+    let policy = body_policy(matched.0, &request.path, &state.config);
+    request.matched_route = Some(matched);
+    Some(policy)
 }
 
 fn policy_cap(state: &AppState, policy: BodyPolicy) -> u64 {
@@ -195,10 +208,11 @@ pub async fn handle(
         body: Vec::new(),
         content_length,
         upload_admitted: false,
+        matched_route: None,
     };
 
     // Multipart: refuse an invalid credential / oversized declared body before buffering a file.
-    let policy = request_body_policy(&state, &request);
+    let policy = request_body_policy(&state, &mut request);
     if matches!(policy, Some(BodyPolicy::Multipart)) {
         let client_ip = crate::http::resolve_client(
             &request.headers,

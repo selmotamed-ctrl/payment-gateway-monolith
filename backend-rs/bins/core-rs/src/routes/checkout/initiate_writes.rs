@@ -78,6 +78,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration as StdDuration, Instant};
+
 use chrono::{Duration, NaiveDateTime, Utc};
 use ntex::http::header::CONTENT_TYPE;
 use ntex::http::StatusCode;
@@ -97,7 +101,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::visible_rails::{self, VisibleInput, VisibleResult};
+use super::visible_rails::{self, VisibleInput};
 use crate::http;
 use crate::routes::common::database_error;
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
@@ -236,8 +240,16 @@ async fn initiate_inner(
     // 5. Execute environment, catalog and the visible rails of this link.
     let env = state.config.execution_plane.as_str();
     let now = Utc::now();
-    let catalog = visible_rails::load_catalog(&state.pools.main, now).await?;
-    let routing = visible_rails::load_routing_policy(&state.pools.main).await?;
+    let metadata = visible_rails::load_metadata(&state.pools.main).await?;
+    let processed = if metadata.rail_has_daily_cap(&parsed.rail_code) {
+        Some(
+            visible_rails::load_daily_processed(&state.pools.main, now, &metadata.gateway_timezone)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let catalog = visible_rails::catalog_from_metadata(&metadata, processed.as_deref());
     let visible = visible_rails::resolve(
         &VisibleInput {
             application_id: link.link.application_id,
@@ -251,7 +263,7 @@ async fn initiate_inner(
             environment: env,
         },
         &catalog,
-        &routing,
+        &metadata.routing_policy,
         now,
     );
     let visible_rail = visible
@@ -276,8 +288,10 @@ async fn initiate_inner(
     let credential_set = &ranked.credential_set;
 
     // 6. The pinned configuration must be complete before a slot is reserved.
-    let gateway_version_id = load_active_gateway_version(&state.pools.main, route.gateway_id)
-        .await?
+    let gateway_version_id = metadata
+        .active_gateway_versions
+        .get(&route.gateway_id)
+        .copied()
         .ok_or_else(|| {
             ApiError::new(
                 409,
@@ -285,53 +299,35 @@ async fn initiate_inner(
                 "The selected gateway has no live configuration version",
             )
         })?;
-    let gateway_ttl = load_session_ttl(&state.pools.main, gateway_version_id).await?;
+    let gateway_ttl = metadata
+        .gateway_session_ttls
+        .get(&gateway_version_id)
+        .copied();
     if env == "LIVE" {
         assert_live_route_not_pinned_to_sandbox(&state.pools.main, gateway_version_id).await?;
     }
-    let rail_row = load_rail_row(&state.pools.main, visible_rail.rail.id)
-        .await?
-        .ok_or_else(|| {
-            ApiError::new(
-                409,
-                "RAIL_CONFIGURATION_INCOMPLETE",
-                "The rail configuration is incomplete",
-            )
-        })?;
-    let single_rail = VisibleResult {
-        rails: vec![visible_rail.clone()],
-        excluded: Vec::new(),
-    };
-    let profile_fees = super::pay::load_profile_fees(&state.pools.main, &single_rail).await?;
-    let profile = profile_fees
-        .get(&visible_rail.commission_profile.id)
-        .ok_or_else(|| {
-            ApiError::new(
-                409,
-                "RAIL_CONFIGURATION_INCOMPLETE",
-                "The rail configuration is incomplete",
-            )
-        })?;
+    let collection_mode = visible_rail.rail.collection_mode.clone().ok_or_else(|| {
+        ApiError::new(
+            409,
+            "RAIL_CONFIGURATION_INCOMPLETE",
+            "The rail configuration is incomplete",
+        )
+    })?;
+    let profile = super::pay::ProfileFees::from(&visible_rail.commission_profile);
 
     // 7. The customer form is validated against the rail's own descriptors before the guard
     //    runs or the gateway is contacted (design §7.3/§10, edge cases 131 and 138).
-    validate_rail_form(
-        &state.pools.main,
-        visible_rail.rail.id,
-        &mut parsed.form_data,
-    )
-    .await?;
+    validate_rail_form(&metadata, visible_rail.rail.id, &mut parsed.form_data)?;
 
     // 8. TTL and the two deadlines. TS reads the clock once per field.
-    let mode = Some(rail_row.collection_mode.clone());
+    let mode = Some(collection_mode);
     let ttl_seconds = ttl_seconds(mode.as_deref(), gateway_ttl);
     let expires_at = Utc::now() + Duration::seconds(ttl_seconds);
     let grace_expires_at = Utc::now() + Duration::seconds(GRACE_SECONDS);
     let next_check_at = Utc::now() + Duration::seconds(NEXT_CHECK_SECONDS);
 
-    // 9. Customer facts. core-back is only reachable over mTLS, so the edge-set
-    //    `x-real-client-ip` is authoritative; a malformed value is ignored.
-    let client_ip = edge_reported_client_ip(request);
+    // 9. Customer facts. `crate::http::client_ip` enforces the S-SEC-05 mTLS trust anchor.
+    let client_ip = crate::http::client_ip(request);
     let user_agent = request
         .headers()
         .get("x-client-user-agent")
@@ -345,7 +341,7 @@ async fn initiate_inner(
     ]);
 
     // 10. The pinned amounts and the settlement target.
-    let breakdown = super::pay::build_breakdown(&link.link, profile);
+    let breakdown = super::pay::build_breakdown(&link.link, &profile);
     let breakdown_json = breakdown.api_json();
     let total_charged = breakdown_json
         .get("totalCharged")
@@ -356,7 +352,7 @@ async fn initiate_inner(
         &route.cost_model,
         Decimal::from_str_exact(&total_charged).unwrap_or_default(),
     );
-    let settlement_target = load_settlement_target(&state.pools.main, credential_set.id).await?;
+    let settlement_target = credential_set.settlement_target.clone();
 
     // 11. The attempt-creation guard owns the transaction that reserves the slot
     //     (design §9.1 rule 2). INTEGRATION POINT: the guard joins our connection.
@@ -412,6 +408,8 @@ async fn initiate_inner(
         expires_at: expires_at.into(),
         grace_expires_at: grace_expires_at.into(),
         next_check_at: next_check_at.into(),
+        start_initiating: true,
+        skip_replay_precheck: true,
     };
 
     let (decision, commit_lsn) = match run_guard_with_replay(
@@ -482,8 +480,8 @@ async fn initiate_inner(
             masked_phone: &masked_phone(&parsed.form_data),
             widget,
             redirect,
-            instructions_ar: rail_row.ar.as_deref(),
-            instructions_en: rail_row.en.as_deref(),
+            instructions_ar: visible_rail.rail.instructions_ar.as_deref(),
+            instructions_en: visible_rail.rail.instructions_en.as_deref(),
         },
     );
 
@@ -491,8 +489,8 @@ async fn initiate_inner(
     //     engine must not take a second reservation (design §9.1 rule 2).
     let engine = state.checkout.engine(&attempt).await?;
     let result = engine
-        .initiate(
-            &attempt.id,
+        .initiate_with_attempt(
+            attempt.clone(),
             &parsed.form_data,
             InitiateOptions {
                 slot_reserved: decision.slot_reserved,
@@ -502,12 +500,7 @@ async fn initiate_inner(
         .await
         .map_err(engine_api_error)?;
 
-    let status = match Uuid::parse_str(&attempt.id) {
-        Ok(attempt_uuid) => current_status(&state.pools.main, attempt_uuid)
-            .await?
-            .unwrap_or_else(|| result.status.as_str().to_owned()),
-        Err(_) => result.status.as_str().to_owned(),
-    };
+    let status = result.status.as_str().to_owned();
     let engine_action = result.client_action.as_ref().map(client_action_payload);
     let client_action = match engine_action {
         Some(action) if action_kind(&action) == "SHOW_OTP_FORM" => {
@@ -517,7 +510,6 @@ async fn initiate_inner(
         None => fallback_action,
     };
 
-    let client_action_is_otp = action_kind(&client_action) == "SHOW_OTP_FORM";
     if let Ok(attempt_uuid) = Uuid::parse_str(&attempt.id) {
         if let Err(error) = super::service::persist_attempt_details(
             &state.pools.main,
@@ -530,21 +522,6 @@ async fn initiate_inner(
         {
             tracing::warn!(%error, attempt = %attempt.id,
                 "payment attempt details were not persisted");
-        }
-        if client_action_is_otp {
-            // The initial OTP challenge starts the resend cooldown; without this stamp the first
-            // resend could bypass it.
-            if let Err(error) = sqlx::query(
-                "UPDATE payment_attempts
-                    SET last_otp_sent_at = now(), updated_at = now()
-                  WHERE id = $1 AND last_otp_sent_at IS NULL",
-            )
-            .bind(attempt_uuid)
-            .execute(&state.pools.main)
-            .await
-            {
-                tracing::warn!(%error, attempt = %attempt.id, "initial OTP timestamp was not set");
-            }
         }
     }
 
@@ -900,7 +877,7 @@ async fn load_initiate_link(pool: &PgPool, key: &str) -> Result<Option<InitiateL
     let row = sqlx::query(
         "SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url,
                 pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer,
-                pl.split_ratio_json, pl.state::text AS state, pl.env::text AS env, pl.expires_at,
+                pl.split_ratio_json, pl.state::text AS state, pl.infinite_use, pl.env::text AS env, pl.expires_at,
                 pl.rail_whitelist,
                 a.merchant_id, a.rail_whitelist AS application_rail_whitelist,
                 a.redirect_domain_allowlist, a.status::text AS application_status,
@@ -935,6 +912,7 @@ async fn load_initiate_link(pool: &PgPool, key: &str) -> Result<Option<InitiateL
             fee_bearer: col_string(&row, "fee_bearer")?,
             split_ratio_json: col_opt_json(&row, "split_ratio_json")?,
             state: col_string(&row, "state")?,
+            infinite_use: row.try_get("infinite_use").map_err(database_error)?,
             env: col_string(&row, "env")?,
             expires_at: col_opt_naive(&row, "expires_at")?,
             rail_whitelist: col_opt_json(&row, "rail_whitelist")?,
@@ -1083,80 +1061,8 @@ fn replay_body(existing: &ReplayAttempt) -> Value {
 
 // ---- pinned configuration reads -------------------------------------------------------------
 
-/// `gateway.activeVersionId ?? null`; a missing gateway row is the same as no live version.
-async fn load_active_gateway_version(
-    pool: &PgPool,
-    gateway_id: Uuid,
-) -> Result<Option<Uuid>, ApiError> {
-    let active = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT active_version_id FROM gateways WHERE id = $1",
-    )
-    .bind(gateway_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)?;
-    Ok(active.flatten())
-}
-
-/// `gatewaySetting?.sessionTtlSeconds ?? null`.
-async fn load_session_ttl(
-    pool: &PgPool,
-    gateway_version_id: Uuid,
-) -> Result<Option<i64>, ApiError> {
-    let ttl = sqlx::query_scalar::<_, i32>(
-        "SELECT session_ttl_seconds FROM gateway_settings WHERE gateway_version_id = $1",
-    )
-    .bind(gateway_version_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)?;
-    Ok(ttl.map(i64::from))
-}
-
-/// The rail row `checkout.ts` re-reads before the guard (`rail.findUnique`): its collection mode
-/// decides the TTL ceiling and the fallback client action, and its instructions fill the QR /
-/// transfer payloads. `None` when the rail vanished (→ `RAIL_CONFIGURATION_INCOMPLETE`).
-struct RailRow {
-    collection_mode: String,
-    ar: Option<String>,
-    en: Option<String>,
-}
-
-async fn load_rail_row(pool: &PgPool, rail_id: Uuid) -> Result<Option<RailRow>, ApiError> {
-    let row = sqlx::query(
-        "SELECT collection_mode::text AS collection_mode, instructions_ar, instructions_en
-           FROM rails
-          WHERE id = $1",
-    )
-    .bind(rail_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(RailRow {
-        collection_mode: col_string(&row, "collection_mode")?,
-        ar: col_opt_string(&row, "instructions_ar")?,
-        en: col_opt_string(&row, "instructions_en")?,
-    }))
-}
-
-/// `credentialSet.settlementTarget`.
-async fn load_settlement_target(
-    pool: &PgPool,
-    credential_set_id: Uuid,
-) -> Result<Option<String>, ApiError> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT settlement_target::text FROM credential_sets WHERE id = $1",
-    )
-    .bind(credential_set_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)
-}
-
 /// The widget configuration of a route (`widgetDefinition.findUnique({ where: { routeId } })`).
+#[derive(Clone)]
 struct WidgetDefinition {
     script_urls: Value,
     script_sri_hashes: Value,
@@ -1166,7 +1072,40 @@ struct WidgetDefinition {
     sdk_driver: Option<String>,
 }
 
+const ROUTE_META_CACHE_MAX_ENTRIES: usize = 1_024;
+
+struct CachedRouteMeta<T> {
+    fetched_at: std::time::Instant,
+    value: Option<T>,
+}
+
+fn route_meta_cache_ttl() -> std::time::Duration {
+    static TTL_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let ms = *TTL_MS.get_or_init(|| {
+        std::env::var("CHECKOUT_ROUTE_META_CACHE_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(15_000)
+    });
+    std::time::Duration::from_millis(ms)
+}
+
 async fn load_widget(pool: &PgPool, route_id: Uuid) -> Result<Option<WidgetDefinition>, ApiError> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<Uuid, CachedRouteMeta<WidgetDefinition>>>,
+    > = std::sync::OnceLock::new();
+    let ttl = route_meta_cache_ttl();
+    if !ttl.is_zero() {
+        let cache = CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        let guard = cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get(&route_id) {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(entry.value.clone());
+            }
+        }
+    }
     let row = sqlx::query(
         "SELECT script_urls, script_sri_hashes, config_template, allowed_origins,
                 iframe_sandbox_attrs, sdk_driver
@@ -1177,20 +1116,41 @@ async fn load_widget(pool: &PgPool, route_id: Uuid) -> Result<Option<WidgetDefin
     .fetch_optional(pool)
     .await
     .map_err(database_error)?;
-    let Some(row) = row else {
-        return Ok(None);
+    let result = match row {
+        None => None,
+        Some(row) => Some(WidgetDefinition {
+            script_urls: col_json(&row, "script_urls")?,
+            script_sri_hashes: col_json(&row, "script_sri_hashes")?,
+            config_template: col_json(&row, "config_template")?,
+            allowed_origins: col_json(&row, "allowed_origins")?,
+            iframe_sandbox_attrs: col_json(&row, "iframe_sandbox_attrs")?,
+            sdk_driver: col_opt_string(&row, "sdk_driver")?,
+        }),
     };
-    Ok(Some(WidgetDefinition {
-        script_urls: col_json(&row, "script_urls")?,
-        script_sri_hashes: col_json(&row, "script_sri_hashes")?,
-        config_template: col_json(&row, "config_template")?,
-        allowed_origins: col_json(&row, "allowed_origins")?,
-        iframe_sandbox_attrs: col_json(&row, "iframe_sandbox_attrs")?,
-        sdk_driver: col_opt_string(&row, "sdk_driver")?,
-    }))
+    if !ttl.is_zero() {
+        let cache = CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        let mut guard = cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= ROUTE_META_CACHE_MAX_ENTRIES && !guard.contains_key(&route_id) {
+            guard.retain(|_, entry| entry.fetched_at.elapsed() < ttl);
+            if guard.len() >= ROUTE_META_CACHE_MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            route_id,
+            CachedRouteMeta {
+                fetched_at: std::time::Instant::now(),
+                value: result.clone(),
+            },
+        );
+    }
+    Ok(result)
 }
 
 /// The redirect configuration of a route (`redirectDefinition.findUnique({ where: { routeId } })`).
+#[derive(Clone)]
 struct RedirectDefinition {
     method: String,
     target: String,
@@ -1200,6 +1160,21 @@ async fn load_redirect(
     pool: &PgPool,
     route_id: Uuid,
 ) -> Result<Option<RedirectDefinition>, ApiError> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<Uuid, CachedRouteMeta<RedirectDefinition>>>,
+    > = std::sync::OnceLock::new();
+    let ttl = route_meta_cache_ttl();
+    if !ttl.is_zero() {
+        let cache = CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        let guard = cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get(&route_id) {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(entry.value.clone());
+            }
+        }
+    }
     let row = sqlx::query(
         "SELECT method::text AS method, target::text AS target
            FROM redirect_definitions
@@ -1209,13 +1184,33 @@ async fn load_redirect(
     .fetch_optional(pool)
     .await
     .map_err(database_error)?;
-    let Some(row) = row else {
-        return Ok(None);
+    let result = match row {
+        None => None,
+        Some(row) => Some(RedirectDefinition {
+            method: col_string(&row, "method")?,
+            target: col_string(&row, "target")?,
+        }),
     };
-    Ok(Some(RedirectDefinition {
-        method: col_string(&row, "method")?,
-        target: col_string(&row, "target")?,
-    }))
+    if !ttl.is_zero() {
+        let cache = CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+        let mut guard = cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.len() >= ROUTE_META_CACHE_MAX_ENTRIES && !guard.contains_key(&route_id) {
+            guard.retain(|_, entry| entry.fetched_at.elapsed() < ttl);
+            if guard.len() >= ROUTE_META_CACHE_MAX_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(
+            route_id,
+            CachedRouteMeta {
+                fetched_at: std::time::Instant::now(),
+                value: result.clone(),
+            },
+        );
+    }
+    Ok(result)
 }
 
 // ---- TTL, fingerprint and customer facts ----------------------------------------------------
@@ -1817,13 +1812,8 @@ async fn run_guard_transaction(
         customer_message_code: decision.customer_message_code,
         slot_reserved: decision.slot_reserved,
     };
-    let in_transaction_lsn = sqlx::query_scalar::<_, String>("SELECT pg_current_wal_lsn()::text")
-        .fetch_optional(&mut *tx)
-        .await
-        .ok()
-        .flatten();
     tx.commit().await.map_err(database_error)?;
-    let commit_lsn = flushed_lsn(pool).await.or(in_transaction_lsn);
+    let commit_lsn = flushed_lsn(pool).await;
     Ok((view, commit_lsn))
 }
 
@@ -1903,15 +1893,6 @@ async fn load_created_attempt(state: &AppState, attempt_id: &str) -> Result<Atte
         })
 }
 
-/// The persisted status after the engine ran (`attemptRow?.status ?? engineResult.status`).
-async fn current_status(pool: &PgPool, attempt_id: Uuid) -> Result<Option<String>, ApiError> {
-    sqlx::query_scalar::<_, String>("SELECT status::text FROM payment_attempts WHERE id = $1")
-        .bind(attempt_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(database_error)
-}
-
 // ---- response ------------------------------------------------------------------------------
 
 /// A JSON response with the `x-pg-min-lsn`/`x-pg-lsn` read-your-writes headers.
@@ -1935,35 +1916,94 @@ async fn flushed_lsn(pool: &PgPool) -> Option<String> {
 
 // ---- rail fields ---------------------------------------------------------------------------
 
+const LIVE_ROUTE_SANDBOX_CACHE_TTL: StdDuration = StdDuration::from_secs(5);
+
+struct LiveRouteSandboxCache {
+    allow_fake_rails: Option<(bool, Instant)>,
+    pinned_to_sandbox: HashMap<Uuid, (bool, Instant)>,
+}
+
+fn live_route_sandbox_cache() -> &'static RwLock<LiveRouteSandboxCache> {
+    static CACHE: OnceLock<RwLock<LiveRouteSandboxCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        RwLock::new(LiveRouteSandboxCache {
+            allow_fake_rails: None,
+            pinned_to_sandbox: HashMap::new(),
+        })
+    })
+}
+
 async fn assert_live_route_not_pinned_to_sandbox(
     pool: &PgPool,
     gateway_version_id: Uuid,
 ) -> Result<(), ApiError> {
-    let allow_fake_rails: bool =
-        sqlx::query_scalar("SELECT allow_fake_rails FROM system_execution_plane LIMIT 1")
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(false);
+    let cached_allow = {
+        let guard = live_route_sandbox_cache()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .allow_fake_rails
+            .filter(|(_, fetched_at)| fetched_at.elapsed() < LIVE_ROUTE_SANDBOX_CACHE_TTL)
+            .map(|(allow, _)| allow)
+    };
+    let allow_fake_rails = match cached_allow {
+        Some(allow) => allow,
+        None => {
+            let allow: bool =
+                sqlx::query_scalar("SELECT allow_fake_rails FROM system_execution_plane LIMIT 1")
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+            let mut guard = live_route_sandbox_cache()
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.allow_fake_rails = Some((allow, Instant::now()));
+            allow
+        }
+    };
     if allow_fake_rails {
         return Ok(());
     }
-    let base_urls: Option<Value> = sqlx::query_scalar(
-        "SELECT base_urls FROM gateway_environments WHERE gateway_version_id = $1 AND env = 'LIVE' LIMIT 1",
-    )
-    .bind(gateway_version_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(Value::Object(map)) = base_urls else {
-        return Ok(());
+
+    let cached_pinned = {
+        let guard = live_route_sandbox_cache()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .pinned_to_sandbox
+            .get(&gateway_version_id)
+            .filter(|(_, fetched_at)| fetched_at.elapsed() < LIVE_ROUTE_SANDBOX_CACHE_TTL)
+            .map(|&(pinned, _)| pinned)
     };
-    let points_to_fake_rails = map.values().filter_map(Value::as_str).any(|url| {
-        let lower = url.to_ascii_lowercase();
-        lower.contains("fake-rails") || lower.contains("fakerails")
-    });
+    let points_to_fake_rails = match cached_pinned {
+        Some(pinned) => pinned,
+        None => {
+            let base_urls: Option<Value> = sqlx::query_scalar(
+                "SELECT base_urls FROM gateway_environments WHERE gateway_version_id = $1 AND env = 'LIVE' LIMIT 1",
+            )
+            .bind(gateway_version_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let pinned = match base_urls {
+                Some(Value::Object(map)) => map.values().filter_map(Value::as_str).any(|url| {
+                    let lower = url.to_ascii_lowercase();
+                    lower.contains("fake-rails") || lower.contains("fakerails")
+                }),
+                _ => false,
+            };
+            let mut guard = live_route_sandbox_cache()
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .pinned_to_sandbox
+                .insert(gateway_version_id, (pinned, Instant::now()));
+            pinned
+        }
+    };
     if points_to_fake_rails {
         return Err(ApiError::new(
             409,
@@ -1974,47 +2014,32 @@ async fn assert_live_route_not_pinned_to_sandbox(
     Ok(())
 }
 
-/// The raw descriptors of a rail in `orderIndex` order (the validator's input).
-async fn load_rail_field_rules(
-    pool: &PgPool,
-    rail_id: Uuid,
-) -> Result<Vec<pg_guard::form::RailField>, ApiError> {
-    let rows = sqlx::query(
-        "SELECT key, type::text AS type, checksum::text AS checksum, regex, min_length,
-                max_length, options_json, required, normalizer
-           FROM rail_fields
-          WHERE rail_id = $1
-          ORDER BY order_index ASC",
-    )
-    .bind(rail_id)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    rows.iter()
-        .map(|row| {
-            // INTEGRATION POINT: the guard's rail-field rule.
-            Ok(pg_guard::form::RailField {
-                key: col_string(row, "key")?,
-                field_type: col_string(row, "type")?,
-                checksum: col_opt_string(row, "checksum")?,
-                regex: col_opt_string(row, "regex")?,
-                min_length: col_option_i32(row, "min_length")?,
-                max_length: col_option_i32(row, "max_length")?,
-                options_json: col_opt_json(row, "options_json")?,
-                required: col_option_bool(row, "required")?,
-                normalizer: col_opt_json(row, "normalizer")?,
-            })
-        })
-        .collect()
-}
-
-/// `validateRailFields(railFields, body.formData)` — delegated to the guard crate.
-async fn validate_rail_form(
-    pool: &PgPool,
+/// `validateRailFields(railFields, body.formData)` — delegated to the guard crate using cached metadata.
+fn validate_rail_form(
+    metadata: &visible_rails::CheckoutMetadata,
     rail_id: Uuid,
     form_data: &mut Map<String, Value>,
 ) -> Result<(), ApiError> {
-    let fields = load_rail_field_rules(pool, rail_id).await?;
+    let fields: Vec<pg_guard::form::RailField> = metadata
+        .rail_fields
+        .get(&rail_id)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| pg_guard::form::RailField {
+                    key: entry.key.clone(),
+                    field_type: entry.field_type.clone(),
+                    checksum: entry.checksum.clone(),
+                    regex: entry.regex.clone(),
+                    min_length: entry.min_length,
+                    max_length: entry.max_length,
+                    options_json: entry.options_json.clone(),
+                    required: entry.required,
+                    normalizer: entry.normalizer.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     pg_guard::form::normalize_rail_fields(&fields, form_data);
     pg_guard::form::validate_rail_fields(&fields, form_data).map_err(guard_api_error)
 }
@@ -2041,16 +2066,6 @@ fn col_opt_string(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<St
         .map_err(|_| decode_error(column))
 }
 
-fn col_option_i32(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<i32>, ApiError> {
-    row.try_get::<Option<i32>, _>(column)
-        .map_err(|_| decode_error(column))
-}
-
-fn col_option_bool(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<bool>, ApiError> {
-    row.try_get::<Option<bool>, _>(column)
-        .map_err(|_| decode_error(column))
-}
-
 fn col_decimal(row: &sqlx::postgres::PgRow, column: &str) -> Result<Decimal, ApiError> {
     row.try_get::<Decimal, _>(column)
         .map_err(|_| decode_error(column))
@@ -2072,22 +2087,6 @@ fn col_json(row: &sqlx::postgres::PgRow, column: &str) -> Result<Value, ApiError
 fn col_opt_json(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Value>, ApiError> {
     row.try_get::<Option<Value>, _>(column)
         .map_err(|_| decode_error(column))
-}
-
-/// `edgeReportedClientIp` (`checkout.ts:1812`): the edge-set header when it parses as an IP,
-/// otherwise the peer address.
-fn edge_reported_client_ip(request: &HttpRequest) -> Option<String> {
-    let header = request
-        .headers()
-        .get("x-real-client-ip")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim);
-    if let Some(header) = header {
-        if header.parse::<std::net::IpAddr>().is_ok() {
-            return Some(header.to_owned());
-        }
-    }
-    request.peer_addr().map(|address| address.ip().to_string())
 }
 
 #[cfg(test)]

@@ -334,6 +334,9 @@ pub struct IncomingRequest {
     pub content_length: Option<u64>,
     /// `true` when the HTTP layer already ran the multipart preflight (budget, session, length).
     pub upload_admitted: bool,
+    /// Cached route match from the HTTP body-policy preflight so `prepare_with_request_id` does
+    /// not re-run `routes::match_route`.
+    pub matched_route: Option<(&'static crate::routes::RouteDef, BTreeMap<String, String>)>,
 }
 
 impl IncomingRequest {
@@ -348,6 +351,7 @@ impl IncomingRequest {
             body: Vec::new(),
             content_length: None,
             upload_admitted: false,
+            matched_route: None,
         }
     }
 
@@ -530,7 +534,12 @@ fn prepare_with_request_id(
     req: &IncomingRequest,
     request_id: Option<String>,
 ) -> Result<Prepared, EdgeResponse> {
-    let Some((route, params)) = routes::match_route(&req.method, &req.path) else {
+    let Some((route, params)) = req
+        .matched_route
+        .as_ref()
+        .map(|(route, params)| (*route, params.clone()))
+        .or_else(|| routes::match_route(&req.method, &req.path))
+    else {
         return Err(EdgeResponse::from_error(&EdgeApiError::not_found(
             &req.method,
             &req.path,

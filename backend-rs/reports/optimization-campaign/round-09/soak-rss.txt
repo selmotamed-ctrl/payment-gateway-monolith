@@ -1,0 +1,49 @@
+--- t=0s ---
+    126 fake-rails-rs   248324 1955012
+    102 core-rs         151304 2009644
+     94 checkout-edge   47676 1541048
+     85 admin-edge      35784 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 25340 1538572
+--- t=15s ---
+    126 fake-rails-rs   262580 2022588
+    102 core-rs         150608 2011708
+     94 checkout-edge   44964 1541048
+     85 admin-edge      35784 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 25372 1542700
+--- t=30s ---
+    126 fake-rails-rs   270952 2022588
+    102 core-rs         150756 2011696
+     94 checkout-edge   48556 1541048
+     85 admin-edge      37560 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 25364 1542676
+--- t=45s ---
+    126 fake-rails-rs   297088 2022652
+    102 core-rs         151088 2011696
+     94 checkout-edge   48556 1541048
+     85 admin-edge      37560 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 25364 1542676
+--- t=60s ---
+    126 fake-rails-rs   437092 2022652
+    102 core-rs         155504 2011696
+     94 checkout-edge   48492 1541048
+     85 admin-edge      37560 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 25364 1542676
+--- t=75s ---
+    126 fake-rails-rs   454300 2022652
+    102 core-rs         155660 2011696
+     94 checkout-edge   47864 1541048
+     85 admin-edge      37560 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 24812 1542676
+--- t=90s ---
+    126 fake-rails-rs   463252 2022652
+    102 core-rs         158120 2011696
+     94 checkout-edge   47672 1541048
+     85 admin-edge      37560 1541984
+    139 merchant-edge   34880 1540760
+    147 object-storage- 24812 1542676

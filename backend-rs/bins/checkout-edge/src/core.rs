@@ -340,7 +340,13 @@ impl CoreClient {
         (self.clock)()
     }
 
-    fn build_request(&self, call: &CoreCall, headers: &HeaderSet, url: Url) -> CoreHttpRequest {
+    fn build_request(
+        &self,
+        call: &mut CoreCall,
+        headers: &HeaderSet,
+        url: Url,
+        take_body: bool,
+    ) -> CoreHttpRequest {
         CoreHttpRequest {
             method: call.method,
             url,
@@ -349,7 +355,11 @@ impl CoreClient {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-            body: call.body.clone(),
+            body: if take_body {
+                call.body.take()
+            } else {
+                call.body.clone()
+            },
             // Node has an idle timeout and a separate wall-clock deadline:
             // `max(CORE_TOTAL_DEADLINE_MS, timeoutMs)`.
             total_deadline: call.timeout.map_or(self.total_deadline, |timeout| {
@@ -392,7 +402,7 @@ impl CoreClient {
     }
 
     /// Perform one buffered call.
-    pub async fn call(&self, call: CoreCall) -> Result<CoreResponse, PoolError> {
+    pub async fn call(&self, mut call: CoreCall) -> Result<CoreResponse, PoolError> {
         let pool = self.pool(call.plane)?;
         if pool.is_empty() {
             return Err(PoolError::unavailable());
@@ -410,7 +420,8 @@ impl CoreClient {
                 Ok(url) => url,
                 Err(error) => return Err(error),
             };
-            let request = self.build_request(&call, &headers, url);
+            let last_attempt = attempt.attempts_used() >= attempt.max_attempts();
+            let request = self.build_request(&mut call, &headers, url, last_attempt);
             let node_url = node.url().to_owned();
             match self.transport.send(&node_url, request).await {
                 Ok(response) => match attempt.record_response(response.status, now) {
@@ -439,7 +450,7 @@ impl CoreClient {
     }
 
     /// Establish a stream, retrying only before bytes are relayed (chapter 2 §23).
-    pub async fn open_stream(&self, call: CoreCall) -> Result<CoreStreamResponse, PoolError> {
+    pub async fn open_stream(&self, mut call: CoreCall) -> Result<CoreStreamResponse, PoolError> {
         let pool = self.pool(call.plane)?;
         if pool.is_empty() {
             return Err(PoolError::unavailable());
@@ -457,7 +468,8 @@ impl CoreClient {
                 Ok(url) => url,
                 Err(error) => return Err(error),
             };
-            let request = self.build_request(&call, &headers, url);
+            let last_attempt = attempt.attempts_used() >= attempt.max_attempts();
+            let request = self.build_request(&mut call, &headers, url, last_attempt);
             let node_url = node.url().to_owned();
             match self.transport.open(&node_url, request).await {
                 Ok(response) => {
@@ -544,8 +556,9 @@ impl ReqwestTransport {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls.config.as_ref().clone())
             .connect_timeout(connect_timeout)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(64)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(256)
+            .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(30))
             // The TypeScript https client does not advertise content encodings; keep the core
             // request headers (and the response size budget) identical.
@@ -604,6 +617,42 @@ impl ReqwestTransport {
             }
         }
     }
+    async fn send_raw(
+        &self,
+        request: CoreHttpRequest,
+    ) -> Result<reqwest::Response, CoreTransportError> {
+        let method = Self::method(request.method);
+        let headers = Self::headers(&request);
+        let is_replay_safe = matches!(
+            request.method,
+            CoreMethod::Get | CoreMethod::Head | CoreMethod::Options
+        );
+        let mut body = request.body.map(RawBytes::from);
+        let mut retried = false;
+        loop {
+            let mut builder = self
+                .client
+                .request(method.clone(), request.url.clone())
+                .timeout(request.total_deadline)
+                .headers(headers.clone());
+            if let Some(payload) = if !retried && is_replay_safe {
+                body.clone()
+            } else {
+                body.take()
+            } {
+                builder = builder.body(payload);
+            }
+            match builder.send().await {
+                Ok(response) => return Ok(response),
+                Err(error)
+                    if !retried && is_replay_safe && !error.is_connect() && !error.is_timeout() =>
+                {
+                    retried = true;
+                }
+                Err(error) => return Err(Self::classify(&error)),
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -613,18 +662,9 @@ impl CoreTransport for ReqwestTransport {
         _node_url: &str,
         request: CoreHttpRequest,
     ) -> Result<CoreResponse, CoreTransportError> {
-        let mut builder = self
-            .client
-            .request(Self::method(request.method), request.url.clone())
-            .timeout(request.total_deadline)
-            .headers(Self::headers(&request));
-        if let Some(body) = &request.body {
-            builder = builder.body(RawBytes::copy_from_slice(body));
-        }
-        let response = builder
-            .send()
-            .await
-            .map_err(|error| Self::classify(&error))?;
+        let max_response_bytes = request.max_response_bytes;
+        let idle_timeout = request.idle_timeout;
+        let response = self.send_raw(request).await?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -636,8 +676,7 @@ impl CoreTransport for ReqwestTransport {
                     .map(|value| (name.as_str().to_owned(), value.to_owned()))
             })
             .collect();
-        let body =
-            Self::read_body(response, request.max_response_bytes, request.idle_timeout).await?;
+        let body = Self::read_body(response, max_response_bytes, idle_timeout).await?;
         Ok(CoreResponse {
             status,
             headers,
@@ -650,18 +689,7 @@ impl CoreTransport for ReqwestTransport {
         _node_url: &str,
         request: CoreHttpRequest,
     ) -> Result<CoreStreamResponse, CoreTransportError> {
-        let mut builder = self
-            .client
-            .request(Self::method(request.method), request.url.clone())
-            .timeout(request.total_deadline)
-            .headers(Self::headers(&request));
-        if let Some(body) = &request.body {
-            builder = builder.body(RawBytes::copy_from_slice(body));
-        }
-        let response = builder
-            .send()
-            .await
-            .map_err(|error| Self::classify(&error))?;
+        let response = self.send_raw(request).await?;
         let status = response.status().as_u16();
         let headers = response
             .headers()

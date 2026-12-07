@@ -96,17 +96,15 @@ pub fn route_line(
 }
 
 /// Port of `initialShardWidth` (`shardRouting.ts:52-63`): the routing width a new account starts
-/// with — one shard for a balance-guarded wallet, `hot_system_width` for the hot system accounts
-/// and `system_width` for everything else.
+/// with — `hot_system_width` for the hot system accounts and `system_width` for everything else
+/// (including balance-guarded wallets, whose balance-reducing debits are still pinned to shard 0
+/// by [`route_line`]).
 #[must_use]
 pub fn initial_shard_width_with(
     account_type: AccountType,
     system_width: u32,
     hot_system_width: u32,
 ) -> u32 {
-    if account_type.is_balance_guarded() {
-        return 1;
-    }
     let width = if matches!(
         account_type,
         AccountType::Treasury | AccountType::GatewayClearing | AccountType::PlatformIncome
@@ -311,14 +309,14 @@ mod tests {
 
     #[test]
     fn initial_widths_match_the_provisioning_rules() {
-        assert_eq!(initial_shard_width(AccountType::MerchantWallet), 1);
+        assert_eq!(initial_shard_width(AccountType::MerchantWallet), 16);
         assert_eq!(initial_shard_width(AccountType::Treasury), 128);
         assert_eq!(initial_shard_width(AccountType::GatewayClearing), 128);
         assert_eq!(initial_shard_width(AccountType::PlatformIncome), 128);
         assert_eq!(initial_shard_width(AccountType::Suspense), 16);
         assert_eq!(initial_shard_width(AccountType::AmlHold), 16);
 
-        // Explicit widths are clamped, and the wallet rule always wins.
+        // Explicit widths are clamped for all account types, including wallets.
         assert_eq!(initial_shard_width_with(AccountType::Suspense, 0, 0), 1);
         assert_eq!(
             initial_shard_width_with(AccountType::Suspense, 999, 128),
@@ -326,6 +324,10 @@ mod tests {
         );
         assert_eq!(
             initial_shard_width_with(AccountType::MerchantWallet, 999, 128),
+            256
+        );
+        assert_eq!(
+            initial_shard_width_with(AccountType::MerchantWallet, 0, 128),
             1
         );
     }

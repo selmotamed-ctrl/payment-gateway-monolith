@@ -452,8 +452,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            60,
-            "60 migrations imported (52 Prisma-derived + retention + integrity + evolution v2 + concurrent indexes + F1 checkout hydration + F3 gateway wire logs + runtime reliability + checkout hot-path indexes)"
+            68,
+            "68 migrations imported (60 baseline + R1..R9 optimization campaign migrations)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -461,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261206150000_ledger_projection_shards_and_hot_indexes")
+            Some("20261207080000_r9_outbox_autovacuum_and_index")
         );
         let mut names = history.names();
         let sorted = {

@@ -1,0 +1,34 @@
+ calls  | total_ms | mean_ms |  rows   |                                                      sql                                                       
+--------+----------+---------+---------+----------------------------------------------------------------------------------------------------------------
+   4310 |  17347.1 |    4.02 |   21550 | INSERT INTO gl_account_shards AS s (gl_account_id, shard_id, current_balance, line_seq, updated_at) SELECT t.g
+ 142572 |   9054.7 |    0.06 | 1853436 | SELECT id, code, name_ar, name_en, currency::text AS currency, blocked, display_order, collection_mode::text A
+ 142572 |   7021.7 |    0.05 | 1853436 | SELECT id, rail_id, gateway_id, credential_policy::text AS credential_policy, priority, routing_strategy::text
+ 142572 |   4424.5 |    0.03 | 3706872 | SELECT id, gateway_id, env::text AS env, owner_type::text AS owner_type, owner_merchant_id FROM credential_set
+ 138193 |   3037.4 |    0.02 |  138193 | SELECT value_json FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT $2
+ 142511 |   3018.0 |    0.02 |  142511 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url, pl.amount, pl.currency::te
+  21550 |   2946.0 |    0.14 |   21550 | SELECT COUNT(*), COALESCE(SUM( CASE WHEN direction::text = $18 THEN amount ELSE -amount END ), $19) FROM "jour
+  65242 |   2722.0 |    0.04 |   65242 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id
+    659 |   2333.8 |    3.54 |     593 | SELECT route_id, SUM(total_charged_amount) AS processed_amount FROM payment_attempts WHERE status = $3 AND rou
+    129 |   1894.9 |   14.69 |     129 | SELECT count(*)::bigint AS count, COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, $1)), $2)::tex
+ 138193 |   1854.5 |    0.01 |  276386 | SELECT rail_id, key, type::text AS type, label_ar, label_en, placeholder_ar, placeholder_en, regex, min_length
+   4310 |   1848.8 |    0.43 |   21550 | INSERT INTO rm_ledger_daily_balances (balance_date, gl_account_id, currency, shard_id, debit_total, credit_tot
+   4310 |   1800.8 |    0.42 |    4310 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_at = now(), next_
+ 142700 |   1703.3 |    0.01 |  142700 | SELECT gateway_timezone FROM gateway_settings ORDER BY created_at ASC LIMIT $1
+   8763 |   1590.7 |    0.18 |    8763 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1, public_outputs = $2 WHERE id = $3
+ 142574 |   1504.4 |    0.01 |  142574 | SELECT value_json FROM platform_settings WHERE key = $1 AND scope = $2 ORDER BY version DESC LIMIT $3
+   4379 |   1484.5 |    0.34 |    4379 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, applicati
+   4313 |   1445.4 |    0.34 |    4313 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1, public_outputs = $2, provider_referen
+   4318 |   1318.5 |    0.31 |    4318 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = js
+ 142572 |   1312.3 |    0.01 |  142572 | SELECT id, merchant_id, application_id, rail_code, effective_from, effective_to FROM commission_profiles ORDER
+   4310 |   1195.0 |    0.28 |    4310 | UPDATE payment_attempts SET substatus = $4, updated_at = now() WHERE id = $1::uuid AND status = $2::text::"Att
+   4379 |   1121.3 |    0.26 |    4379 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", public_outputs = $2 WHERE 
+   4310 |   1078.5 |    0.25 |    4310 | UPDATE payment_links SET state = CASE WHEN infinite_use = $2 AND confirmed_count + $3 >= use_count THEN $4 ELS
+ 142572 |   1062.7 |    0.01 |  142572 | SELECT id, calc_type::text AS calc_type, flat_fee, percentage_rate, min_fee, max_fee, tiers_json, rounding_mod
+   4379 |   1041.8 |    0.24 |    4379 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus" WHERE id = $2 AND status = 
+  13076 |    883.9 |    0.07 |   13076 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, red
+   4379 |    789.0 |    0.18 |    4379 | UPDATE payment_attempts SET last_otp_sent_at = now(), updated_at = now() WHERE id = $1 AND last_otp_sent_at IS
+   4310 |    746.6 |    0.17 |   21550 | INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) SE
+   4310 |    735.1 |    0.17 |    4310 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1 WHERE id = $2
+   4379 |    700.9 |    0.16 |    4379 | SELECT pl.id, pl.application_id, pl.wallet_id, w.gl_account_id AS wallet_gl_account_id, pl.amount, pl.currency
+(30 rows)
+

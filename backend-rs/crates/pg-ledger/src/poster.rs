@@ -104,6 +104,14 @@ const ENTRY_INSERT: &str =
 const ENTRY_SELECT: &str = "SELECT id, created_at, description, payload_hash FROM journal_entries \
      WHERE ref_type = $1::\"JournalRefType\" AND ref_id = $2 LIMIT 1";
 
+const SHARD_UPDATE: &str = "UPDATE gl_account_shards AS s \
+     SET current_balance = s.current_balance + t.delta, \
+         line_seq = s.line_seq + t.n, \
+         updated_at = now() \
+     FROM unnest($1::uuid[], $2::smallint[], $3::numeric[], $4::bigint[]) AS t(gl_account_id, shard_id, delta, n) \
+     WHERE s.gl_account_id = t.gl_account_id AND s.shard_id = t.shard_id \
+     RETURNING s.gl_account_id, s.shard_id, s.line_seq";
+
 const SHARD_UPSERT: &str = "INSERT INTO gl_account_shards AS s \
        (gl_account_id, shard_id, current_balance, line_seq, updated_at) \
      SELECT t.gl_account_id, t.shard_id, t.delta, t.n, now() \
@@ -285,7 +293,14 @@ pub async fn post_entry(
     }
     insert_lines(conn, entry.id, &rows).await?;
     // Same-transaction read-model projection (`E-DB-13`); see `crate::projection`.
-    crate::projection::apply_entry_to_daily_balances(conn, entry.id).await?;
+    let daily_deltas = fold_daily_balance_deltas(&rows);
+    crate::projection::apply_entry_deltas_to_daily_balances(
+        conn,
+        entry.created_at.date(),
+        &template.currency,
+        &daily_deltas,
+    )
+    .await?;
 
     // Step 7: optional transactional outbox row; off by default because the topic has no consumer.
     if options.emit_outbox {
@@ -334,22 +349,65 @@ async fn routed_lines(
     if options.require_currency && template.currency.trim().is_empty() {
         return Err(LedgerError::MissingCurrency);
     }
-    let account_ids = resolve_account_ids(conn, template, options).await?;
-    let widths = load_shard_widths(conn, &account_ids).await?;
+    let resolved = resolve_account_ids(conn, template, options).await?;
+    let mut missing_width_ids: Vec<Uuid> = Vec::new();
+    for account in &resolved {
+        if account.shard_count.is_none() && !missing_width_ids.contains(&account.id) {
+            missing_width_ids.push(account.id);
+        }
+    }
+    let loaded_widths = if missing_width_ids.is_empty() {
+        HashMap::new()
+    } else {
+        load_shard_widths(conn, &missing_width_ids).await?
+    };
     let routes: Vec<LineRoute> = template
         .lines
         .iter()
-        .zip(&account_ids)
-        .map(|(line, account_id)| LineRoute {
+        .zip(&resolved)
+        .map(|(line, account)| LineRoute {
             account_type: line.account.account_type,
-            shard_count: widths.get(account_id).copied().unwrap_or(1),
+            shard_count: account
+                .shard_count
+                .or_else(|| loaded_widths.get(&account.id).copied())
+                .unwrap_or(1),
         })
         .collect();
     route_validated_lines(&mut validated, &routes)?;
-    for (line, account_id) in validated.lines.iter_mut().zip(&account_ids) {
-        line.gl_account_id = *account_id;
+    for (line, account) in validated.lines.iter_mut().zip(&resolved) {
+        line.gl_account_id = account.id;
     }
     Ok(validated.lines)
+}
+
+fn fold_daily_balance_deltas(rows: &[PendingLine]) -> Vec<crate::projection::DailyBalanceDelta> {
+    let mut map: std::collections::BTreeMap<(Uuid, i16), crate::projection::DailyBalanceDelta> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        let shard_id = row.shard_id as i16;
+        let entry = map.entry((row.gl_account_id, shard_id)).or_insert(
+            crate::projection::DailyBalanceDelta {
+                gl_account_id: row.gl_account_id,
+                shard_id,
+                debit_total: Decimal::ZERO,
+                credit_total: Decimal::ZERO,
+                net_balance: Decimal::ZERO,
+                line_count: 0,
+            },
+        );
+        match row.direction {
+            Direction::Debit => {
+                entry.debit_total += row.amount;
+                entry.net_balance += row.amount;
+            }
+            Direction::Credit => {
+                entry.credit_total += row.amount;
+                entry.net_balance -= row.amount;
+            }
+        }
+        entry.line_count += 1;
+    }
+    map.into_values().collect()
 }
 
 async fn load_shard_widths(
@@ -373,6 +431,30 @@ async fn load_shard_widths(
         .collect())
 }
 
+async fn exec_shard_batch<'a>(
+    conn: &mut PgConnection,
+    sql: &'static str,
+    folds: impl Iterator<Item = &'a ShardFold>,
+) -> Result<Vec<ShardRow>, LedgerError> {
+    let mut account_ids = Vec::new();
+    let mut shard_ids = Vec::new();
+    let mut deltas = Vec::new();
+    let mut counts = Vec::new();
+    for fold in folds {
+        account_ids.push(fold.gl_account_id);
+        shard_ids.push(fold.shard_id as i16);
+        deltas.push(money4(fold.delta));
+        counts.push(fold.line_count);
+    }
+    Ok(sqlx::query_as::<_, ShardRow>(sql)
+        .bind(account_ids.as_slice())
+        .bind(shard_ids.as_slice())
+        .bind(deltas.as_slice())
+        .bind(counts.as_slice())
+        .fetch_all(&mut *conn)
+        .await?)
+}
+
 async fn bump_shards(
     conn: &mut PgConnection,
     folds: &[ShardFold],
@@ -380,21 +462,24 @@ async fn bump_shards(
     if folds.is_empty() {
         return Ok(HashMap::new());
     }
-    let account_ids: Vec<Uuid> = folds.iter().map(|fold| fold.gl_account_id).collect();
-    let shard_ids: Vec<i16> = folds.iter().map(|fold| fold.shard_id as i16).collect();
-    let deltas: Vec<Decimal> = folds.iter().map(|fold| money4(fold.delta)).collect();
-    let counts: Vec<i64> = folds.iter().map(|fold| fold.line_count).collect();
-    let rows = sqlx::query_as::<_, ShardRow>(SHARD_UPSERT)
-        .bind(account_ids.as_slice())
-        .bind(shard_ids.as_slice())
-        .bind(deltas.as_slice())
-        .bind(counts.as_slice())
-        .fetch_all(&mut *conn)
-        .await?;
-    Ok(rows
+    // `folds` is already sorted by `(gl_account_id, shard_id)` from `fold_lines` to avoid
+    // lock-order deadlocks. Try the fast UPDATE path first; only fall back to `SHARD_UPSERT`
+    // for any shards that do not yet exist in `gl_account_shards`.
+    let rows = exec_shard_batch(conn, SHARD_UPDATE, folds.iter()).await?;
+    let mut result: HashMap<(Uuid, i32), i64> = rows
         .into_iter()
         .map(|row| ((row.gl_account_id, i32::from(row.shard_id)), row.line_seq))
-        .collect())
+        .collect();
+    if result.len() != folds.len() {
+        let missing = folds
+            .iter()
+            .filter(|fold| !result.contains_key(&(fold.gl_account_id, fold.shard_id as i32)));
+        let inserted = exec_shard_batch(conn, SHARD_UPSERT, missing).await?;
+        for row in inserted {
+            result.insert((row.gl_account_id, i32::from(row.shard_id)), row.line_seq);
+        }
+    }
+    Ok(result)
 }
 
 async fn insert_lines(
@@ -621,5 +706,65 @@ mod tests {
                 AccountSelector::new(AccountType::MerchantWallet),
             ));
         assert!(validate_template(&template.to_unresolved_domain_template()).is_ok());
+    }
+
+    #[test]
+    fn fold_daily_balance_deltas_orders_canonically_and_sums_per_shard() {
+        let acc_b = Uuid::from_u128(20);
+        let acc_a = Uuid::from_u128(10);
+        let rows = vec![
+            PendingLine {
+                id: Uuid::from_u128(1),
+                gl_account_id: acc_b,
+                direction: Direction::Credit,
+                amount: dec("15.0000"),
+                shard_id: 2,
+                shard_seq: 1,
+            },
+            PendingLine {
+                id: Uuid::from_u128(2),
+                gl_account_id: acc_a,
+                direction: Direction::Debit,
+                amount: dec("10.0000"),
+                shard_id: 1,
+                shard_seq: 1,
+            },
+            PendingLine {
+                id: Uuid::from_u128(3),
+                gl_account_id: acc_a,
+                direction: Direction::Credit,
+                amount: dec("2.5000"),
+                shard_id: 1,
+                shard_seq: 2,
+            },
+            PendingLine {
+                id: Uuid::from_u128(4),
+                gl_account_id: acc_a,
+                direction: Direction::Debit,
+                amount: dec("7.5000"),
+                shard_id: 0,
+                shard_seq: 1,
+            },
+        ];
+
+        let deltas = fold_daily_balance_deltas(&rows);
+        assert_eq!(deltas.len(), 3);
+        assert_eq!((deltas[0].gl_account_id, deltas[0].shard_id), (acc_a, 0));
+        assert_eq!(deltas[0].debit_total, dec("7.5000"));
+        assert_eq!(deltas[0].credit_total, Decimal::ZERO);
+        assert_eq!(deltas[0].net_balance, dec("7.5000"));
+        assert_eq!(deltas[0].line_count, 1);
+
+        assert_eq!((deltas[1].gl_account_id, deltas[1].shard_id), (acc_a, 1));
+        assert_eq!(deltas[1].debit_total, dec("10.0000"));
+        assert_eq!(deltas[1].credit_total, dec("2.5000"));
+        assert_eq!(deltas[1].net_balance, dec("7.5000"));
+        assert_eq!(deltas[1].line_count, 2);
+
+        assert_eq!((deltas[2].gl_account_id, deltas[2].shard_id), (acc_b, 2));
+        assert_eq!(deltas[2].debit_total, Decimal::ZERO);
+        assert_eq!(deltas[2].credit_total, dec("15.0000"));
+        assert_eq!(deltas[2].net_balance, dec("-15.0000"));
+        assert_eq!(deltas[2].line_count, 1);
     }
 }

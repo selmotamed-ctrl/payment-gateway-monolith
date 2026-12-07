@@ -311,6 +311,13 @@ pub fn forwarded_client_ip(request: &HttpRequest) -> Option<String> {
     // The CN check (not just the path prefix) is the trust anchor: a plain-HTTP development
     // request has no certificate and therefore no trusted forwarded address.
     let common_name = crate::auth::edge_common_name(request)?;
+    forwarded_client_ip_with_cn(request, Some(&common_name))
+}
+
+/// [`forwarded_client_ip`] when the caller has already resolved the verified edge CN.
+#[must_use]
+pub fn forwarded_client_ip_with_cn(request: &HttpRequest, edge_cn: Option<&str>) -> Option<String> {
+    let common_name = edge_cn?;
     let address = crate::auth::forwarded_ip_from_header(request.headers())?;
     // Record the edge identity next to the client address. This is the operational audit trail;
     // persisting the CN in `http_access_logs`/`audit_outbox` needs a schema column (reported).
@@ -328,6 +335,12 @@ pub fn client_ip(request: &HttpRequest) -> Option<String> {
     forwarded_client_ip(request).or_else(|| socket_peer_ip(request))
 }
 
+/// [`client_ip`] when the caller has already resolved the verified edge CN.
+#[must_use]
+pub fn client_ip_with_edge_cn(request: &HttpRequest, edge_cn: Option<&str>) -> Option<String> {
+    forwarded_client_ip_with_cn(request, edge_cn).or_else(|| socket_peer_ip(request))
+}
+
 /// The raw socket peer (never the forwarded header).
 #[must_use]
 pub fn socket_peer_ip(request: &HttpRequest) -> Option<String> {
@@ -342,6 +355,12 @@ pub fn socket_peer_ip(request: &HttpRequest) -> Option<String> {
 #[must_use]
 pub fn peer_ip(request: &HttpRequest) -> Option<String> {
     client_ip(request)
+}
+
+/// [`peer_ip`] when the caller has already resolved the verified edge CN.
+#[must_use]
+pub fn peer_ip_with_edge_cn(request: &HttpRequest, edge_cn: Option<&str>) -> Option<String> {
+    client_ip_with_edge_cn(request, edge_cn)
 }
 
 /// Response content length as the logger prints it.
@@ -362,6 +381,9 @@ pub struct RequestMeta {
     pub short: String,
     pub method: String,
     pub path: String,
+    /// Matched static route template (`route.policy.path`) set by `app::route`, avoiding a
+    /// duplicate `routes::find()` lookup in [`finish_with_metrics`].
+    pub route_pattern: Option<&'static str>,
     pub peer: Option<String>,
     /// The verified edge CN of the request (S-SEC-05), when the caller presented a channel
     /// certificate. Set by the dispatcher before [`finish`].
@@ -385,6 +407,7 @@ impl RequestMeta {
             started,
             method: method.to_owned(),
             path: path.to_owned(),
+            route_pattern: None,
             peer: None,
             edge_cn: None,
             actor_id: None,
@@ -396,6 +419,11 @@ impl RequestMeta {
     /// Record the verified edge CN with the request (S-SEC-05).
     pub fn set_edge_cn(&mut self, edge_cn: Option<String>) {
         self.edge_cn = edge_cn;
+    }
+
+    /// Record the matched static route template (`route.policy.path`).
+    pub fn set_route_pattern(&mut self, pattern: &'static str) {
+        self.route_pattern = Some(pattern);
     }
 
     /// Record the authenticated actor and optional SQL counters before [`finish`].
@@ -461,29 +489,36 @@ pub fn finish_with_metrics(
     let logged_path = crate::security::pan::redact_text(&meta.path);
     // `accessLogSink` stores the matched route template (`req.route?.path`), never the concrete
     // URL: merchant/user ids and other path parameters must not be copied into the log database.
-    let route_pattern =
-        access_log_route_pattern(&meta.method, &meta.path).unwrap_or_else(|| logged_path.clone());
-    // S-SEC-05: the console attribution shows the verified edge CN next to the forwarded client
-    // address. The access-log row keeps the IP alone (the log schema has a 45-char `client_ip` and
-    // no CN column); persisting the CN needs a schema/logging change, reported separately.
-    let client_display = match (meta.peer.as_deref(), meta.edge_cn.as_deref()) {
-        (Some(address), Some(common_name)) => Some(format!("{address} via {common_name}")),
-        (Some(address), None) => Some(address.to_owned()),
-        (None, Some(common_name)) => Some(format!("via {common_name}")),
-        (None, None) => None,
+    // Static route templates come directly from `meta.route_pattern` without re-matching or
+    // running `redact_text`.
+    let route_pattern = match meta.route_pattern {
+        Some(pattern) => pattern.to_owned(),
+        None => logged_path.clone(),
     };
-    let line = logging::format_request_line(&RequestLine {
-        started_at: meta.started.at,
-        short: &meta.short,
-        method: &meta.method,
-        path: &logged_path,
-        status,
-        duration_ms,
-        content_length: response_length(&response),
-        client_ip: client_display.as_deref(),
-        colour: false,
-    });
-    logging::emit_request_line(status, &line);
+    if logging::request_log_stdout_enabled() {
+        // S-SEC-05: the console attribution shows the verified edge CN next to the forwarded
+        // client address. The access-log row keeps the IP alone (the log schema has a 45-char
+        // `client_ip` and no CN column); persisting the CN needs a schema/logging change, reported
+        // separately.
+        let client_display = match (meta.peer.as_deref(), meta.edge_cn.as_deref()) {
+            (Some(address), Some(common_name)) => Some(format!("{address} via {common_name}")),
+            (Some(address), None) => Some(address.to_owned()),
+            (None, Some(common_name)) => Some(format!("via {common_name}")),
+            (None, None) => None,
+        };
+        let line = logging::format_request_line(&RequestLine {
+            started_at: meta.started.at,
+            short: &meta.short,
+            method: &meta.method,
+            path: &logged_path,
+            status,
+            duration_ms,
+            content_length: response_length(&response),
+            client_ip: client_display.as_deref(),
+            colour: logging::stdout_is_terminal(),
+        });
+        logging::emit_request_line(status, &line);
+    }
     if let Some(metrics) = metrics {
         metrics.observe(status, duration_ms);
     }
@@ -705,7 +740,7 @@ mod tests {
     #[test]
     fn one_request_id_drives_the_console_and_the_access_log() {
         let request_id = RequestId::from_incoming(Some("0123abcd-4567-4000-8000-000000000000"));
-        let meta = RequestMeta::new(
+        let mut meta = RequestMeta::new(
             request_id.clone(),
             Started::now(),
             "GET",
@@ -713,6 +748,9 @@ mod tests {
         );
         assert_eq!(meta.request_id.0, request_id.0);
         assert_eq!(meta.short, "0123ab");
+        assert_eq!(meta.route_pattern, None);
+        meta.set_route_pattern("/internal/admin/merchants");
+        assert_eq!(meta.route_pattern, Some("/internal/admin/merchants"));
         assert_eq!(meta.db_queries, 0);
         assert_eq!(meta.db_duration_ms, 0);
         assert_eq!(meta.actor_id, None);

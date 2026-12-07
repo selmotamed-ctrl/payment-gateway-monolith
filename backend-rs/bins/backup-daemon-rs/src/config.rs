@@ -95,6 +95,7 @@ pub struct Config {
 
     pub daemon_port: u16,
     pub bind_host: String,
+    pub http_workers: usize,
     /// Optional loopback-only Prometheus listener (`METRICS_BIND`, S-OPS-02).
     pub metrics_bind: Option<String>,
     pub daemon_cert_path: Option<String>,
@@ -473,6 +474,10 @@ impl Config {
             alert_lag_seconds: guarded!(300, reader.u32("BACKUP_ALERT_LAG_SECONDS", 300, 1)),
             daemon_port: guarded!(4090, reader.u16("BACKUP_DAEMON_PORT", 4090, 1, 65535)),
             bind_host: reader.non_empty("BACKUP_DAEMON_BIND_HOST", "127.0.0.1"),
+            http_workers: match reader.optional("BACKUP_DAEMON_WORKERS") {
+                Some(_) => guarded!(2, reader.u32("BACKUP_DAEMON_WORKERS", 2, 1)) as usize,
+                None => guarded!(2, reader.u32("HTTP_WORKERS", 2, 1)) as usize,
+            },
             metrics_bind: reader.optional(crate::metrics::METRICS_BIND_ENV),
             daemon_cert_path,
             daemon_key_path,
@@ -911,12 +916,24 @@ mod tests {
         let config = Config::from_env(&base_env()).expect("config");
         assert_eq!(config.daemon_port, 4090);
         assert_eq!(config.bind_host, "127.0.0.1");
+        assert_eq!(config.http_workers, 2);
         assert_eq!(config.full_cron, "0 2 * * 0");
         assert_eq!(config.local_repo_dir, "/var/lib/pg-backup/repo");
         assert_eq!(config.scratch_audit_dir, "/var/lib/pg-backup/scratch/audit");
         assert_eq!(config.barman_audit_server, config.pg_audit_db_name);
         assert!(!is_audit_dedicated_cluster(&config));
         assert_eq!(cluster_topology(&config), "shared-audit");
+    }
+
+    #[test]
+    fn http_workers_honors_backup_daemon_workers_and_http_workers() {
+        let generic = base_env().with_value("HTTP_WORKERS", "4");
+        assert_eq!(Config::from_env(&generic).expect("config").http_workers, 4);
+
+        let specific = base_env()
+            .with_value("HTTP_WORKERS", "4")
+            .with_value("BACKUP_DAEMON_WORKERS", "6");
+        assert_eq!(Config::from_env(&specific).expect("config").http_workers, 6);
     }
 
     #[test]

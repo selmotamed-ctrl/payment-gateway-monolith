@@ -69,6 +69,8 @@ pub struct Config {
     pub tls_key_path: Option<String>,
     /// S-SEC-10: internal CA used to verify client certificates (mTLS) when set.
     pub tls_ca_path: Option<String>,
+    /// Round 6 fast-test mode: keep transactions, holds, and webhook dispatch in memory.
+    pub in_memory_tx: bool,
 }
 
 impl Config {
@@ -173,6 +175,12 @@ impl Config {
             tls_cert_path: env.get_non_empty("FAKE_RAILS_TLS_CERT_PATH"),
             tls_key_path: env.get_non_empty("FAKE_RAILS_TLS_KEY_PATH"),
             tls_ca_path: env.get_non_empty("FAKE_RAILS_TLS_CA_PATH"),
+            in_memory_tx: env
+                .bool("FAKE_RAILS_IN_MEMORY_TX", false)
+                .map_err(config_error)?
+                || env
+                    .bool("FAKE_RAILS_FAST_TEST", false)
+                    .map_err(config_error)?,
         };
         config.validate()?;
         Ok(config)
@@ -345,6 +353,7 @@ impl Config {
             tls_cert_path: None,
             tls_key_path: None,
             tls_ca_path: None,
+            in_memory_tx: false,
         }
     }
 

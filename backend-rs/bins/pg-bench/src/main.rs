@@ -10,6 +10,7 @@
 mod config;
 mod fixtures;
 mod http;
+mod ledger;
 mod load;
 mod preflight;
 mod report;
@@ -64,6 +65,10 @@ struct Cli {
     #[arg(long, global = true)]
     no_ssh: bool,
 
+    /// Execute bash -s and psql locally without SSH keys (auto-enabled for localhost targets).
+    #[arg(long, global = true)]
+    local: bool,
+
     /// Print machine-readable JSON for plan/preflight/report.
     #[arg(long, global = true)]
     json: bool,
@@ -115,6 +120,24 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         run: PathBuf,
     },
+    /// Benchmark direct pg_ledger::post_entry throughput, latency, CPU and D1-D5 invariants.
+    Ledger(LedgerArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct LedgerArgs {
+    /// PostgreSQL connection URL (falls back to DATABASE_URL env var).
+    #[arg(long, value_name = "URL")]
+    database_url: Option<String>,
+    /// Comma-separated concurrent poster counts, e.g. `1,8,16,32,64`.
+    #[arg(long, default_value = "1,8,16,32,64")]
+    posters: String,
+    /// Duration per poster stage, e.g. `15s`.
+    #[arg(long, default_value = "15s")]
+    duration: String,
+    /// Shard count for the scratch GL accounts.
+    #[arg(long, default_value_t = 16)]
+    shards: i16,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -254,6 +277,29 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
+    if let Command::Ledger(args) = &cli.command {
+        let database_url = args
+            .database_url
+            .clone()
+            .or_else(|| std::env::var("DATABASE_URL").ok())
+            .filter(|value| !value.trim().is_empty())
+            .context("--database-url or DATABASE_URL is required for `pg-bench ledger`")?;
+        let posters = ledger::parse_posters(&args.posters)?;
+        let duration = parse_duration(&args.duration)?;
+        let shards = args.shards.clamp(1, 64);
+        ledger::run(
+            ledger::LedgerConfig {
+                database_url,
+                posters,
+                duration,
+                shards,
+            },
+            cli.json,
+        )
+        .await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let mut config = BenchConfig::load(&cli.env)?;
     if let Some(key) = cli.ssh_key {
         config.ssh_key = expand_tilde(&key);
@@ -266,7 +312,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Preflight { link_key } => {
-            let ssh = ssh_target(&config, cli.no_ssh);
+            let ssh = ssh_target(&config, cli.no_ssh, cli.local);
             let report = preflight::run(&config, &http, ssh.as_ref(), link_key.as_deref()).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -295,7 +341,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let out = out
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("reports/bench").join(&run_id));
-            let ssh = ssh_target(&config, cli.no_ssh);
+            let ssh = ssh_target(&config, cli.no_ssh, cli.local);
             let state = fixtures::setup(
                 &config,
                 &http,
@@ -335,10 +381,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Run(args) => run_benchmark(&config, &http, cli.no_ssh, cli.json, args).await,
+        Command::Run(args) => {
+            run_benchmark(&config, &http, cli.no_ssh, cli.local, cli.json, args).await
+        }
         Command::Cleanup { run } => {
-            let ssh = ssh_target(&config, cli.no_ssh);
-            fixtures::cleanup(&config, run, ssh.as_ref()).await?;
+            let ssh = ssh_target(&config, cli.no_ssh, cli.local);
+            fixtures::cleanup(&config, &http, run, ssh.as_ref()).await?;
             println!("cleanup: restored test overrides for {}", run.display());
             Ok(ExitCode::SUCCESS)
         }
@@ -356,6 +404,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Ledger(_) => unreachable!("ledger command handled above"),
     }
 }
 
@@ -363,10 +412,11 @@ async fn run_benchmark(
     config: &BenchConfig,
     http: &BenchHttp,
     no_ssh: bool,
+    local: bool,
     json_output: bool,
     args: &RunArgs,
 ) -> Result<ExitCode> {
-    let ssh = ssh_target(config, no_ssh);
+    let ssh = ssh_target(config, no_ssh, local);
     let (fixtures, out_dir, cleanup_needed) = if let Some(dir) = &args.fixtures_dir {
         let state = fixtures::read_state(dir)?;
         if state.cleaned {
@@ -416,7 +466,9 @@ async fn run_benchmark(
     if !preflight_report.blockers.is_empty() && !args.allow_blockers {
         preflight::print(&preflight_report);
         if cleanup_needed && !args.keep_fixtures {
-            fixtures::cleanup(config, &out_dir, ssh.as_ref()).await.ok();
+            fixtures::cleanup(config, http, &out_dir, ssh.as_ref())
+                .await
+                .ok();
         }
         return Ok(ExitCode::from(3));
     }
@@ -444,6 +496,7 @@ async fn run_benchmark(
         checkout_base: checkout_base.clone(),
         merchant_base: merchant_base.clone(),
         counter: Arc::new(AtomicU64::new(0)),
+        mixed_counter: Arc::new(AtomicU64::new(0)),
     });
     let settings = RunSettings {
         scenario,
@@ -481,7 +534,9 @@ async fn run_benchmark(
         Ok(stages) => stages,
         Err(error) => {
             if cleanup_needed && !args.keep_fixtures {
-                fixtures::cleanup(config, &out_dir, ssh.as_ref()).await.ok();
+                fixtures::cleanup(config, http, &out_dir, ssh.as_ref())
+                    .await
+                    .ok();
             }
             return Err(error);
         }
@@ -537,7 +592,7 @@ async fn run_benchmark(
     let report_path = report.write(&out_dir)?;
 
     if cleanup_needed && !args.keep_fixtures {
-        fixtures::cleanup(config, &out_dir, ssh.as_ref()).await?;
+        fixtures::cleanup(config, http, &out_dir, ssh.as_ref()).await?;
     }
 
     if json_output {
@@ -585,11 +640,11 @@ fn parse_duration(value: &str) -> Result<Duration> {
     ))
 }
 
-fn ssh_target(config: &BenchConfig, no_ssh: bool) -> Option<SshTarget> {
+fn ssh_target(config: &BenchConfig, no_ssh: bool, local: bool) -> Option<SshTarget> {
     if no_ssh {
         return None;
     }
-    Some(SshTarget::from_config(config))
+    Some(SshTarget::from_config(config, local))
 }
 
 fn print_plan(config: &BenchConfig, json: bool) -> Result<()> {

@@ -46,13 +46,13 @@ pub mod velocity;
 
 pub use error::{GuardError, GuardResult};
 pub use pipeline::{
-    resolve_route_for_rail, run_guard, run_guard_with, GuardAmounts, GuardContext, GuardCustomer,
-    GuardCustomerFields, GuardDecision, GuardInput, GuardOutcome, PinnedRoute, SelfPaymentPolicy,
-    DEFAULT_SCREENING_FAIL_CLOSED, DEFAULT_SELF_PAYMENT_POLICY, SCREENING_FAIL_CLOSED_SETTING_KEY,
-    SELF_PAYMENT_POLICY_SETTING_KEY, WATCHLIST_SETTING_KEY,
+    clear_config_caches, resolve_route_for_rail, run_guard, run_guard_with, GuardAmounts,
+    GuardContext, GuardCustomer, GuardCustomerFields, GuardDecision, GuardInput, GuardOutcome,
+    PinnedRoute, SelfPaymentPolicy, DEFAULT_SCREENING_FAIL_CLOSED, DEFAULT_SELF_PAYMENT_POLICY,
+    SCREENING_FAIL_CLOSED_SETTING_KEY, SELF_PAYMENT_POLICY_SETTING_KEY, WATCHLIST_SETTING_KEY,
 };
 pub use screening::{
-    InternalWatchlistProvider, MockScreeningProvider, ScreeningListType, ScreeningMatch,
-    ScreeningProbe, ScreeningResult, ScreeningResultCode, ScreeningSubject, ScreeningSubjectType,
-    ScreeningTrigger, WatchlistEntry,
+    CompiledWatchlist, InternalWatchlistProvider, MockScreeningProvider, ScreeningListType,
+    ScreeningMatch, ScreeningProbe, ScreeningResult, ScreeningResultCode, ScreeningSubject,
+    ScreeningSubjectType, ScreeningTrigger, WatchlistEntry,
 };

@@ -1813,8 +1813,8 @@ async fn seed_demo_inner(
             let gl_account_id = pg_types::new_v7();
             sqlx::query(
                 "INSERT INTO gl_accounts
-                   (id, created_at, updated_at, account_type, owner_id, currency)
-                 VALUES ($1, now(), now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD')",
+                   (id, created_at, updated_at, account_type, owner_id, currency, shard_count)
+                 VALUES ($1, now(), now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD', 64)",
             )
             .bind(gl_account_id)
             .bind(merchant_id.to_string())

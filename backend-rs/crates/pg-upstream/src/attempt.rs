@@ -97,7 +97,9 @@ impl<'a> AttemptLoop<'a> {
             return None;
         }
         let node = self.pool.select(&self.excluded, now_ms)?;
-        self.excluded.insert(node.url());
+        if self.attempts_used + 1 < self.max_attempts {
+            self.excluded.insert(node.url());
+        }
         self.attempts_used = self.attempts_used.saturating_add(1);
         node.begin_request();
         self.active = Some(node);

@@ -1627,28 +1627,13 @@ fn row_uuid(row: &PgRow, column: &str) -> Result<Uuid, ApiError> {
         .map_err(|_| decode_error(column))
 }
 
-fn row_bool(row: &PgRow, column: &str) -> Result<bool, ApiError> {
-    row.try_get::<bool, _>(column)
+fn row_opt_uuid(row: &PgRow, column: &str) -> Result<Option<Uuid>, ApiError> {
+    row.try_get::<Option<Uuid>, _>(column)
         .map_err(|_| decode_error(column))
 }
 
 fn row_decimal(row: &PgRow, column: &str) -> Result<Decimal, ApiError> {
     row.try_get::<Decimal, _>(column)
-        .map_err(|_| decode_error(column))
-}
-
-fn row_opt_decimal(row: &PgRow, column: &str) -> Result<Option<Decimal>, ApiError> {
-    row.try_get::<Option<Decimal>, _>(column)
-        .map_err(|_| decode_error(column))
-}
-
-fn row_naive(row: &PgRow, column: &str) -> Result<NaiveDateTime, ApiError> {
-    row.try_get::<NaiveDateTime, _>(column)
-        .map_err(|_| decode_error(column))
-}
-
-fn row_opt_naive(row: &PgRow, column: &str) -> Result<Option<NaiveDateTime>, ApiError> {
-    row.try_get::<Option<NaiveDateTime>, _>(column)
         .map_err(|_| decode_error(column))
 }
 
@@ -1835,8 +1820,8 @@ async fn insert_wallet(
     let wallet_id = Uuid::now_v7();
     let mut tx = state.pools.main.begin().await.map_err(database_error)?;
     sqlx::query(
-        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency) \
-         VALUES ($1, $2, $2, 'MERCHANT_WALLET'::\"GlAccountType\", $3, $4::char(3))",
+        "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count) \
+         VALUES ($1, $2, $2, 'MERCHANT_WALLET'::\"GlAccountType\", $3, $4::char(3), 64)",
     )
     .bind(gl_account_id)
     .bind(now)
@@ -2343,23 +2328,17 @@ struct VisibleOutcome {
     excluded: Vec<Value>,
 }
 
-struct ApplicationLinkRow {
-    id: Uuid,
+struct LinkContextRow {
+    application_id: Uuid,
     assigned_wallet_id: Uuid,
     rail_whitelist: Option<Value>,
     redirect_domain_allowlist: Option<Value>,
-    status: String,
-}
-
-struct MerchantLinkRow {
-    status: String,
-    risk_tier: String,
-}
-
-struct WalletLinkRow {
-    merchant_id: Uuid,
-    currency: String,
-    status: String,
+    application_status: String,
+    wallet_merchant_id: Option<Uuid>,
+    wallet_currency: Option<String>,
+    wallet_status: Option<String>,
+    merchant_status: Option<String>,
+    merchant_risk_tier: Option<String>,
 }
 
 pub fn create_link<'a>(
@@ -2463,9 +2442,9 @@ async fn insert_link(
     body: &LinkBody,
     scope: Option<&[Uuid]>,
 ) -> Result<(LinkRow, VisibleOutcome), ApiError> {
-    let application = load_link_application(state, merchant_id, body, scope).await?;
+    let context = load_link_context(state, merchant_id, body, scope).await?;
     if let Some(wallet_raw) = body.wallet_id.as_deref() {
-        let assigned_wallet_id = application.assigned_wallet_id.to_string();
+        let assigned_wallet_id = context.assigned_wallet_id.to_string();
         if wallet_raw != assigned_wallet_id.as_str() {
             return Err(ApiError::new(
                 409,
@@ -2473,22 +2452,31 @@ async fn insert_link(
                 "A payment link settles to the wallet assigned to its application",
             )
             .with_details(json!({
-                "applicationId": application.id.to_string(),
-                "applicationWalletId": application.assigned_wallet_id.to_string(),
+                "applicationId": context.application_id.to_string(),
+                "applicationWalletId": context.assigned_wallet_id.to_string(),
                 "requestedWalletId": wallet_raw,
             })));
         }
     }
-    let wallet = load_link_wallet(state, application.assigned_wallet_id).await?;
-    if wallet.merchant_id != merchant_id {
+    if context.wallet_merchant_id != Some(merchant_id) {
         return Err(ApiError::new(
             404,
             "WALLET_NOT_FOUND",
             "The settlement wallet does not exist",
         ));
     }
+    let (Some(wallet_currency), Some(wallet_status)) = (
+        context.wallet_currency.as_deref(),
+        context.wallet_status.as_deref(),
+    ) else {
+        return Err(ApiError::new(
+            404,
+            "WALLET_NOT_FOUND",
+            "The settlement wallet does not exist",
+        ));
+    };
     let link_currency = body.currency.trim().to_uppercase();
-    if wallet.currency.trim().to_uppercase() != link_currency {
+    if wallet_currency.trim().to_uppercase() != link_currency {
         return Err(ApiError::new(
             409,
             "LINK_WALLET_CURRENCY_MISMATCH",
@@ -2496,23 +2484,36 @@ async fn insert_link(
         )
         .with_details(json!({
             "linkCurrency": body.currency.to_uppercase(),
-            "walletCurrency": wallet.currency,
+            "walletCurrency": wallet_currency,
         })));
     }
     // TS stores `body.currency.toUpperCase()`; the comparison above trims first.
     let stored_currency = body.currency.to_uppercase();
-    let merchant = load_merchant_link_row(state, merchant_id).await?;
+    let (Some(merchant_status_raw), Some(merchant_risk_tier)) = (
+        context.merchant_status.as_deref(),
+        context.merchant_risk_tier.as_deref(),
+    ) else {
+        return Err(ApiError::new(
+            404,
+            "MERCHANT_NOT_FOUND",
+            "The merchant does not exist",
+        ));
+    };
     let plane = state.config.execution_plane.as_str();
     let merchant_status = if plane == "LIVE" {
-        merchant.status.as_str()
+        merchant_status_raw
     } else {
         "ACTIVE"
     };
-    assert_commerce_active(Some(merchant_status), &application.status, &wallet.status)?;
+    assert_commerce_active(
+        Some(merchant_status),
+        &context.application_status,
+        wallet_status,
+    )?;
     if let Some(redirect) = body.redirect_url.as_deref() {
         // S-SEC-08: an empty allowlist permits no redirect (fail closed); a stored link is
         // re-checked on the checkout summary as well. `400`, not the old `409`.
-        let allowlist = application.redirect_domain_allowlist.as_ref();
+        let allowlist = context.redirect_domain_allowlist.as_ref();
         if !is_redirect_domain_allowed(Some(redirect), allowlist) {
             let allowed_hosts = allowlist
                 .and_then(Value::as_array)
@@ -2559,8 +2560,8 @@ async fn insert_link(
     .bind(&key)
     .bind(body.title.trim())
     .bind(js_trimmed(body.description.clone()))
-    .bind(application.id)
-    .bind(application.assigned_wallet_id)
+    .bind(context.application_id)
+    .bind(context.assigned_wallet_id)
     .bind(body.amount)
     .bind(&stored_currency)
     .bind(normalize_fee_bearer(body.fee_bearer.as_deref()))
@@ -2582,7 +2583,7 @@ async fn insert_link(
         json!({
             "linkId": link_id.to_string(),
             "linkKey": key,
-            "applicationId": application.id.to_string(),
+            "applicationId": context.application_id.to_string(),
             "amount": money4(body.amount),
             "currency": stored_currency,
             "createdAt": iso_now(),
@@ -2600,10 +2601,10 @@ async fn insert_link(
     };
     let visible = visible_rails_for_link(
         &state.pools.main,
-        application.id,
+        context.application_id,
         merchant_id,
-        &merchant.risk_tier,
-        application.rail_whitelist.as_ref(),
+        merchant_risk_tier,
+        context.rail_whitelist.as_ref(),
         link.amount,
         &link.currency,
         rail_whitelist.as_ref(),
@@ -2613,12 +2614,21 @@ async fn insert_link(
     Ok((link, visible))
 }
 
-async fn load_link_application(
+async fn load_link_context(
     state: &AppState,
     merchant_id: Uuid,
     body: &LinkBody,
     scope: Option<&[Uuid]>,
-) -> Result<ApplicationLinkRow, ApiError> {
+) -> Result<LinkContextRow, ApiError> {
+    const LINK_CONTEXT_SELECT: &str =
+        "SELECT a.id, a.assigned_wallet_id, a.rail_whitelist, a.redirect_domain_allowlist, \
+                a.status::text AS application_status, \
+                w.merchant_id AS wallet_merchant_id, w.currency::text AS wallet_currency, \
+                w.status::text AS wallet_status, \
+                m.status::text AS merchant_status, m.risk_tier::text AS merchant_risk_tier \
+           FROM applications a \
+           LEFT JOIN wallets w ON w.id = a.assigned_wallet_id \
+           LEFT JOIN merchants m ON m.id = a.merchant_id ";
     let row = if let Some(raw) = body.application_id.as_deref() {
         let application_id = Uuid::parse_str(raw).map_err(|_| {
             ApiError::new(
@@ -2636,35 +2646,29 @@ async fn load_link_application(
                 ));
             }
         }
-        sqlx::query(
-            "SELECT id, assigned_wallet_id, rail_whitelist, redirect_domain_allowlist, \
-                    status::text AS status \
-               FROM applications WHERE id = $1 AND merchant_id = $2",
-        )
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{LINK_CONTEXT_SELECT}WHERE a.id = $1 AND a.merchant_id = $2"
+        )))
         .bind(application_id)
         .bind(merchant_id)
         .fetch_optional(&state.pools.main)
         .await
         .map_err(database_error)?
     } else if let Some(scope) = scope {
-        sqlx::query(
-            "SELECT id, assigned_wallet_id, rail_whitelist, redirect_domain_allowlist, \
-                    status::text AS status \
-               FROM applications WHERE merchant_id = $1 AND id = ANY($2::uuid[]) \
-              ORDER BY created_at ASC, id ASC LIMIT 1",
-        )
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{LINK_CONTEXT_SELECT}WHERE a.merchant_id = $1 AND a.id = ANY($2::uuid[]) \
+             ORDER BY a.created_at ASC, a.id ASC LIMIT 1"
+        )))
         .bind(merchant_id)
         .bind(scope)
         .fetch_optional(&state.pools.main)
         .await
         .map_err(database_error)?
     } else {
-        sqlx::query(
-            "SELECT id, assigned_wallet_id, rail_whitelist, redirect_domain_allowlist, \
-                    status::text AS status \
-               FROM applications WHERE merchant_id = $1 \
-              ORDER BY created_at ASC, id ASC LIMIT 1",
-        )
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{LINK_CONTEXT_SELECT}WHERE a.merchant_id = $1 \
+             ORDER BY a.created_at ASC, a.id ASC LIMIT 1"
+        )))
         .bind(merchant_id)
         .fetch_optional(&state.pools.main)
         .await
@@ -2677,59 +2681,17 @@ async fn load_link_application(
             "A merchant application is required before creating links",
         ));
     };
-    Ok(ApplicationLinkRow {
-        id: row_uuid(&row, "id")?,
+    Ok(LinkContextRow {
+        application_id: row_uuid(&row, "id")?,
         assigned_wallet_id: row_uuid(&row, "assigned_wallet_id")?,
         rail_whitelist: row_opt_json(&row, "rail_whitelist")?,
         redirect_domain_allowlist: row_opt_json(&row, "redirect_domain_allowlist")?,
-        status: row_text(&row, "status")?,
-    })
-}
-
-async fn load_link_wallet(state: &AppState, wallet_id: Uuid) -> Result<WalletLinkRow, ApiError> {
-    let row = sqlx::query(
-        "SELECT merchant_id, currency::text AS currency, status::text AS status \
-           FROM wallets WHERE id = $1",
-    )
-    .bind(wallet_id)
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            404,
-            "WALLET_NOT_FOUND",
-            "The settlement wallet does not exist",
-        ));
-    };
-    Ok(WalletLinkRow {
-        merchant_id: row_uuid(&row, "merchant_id")?,
-        currency: row_text(&row, "currency")?,
-        status: row_text(&row, "status")?,
-    })
-}
-
-async fn load_merchant_link_row(
-    state: &AppState,
-    merchant_id: Uuid,
-) -> Result<MerchantLinkRow, ApiError> {
-    let row = sqlx::query(
-        "SELECT status::text AS status, risk_tier::text AS risk_tier FROM merchants WHERE id = $1",
-    )
-    .bind(merchant_id)
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-    let Some(row) = row else {
-        return Err(ApiError::new(
-            404,
-            "MERCHANT_NOT_FOUND",
-            "The merchant does not exist",
-        ));
-    };
-    Ok(MerchantLinkRow {
-        status: row_text(&row, "status")?,
-        risk_tier: row_text(&row, "risk_tier")?,
+        application_status: row_text(&row, "application_status")?,
+        wallet_merchant_id: row_opt_uuid(&row, "wallet_merchant_id")?,
+        wallet_currency: row_opt_text(&row, "wallet_currency")?,
+        wallet_status: row_opt_text(&row, "wallet_status")?,
+        merchant_status: row_opt_text(&row, "merchant_status")?,
+        merchant_risk_tier: row_opt_text(&row, "merchant_risk_tier")?,
     })
 }
 
@@ -4433,8 +4395,6 @@ async fn discard_staged_inner(pool: &PgPool, object_id: Uuid) -> Result<(), Stri
 // module owns the full ordering.
 // ---------------------------------------------------------------------------------------------
 
-const DEFAULT_GATEWAY_TIMEZONE: &str = "Africa/Tripoli";
-
 #[derive(Debug, Clone)]
 struct RailRecord {
     id: Uuid,
@@ -4514,7 +4474,20 @@ async fn visible_rails_for_link(
     environment: &str,
 ) -> Result<VisibleOutcome, ApiError> {
     let now = Utc::now();
-    let catalog = load_visible_catalog(pool, now).await?;
+    let metadata = crate::routes::checkout::visible_rails::load_metadata(pool).await?;
+    let processed = if metadata.any_route_has_daily_cap() {
+        Some(
+            crate::routes::checkout::visible_rails::load_daily_processed(
+                pool,
+                now,
+                &metadata.gateway_timezone,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let catalog = catalog_from_visible_metadata(&metadata, processed.as_deref());
     let input = VisibleInput {
         application_id,
         merchant_id,
@@ -4532,160 +4505,66 @@ async fn visible_rails_for_link(
     Ok(VisibleOutcome { rails, excluded })
 }
 
-async fn load_visible_catalog(pool: &PgPool, now: DateTime<Utc>) -> Result<Catalog, ApiError> {
-    let timezone = load_gateway_timezone(pool).await?;
-    let processed = load_daily_processed(pool, now, &timezone).await?;
-    let rails = sqlx::query(
-        "SELECT id, code, currency::text AS currency, blocked \
-           FROM rails ORDER BY display_order ASC, code ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let rails = rails
-        .iter()
-        .map(|row| {
-            Ok(RailRecord {
-                id: row_uuid(row, "id")?,
-                code: row_text(row, "code")?,
-                currency: row_text(row, "currency")?,
-                blocked: row_bool(row, "blocked")?,
+fn catalog_from_visible_metadata(
+    metadata: &crate::routes::checkout::visible_rails::CheckoutMetadata,
+    processed: Option<&std::collections::HashMap<Uuid, Decimal>>,
+) -> Catalog {
+    Catalog {
+        rails: metadata
+            .rails
+            .iter()
+            .map(|rail| RailRecord {
+                id: rail.id,
+                code: rail.code.clone(),
+                currency: rail.currency.clone(),
+                blocked: rail.blocked,
             })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    let routes = sqlx::query(
-        "SELECT id, rail_id, gateway_id, credential_policy::text AS credential_policy, \
-                status::text AS status, health_state::text AS health_state, \
-                health_computed_state::text AS health_computed_state, \
-                health_override_state::text AS health_override_state, \
-                health_override_expires_at, min_amount, max_amount, daily_cap_amount, \
-                maintenance_windows, scope \
-           FROM rail_routes ORDER BY id ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let routes = routes
-        .iter()
-        .map(|row| {
-            let id = row_uuid(row, "id")?;
-            Ok(RouteRecord {
-                id,
-                rail_id: row_uuid(row, "rail_id")?,
-                gateway_id: row_uuid(row, "gateway_id")?,
-                credential_policy: row_text(row, "credential_policy")?,
-                status: row_text(row, "status")?,
-                health_state: row_text(row, "health_state")?,
-                health_computed_state: row_opt_text(row, "health_computed_state")?,
-                health_override_state: row_opt_text(row, "health_override_state")?,
-                health_override_expires_at: row_opt_naive(row, "health_override_expires_at")?,
-                min_amount: row_decimal(row, "min_amount")?,
-                max_amount: row_opt_decimal(row, "max_amount")?,
-                daily_cap_amount: row_opt_decimal(row, "daily_cap_amount")?,
-                daily_processed: processed.get(&id).copied().unwrap_or_default(),
-                maintenance_windows: row_opt_json(row, "maintenance_windows")?,
-                scope: row_opt_json(row, "scope")?.unwrap_or(Value::Null),
+            .collect(),
+        routes: metadata
+            .routes
+            .iter()
+            .map(|route| RouteRecord {
+                id: route.id,
+                rail_id: route.rail_id,
+                gateway_id: route.gateway_id,
+                credential_policy: route.credential_policy.clone(),
+                status: route.status.clone(),
+                health_state: route.health_state.clone(),
+                health_computed_state: route.health_computed_state.clone(),
+                health_override_state: route.health_override_state.clone(),
+                health_override_expires_at: route.health_override_expires_at,
+                min_amount: route.min_amount,
+                max_amount: route.max_amount,
+                daily_cap_amount: route.daily_cap_amount,
+                daily_processed: processed
+                    .and_then(|totals| totals.get(&route.id).copied())
+                    .unwrap_or_default(),
+                maintenance_windows: route.maintenance_windows.clone(),
+                scope: route.scope.clone(),
             })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    let credential_sets = sqlx::query(
-        "SELECT gateway_id, env::text AS env, owner_type::text AS owner_type, \
-                owner_merchant_id \
-           FROM credential_sets WHERE status = 'VERIFIED' \
-          ORDER BY created_at ASC, id ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let credential_sets = credential_sets
-        .iter()
-        .map(|row| {
-            Ok(CredentialSetRecord {
-                gateway_id: row_uuid(row, "gateway_id")?,
-                env: row_text(row, "env")?,
-                owner_type: row_text(row, "owner_type")?,
-                owner_merchant_id: row_uuid_opt(row, "owner_merchant_id")?,
+            .collect(),
+        credential_sets: metadata
+            .credential_sets
+            .iter()
+            .map(|cs| CredentialSetRecord {
+                gateway_id: cs.gateway_id,
+                env: cs.env.clone(),
+                owner_type: cs.owner_type.clone(),
+                owner_merchant_id: cs.owner_merchant_id,
             })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    let commission_profiles = sqlx::query(
-        "SELECT merchant_id, application_id, rail_code, effective_from, effective_to \
-           FROM commission_profiles ORDER BY created_at ASC, id ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let commission_profiles = commission_profiles
-        .iter()
-        .map(|row| {
-            Ok(CommissionProfileRecord {
-                merchant_id: row_uuid_opt(row, "merchant_id")?,
-                application_id: row_uuid_opt(row, "application_id")?,
-                rail_code: row_text(row, "rail_code")?,
-                effective_from: row_naive(row, "effective_from")?,
-                effective_to: row_opt_naive(row, "effective_to")?,
+            .collect(),
+        commission_profiles: metadata
+            .commission_profiles
+            .iter()
+            .map(|cp| CommissionProfileRecord {
+                merchant_id: cp.merchant_id,
+                application_id: cp.application_id,
+                rail_code: cp.rail_code.clone(),
+                effective_from: cp.effective_from,
+                effective_to: cp.effective_to,
             })
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    Ok(Catalog {
-        rails,
-        routes,
-        credential_sets,
-        commission_profiles,
-    })
-}
-
-fn row_uuid_opt(row: &PgRow, column: &str) -> Result<Option<Uuid>, ApiError> {
-    row.try_get::<Option<Uuid>, _>(column)
-        .map_err(|_| decode_error(column))
-}
-
-async fn load_gateway_timezone(pool: &PgPool) -> Result<String, ApiError> {
-    let row = sqlx::query(
-        "SELECT gateway_timezone FROM gateway_settings ORDER BY created_at ASC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(database_error)?;
-    let timezone = match row {
-        Some(row) => row_opt_text(&row, "gateway_timezone")?,
-        None => None,
-    };
-    Ok(timezone
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_GATEWAY_TIMEZONE.to_owned()))
-}
-
-async fn load_daily_processed(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-    timezone: &str,
-) -> Result<std::collections::HashMap<Uuid, Decimal>, ApiError> {
-    let rows = sqlx::query(
-        "SELECT route_id, SUM(total_charged_amount) AS processed_amount \
-           FROM payment_attempts \
-          WHERE status = 'SUCCEEDED' AND route_id IS NOT NULL \
-            AND COALESCE(terminal_at, created_at) \
-                >= (date_trunc('day', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2) \
-            AND COALESCE(terminal_at, created_at) \
-                < ((date_trunc('day', $1::timestamptz AT TIME ZONE $2) + interval '1 day') \
-                    AT TIME ZONE $2) \
-          GROUP BY route_id",
-    )
-    .bind(now)
-    .bind(timezone)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    let mut totals = std::collections::HashMap::new();
-    for row in &rows {
-        totals.insert(
-            row_uuid(row, "route_id")?,
-            row_opt_decimal(row, "processed_amount")?.unwrap_or_default(),
-        );
+            .collect(),
     }
-    Ok(totals)
 }
 
 fn resolve_catalog(

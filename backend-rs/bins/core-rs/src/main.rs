@@ -691,9 +691,15 @@ fn leader_samples(held: &[String]) -> Vec<GaugeSample> {
 }
 
 fn worker_count() -> usize {
-    std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
+    std::env::var("CORE_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|count| count.max(1))
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+        })
 }
 
 /// Reload the mTLS leaf/CA/CRL material on a timer and on `SIGHUP` without rebinding.

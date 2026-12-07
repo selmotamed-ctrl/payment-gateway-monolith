@@ -61,6 +61,15 @@ pub trait FinalizeUnit: Send {
         patch: AttemptPatch,
     ) -> Result<Attempt, StoreError>;
 
+    async fn update_attempt_in_place(
+        &mut self,
+        attempt: &mut Attempt,
+        patch: AttemptPatch,
+    ) -> Result<(), StoreError> {
+        *attempt = self.update_attempt(&attempt.id, patch).await?;
+        Ok(())
+    }
+
     /// `postPaymentConfirmation`. `Ok(None)` is the TS `null`: a merchant-direct confirmation with
     /// a zero commission has no journal to post and the attempt still settles.
     async fn post_confirmation(
@@ -94,7 +103,18 @@ pub async fn finalize_success_with<U: FinalizeUnit + ?Sized>(
     unit: &mut U,
     attempt_id: &str,
 ) -> Result<FinalizeOutcome, EngineError> {
-    let fresh = unit
+    finalize_success_with_patch(unit, attempt_id, None).await
+}
+
+/// Same as [`finalize_success_with`], optionally merging a deferred phase-output patch (context
+/// ciphertext, public outputs, provider/network references, settled amount) into the single
+/// terminal/escrow `UPDATE payment_attempts` inside this transaction.
+pub async fn finalize_success_with_patch<U: FinalizeUnit + ?Sized>(
+    unit: &mut U,
+    attempt_id: &str,
+    phase_patch: Option<AttemptPatch>,
+) -> Result<FinalizeOutcome, EngineError> {
+    let mut fresh = unit
         .load_attempt(attempt_id)
         .await?
         .ok_or_else(|| EngineError::attempt_not_found(attempt_id))?;
@@ -118,7 +138,7 @@ pub async fn finalize_success_with<U: FinalizeUnit + ?Sized>(
         return Err(EngineError::terminal_aml_void());
     }
     if fresh.is_aml_held() {
-        return escrow_held_capture_with(unit, &fresh).await;
+        return escrow_held_capture_with(unit, &fresh, phase_patch).await;
     }
     let previous_status = fresh.status;
     let claimed = unit.claim_finalize(&fresh.id, fresh.status).await?;
@@ -149,21 +169,21 @@ pub async fn finalize_success_with<U: FinalizeUnit + ?Sized>(
     // SUSPENSE (journal, refund draft and P1 case), all inside this transaction.
     let commit = unit.commit_slot(&fresh).await?;
     if commit.outcome == SlotOutcome::Suspense {
-        let attempt = unit
-            .update_attempt(
-                &fresh.id,
-                AttemptPatch {
-                    status: Some(PaymentStatus::Succeeded),
-                    substatus: Some(SUSPENSE_SETTLEMENT_SUBSTATUS.to_owned()),
-                    ledger_entry_id: commit.journal_entry_id.clone(),
-                    expected_status: Some(fresh.status),
-                    ..AttemptPatch::default()
-                },
-            )
-            .await?;
+        let expected_status = fresh.status;
+        let mut patch = AttemptPatch {
+            status: Some(PaymentStatus::Succeeded),
+            substatus: Some(SUSPENSE_SETTLEMENT_SUBSTATUS.to_owned()),
+            ledger_entry_id: commit.journal_entry_id.clone(),
+            expected_status: Some(expected_status),
+            ..AttemptPatch::default()
+        };
+        if let Some(extra) = phase_patch {
+            merge_phase_patch(&mut patch, extra);
+        }
+        unit.update_attempt_in_place(&mut fresh, patch).await?;
         return Ok(FinalizeOutcome {
             commit,
-            attempt,
+            attempt: fresh,
             previous_status,
             idempotent: false,
         });
@@ -182,7 +202,10 @@ pub async fn finalize_success_with<U: FinalizeUnit + ?Sized>(
     if let Some(entry) = &posted {
         patch.ledger_entry_id = Some(entry.entry_id.clone());
     }
-    let attempt = unit.update_attempt(&fresh.id, patch).await?;
+    if let Some(extra) = phase_patch {
+        merge_phase_patch(&mut patch, extra);
+    }
+    unit.update_attempt_in_place(&mut fresh, patch).await?;
     Ok(FinalizeOutcome {
         commit: SlotCommit {
             outcome: SlotOutcome::Committed,
@@ -191,10 +214,28 @@ pub async fn finalize_success_with<U: FinalizeUnit + ?Sized>(
             operator_case_id: None,
             reason: None,
         },
-        attempt,
+        attempt: fresh,
         previous_status,
         idempotent: false,
     })
+}
+
+fn merge_phase_patch(target: &mut AttemptPatch, source: AttemptPatch) {
+    if source.context_ciphertext.is_some() {
+        target.context_ciphertext = source.context_ciphertext;
+    }
+    if source.public_outputs.is_some() {
+        target.public_outputs = source.public_outputs;
+    }
+    if source.settled_amount.is_some() {
+        target.settled_amount = source.settled_amount;
+    }
+    if source.provider_reference.is_some() {
+        target.provider_reference = source.provider_reference;
+    }
+    if source.network_reference.is_some() {
+        target.network_reference = source.network_reference;
+    }
 }
 
 /// `GAP-015`: the gateway capture of an AML-held attempt is verified, so the money is escrowed
@@ -203,29 +244,28 @@ pub async fn finalize_success_with<U: FinalizeUnit + ?Sized>(
 async fn escrow_held_capture_with<U: FinalizeUnit + ?Sized>(
     unit: &mut U,
     attempt: &Attempt,
+    phase_patch: Option<AttemptPatch>,
 ) -> Result<FinalizeOutcome, EngineError> {
     let mut journal_entry_id = attempt.ledger_entry_id.clone();
+    let mut updated = attempt.clone();
     if attempt.ownership_mode != OwnershipMode::MerchantDirect
         && journal_entry_id.is_none()
         && unit.has_ledger()
     {
         let posted = unit.post_scenario(held_escrow_posting(attempt)).await?;
         journal_entry_id = Some(posted.entry_id.clone());
-        let _ = unit
-            .update_attempt(
-                &attempt.id,
-                AttemptPatch {
-                    substatus: Some(AML_HOLD_SUBSTATUS.to_owned()),
-                    ledger_entry_id: Some(posted.entry_id),
-                    ..AttemptPatch::default()
-                },
-            )
-            .await?;
+        let mut patch = AttemptPatch {
+            substatus: Some(AML_HOLD_SUBSTATUS.to_owned()),
+            ledger_entry_id: Some(posted.entry_id),
+            ..AttemptPatch::default()
+        };
+        if let Some(extra) = phase_patch {
+            merge_phase_patch(&mut patch, extra);
+        }
+        unit.update_attempt_in_place(&mut updated, patch).await?;
+    } else if let Some(extra) = phase_patch {
+        unit.update_attempt_in_place(&mut updated, extra).await?;
     }
-    let mut updated = unit
-        .load_attempt(&attempt.id)
-        .await?
-        .unwrap_or_else(|| attempt.clone());
     updated.substatus = Some(AML_HOLD_SUBSTATUS.to_owned());
     if let Some(entry) = &journal_entry_id {
         updated.ledger_entry_id = Some(entry.clone());

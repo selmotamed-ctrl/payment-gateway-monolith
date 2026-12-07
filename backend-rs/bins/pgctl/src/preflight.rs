@@ -386,7 +386,10 @@ pub fn evaluate_host_telemetry(
     }
 
     let distro = tel.distro.to_ascii_lowercase();
-    if !matches!(distro.as_str(), "debian" | "ubuntu" | "arch" | "") {
+    if !matches!(
+        distro.as_str(),
+        "debian" | "ubuntu" | "arch" | "garuda" | "endeavouros" | "manjaro" | "cachyos" | ""
+    ) {
         findings.push(PreflightFinding {
             phase: "P1",
             severity: PreflightSeverity::Warning,
@@ -801,5 +804,40 @@ mod tests {
         assert_eq!(rotated.len(), 1);
         assert_eq!(rotated[0].code, "PKI_ROTATION_REQUESTED");
         assert_eq!(rotated[0].severity, PreflightSeverity::Warning);
+    }
+
+    #[test]
+    fn garuda_and_arch_derivatives_do_not_warn_unsupported_distro() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env_path = dir.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            "DEPLOY_NAME=arch-box\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=10.0.0.2\nDEPLOY_SSH_USER=root\nAUTO_GENERATE_MISSING_SECRETS=true\n",
+        )
+        .expect("write env");
+        let cli = Cli {
+            json: false,
+            verbose: false,
+            config: None,
+            env: Some(env_path),
+            command: crate::cli::Command::Version,
+        };
+        let loaded = load_deployment_source(&cli, None, None).expect("load");
+        for distro in ["garuda", "endeavouros", "manjaro", "cachyos"] {
+            let mut findings = Vec::new();
+            let tel = HostTelemetry {
+                systemd_running: true,
+                distro: distro.to_owned(),
+                ram_total_mb: 4096,
+                disk_free_mb: 20_000,
+                cgroup_version: CgroupVersion::V2,
+                ..HostTelemetry::default()
+            };
+            evaluate_host_telemetry(&loaded.config, &loaded.config.hosts[0], &tel, &mut findings);
+            assert!(
+                !findings.iter().any(|f| f.code == "UNSUPPORTED_DISTRO"),
+                "{distro} should be accepted"
+            );
+        }
     }
 }

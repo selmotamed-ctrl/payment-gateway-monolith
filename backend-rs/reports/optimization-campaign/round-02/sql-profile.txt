@@ -1,0 +1,34 @@
+ calls  | total_ms | mean_ms |  rows  |                                                      sql                                                       
+--------+----------+---------+--------+----------------------------------------------------------------------------------------------------------------
+  16007 | 246284.4 |   15.39 |  16007 | SELECT route_id, SUM(total_charged_amount) AS processed_amount FROM payment_attempts WHERE status = $3 AND rou
+    306 |   4373.3 |   14.29 |    306 | SELECT route_id, SUM(total_charged_amount) AS processed_amount FROM payment_attempts WHERE status = $3 AND rou
+   6596 |   3422.2 |    0.52 |   6596 | SELECT COUNT(*), COALESCE(SUM( CASE WHEN direction::text = $19 THEN amount ELSE -amount END ), $20) FROM "jour
+ 104253 |   3386.8 |    0.03 | 104253 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url, pl.amount, pl.currency::te
+   6596 |   2855.7 |    0.43 |   6596 | WITH updated AS (UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_
+   6712 |   2848.5 |    0.42 |   6712 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, applicati
+  16007 |   2678.8 |    0.17 |  16007 | INSERT INTO payment_links (id, created_at, updated_at, key, title, description, application_id, wallet_id, amo
+   6596 |   2419.8 |    0.37 |   6596 | UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1, public_outputs = $2, provider_referen
+   6596 |   2357.4 |    0.36 |   6596 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = js
+   6712 |   2164.1 |    0.32 |   6712 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", context_ciphertext = $2, p
+   6596 |   2032.6 |    0.31 |   6596 | UPDATE payment_attempts SET substatus = $4, updated_at = now() WHERE id = $1::uuid AND status = $2::text::"Att
+   6712 |   1915.7 |    0.29 |   6712 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus" WHERE id = $2 AND status = 
+  20020 |   1714.4 |    0.09 |  20020 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, red
+ 297859 |   1575.3 |    0.01 | 297859 | SELECT $2 FROM ONLY "public"."users" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+   6596 |   1563.9 |    0.24 |   6596 | WITH updated AS (UPDATE payment_attempts SET updated_at = now(), context_ciphertext = $1 WHERE id = $2 RETURNI
+     72 |   1471.8 |   20.44 |     72 | SELECT COALESCE(SUM(cnt), $1)::bigint AS count, COALESCE(SUM(tot), $2)::text AS total FROM (SELECT count(*)::b
+   6596 |   1396.9 |    0.21 |  32980 | INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) SE
+   6596 |   1366.3 |    0.21 |  32980 | INSERT INTO gl_account_shards AS s (gl_account_id, shard_id, current_balance, line_seq, updated_at) SELECT t.g
+  26616 |   1363.8 |    0.05 |  26616 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id
+     24 |    947.0 |   39.46 |      0 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, 
+  16007 |    714.5 |    0.04 | 208091 | SELECT id, rail_id, gateway_id, credential_policy::text AS credential_policy, status::text AS status, health_s
+  13308 |    713.3 |    0.05 |  13308 | INSERT INTO payment_attempt_details (attempt_id, client_action, public_outputs, rail_metadata) VALUES ($1, $2:
+  16007 |    682.6 |    0.04 |  16007 | SELECT t.id, t.env::text AS env, t.merchant_id, t.application_id, t.scopes, t.ip_whitelist_enabled, t.revoked_
+  16007 |    633.6 |    0.04 | 416182 | SELECT gateway_id, env::text AS env, owner_type::text AS owner_type, owner_merchant_id FROM credential_sets WH
+   6596 |    630.0 |    0.10 |   6596 | UPDATE payment_links SET state = CASE WHEN infinite_use = $2 AND confirmed_count + $3 >= use_count THEN $4 ELS
+   6712 |    625.1 |    0.09 |   6712 | SELECT pl.id, pl.application_id, a.status::text AS application_status, pl.wallet_id, w.status::text AS wallet_
+  16007 |    550.7 |    0.03 |  16007 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json) VALUES ($1, $2, $3,
+   6596 |    529.4 |    0.08 |  32980 | INSERT INTO rm_ledger_daily_balances (balance_date, gl_account_id, currency, shard_id, debit_total, credit_tot
+  29315 |    522.8 |    0.02 |  29315 | INSERT INTO merchant_events (merchant_id, application_id, event_type, schema_version, payload_json, created_at
+  16007 |    511.1 |    0.03 | 208091 | SELECT id, code, currency::text AS currency, blocked FROM rails ORDER BY display_order ASC, code ASC
+(30 rows)
+

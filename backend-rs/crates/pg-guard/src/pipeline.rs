@@ -65,7 +65,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::task::{Poll, Waker};
 use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -86,8 +87,9 @@ use crate::aml::{
 use crate::error::GuardError;
 use crate::money::{money_from_string, money_text, round_money};
 use crate::screening::{
-    build_screening_subject, normalize_identifier, publish_watchlist, sha256_hex, ScreeningProbe,
-    ScreeningResult, ScreeningResultCode, ScreeningSubjectInput, ScreeningSubjectType,
+    build_screening_subject, normalize_identifier, parse_published_watchlist, sha256_hex,
+    CompiledWatchlist, ScreeningProbe, ScreeningResult, ScreeningResultCode, ScreeningSubjectInput,
+    ScreeningSubjectType,
 };
 use crate::velocity::{
     counter_request, matches_scope, velocity_scope_key, window_exceeded, VelocityCounter,
@@ -179,6 +181,14 @@ pub struct GuardInput {
     pub expires_at: DateTime<Utc>,
     pub grace_expires_at: DateTime<Utc>,
     pub next_check_at: DateTime<Utc>,
+    /// When true, the caller immediately invokes the flow engine after guard commit (slot already
+    /// reserved in Stage 18), so Stage 19 creates the attempt directly in `INITIATING` instead of
+    /// `CREATED`, avoiding an extra `CREATED -> INITIATING` update and commit.
+    pub start_initiating: bool,
+    /// When true, the caller already checked `(link_id, idempotency_key)` before opening the guard
+    /// transaction and handles `23505` unique-violation replays on concurrent races, so Stage 1
+    /// skips the redundant `JOIN payment_links` pre-check.
+    pub skip_replay_precheck: bool,
 }
 
 /// The TS `GuardOutcome` union (`AttemptGuardPipeline.ts:34`).
@@ -439,7 +449,9 @@ fn attempt_mode<'a>(input: &'a GuardInput, route: &'a ResolvedRoute) -> &'a str 
 struct LinkRow {
     id: Uuid,
     application_id: Uuid,
+    application_status: Option<String>,
     wallet_id: Uuid,
+    wallet_status: Option<String>,
     wallet_gl_account_id: Option<Uuid>,
     amount: Decimal,
     currency: String,
@@ -478,7 +490,8 @@ struct CreatedAttempt {
     substatus: Option<String>,
 }
 
-const LINK_COLUMNS: &str = "pl.id, pl.application_id, pl.wallet_id, w.gl_account_id AS wallet_gl_account_id, \
+const LINK_COLUMNS: &str = "pl.id, pl.application_id, a.status::text AS application_status, \
+     pl.wallet_id, w.status::text AS wallet_status, w.gl_account_id AS wallet_gl_account_id, \
      pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer, pl.infinite_use, \
      pl.use_count, pl.confirmed_count, pl.active_locked_count, pl.state::text AS state, pl.expires_at";
 
@@ -691,9 +704,9 @@ async fn guard_in_tx(
     // Stage 1: an idempotent replay never creates a second attempt for the same key. The caller
     // serves the existing attempt (the checkout route re-reads `(link, idempotency key)` when the
     // guard answers with a server-side error), so this is a refusal, not a decision.
-    if let Some(key) = idempotency_key.as_deref() {
-        if let Some(link_id) = find_link_id_by_key(conn, &input.link_key).await? {
-            if attempt_exists_for_idempotency_key(conn, link_id, key).await? {
+    if !input.skip_replay_precheck {
+        if let Some(key) = idempotency_key.as_deref() {
+            if idempotent_replay_exists(conn, &input.link_key, key).await? {
                 tracing::debug!(stage = "IDEMPOTENT_REPLAY", "guard replay");
                 return Err(GuardError::idempotent_replay());
             }
@@ -713,7 +726,7 @@ async fn guard_in_tx(
         return Err(GuardError::payment_link_expired());
     }
     // Stage 4: a suspended application or a frozen wallet takes in no payment.
-    assert_commerce_active(conn, input.application_id, link.wallet_id).await?;
+    assert_commerce_active(conn, input.application_id, &link).await?;
     // Stage 5: the merchant of the request/link.
     let merchant = resolve_merchant(conn, input.application_id, input.merchant_id).await?;
     let Some(merchant) = merchant else {
@@ -973,7 +986,7 @@ async fn guard_in_tx(
         risk_tier,
         settlement_target,
         counterparty_country: merchant.country.clone(),
-        window_stats: window,
+        window_stats: (*window).clone(),
         // The TS reads `merchant.expectedMonthlyVolume`, which is not a merchant column.
         expected_monthly_volume: None,
         open_case_count: open_cases,
@@ -1101,8 +1114,12 @@ async fn guard_in_tx(
             env,
             mode: attempt_mode(input, &route),
             sub_mode: input.sub_mode.as_deref(),
-            status: "CREATED",
-            substatus: None,
+            status: if input.start_initiating {
+                "INITIATING"
+            } else {
+                "CREATED"
+            },
+            substatus: if held { Some("AML_HOLD") } else { None },
             requested_amount: amounts.requested,
             surcharge_amount: amounts.surcharge,
             total_charged_amount: amounts.total_charged,
@@ -1119,7 +1136,11 @@ async fn guard_in_tx(
             user_agent: input.user_agent.as_deref(),
             expires_at: attempt_expires_at,
             grace_expires_at: attempt_grace_expires_at,
-            next_check_at: Some(input.next_check_at.naive_utc()),
+            next_check_at: if held {
+                None
+            } else {
+                Some(input.next_check_at.naive_utc())
+            },
             terminal_at: None,
         },
     )
@@ -1168,17 +1189,8 @@ async fn guard_in_tx(
         .await?;
     }
 
-    // Stage 21: a held attempt gets the `AML_HOLD` substatus. Nothing is escrowed before capture.
-    if held {
-        sqlx::query(
-            "UPDATE payment_attempts SET substatus = 'AML_HOLD', next_check_at = NULL, \
-             updated_at = now() WHERE id = $1",
-        )
-        .bind(attempt.id)
-        .execute(&mut *conn)
-        .await
-        .map_err(GuardError::from)?;
-    }
+    // Stage 21: `substatus = AML_HOLD` and `next_check_at = NULL` were written directly in Stage 19
+    // `insert_attempt`; nothing is escrowed before capture.
 
     // Stage 22: the guard audit, when a caller supplied an actor.
     if let Some(actor) = actor {
@@ -1394,40 +1406,31 @@ async fn resolve_route(
     Ok(ResolvedRoute::from_pinned(&resolved, request_mode))
 }
 
-/// `findLinkByKey` (no lock; the replay lookup).
-async fn find_link_id_by_key(
-    conn: &mut PgConnection,
-    key: &str,
-) -> Result<Option<Uuid>, GuardError> {
-    let row = sqlx::query("SELECT id FROM payment_links WHERE key = $1 LIMIT 1")
-        .bind(key)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(GuardError::from)?;
-    row.map(|row| row.try_get::<Uuid, _>("id").map_err(GuardError::from))
-        .transpose()
-}
-
-/// `findAttemptByIdempotencyKey`: `(link_id, idempotency_key)` is unique, so an existing row is a
+/// `idempotentReplayExists`: `(link_id, idempotency_key)` is unique, so an existing row is a
 /// replay of the first request.
-async fn attempt_exists_for_idempotency_key(
+async fn idempotent_replay_exists(
     conn: &mut PgConnection,
-    link_id: Uuid,
-    key: &str,
+    link_key: &str,
+    idempotency_key: &str,
 ) -> Result<bool, GuardError> {
     let row = sqlx::query(
-        "SELECT 1 AS present FROM payment_attempts \
-         WHERE link_id = $1 AND idempotency_key = $2 LIMIT 1",
+        "SELECT 1 AS present \
+         FROM payment_attempts pa \
+         JOIN payment_links pl ON pl.id = pa.link_id \
+         WHERE pl.key = $1 AND pa.idempotency_key = $2 \
+         LIMIT 1",
     )
-    .bind(link_id)
-    .bind(key)
+    .bind(link_key)
+    .bind(idempotency_key)
     .fetch_optional(&mut *conn)
     .await
     .map_err(GuardError::from)?;
     Ok(row.is_some())
 }
 
-/// `lockLinkByKey`: `SELECT … FOR UPDATE` on the link, joined to its wallet GL account.
+/// `lockLinkByKey`: load the link joined to its wallet and application, and take `FOR UPDATE` on
+/// `payment_links` only when `!infinite_use` so finite-slot links serialize slot reservation
+/// without serializing infinite-use links across all 18 guard stages.
 async fn lock_link_by_key(
     conn: &mut PgConnection,
     key: &str,
@@ -1435,14 +1438,25 @@ async fn lock_link_by_key(
     let sql = format!(
         "SELECT {LINK_COLUMNS} FROM payment_links pl \
          LEFT JOIN wallets w ON w.id = pl.wallet_id \
-         WHERE pl.key = $1 LIMIT 1 FOR UPDATE OF pl"
+         LEFT JOIN applications a ON a.id = pl.application_id \
+         WHERE pl.key = $1 LIMIT 1"
     );
     // audited: static fragments only (LINK_COLUMNS + the fixed join/where text).
-    sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(sql.as_str()))
+    let link = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(key)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(GuardError::from)
+        .map_err(GuardError::from)?;
+    if let Some(ref row) = link {
+        if !row.infinite_use {
+            sqlx::query("SELECT 1 FROM payment_links WHERE id = $1 FOR UPDATE")
+                .bind(row.id)
+                .execute(&mut *conn)
+                .await
+                .map_err(GuardError::from)?;
+        }
+    }
+    Ok(link)
 }
 
 /// `assertCommerceActive` over the application and the settlement wallet
@@ -1450,35 +1464,30 @@ async fn lock_link_by_key(
 async fn assert_commerce_active(
     conn: &mut PgConnection,
     application_id: Uuid,
-    wallet_id: Uuid,
+    link: &LinkRow,
 ) -> Result<(), GuardError> {
-    let application = sqlx::query("SELECT status::text AS status FROM applications WHERE id = $1")
-        .bind(application_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(GuardError::from)?;
-    let application_status = application
-        .as_ref()
-        .map(|row| row.try_get::<String, _>("status"))
-        .transpose()
-        .map_err(GuardError::from)?;
+    let application_status = if link.application_id == application_id {
+        link.application_status.clone()
+    } else {
+        let application =
+            sqlx::query("SELECT status::text AS status FROM applications WHERE id = $1")
+                .bind(application_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(GuardError::from)?;
+        application
+            .as_ref()
+            .map(|row| row.try_get::<String, _>("status"))
+            .transpose()
+            .map_err(GuardError::from)?
+    };
     if application_status.as_deref() != Some("ACTIVE") {
         return Err(GuardError::application_not_active(
             application_status.as_deref(),
         ));
     }
-    let wallet = sqlx::query("SELECT status::text AS status FROM wallets WHERE id = $1")
-        .bind(wallet_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(GuardError::from)?;
-    let wallet_status = wallet
-        .as_ref()
-        .map(|row| row.try_get::<String, _>("status"))
-        .transpose()
-        .map_err(GuardError::from)?;
-    if wallet_status.as_deref() != Some("ACTIVE") {
-        return Err(GuardError::wallet_not_active(wallet_status.as_deref()));
+    if link.wallet_status.as_deref() != Some("ACTIVE") {
+        return Err(GuardError::wallet_not_active(link.wallet_status.as_deref()));
     }
     Ok(())
 }
@@ -1745,11 +1754,85 @@ async fn is_self_payment(
         .any(|identifier| normalize_identifier(identifier) == target))
 }
 
-/// `getPlatformSetting`: the newest version of a setting.
+struct CachedSettingEntry {
+    value: Option<Value>,
+    fetched_at: Instant,
+}
+
+struct CachedWatchlistEntry {
+    watchlist: Option<Arc<CompiledWatchlist>>,
+    fetched_at: Instant,
+}
+
+struct CachedRulesEntry<T> {
+    rules: Arc<Vec<T>>,
+    fetched_at: Instant,
+}
+
+static SETTINGS_CACHE: OnceLock<RwLock<HashMap<String, CachedSettingEntry>>> = OnceLock::new();
+static COMPILED_WATCHLIST_CACHE: OnceLock<RwLock<Option<CachedWatchlistEntry>>> = OnceLock::new();
+static VELOCITY_RULES_CACHE: OnceLock<RwLock<Option<CachedRulesEntry<VelocityRule>>>> =
+    OnceLock::new();
+static AML_RULES_CACHE: OnceLock<RwLock<Option<CachedRulesEntry<AmlRuleDefinition>>>> =
+    OnceLock::new();
+
+fn settings_cache_ttl() -> StdDuration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("GUARD_SETTINGS_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(5_000)
+    });
+    StdDuration::from_millis(millis)
+}
+
+fn rules_cache_ttl() -> StdDuration {
+    static TTL_MS: OnceLock<u64> = OnceLock::new();
+    let millis = *TTL_MS.get_or_init(|| {
+        std::env::var("GUARD_RULES_CACHE_MS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(5_000)
+    });
+    StdDuration::from_millis(millis)
+}
+
+/// Clear all in-process guard configuration caches (settings, compiled watchlist, velocity rules,
+/// and AML rules).
+pub fn clear_config_caches() {
+    if let Some(cache) = SETTINGS_CACHE.get() {
+        cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+    if let Some(cache) = COMPILED_WATCHLIST_CACHE.get() {
+        *cache.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+    if let Some(cache) = VELOCITY_RULES_CACHE.get() {
+        *cache.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+    if let Some(cache) = AML_RULES_CACHE.get() {
+        *cache.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// `getPlatformSetting`: the newest version of a setting (with TTL cache).
 async fn read_platform_setting(
     conn: &mut PgConnection,
     key: &str,
 ) -> Result<Option<Value>, GuardError> {
+    let ttl = settings_cache_ttl();
+    if !ttl.is_zero() {
+        let cache = SETTINGS_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        let guard = cache.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.get(key) {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(entry.value.clone());
+            }
+        }
+    }
     let row = sqlx::query(
         "SELECT value_json FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT 1",
     )
@@ -1757,11 +1840,25 @@ async fn read_platform_setting(
     .fetch_optional(&mut *conn)
     .await
     .map_err(GuardError::from)?;
-    let Some(row) = row else { return Ok(None) };
-    Ok(Some(
-        row.try_get::<Value, _>("value_json")
-            .map_err(GuardError::from)?,
-    ))
+    let value = match row {
+        Some(row) => Some(
+            row.try_get::<Value, _>("value_json")
+                .map_err(GuardError::from)?,
+        ),
+        None => None,
+    };
+    if !ttl.is_zero() {
+        let cache = SETTINGS_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+        guard.insert(
+            key.to_owned(),
+            CachedSettingEntry {
+                value: value.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+    Ok(value)
 }
 
 /// `screeningFailClosed`.
@@ -1776,15 +1873,40 @@ async fn self_payment_policy(conn: &mut PgConnection) -> Result<SelfPaymentPolic
     Ok(self_payment_policy_from_setting(setting.as_ref()))
 }
 
-/// `publishWatchlist`: render the platform list into the provider.
+/// `publishWatchlist`: render the platform list into the provider (using the compiled cache).
 async fn publish_platform_watchlist(
     conn: &mut PgConnection,
     screening: &mut dyn ScreeningProbe,
 ) -> Result<(), GuardError> {
-    let Some(setting) = read_platform_setting(conn, WATCHLIST_SETTING_KEY).await? else {
-        return Ok(());
-    };
-    publish_watchlist(screening, &setting);
+    let ttl = settings_cache_ttl();
+    if !ttl.is_zero() {
+        let cache = COMPILED_WATCHLIST_CACHE.get_or_init(|| RwLock::new(None));
+        let guard = cache.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at.elapsed() < ttl {
+                if let Some(watchlist) = &entry.watchlist {
+                    screening.set_compiled_watchlist(Arc::clone(watchlist));
+                }
+                return Ok(());
+            }
+        }
+    }
+    let setting = read_platform_setting(conn, WATCHLIST_SETTING_KEY).await?;
+    let compiled = setting
+        .as_ref()
+        .and_then(parse_published_watchlist)
+        .map(|published| Arc::new(CompiledWatchlist::compile(published)));
+    if !ttl.is_zero() {
+        let cache = COMPILED_WATCHLIST_CACHE.get_or_init(|| RwLock::new(None));
+        let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(CachedWatchlistEntry {
+            watchlist: compiled.clone(),
+            fetched_at: Instant::now(),
+        });
+    }
+    if let Some(watchlist) = compiled {
+        screening.set_compiled_watchlist(watchlist);
+    }
     Ok(())
 }
 
@@ -1829,8 +1951,20 @@ fn screen_hot_path(
     }
 }
 
-/// `loadRules` of the velocity repository (`where: { active: true }`).
-async fn load_velocity_rules(conn: &mut PgConnection) -> Result<Vec<VelocityRule>, GuardError> {
+/// `loadRules` of the velocity repository (`where: { active: true }`, with TTL cache).
+async fn load_velocity_rules(
+    conn: &mut PgConnection,
+) -> Result<Arc<Vec<VelocityRule>>, GuardError> {
+    let ttl = rules_cache_ttl();
+    if !ttl.is_zero() {
+        let cache = VELOCITY_RULES_CACHE.get_or_init(|| RwLock::new(None));
+        let guard = cache.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(Arc::clone(&entry.rules));
+            }
+        }
+    }
     let rows = sqlx::query(
         "SELECT id, scope_type::text AS scope_type, scope_value, window_seconds, max_count, max_amount, \
                 action::text AS action, active, version, effective_from, effective_to \
@@ -1861,6 +1995,15 @@ async fn load_velocity_rules(conn: &mut PgConnection) -> Result<Vec<VelocityRule
             version: row.try_get("version").map_err(GuardError::from)?,
             effective_from: row.try_get("effective_from").map_err(GuardError::from)?,
             effective_to: row.try_get("effective_to").map_err(GuardError::from)?,
+        });
+    }
+    let rules = Arc::new(rules);
+    if !ttl.is_zero() {
+        let cache = VELOCITY_RULES_CACHE.get_or_init(|| RwLock::new(None));
+        let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(CachedRulesEntry {
+            rules: Arc::clone(&rules),
+            fetched_at: Instant::now(),
         });
     }
     Ok(rules)
@@ -1989,8 +2132,20 @@ async fn scoped_window(
     Ok((count, total))
 }
 
-/// `loadRules` of the AML repository (`where: { active: true }`).
-async fn load_aml_rules(conn: &mut PgConnection) -> Result<Vec<AmlRuleDefinition>, GuardError> {
+/// `loadRules` of the AML repository (`where: { active: true }`, with TTL cache).
+async fn load_aml_rules(
+    conn: &mut PgConnection,
+) -> Result<Arc<Vec<AmlRuleDefinition>>, GuardError> {
+    let ttl = rules_cache_ttl();
+    if !ttl.is_zero() {
+        let cache = AML_RULES_CACHE.get_or_init(|| RwLock::new(None));
+        let guard = cache.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at.elapsed() < ttl {
+                return Ok(Arc::clone(&entry.rules));
+            }
+        }
+    }
     let rows = sqlx::query(
         "SELECT id, code, name, rule_type::text AS rule_type, scope, params, action::text AS action, \
                 base_severity::text AS base_severity, active, version, effective_from, effective_to \
@@ -2037,6 +2192,15 @@ async fn load_aml_rules(conn: &mut PgConnection) -> Result<Vec<AmlRuleDefinition
             effective_to: row.try_get("effective_to").map_err(GuardError::from)?,
         });
     }
+    let rules = Arc::new(rules);
+    if !ttl.is_zero() {
+        let cache = AML_RULES_CACHE.get_or_init(|| RwLock::new(None));
+        let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(CachedRulesEntry {
+            rules: Arc::clone(&rules),
+            fetched_at: Instant::now(),
+        });
+    }
     Ok(rules)
 }
 
@@ -2060,22 +2224,37 @@ fn push_active_status_predicate(builder: &mut QueryBuilder<Postgres>) {
     builder.push(")");
 }
 
-fn push_window_predicates(
+fn push_merchant_window_predicates(
+    builder: &mut QueryBuilder<Postgres>,
+    since: NaiveDateTime,
+    merchant_id: Uuid,
+    currency: &str,
+) {
+    builder.push("merchant_id = ");
+    builder.push_bind(merchant_id);
+    builder.push(" AND currency = ");
+    builder.push_bind(currency);
+    builder.push(" AND created_at >= ");
+    builder.push_bind(since);
+    push_active_status_predicate(builder);
+}
+
+fn push_application_window_predicates(
     builder: &mut QueryBuilder<Postgres>,
     since: NaiveDateTime,
     merchant_id: Uuid,
     application_id: Uuid,
     currency: &str,
 ) {
-    builder.push("created_at >= ");
+    builder.push("application_id = ");
+    builder.push_bind(application_id);
+    builder.push(" AND currency = ");
+    builder.push_bind(currency);
+    builder.push(" AND created_at >= ");
     builder.push_bind(since);
     push_active_status_predicate(builder);
-    builder.push(" AND (merchant_id = ");
+    builder.push(" AND merchant_id IS DISTINCT FROM ");
     builder.push_bind(merchant_id);
-    builder.push(" OR application_id = ");
-    builder.push_bind(application_id);
-    builder.push(") AND currency = ");
-    builder.push_bind(currency);
 }
 
 /// Append the `STRUCTURING` amount-band predicate.
@@ -2110,18 +2289,82 @@ fn push_amount_band_predicates(
 /// the same scan for every attempt in a burst; the next attempt sees the previous second's
 /// additions. `AML_WINDOW_CACHE_MS=0` disables the cache. The window is not a money-authorization
 /// balance, and the rule set is evaluated again on every attempt.
+const AML_WINDOW_SHARDS: usize = 64;
+
 struct AmlWindowCacheEntry {
-    stats: AmlWindowStats,
+    stats: Arc<AmlWindowStats>,
     fetched_at: Instant,
 }
 
-type AmlWindowCacheKey = (Uuid, Uuid, String, i64);
+type AmlWindowCacheKey = (Uuid, Uuid, String);
 
-static AML_WINDOW_CACHE: OnceLock<Mutex<HashMap<AmlWindowCacheKey, AmlWindowCacheEntry>>> =
-    OnceLock::new();
+struct SingleflightState {
+    done: bool,
+    waiters: Vec<Waker>,
+}
 
-fn aml_window_cache() -> &'static Mutex<HashMap<AmlWindowCacheKey, AmlWindowCacheEntry>> {
-    AML_WINDOW_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct SingleflightNotify {
+    state: Mutex<SingleflightState>,
+}
+
+impl SingleflightNotify {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SingleflightState {
+                done: false,
+                waiters: Vec::new(),
+            }),
+        }
+    }
+
+    fn notify_all(&self) {
+        let waiters = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.done = true;
+            std::mem::take(&mut guard.waiters)
+        };
+        for waker in waiters {
+            waker.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.done {
+                Poll::Ready(())
+            } else {
+                let waker = cx.waker();
+                if !guard
+                    .waiters
+                    .iter()
+                    .any(|existing| existing.will_wake(waker))
+                {
+                    guard.waiters.push(waker.clone());
+                }
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+#[derive(Default)]
+struct AmlWindowShard {
+    entries: HashMap<AmlWindowCacheKey, AmlWindowCacheEntry>,
+    inflight: HashMap<AmlWindowCacheKey, Arc<SingleflightNotify>>,
+}
+
+static AML_WINDOW_CACHE: OnceLock<[RwLock<AmlWindowShard>; AML_WINDOW_SHARDS]> = OnceLock::new();
+
+fn aml_window_shard(key: &AmlWindowCacheKey) -> &'static RwLock<AmlWindowShard> {
+    use std::hash::{Hash, Hasher};
+    let shards = AML_WINDOW_CACHE
+        .get_or_init(|| std::array::from_fn(|_| RwLock::new(AmlWindowShard::default())));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let idx = (hasher.finish() as usize) & (AML_WINDOW_SHARDS - 1);
+    &shards[idx]
 }
 
 fn aml_window_cache_ttl() -> StdDuration {
@@ -2130,7 +2373,7 @@ fn aml_window_cache_ttl() -> StdDuration {
         std::env::var("AML_WINDOW_CACHE_MS")
             .ok()
             .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(1_000)
+            .unwrap_or(5_000)
     });
     StdDuration::from_millis(millis)
 }
@@ -2139,14 +2382,182 @@ fn aml_window_cache_key(
     merchant_id: Uuid,
     application_id: Uuid,
     currency: &str,
-    since: NaiveDateTime,
 ) -> AmlWindowCacheKey {
-    (
-        merchant_id,
-        application_id,
-        currency.to_owned(),
-        since.and_utc().timestamp(),
+    (merchant_id, application_id, currency.to_owned())
+}
+
+struct InflightGuard<'a> {
+    shard_lock: &'a RwLock<AmlWindowShard>,
+    key: AmlWindowCacheKey,
+    notify: Arc<SingleflightNotify>,
+    armed: bool,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut shard = self
+                .shard_lock
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(current) = shard.inflight.get(&self.key) {
+                if Arc::ptr_eq(current, &self.notify) {
+                    shard.inflight.remove(&self.key);
+                }
+            }
+            drop(shard);
+            self.notify.notify_all();
+        }
+    }
+}
+
+const APPLICATION_MULTI_MERCHANT_TTL: StdDuration = StdDuration::from_secs(30);
+
+/// Returns `true` when `application_id` has attempts belonging to more than one merchant so
+/// `query_aml_window_stats` can skip the second `UNION ALL` branch for single-merchant apps.
+async fn is_multi_merchant_application(
+    conn: &mut PgConnection,
+    application_id: Uuid,
+    merchant_id: Uuid,
+) -> Result<bool, GuardError> {
+    type MultiMerchantAppMap = HashMap<(Uuid, Uuid), (bool, Instant)>;
+    static CACHE: OnceLock<RwLock<MultiMerchantAppMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let key = (application_id, merchant_id);
+    {
+        let guard = cache.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((shared, fetched_at)) = guard.get(&key) {
+            if fetched_at.elapsed() < APPLICATION_MULTI_MERCHANT_TTL {
+                return Ok(*shared);
+            }
+        }
+    }
+
+    let shared = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM payment_attempts WHERE application_id = $1 AND merchant_id IS DISTINCT FROM $2 LIMIT 1)",
     )
+    .bind(application_id)
+    .bind(merchant_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(GuardError::from)?;
+
+    let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() > 4096 {
+        guard.retain(|_, (_, fetched_at)| fetched_at.elapsed() < APPLICATION_MULTI_MERCHANT_TTL);
+    }
+    guard.insert(key, (shared, Instant::now()));
+    Ok(shared)
+}
+
+async fn query_aml_window_stats(
+    conn: &mut PgConnection,
+    merchant_id: Uuid,
+    application_id: Uuid,
+    currency: &str,
+    since: NaiveDateTime,
+    bands: &[crate::aml::AmountBand],
+) -> Result<AmlWindowStats, GuardError> {
+    let multi_merchant = is_multi_merchant_application(conn, application_id, merchant_id).await?;
+    let mut builder = if multi_merchant {
+        let mut builder = QueryBuilder::<Postgres>::new(
+            "SELECT COALESCE(SUM(cnt), 0)::bigint AS count, \
+                    COALESCE(SUM(tot), 0)::text AS total \
+               FROM (SELECT count(*)::bigint AS cnt, \
+                            COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, 0)), 0) AS tot \
+                       FROM payment_attempts WHERE ",
+        );
+        push_merchant_window_predicates(&mut builder, since, merchant_id, currency);
+        builder.push(
+            " UNION ALL \
+             SELECT count(*)::bigint AS cnt, \
+                    COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, 0)), 0) AS tot \
+               FROM payment_attempts WHERE ",
+        );
+        push_application_window_predicates(
+            &mut builder,
+            since,
+            merchant_id,
+            application_id,
+            currency,
+        );
+        builder.push(") sub");
+        builder
+    } else {
+        let mut builder = QueryBuilder::<Postgres>::new(
+            "SELECT count(*)::bigint AS count, \
+                    COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, 0)), 0)::text AS total \
+               FROM payment_attempts WHERE ",
+        );
+        push_merchant_window_predicates(&mut builder, since, merchant_id, currency);
+        builder
+    };
+    let row = builder
+        .build()
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(GuardError::from)?;
+    let count = row.try_get::<i64, _>("count").map_err(GuardError::from)?;
+    let total_amount = parse_money_column(&row, "total")?;
+
+    let mut amounts = Vec::new();
+    if !bands.is_empty() {
+        let mut builder = if multi_merchant {
+            let mut builder = QueryBuilder::<Postgres>::new(
+                "SELECT amount::text AS amount FROM (\
+                 (SELECT COALESCE(total_charged_amount, requested_amount, 0) AS amount \
+                    FROM payment_attempts WHERE ",
+            );
+            push_merchant_window_predicates(&mut builder, since, merchant_id, currency);
+            push_amount_band_predicates(&mut builder, bands);
+            builder
+                .push(" LIMIT ")
+                .push_bind(WINDOW_AMOUNTS_IN_BAND_CAP)
+                .push(
+                    ") UNION ALL \
+                     (SELECT COALESCE(total_charged_amount, requested_amount, 0) AS amount \
+                        FROM payment_attempts WHERE ",
+                );
+            push_application_window_predicates(
+                &mut builder,
+                since,
+                merchant_id,
+                application_id,
+                currency,
+            );
+            push_amount_band_predicates(&mut builder, bands);
+            builder
+                .push(" LIMIT ")
+                .push_bind(WINDOW_AMOUNTS_IN_BAND_CAP)
+                .push(")) sub LIMIT ")
+                .push_bind(WINDOW_AMOUNTS_IN_BAND_CAP);
+            builder
+        } else {
+            let mut builder = QueryBuilder::<Postgres>::new(
+                "SELECT COALESCE(total_charged_amount, requested_amount, 0)::text AS amount \
+                   FROM payment_attempts WHERE ",
+            );
+            push_merchant_window_predicates(&mut builder, since, merchant_id, currency);
+            push_amount_band_predicates(&mut builder, bands);
+            builder
+                .push(" LIMIT ")
+                .push_bind(WINDOW_AMOUNTS_IN_BAND_CAP);
+            builder
+        };
+        let rows = builder
+            .build()
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(GuardError::from)?;
+        for row in rows {
+            amounts.push(parse_money_column(&row, "amount")?);
+        }
+    }
+    Ok(AmlWindowStats {
+        count,
+        total_amount,
+        amounts,
+    })
 }
 
 /// `collectWindowStats` (`repositories.ts:617-668`): count and total are one aggregate, and the
@@ -2158,75 +2569,104 @@ async fn collect_aml_window_stats(
     currency: &str,
     since: NaiveDateTime,
     bands: &[crate::aml::AmountBand],
-) -> Result<AmlWindowStats, GuardError> {
+) -> Result<Arc<AmlWindowStats>, GuardError> {
     let ttl = aml_window_cache_ttl();
-    let cache_key = aml_window_cache_key(merchant_id, application_id, currency, since);
-    if !ttl.is_zero() {
-        let guard = aml_window_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = guard.get(&cache_key) {
-            if entry.fetched_at.elapsed() < ttl {
-                return Ok(entry.stats.clone());
+    if ttl.is_zero() {
+        let stats =
+            query_aml_window_stats(conn, merchant_id, application_id, currency, since, bands)
+                .await?;
+        return Ok(Arc::new(stats));
+    }
+
+    let cache_key = aml_window_cache_key(merchant_id, application_id, currency);
+    let shard_lock = aml_window_shard(&cache_key);
+
+    enum SingleflightRole {
+        Hit(Arc<AmlWindowStats>),
+        Leader(Arc<SingleflightNotify>),
+        Follower(Arc<SingleflightNotify>),
+    }
+
+    loop {
+        {
+            let shard = shard_lock.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = shard.entries.get(&cache_key) {
+                if entry.fetched_at.elapsed() < ttl {
+                    return Ok(Arc::clone(&entry.stats));
+                }
+            }
+        }
+
+        let role = {
+            let mut shard = shard_lock.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = shard.entries.get(&cache_key) {
+                if entry.fetched_at.elapsed() < ttl {
+                    SingleflightRole::Hit(Arc::clone(&entry.stats))
+                } else if let Some(notify) = shard.inflight.get(&cache_key) {
+                    SingleflightRole::Follower(Arc::clone(notify))
+                } else {
+                    let notify = Arc::new(SingleflightNotify::new());
+                    shard
+                        .inflight
+                        .insert(cache_key.clone(), Arc::clone(&notify));
+                    SingleflightRole::Leader(notify)
+                }
+            } else if let Some(notify) = shard.inflight.get(&cache_key) {
+                SingleflightRole::Follower(Arc::clone(notify))
+            } else {
+                let notify = Arc::new(SingleflightNotify::new());
+                shard
+                    .inflight
+                    .insert(cache_key.clone(), Arc::clone(&notify));
+                SingleflightRole::Leader(notify)
+            }
+        };
+
+        match role {
+            SingleflightRole::Hit(stats) => return Ok(stats),
+            SingleflightRole::Follower(notify) => {
+                notify.wait().await;
+            }
+            SingleflightRole::Leader(notify) => {
+                let mut guard = InflightGuard {
+                    shard_lock,
+                    key: cache_key.clone(),
+                    notify: Arc::clone(&notify),
+                    armed: true,
+                };
+                let stats = Arc::new(
+                    query_aml_window_stats(
+                        conn,
+                        merchant_id,
+                        application_id,
+                        currency,
+                        since,
+                        bands,
+                    )
+                    .await?,
+                );
+                {
+                    let mut shard = shard_lock.write().unwrap_or_else(PoisonError::into_inner);
+                    shard.inflight.remove(&cache_key);
+                    if shard.entries.len() > 256 {
+                        shard.entries.retain(|_, entry| {
+                            entry.fetched_at.elapsed() < StdDuration::from_secs(60)
+                        });
+                    }
+                    shard.entries.insert(
+                        cache_key,
+                        AmlWindowCacheEntry {
+                            stats: Arc::clone(&stats),
+                            fetched_at: Instant::now(),
+                        },
+                    );
+                }
+                guard.armed = false;
+                notify.notify_all();
+                return Ok(stats);
             }
         }
     }
-
-    let mut builder = QueryBuilder::<Postgres>::new(
-        "SELECT count(*)::bigint AS count, \
-                COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, 0)), 0)::text AS total \
-           FROM payment_attempts WHERE ",
-    );
-    push_window_predicates(&mut builder, since, merchant_id, application_id, currency);
-    let row = builder
-        .build()
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(GuardError::from)?;
-    let count = row.try_get::<i64, _>("count").map_err(GuardError::from)?;
-    let total_amount = parse_money_column(&row, "total")?;
-
-    let mut amounts = Vec::new();
-    if !bands.is_empty() {
-        let mut builder = QueryBuilder::<Postgres>::new(
-            "SELECT COALESCE(total_charged_amount, requested_amount, 0)::text AS amount \
-               FROM payment_attempts WHERE ",
-        );
-        push_window_predicates(&mut builder, since, merchant_id, application_id, currency);
-        push_amount_band_predicates(&mut builder, bands);
-        builder
-            .push(" LIMIT ")
-            .push_bind(WINDOW_AMOUNTS_IN_BAND_CAP);
-        let rows = builder
-            .build()
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(GuardError::from)?;
-        for row in rows {
-            amounts.push(parse_money_column(&row, "amount")?);
-        }
-    }
-    let stats = AmlWindowStats {
-        count,
-        total_amount,
-        amounts,
-    };
-    if !ttl.is_zero() {
-        let mut guard = aml_window_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Bound the map: one entry per merchant/application/currency/second is enough, and any
-        // entry older than a minute is irrelevant.
-        guard.retain(|_, entry| entry.fetched_at.elapsed() < StdDuration::from_secs(60));
-        guard.insert(
-            cache_key,
-            AmlWindowCacheEntry {
-                stats: stats.clone(),
-                fetched_at: Instant::now(),
-            },
-        );
-    }
-    Ok(stats)
 }
 
 /// `countOpenAmlCases`.
@@ -2467,92 +2907,94 @@ pub async fn resolve_route_for_rail(
     requested_mode: &str,
 ) -> Result<PinnedRoute, GuardError> {
     let env_value = environment_value(env)?;
-    let rail = sqlx::query(
-        "SELECT id, collection_mode::text AS collection_mode FROM rails WHERE code = $1 LIMIT 1",
+    let row = sqlx::query(
+        "SELECT r.id AS rail_id, \
+                r.collection_mode::text AS collection_mode, \
+                cand.route_id, \
+                cand.gateway_id, \
+                cand.credential_set_id, \
+                cand.settlement_target, \
+                cand.gateway_version_id, \
+                cand.commission_profile_id \
+           FROM rails r \
+           LEFT JOIN LATERAL ( \
+               SELECT rr.id AS route_id, \
+                      rr.gateway_id AS gateway_id, \
+                      cs.id AS credential_set_id, \
+                      cs.settlement_target::text AS settlement_target, \
+                      g.active_version_id AS gateway_version_id, \
+                      cp.id AS commission_profile_id \
+                 FROM rail_routes rr \
+                 JOIN gateways g ON g.id = rr.gateway_id AND g.active_version_id IS NOT NULL \
+                 CROSS JOIN LATERAL ( \
+                     SELECT cs.id, cs.settlement_target \
+                       FROM credential_sets cs \
+                      WHERE cs.gateway_id = rr.gateway_id \
+                        AND cs.env = $2::\"GatewayEnvironmentType\" \
+                        AND cs.status = 'VERIFIED' \
+                      ORDER BY cs.owner_type ASC \
+                      LIMIT 1 \
+                 ) cs \
+                 CROSS JOIN LATERAL ( \
+                     SELECT cp.id \
+                       FROM commission_profiles cp \
+                      WHERE cp.rail_code = $1 \
+                        AND ((cp.merchant_id = $3 AND cp.application_id = $4) \
+                          OR (cp.merchant_id = $3 AND cp.application_id IS NULL) \
+                          OR (cp.merchant_id IS NULL AND cp.application_id IS NULL)) \
+                      ORDER BY cp.version DESC \
+                      LIMIT 1 \
+                 ) cp \
+                WHERE rr.rail_id = r.id \
+                  AND rr.status = 'ACTIVE' \
+                  AND rr.health_state = 'HEALTHY' \
+                ORDER BY rr.priority DESC, rr.id ASC \
+                LIMIT 1 \
+           ) cand ON true \
+          WHERE r.code = $1 \
+          LIMIT 1",
     )
     .bind(rail_code)
+    .bind(env_value)
+    .bind(merchant_id)
+    .bind(application_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(GuardError::from)?;
-    let Some(rail) = rail else {
+
+    let Some(row) = row else {
         return Err(GuardError::rail_not_found());
     };
-    let rail_id: Uuid = rail.try_get("id").map_err(GuardError::from)?;
-    let collection_mode: String = rail.try_get("collection_mode").map_err(GuardError::from)?;
-    let routes = sqlx::query(
-        "SELECT id, gateway_id FROM rail_routes \
-         WHERE rail_id = $1 AND status = 'ACTIVE' AND health_state = 'HEALTHY' \
-         ORDER BY priority DESC, id ASC",
-    )
-    .bind(rail_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(GuardError::from)?;
-    for route in routes {
-        let route_id: Uuid = route.try_get("id").map_err(GuardError::from)?;
-        let gateway_id: Uuid = route.try_get("gateway_id").map_err(GuardError::from)?;
-        let credential = sqlx::query(
-            "SELECT id, settlement_target::text AS settlement_target FROM credential_sets \
-             WHERE gateway_id = $1 AND env = $2::\"GatewayEnvironmentType\" AND status = 'VERIFIED' \
-             ORDER BY owner_type ASC LIMIT 1",
-        )
-        .bind(gateway_id)
-        .bind(env_value)
-        .fetch_optional(&mut *conn)
-        .await
+    let rail_id: Uuid = row.try_get("rail_id").map_err(GuardError::from)?;
+    let collection_mode: String = row.try_get("collection_mode").map_err(GuardError::from)?;
+    let route_id: Option<Uuid> = row.try_get("route_id").map_err(GuardError::from)?;
+    let Some(route_id) = route_id else {
+        return Err(GuardError::no_eligible_route());
+    };
+    let gateway_id: Uuid = row.try_get("gateway_id").map_err(GuardError::from)?;
+    let credential_set_id: Uuid = row.try_get("credential_set_id").map_err(GuardError::from)?;
+    let settlement_target: String = row.try_get("settlement_target").map_err(GuardError::from)?;
+    let gateway_version_id: Uuid = row
+        .try_get("gateway_version_id")
         .map_err(GuardError::from)?;
-        let Some(credential) = credential else {
-            continue;
-        };
-        let credential_id: Uuid = credential.try_get("id").map_err(GuardError::from)?;
-        let settlement_target: String = credential
-            .try_get("settlement_target")
-            .map_err(GuardError::from)?;
-        let gateway = sqlx::query("SELECT active_version_id FROM gateways WHERE id = $1 LIMIT 1")
-            .bind(gateway_id)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(GuardError::from)?;
-        let Some(gateway) = gateway else { continue };
-        let gateway_version_id: Option<Uuid> = gateway
-            .try_get("active_version_id")
-            .map_err(GuardError::from)?;
-        let Some(gateway_version_id) = gateway_version_id else {
-            continue;
-        };
-        let commission = sqlx::query(
-            "SELECT id FROM commission_profiles \
-             WHERE rail_code = $1 AND ((merchant_id = $2 AND application_id = $3) \
-                OR (merchant_id = $2 AND application_id IS NULL) \
-                OR (merchant_id IS NULL AND application_id IS NULL)) \
-             ORDER BY version DESC LIMIT 1",
-        )
-        .bind(rail_code)
-        .bind(merchant_id)
-        .bind(application_id)
-        .fetch_optional(&mut *conn)
-        .await
+    let commission_profile_id: Uuid = row
+        .try_get("commission_profile_id")
         .map_err(GuardError::from)?;
-        let Some(commission) = commission else {
-            continue;
-        };
-        let commission_profile_id: Uuid = commission.try_get("id").map_err(GuardError::from)?;
-        return Ok(PinnedRoute {
-            rail_id,
-            route_id,
-            credential_set_id: credential_id,
-            gateway_version_id,
-            commission_profile_id,
-            settlement_target,
-            gateway_id,
-            mode: if collection_mode.is_empty() {
-                Some(requested_mode.to_owned()).filter(|mode| !mode.is_empty())
-            } else {
-                Some(collection_mode)
-            },
-        });
-    }
-    Err(GuardError::no_eligible_route())
+
+    Ok(PinnedRoute {
+        rail_id,
+        route_id,
+        credential_set_id,
+        gateway_version_id,
+        commission_profile_id,
+        settlement_target,
+        gateway_id,
+        mode: if collection_mode.is_empty() {
+            Some(requested_mode.to_owned()).filter(|mode| !mode.is_empty())
+        } else {
+            Some(collection_mode)
+        },
+    })
 }
 
 #[cfg(test)]
@@ -2834,30 +3276,21 @@ mod tests {
     }
 
     #[test]
-    fn aml_window_cache_key_uses_the_second_and_the_scope() {
+    fn aml_window_cache_key_uses_the_scope() {
         let merchant = Uuid::from_u128(1);
         let application = Uuid::from_u128(2);
-        let base = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
-            .expect("date")
-            .and_hms_opt(12, 0, 0)
-            .expect("time");
-        let later = base + chrono::Duration::milliseconds(900);
+        let other_application = Uuid::from_u128(3);
         assert_eq!(
-            aml_window_cache_key(merchant, application, "LYD", base),
-            aml_window_cache_key(merchant, application, "LYD", later)
+            aml_window_cache_key(merchant, application, "LYD"),
+            aml_window_cache_key(merchant, application, "LYD")
         );
         assert_ne!(
-            aml_window_cache_key(merchant, application, "LYD", base),
-            aml_window_cache_key(merchant, application, "USD", base)
+            aml_window_cache_key(merchant, application, "LYD"),
+            aml_window_cache_key(merchant, application, "USD")
         );
         assert_ne!(
-            aml_window_cache_key(merchant, application, "LYD", base),
-            aml_window_cache_key(
-                merchant,
-                application,
-                "LYD",
-                base + chrono::Duration::seconds(2)
-            )
+            aml_window_cache_key(merchant, application, "LYD"),
+            aml_window_cache_key(merchant, other_application, "LYD")
         );
     }
 
@@ -2919,6 +3352,8 @@ mod tests {
             expires_at: now,
             grace_expires_at: now,
             next_check_at: now,
+            start_initiating: false,
+            skip_replay_precheck: false,
         }
     }
 }

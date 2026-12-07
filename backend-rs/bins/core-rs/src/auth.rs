@@ -294,6 +294,49 @@ impl SessionRuntime {
 /// Minimum spacing between database JWKS reloads triggered by an unknown `kid`.
 const JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 
+/// Minimum spacing between `access_tokens.last_used_at` updates per token.
+const TOKEN_TOUCH_DEBOUNCE_WINDOW: Duration = Duration::from_secs(60);
+const TOKEN_TOUCH_SHARDS: usize = 16;
+const TOKEN_TOUCH_MAX_ENTRIES_PER_SHARD: usize = 4_096;
+
+/// Sharded in-memory debouncer for `pg_db::touch_access_token`.
+struct TokenTouchDebouncer {
+    shards:
+        [parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, Instant>>; TOKEN_TOUCH_SHARDS],
+}
+
+impl Default for TokenTouchDebouncer {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| {
+                parking_lot::Mutex::new(std::collections::HashMap::new())
+            }),
+        }
+    }
+}
+
+impl TokenTouchDebouncer {
+    fn should_touch(&self, token_id: uuid::Uuid, now: Instant) -> bool {
+        let shard_idx = (token_id.as_u128() as usize) & (TOKEN_TOUCH_SHARDS - 1);
+        let mut guard = self.shards[shard_idx].lock();
+        if let Some(&last) = guard.get(&token_id) {
+            if now.saturating_duration_since(last) < TOKEN_TOUCH_DEBOUNCE_WINDOW {
+                return false;
+            }
+        }
+        if guard.len() >= TOKEN_TOUCH_MAX_ENTRIES_PER_SHARD && !guard.contains_key(&token_id) {
+            guard.retain(|_, last| {
+                now.saturating_duration_since(*last) < TOKEN_TOUCH_DEBOUNCE_WINDOW
+            });
+            if guard.len() >= TOKEN_TOUCH_MAX_ENTRIES_PER_SHARD {
+                guard.clear();
+            }
+        }
+        guard.insert(token_id, now);
+        true
+    }
+}
+
 /// The authenticator of one process.
 #[derive(Clone)]
 pub struct AuthService {
@@ -303,6 +346,7 @@ pub struct AuthService {
     auth_state: Arc<dyn AuthStateStore>,
     revocations: RevocationStore,
     session: Arc<SessionRuntime>,
+    touch_debouncer: Arc<TokenTouchDebouncer>,
 }
 
 impl std::fmt::Debug for AuthService {
@@ -360,15 +404,10 @@ impl AuthService {
                 let session = session.clone();
                 let hs256_master_key = master_key.clone();
                 handle.spawn(async move {
-                    if let Err(error) = register_session_signing_key(
-                        &pool,
-                        session
-                            .manager
-                            .as_ref()
-                            .expect("the task is only spawned with a keypair")
-                            .keypair(),
-                    )
-                    .await
+                    let Some(manager) = session.manager.as_ref() else {
+                        return;
+                    };
+                    if let Err(error) = register_session_signing_key(&pool, manager.keypair()).await
                     {
                         tracing::error!(
                             error = %crate::security::pan::redact_text(&error.to_string()),
@@ -393,6 +432,7 @@ impl AuthService {
             plane,
             auth_state,
             session,
+            touch_debouncer: Arc::new(TokenTouchDebouncer::default()),
         }
     }
 
@@ -705,8 +745,18 @@ impl AuthService {
                 Some(status) => return Err(api_error(AuthError::merchant_not_active(status))),
             }
         }
-        // `lastUsedAt` is best effort: a failed touch must not fail the request.
-        let _ = pg_db::touch_access_token(&self.pool, row.id, Utc::now()).await;
+        // `lastUsedAt` is best effort and debounced (60s window): dispatch off the request critical
+        // path so hot API-token traffic does not pay a synchronous UPDATE per request.
+        if self.touch_debouncer.should_touch(row.id, Instant::now()) {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let pool = self.pool.clone();
+                let token_id = row.id;
+                let touched_at = Utc::now();
+                handle.spawn(async move {
+                    let _ = pg_db::touch_access_token(&pool, token_id, touched_at).await;
+                });
+            }
+        }
         Ok(match &parsed {
             ParsedToken::V1(v1) => Principal::from_api_token(
                 v1,
@@ -978,14 +1028,20 @@ pub fn edge_channel(path: &str) -> bool {
 /// and therefore no trusted forwarded address.
 #[must_use]
 pub fn edge_common_name(request: &HttpRequest) -> Option<String> {
-    if !edge_channel(request.path()) {
+    let allowed = pg_mtls::allowed_channel_cns(request.path())?;
+    if allowed.is_empty() {
         return None;
     }
     let identity = peer_identity(request)?;
     if !identity.authorized_by_ca {
         return None;
     }
-    identity.primary_cn().map(str::to_owned)
+    let cn = identity.primary_cn()?;
+    if allowed.contains(&cn) {
+        Some(cn.to_owned())
+    } else {
+        None
+    }
 }
 
 /// Backwards-compatible name for [`client_ip_from_header`].
@@ -1080,9 +1136,26 @@ pub fn require_channel_identity(
     ))
 }
 
+#[derive(Clone)]
+struct CachedPeerIdentity(Option<pg_mtls::PeerIdentity>);
+
 /// Peer certificate identity when the connection presented one.
+///
+/// Cached in `request.extensions()` so X.509 DER parsing runs at most once per request across
+/// `meta.peer`, `meta.edge_cn`, `require_channel_identity`, and `authenticate_request`.
 #[must_use]
 pub fn peer_identity(request: &HttpRequest) -> Option<pg_mtls::PeerIdentity> {
+    if let Some(cached) = request.extensions().get::<CachedPeerIdentity>() {
+        return cached.0.clone();
+    }
+    let identity = extract_peer_identity(request);
+    request
+        .extensions_mut()
+        .insert(CachedPeerIdentity(identity.clone()));
+    identity
+}
+
+fn extract_peer_identity(request: &HttpRequest) -> Option<pg_mtls::PeerIdentity> {
     let io = request.io()?;
     let certificate = io.query::<PeerCertDer>().into_inner()?;
     pg_mtls::identity_from_ntex(&certificate.0).ok()
@@ -1320,6 +1393,52 @@ mod tests {
         assert!(!second.is_revoked(Some(jti), now).await);
         assert!(!first.is_revoked(None, now).await);
         assert!(!first.is_revoked(Some(""), now).await);
+    }
+
+    #[test]
+    fn token_touch_debouncer_enforces_window_per_token() {
+        let debouncer = TokenTouchDebouncer::default();
+        let token_a = uuid::Uuid::new_v4();
+        let token_b = uuid::Uuid::new_v4();
+        let start = Instant::now();
+
+        assert!(debouncer.should_touch(token_a, start));
+        assert!(!debouncer.should_touch(token_a, start + Duration::from_secs(30)));
+        assert!(debouncer.should_touch(token_b, start + Duration::from_secs(30)));
+        assert!(debouncer.should_touch(token_a, start + TOKEN_TOUCH_DEBOUNCE_WINDOW));
+    }
+
+    #[test]
+    fn edge_common_name_requires_channel_allowed_cn_and_uses_cache() {
+        let allowed_cn = pg_mtls::allowed_channel_cns("/internal/admin/merchants")
+            .and_then(|cns| cns.first().copied())
+            .expect("admin channel CN");
+
+        let wrong_cn_req = ntex::web::test::TestRequest::default()
+            .uri("/internal/admin/merchants")
+            .to_http_request();
+        wrong_cn_req
+            .extensions_mut()
+            .insert(CachedPeerIdentity(Some(pg_mtls::PeerIdentity {
+                common_names: vec!["unlisted-edge.local".to_owned()],
+                dns_names: Vec::new(),
+                ip_addresses: Vec::new(),
+                authorized_by_ca: true,
+            })));
+        assert_eq!(edge_common_name(&wrong_cn_req), None);
+
+        let right_cn_req = ntex::web::test::TestRequest::default()
+            .uri("/internal/admin/merchants")
+            .to_http_request();
+        right_cn_req
+            .extensions_mut()
+            .insert(CachedPeerIdentity(Some(pg_mtls::PeerIdentity {
+                common_names: vec![allowed_cn.to_owned()],
+                dns_names: Vec::new(),
+                ip_addresses: Vec::new(),
+                authorized_by_ca: true,
+            })));
+        assert_eq!(edge_common_name(&right_cn_req).as_deref(), Some(allowed_cn));
     }
 
     #[tokio::test]

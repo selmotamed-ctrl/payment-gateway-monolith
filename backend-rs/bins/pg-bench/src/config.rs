@@ -31,6 +31,7 @@ pub struct BenchConfig {
     pub ssh_key: PathBuf,
     pub sudo_password: Option<String>,
     pub db_name: String,
+    pub database_url: Option<String>,
 
     pub admin_url: String,
     pub merchant_url: String,
@@ -138,6 +139,11 @@ impl BenchConfig {
         } else {
             db_name
         };
+        let database_url = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| secrets.get("database_url").cloned())
+            .or_else(|| non_empty(&raw, "DATABASE_URL"));
 
         let admin_url = admin_public_url(&config, &target_host);
         let merchant_url =
@@ -219,6 +225,7 @@ impl BenchConfig {
             ssh_key,
             sudo_password,
             db_name,
+            database_url,
             admin_url,
             merchant_url,
             checkout_url,

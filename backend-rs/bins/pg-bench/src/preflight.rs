@@ -107,7 +107,7 @@ pub async fn run(
         );
         return Ok(report);
     };
-    if !ssh.key_exists() {
+    if !ssh.is_available() {
         report.note(
             "SSH",
             false,

@@ -355,12 +355,13 @@ impl WalStreamerHandle {
         let stderr_path = self
             .spool_dir
             .join(format!(".stderr-{}.log", uuid::Uuid::new_v4()));
-        let stderr_file = match std::fs::OpenOptions::new()
+        let stderr_file = match tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&stderr_path)
+            .await
         {
-            Ok(file) => file,
+            Ok(file) => file.into_std().await,
             Err(error) => {
                 self.set_error(format!("cannot create the pg_receivewal log: {error}"));
                 return (None, String::new(), 0);

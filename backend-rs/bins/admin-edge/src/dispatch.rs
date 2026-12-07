@@ -39,8 +39,9 @@ pub struct AppState {
     pub limiters: Limiters,
     pub routes: Vec<Route>,
     pub uploads: Vec<UploadSpec>,
-    pub exact: HashMap<(&'static str, String), usize>,
-    pub patterns: Vec<(usize, Vec<Segment>)>,
+    pub exact: HashMap<&'static str, HashMap<String, usize>>,
+    pub pattern_buckets: HashMap<usize, Vec<(usize, Vec<Segment>)>>,
+    pub upload_patterns: Vec<(usize, Vec<Segment>)>,
     /// Process-wide HTTP metrics (`METRICS_BIND` listener; independent of the admin listener).
     pub metrics: Arc<pg_http::metrics::HttpMetricsRegistry>,
     pub started: Instant,
@@ -60,28 +61,41 @@ impl AppState {
         routes: Vec<Route>,
         uploads: Vec<UploadSpec>,
     ) -> Self {
-        let mut exact = HashMap::new();
-        let mut patterns = Vec::new();
+        let mut exact: HashMap<&'static str, HashMap<String, usize>> = HashMap::new();
+        let mut pattern_buckets: HashMap<usize, Vec<(usize, Vec<Segment>)>> = HashMap::new();
         for (index, route) in routes.iter().enumerate() {
             let segments = compile_pattern(route.pattern);
             if segments
                 .iter()
                 .all(|segment| matches!(segment, Segment::Literal(_)))
             {
-                exact.insert((route.method, route.pattern.to_owned()), index);
+                exact
+                    .entry(route.method)
+                    .or_default()
+                    .insert(route.pattern.to_owned(), index);
             } else {
-                patterns.push((index, segments));
+                pattern_buckets
+                    .entry(segments.len())
+                    .or_default()
+                    .push((index, segments));
             }
         }
         // Literal-heavy patterns win over parameter-heavy ones (Express declares them first).
-        patterns.sort_by_key(|(_, segments)| {
-            std::cmp::Reverse(
-                segments
-                    .iter()
-                    .filter(|segment| matches!(segment, Segment::Literal(_)))
-                    .count(),
-            )
-        });
+        for bucket in pattern_buckets.values_mut() {
+            bucket.sort_by_key(|(_, segments)| {
+                std::cmp::Reverse(
+                    segments
+                        .iter()
+                        .filter(|segment| matches!(segment, Segment::Literal(_)))
+                        .count(),
+                )
+            });
+        }
+        let upload_patterns = uploads
+            .iter()
+            .enumerate()
+            .map(|(index, spec)| (index, compile_pattern(spec.pattern)))
+            .collect();
         let limiters = Limiters::new(
             config.admin_rate_limit_max,
             config.admin_rate_limit_window_ms,
@@ -98,7 +112,8 @@ impl AppState {
             routes,
             uploads,
             exact,
-            patterns,
+            pattern_buckets,
+            upload_patterns,
             metrics: crate::metrics::registry(),
             started: Instant::now(),
         }
@@ -106,14 +121,15 @@ impl AppState {
 
     fn match_route(&self, method: &str, path: &str) -> Option<(&Route, Map<String, Value>)> {
         if let Some(method_key) = intern_method(method) {
-            if let Some(index) = self.exact.get(&(method_key, path.to_owned())) {
+            if let Some(index) = self.exact.get(method_key).and_then(|paths| paths.get(path)) {
                 if let Some(route) = self.routes.get(*index) {
                     return Some((route, Map::new()));
                 }
             }
         }
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-        for (index, pattern) in &self.patterns {
+        let bucket = self.pattern_buckets.get(&segments.len())?;
+        for (index, pattern) in bucket {
             let Some(route) = self.routes.get(*index) else {
                 continue;
             };
@@ -132,9 +148,11 @@ impl AppState {
             return None;
         }
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-        for spec in &self.uploads {
-            if let Some(params) = match_segments(&compile_pattern(spec.pattern), &segments) {
-                return Some((spec, params));
+        for (index, pattern) in &self.upload_patterns {
+            if let Some(params) = match_segments(pattern, &segments) {
+                if let Some(spec) = self.uploads.get(*index) {
+                    return Some((spec, params));
+                }
             }
         }
         None
@@ -144,18 +162,31 @@ impl AppState {
     /// responder (`Route.prototype._methods` + `Object.keys(options).sort()`). A `GET` route also
     /// allows `HEAD`; the five multipart routes allow `POST`.
     fn matching_methods(&self, path: &str) -> Vec<&'static str> {
-        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let mut methods: Vec<&'static str> = Vec::new();
-        for route in &self.routes {
-            if match_segments(&compile_pattern(route.pattern), &segments).is_some() {
-                methods.push(route.method);
-                if route.method == "GET" {
+        for (&method, paths) in &self.exact {
+            if paths.contains_key(path) {
+                methods.push(method);
+                if method == "GET" {
                     methods.push("HEAD");
                 }
             }
         }
-        for spec in &self.uploads {
-            if match_segments(&compile_pattern(spec.pattern), &segments).is_some() {
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        if let Some(bucket) = self.pattern_buckets.get(&segments.len()) {
+            for (index, pattern) in bucket {
+                let Some(route) = self.routes.get(*index) else {
+                    continue;
+                };
+                if match_segments(pattern, &segments).is_some() {
+                    methods.push(route.method);
+                    if route.method == "GET" {
+                        methods.push("HEAD");
+                    }
+                }
+            }
+        }
+        for (_index, pattern) in &self.upload_patterns {
+            if match_segments(pattern, &segments).is_some() {
                 methods.push("POST");
             }
         }
@@ -167,15 +198,38 @@ impl AppState {
     /// The guard of the first layer matching a path (route or multipart), used by the automatic
     /// OPTIONS response: Express runs the mount guard before the inner router answers.
     fn first_guard_for(&self, path: &str) -> Option<Guard> {
-        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-        for route in &self.routes {
-            if match_segments(&compile_pattern(route.pattern), &segments).is_some() {
-                return Some(route.guard);
+        let mut best: Option<(usize, Guard)> = None;
+        for paths in self.exact.values() {
+            if let Some(&index) = paths.get(path) {
+                if best.is_none_or(|(best_index, _)| index < best_index) {
+                    if let Some(route) = self.routes.get(index) {
+                        best = Some((index, route.guard));
+                    }
+                }
             }
         }
-        for spec in &self.uploads {
-            if match_segments(&compile_pattern(spec.pattern), &segments).is_some() {
-                return Some(spec.guard);
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        if let Some(bucket) = self.pattern_buckets.get(&segments.len()) {
+            for (index, pattern) in bucket {
+                if best.is_some_and(|(best_index, _)| *index >= best_index) {
+                    continue;
+                }
+                let Some(route) = self.routes.get(*index) else {
+                    continue;
+                };
+                if match_segments(pattern, &segments).is_some() {
+                    best = Some((*index, route.guard));
+                }
+            }
+        }
+        if let Some((_, guard)) = best {
+            return Some(guard);
+        }
+        for (index, pattern) in &self.upload_patterns {
+            if match_segments(pattern, &segments).is_some() {
+                if let Some(spec) = self.uploads.get(*index) {
+                    return Some(spec.guard);
+                }
             }
         }
         None

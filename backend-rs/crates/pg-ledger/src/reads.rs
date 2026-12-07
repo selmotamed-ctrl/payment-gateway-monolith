@@ -227,6 +227,20 @@ pub async fn account_lines(
     })
 }
 
+const ENTRY_LINES_SQL: &str = "WITH entry AS ( \
+        SELECT id, created_at, ref_type::text AS ref_type, ref_id, description \
+          FROM journal_entries \
+         WHERE id = $1::uuid \
+    ) \
+    SELECT jl.id, jl.entry_id, jl.gl_account_id, jl.direction::text AS direction, \
+           jl.amount, jl.created_at, jl.shard_id, jl.shard_seq, \
+           e.ref_type, e.ref_id, e.description \
+      FROM entry e \
+      INNER JOIN journal_lines jl ON jl.entry_id = e.id \
+     WHERE jl.created_at >= e.created_at - make_interval(mins => $2) \
+       AND jl.created_at <= e.created_at + make_interval(mins => $2) \
+     ORDER BY jl.created_at ASC, jl.id ASC";
+
 /// Every line of one journal entry, with the `created_at` bound of its parent entry.
 ///
 /// A line is inserted in the same transaction as its entry, so bounding `journal_lines.created_at`
@@ -237,21 +251,11 @@ pub async fn entry_lines(
     conn: &mut PgConnection,
     entry_id: uuid::Uuid,
 ) -> Result<Vec<AccountLineRow>, LedgerError> {
-    let rows = sqlx::query_as::<_, LineRow>(
-        "SELECT jl.id, jl.entry_id, jl.gl_account_id, jl.direction::text AS direction, \
-                jl.amount, jl.created_at, jl.shard_id, jl.shard_seq, \
-                je.ref_type::text AS ref_type, je.ref_id, je.description \
-           FROM journal_lines jl \
-           INNER JOIN journal_entries je ON je.id = jl.entry_id \
-          WHERE jl.entry_id = $1::uuid \
-            AND jl.created_at >= (SELECT created_at FROM journal_entries WHERE id = $1::uuid) - make_interval(mins => $2) \
-            AND jl.created_at <= (SELECT created_at FROM journal_entries WHERE id = $1::uuid) + make_interval(mins => $2) \
-          ORDER BY jl.created_at ASC, jl.id ASC",
-    )
-    .bind(entry_id)
-    .bind(ENTRY_LINE_MARGIN_MINUTES as i32)
-    .fetch_all(&mut *conn)
-    .await?;
+    let rows = sqlx::query_as::<_, LineRow>(ENTRY_LINES_SQL)
+        .bind(entry_id)
+        .bind(ENTRY_LINE_MARGIN_MINUTES as i32)
+        .fetch_all(&mut *conn)
+        .await?;
     rows.into_iter().map(LineRow::into_line).collect()
 }
 
@@ -690,5 +694,11 @@ mod tests {
         ] {
             assert_eq!(status.as_str(), text);
         }
+    }
+
+    #[test]
+    fn entry_lines_probes_journal_entries_once_via_cte() {
+        assert!(ENTRY_LINES_SQL.starts_with("WITH entry AS"));
+        assert_eq!(ENTRY_LINES_SQL.matches("journal_entries").count(), 1);
     }
 }

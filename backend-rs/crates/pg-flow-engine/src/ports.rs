@@ -381,6 +381,7 @@ pub struct AttemptPatch {
     pub gateway_fee_amount: Option<Decimal>,
     pub route_id: Option<String>,
     pub link_id: Option<String>,
+    pub set_last_otp_sent_at_if_null: bool,
     /// The status this write observed; the store applies the patch only while the row still has it.
     pub expected_status: Option<PaymentStatus>,
 }
@@ -412,10 +413,14 @@ impl AttemptPatch {
         if self.clear_substatus {
             attempt.substatus = None;
         }
+        let had_substatus = self.substatus.is_some();
         if let Some(substatus) = self.substatus {
             attempt.substatus = Some(substatus);
         }
         if let Some(error) = self.canonical_error {
+            if !had_substatus && !self.clear_substatus {
+                attempt.substatus = Some(error.clone());
+            }
             attempt.canonical_error = Some(error);
         }
         if let Some(attempts) = self.otp_attempts {
@@ -603,6 +608,16 @@ pub trait FlowStore: Send + Sync {
         patch: AttemptPatch,
     ) -> Result<Attempt, StoreError>;
 
+    /// Compare-and-set write that updates `attempt` in place without re-reading joined tables.
+    async fn update_attempt_in_place(
+        &self,
+        attempt: &mut Attempt,
+        patch: AttemptPatch,
+    ) -> Result<(), StoreError> {
+        *attempt = self.update_attempt(&attempt.id, patch).await?;
+        Ok(())
+    }
+
     /// `PrismaSlotReservationStore`'s single-writer finalize claim. The default keeps the TS
     /// optional-callback behaviour (every caller wins), which is only safe for a single writer.
     async fn claim_finalize(
@@ -690,6 +705,13 @@ pub trait FlowStore: Send + Sync {
     async fn save_cursor(&self, cursor: &StepCursor) -> Result<(), StoreError>;
 
     async fn record_step(&self, record: StepLogRecord) -> Result<(), StoreError>;
+
+    async fn record_steps(&self, records: &[StepLogRecord]) -> Result<(), StoreError> {
+        for record in records {
+            self.record_step(record.clone()).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Link slots and the attempt-group single-success rule.
@@ -713,6 +735,15 @@ pub trait FlowProvider: Send + Sync {
         phase: FlowPhase,
         attempt: &Attempt,
     ) -> Result<Vec<FlowStep>, EngineError>;
+
+    /// Shared `Arc` handle to the phase's steps, avoiding a clone when the provider caches them.
+    async fn get_steps_arc(
+        &self,
+        phase: FlowPhase,
+        attempt: &Attempt,
+    ) -> Result<Arc<Vec<FlowStep>>, EngineError> {
+        Ok(Arc::new(self.get_steps(phase, attempt).await?))
+    }
 }
 
 /// The gateway answer of one outbound request.

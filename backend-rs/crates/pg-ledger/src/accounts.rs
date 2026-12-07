@@ -22,10 +22,11 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
-use pg_domain_ledger::AccountType;
+use parking_lot::RwLock;
+use pg_domain_ledger::{clamp_shard_width, AccountType};
 use sqlx::{FromRow, PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
@@ -38,21 +39,37 @@ pub const ACCOUNT_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Maximum entries of the account cache (`ACCOUNT_CACHE_MAX_ENTRIES`, `LedgerPoster.ts:202`).
 pub const ACCOUNT_CACHE_MAX_ENTRIES: usize = 20_000;
 
+/// Number of lock-striped shards in [`AccountCache`].
+const CACHE_SHARDS: usize = 64;
+
+fn shard_index(key: &str) -> usize {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in key.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash as usize) % CACHE_SHARDS
+}
+
 /// Bounded, 60-second cache of *scoped* account resolutions.
 ///
-/// The cache stores a predicate key (the scoped dimensions of a lookup) and the account id it
-/// resolved to. It is empty by default unless a [`PostOptions`] carries one. It is `Sync`; one
-/// instance can be shared by every caller in a process, like the TS `Map` on the poster.
+/// The cache stores a predicate key (the scoped dimensions of a lookup), the account id it
+/// resolved to, and optionally its routing `shard_count`. It is empty by default unless a
+/// [`PostOptions`] carries one. It is `Sync`; one instance can be shared by every caller in a
+/// process, like the TS `Map` on the poster.
 #[derive(Debug)]
 pub struct AccountCache {
     ttl: Duration,
+    fallback_ttl: Duration,
     max_entries: usize,
-    entries: Mutex<HashMap<String, CacheEntry>>,
+    count: AtomicUsize,
+    shards: [RwLock<HashMap<String, CacheEntry>>; CACHE_SHARDS],
 }
 
 #[derive(Debug, Clone, Copy)]
 struct CacheEntry {
     id: Uuid,
+    shard_count: Option<u32>,
     expires_at: Instant,
 }
 
@@ -74,31 +91,65 @@ impl AccountCache {
     pub fn with_limits(ttl: Duration, max_entries: usize) -> Self {
         Self {
             ttl,
+            fallback_ttl: Duration::ZERO,
             max_entries,
-            entries: Mutex::new(HashMap::new()),
+            count: AtomicUsize::new(0),
+            shards: std::array::from_fn(|_| RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Configures a bounded TTL for platform-wide fallback hits (disabled by default).
+    #[must_use]
+    pub fn with_fallback_ttl(mut self, ttl: Duration) -> Self {
+        self.fallback_ttl = ttl;
+        self
     }
 
     /// The account resolved from `key`, when it is still fresh.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<Uuid> {
+        self.get_at(key, Instant::now()).map(|(id, _)| id)
+    }
+
+    /// The account id and cached `shard_count` resolved from `key`, when it is still fresh.
+    #[must_use]
+    pub(crate) fn get_with_shard(&self, key: &str) -> Option<(Uuid, Option<u32>)> {
         self.get_at(key, Instant::now())
     }
 
     /// Remembers a **scoped** account resolution.
     pub fn insert(&self, key: String, id: Uuid) {
-        self.insert_at(key, id, Instant::now());
+        self.insert_at(key, id, None, Instant::now());
+    }
+
+    /// Remembers a **scoped** account resolution together with its clamped `shard_count`.
+    pub(crate) fn insert_with_shard(&self, key: String, id: Uuid, shard_count: u32) {
+        self.insert_at(key, id, Some(shard_count), Instant::now());
+    }
+
+    /// Remembers a resolved account together with its clamped `shard_count` and an explicit TTL.
+    pub(crate) fn insert_with_shard_ttl(
+        &self,
+        key: String,
+        id: Uuid,
+        shard_count: u32,
+        ttl: Duration,
+    ) {
+        self.insert_at_with_ttl(key, id, Some(shard_count), ttl, Instant::now());
     }
 
     /// Forgets every entry (tests; after an account is created that must take over).
     pub fn clear(&self) {
-        self.entries.lock().clear();
+        for shard in &self.shards {
+            shard.write().clear();
+        }
+        self.count.store(0, Ordering::Relaxed);
     }
 
     /// Number of live entries (tests and metrics).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.lock().len()
+        self.shards.iter().map(|shard| shard.read().len()).sum()
     }
 
     /// `true` when nothing is cached.
@@ -107,28 +158,43 @@ impl AccountCache {
         self.len() == 0
     }
 
-    fn get_at(&self, key: &str, now: Instant) -> Option<Uuid> {
-        let entries = self.entries.lock();
-        let entry = entries.get(key)?;
-        (entry.expires_at > now).then_some(entry.id)
+    fn get_at(&self, key: &str, now: Instant) -> Option<(Uuid, Option<u32>)> {
+        let shard = self.shards[shard_index(key)].read();
+        let entry = shard.get(key)?;
+        (entry.expires_at > now).then_some((entry.id, entry.shard_count))
     }
 
-    fn insert_at(&self, key: String, id: Uuid, now: Instant) {
-        if self.ttl.is_zero() {
+    fn insert_at(&self, key: String, id: Uuid, shard_count: Option<u32>, now: Instant) {
+        self.insert_at_with_ttl(key, id, shard_count, self.ttl, now);
+    }
+
+    fn insert_at_with_ttl(
+        &self,
+        key: String,
+        id: Uuid,
+        shard_count: Option<u32>,
+        ttl: Duration,
+        now: Instant,
+    ) {
+        if ttl.is_zero() {
             return;
         }
-        let mut entries = self.entries.lock();
-        if entries.len() >= self.max_entries {
+        if self.count.load(Ordering::Relaxed) >= self.max_entries {
             // TS clears the whole map when it reaches the bound (`LedgerPoster.ts:1159`).
-            entries.clear();
+            self.clear();
         }
-        entries.insert(
+        let mut shard = self.shards[shard_index(&key)].write();
+        let prev = shard.insert(
             key,
             CacheEntry {
                 id,
-                expires_at: now + self.ttl,
+                shard_count,
+                expires_at: now + ttl,
             },
         );
+        if prev.is_none() {
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -233,6 +299,14 @@ struct AccountCandidate {
     credential_set_id: Option<Uuid>,
     env: Option<String>,
     currency: String,
+    shard_count: i16,
+}
+
+/// A resolved GL account id and (when known from cache or candidate query) its clamped shard width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedAccount {
+    pub id: Uuid,
+    pub shard_count: Option<u32>,
 }
 
 /// Resolves the GL account of every template line, in line order.
@@ -240,7 +314,7 @@ pub(crate) async fn resolve_account_ids(
     conn: &mut PgConnection,
     template: &JournalTemplate,
     options: &PostOptions<'_>,
-) -> Result<Vec<Uuid>, LedgerError> {
+) -> Result<Vec<ResolvedAccount>, LedgerError> {
     let plans = build_plans(template, options);
     if options.require_currency
         && template.currency.trim().is_empty()
@@ -251,11 +325,17 @@ pub(crate) async fn resolve_account_ids(
         return Err(LedgerError::MissingCurrency);
     }
 
-    let mut resolved: Vec<Option<Uuid>> = plans
+    let mut resolved: Vec<Option<ResolvedAccount>> = plans
         .iter()
         .map(|plan| match plan {
-            LookupPlan::Direct(id) => Some(*id),
-            LookupPlan::Lookup { key, .. } => options.cache.and_then(|cache| cache.get(key)),
+            LookupPlan::Direct(id) => Some(ResolvedAccount {
+                id: *id,
+                shard_count: None,
+            }),
+            LookupPlan::Lookup { key, .. } => options
+                .cache
+                .and_then(|cache| cache.get_with_shard(key))
+                .map(|(id, shard_count)| ResolvedAccount { id, shard_count }),
         })
         .collect();
 
@@ -302,17 +382,35 @@ pub(crate) async fn resolve_account_ids(
             .iter()
             .find(|candidate| scoped.matches(candidate))
         {
+            let shard_count = clamp_shard_width(u32::try_from(candidate.shard_count).unwrap_or(1));
             if let Some(cache) = options.cache {
-                cache.insert(key.clone(), candidate.id);
+                cache.insert_with_shard(key.clone(), candidate.id, shard_count);
             }
-            resolved[index] = Some(candidate.id);
+            resolved[index] = Some(ResolvedAccount {
+                id: candidate.id,
+                shard_count: Some(shard_count),
+            });
             continue;
         }
         if let Some(candidate) = candidates
             .iter()
             .find(|candidate| fallback.matches(candidate))
         {
-            resolved[index] = Some(candidate.id);
+            let shard_count = clamp_shard_width(u32::try_from(candidate.shard_count).unwrap_or(1));
+            if let Some(cache) = options.cache {
+                if !cache.fallback_ttl.is_zero() {
+                    cache.insert_with_shard_ttl(
+                        key.clone(),
+                        candidate.id,
+                        shard_count,
+                        cache.fallback_ttl,
+                    );
+                }
+            }
+            resolved[index] = Some(ResolvedAccount {
+                id: candidate.id,
+                shard_count: Some(shard_count),
+            });
             continue;
         }
         return Err(LedgerError::AccountNotFound {
@@ -323,8 +421,8 @@ pub(crate) async fn resolve_account_ids(
     resolved
         .into_iter()
         .enumerate()
-        .map(|(index, id)| {
-            id.ok_or(LedgerError::AccountNotFound {
+        .map(|(index, account)| {
+            account.ok_or(LedgerError::AccountNotFound {
                 account_type: plans[index].account_type(),
             })
         })
@@ -421,13 +519,31 @@ fn account_predicates(
         }
     });
 
-    let scoped = AccountPredicate {
-        account_type: selector.account_type,
-        owner_id: owner_id.map_or(Dim::Any, Dim::Eq),
-        gateway_id: gateway_id.map_or(Dim::Any, Dim::Eq),
-        credential_set_id: credential_set_id.map_or(Dim::Any, Dim::Eq),
-        env: env.map_or(Dim::Any, Dim::Eq),
-        currency: Dim::Eq(currency),
+    let global_unscoped = !merchant_scoped
+        && !gateway_scoped
+        && selector.owner_id.is_none()
+        && selector.gateway_id.is_none()
+        && selector.credential_set_id.is_none()
+        && selector.env.is_none();
+
+    let scoped = if global_unscoped {
+        AccountPredicate {
+            account_type: selector.account_type,
+            owner_id: Dim::Null,
+            gateway_id: Dim::Null,
+            credential_set_id: Dim::Null,
+            env: Dim::Null,
+            currency: Dim::Eq(currency),
+        }
+    } else {
+        AccountPredicate {
+            account_type: selector.account_type,
+            owner_id: owner_id.map_or(Dim::Any, Dim::Eq),
+            gateway_id: gateway_id.map_or(Dim::Any, Dim::Eq),
+            credential_set_id: credential_set_id.map_or(Dim::Any, Dim::Eq),
+            env: env.map_or(Dim::Any, Dim::Eq),
+            currency: Dim::Eq(currency),
+        }
     };
     let fallback = AccountPredicate {
         account_type: selector.account_type,
@@ -446,7 +562,7 @@ async fn fetch_candidates(
 ) -> Result<Vec<AccountCandidate>, LedgerError> {
     let mut builder: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT id, account_type::text AS account_type, owner_id, gateway_id, \
-         credential_set_id, env, currency::text AS currency FROM gl_accounts WHERE ",
+         credential_set_id, env, currency::text AS currency, shard_count FROM gl_accounts WHERE ",
     );
     let mut pushed: BTreeSet<String> = BTreeSet::new();
     let mut first = true;
@@ -551,9 +667,12 @@ mod tests {
         let cache = AccountCache::with_limits(Duration::from_secs(60), 10);
         let now = Instant::now();
         let id = Uuid::now_v7();
-        cache.insert_at("key".to_owned(), id, now);
-        assert_eq!(cache.get_at("key", now), Some(id));
-        assert_eq!(cache.get_at("key", now + Duration::from_secs(59)), Some(id));
+        cache.insert_at("key".to_owned(), id, Some(16), now);
+        assert_eq!(cache.get_at("key", now), Some((id, Some(16))));
+        assert_eq!(
+            cache.get_at("key", now + Duration::from_secs(59)),
+            Some((id, Some(16)))
+        );
         assert_eq!(cache.get_at("key", now + Duration::from_secs(61)), None);
         assert_eq!(cache.get_at("other", now), None);
     }
@@ -563,10 +682,10 @@ mod tests {
         let cache = AccountCache::with_limits(Duration::from_secs(60), 3);
         let now = Instant::now();
         for index in 0..3 {
-            cache.insert_at(format!("k{index}"), Uuid::now_v7(), now);
+            cache.insert_at(format!("k{index}"), Uuid::now_v7(), Some(16), now);
         }
         assert_eq!(cache.len(), 3);
-        cache.insert_at("k3".to_owned(), Uuid::now_v7(), now);
+        cache.insert_at("k3".to_owned(), Uuid::now_v7(), Some(16), now);
         // The bound clears everything, then stores the new entry.
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.get_at("k0", now), None);
@@ -576,8 +695,35 @@ mod tests {
     #[test]
     fn a_zero_ttl_disables_the_cache() {
         let cache = AccountCache::with_limits(Duration::ZERO, 10);
-        cache.insert_at("k".to_owned(), Uuid::now_v7(), Instant::now());
+        cache.insert_at("k".to_owned(), Uuid::now_v7(), None, Instant::now());
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn fallback_ttl_expires_independently_from_scoped_ttl() {
+        let cache = AccountCache::with_limits(Duration::from_secs(60), 10)
+            .with_fallback_ttl(Duration::from_secs(5));
+        assert_eq!(cache.fallback_ttl, Duration::from_secs(5));
+        let now = Instant::now();
+        let scoped_id = Uuid::now_v7();
+        let fallback_id = Uuid::now_v7();
+        cache.insert_at("scoped".to_owned(), scoped_id, Some(4), now);
+        cache.insert_at_with_ttl(
+            "fallback".to_owned(),
+            fallback_id,
+            Some(1),
+            cache.fallback_ttl,
+            now,
+        );
+        assert_eq!(
+            cache.get_at("fallback", now + Duration::from_secs(4)),
+            Some((fallback_id, Some(1)))
+        );
+        assert_eq!(cache.get_at("fallback", now + Duration::from_secs(6)), None);
+        assert_eq!(
+            cache.get_at("scoped", now + Duration::from_secs(6)),
+            Some((scoped_id, Some(4)))
+        );
     }
 
     #[test]
@@ -589,17 +735,21 @@ mod tests {
             .with_env("LIVE");
         let borrowed = PostContextRef::from_context(&context);
 
-        // A global account never takes the merchant/gateway dimensions.
+        // A global account never takes the merchant/gateway dimensions and pins them to NULL
+        // when no explicit selector override is set so cache-miss queries do not scan other scopes.
         let (scoped, fallback) = account_predicates(
             &selector(AccountType::Treasury),
             &borrowed,
             "LYD".to_owned(),
         );
-        assert_eq!(scoped.owner_id, Dim::Any);
-        assert_eq!(scoped.gateway_id, Dim::Any);
+        assert_eq!(scoped.owner_id, Dim::Null);
+        assert_eq!(scoped.gateway_id, Dim::Null);
+        assert_eq!(scoped.credential_set_id, Dim::Null);
+        assert_eq!(scoped.env, Dim::Null);
         assert_eq!(scoped.currency, Dim::Eq("LYD".to_owned()));
         assert_eq!(fallback.owner_id, Dim::Null);
         assert_eq!(fallback.env, Dim::Null);
+        assert_eq!(scoped.key(), fallback.key());
 
         // A wallet takes the context merchant.
         let (wallet, wallet_fallback) = account_predicates(

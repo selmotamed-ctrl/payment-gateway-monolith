@@ -701,9 +701,13 @@ fn packages_script(debian: &[String], arch: &[String]) -> String {
     if arch.is_empty() {
         script.push_str("  :\n");
     } else {
+        script.push_str("  missing=\"\"\n");
         script.push_str("  for p in ");
         script.push_str(&arch_list);
-        script.push_str("; do pacman -Q \"$p\" >/dev/null 2>&1 || pacman -S --noconfirm --needed \"$p\"; done\n");
+        script.push_str("; do pacman -Q \"$p\" >/dev/null 2>&1 || missing=\"$missing $p\"; done\n");
+        script.push_str("  if [ -n \"$missing\" ]; then\n");
+        script.push_str("    pacman -Sy --noconfirm --needed $missing\n");
+        script.push_str("  fi\n");
     }
     script
         .push_str("else\n  echo 'no supported package manager (dpkg/pacman)' >&2\n  exit 3\nfi\n");
@@ -1327,5 +1331,18 @@ writer_password = "secret:log_writer_password"
                 "a secret value reached a marker"
             );
         }
+    }
+
+    #[test]
+    fn packages_script_batches_missing_pacman_packages_once() {
+        let script = packages_script(
+            &["nginx".to_owned()],
+            &["nginx".to_owned(), "certbot".to_owned()],
+        );
+        assert!(script.contains("missing=\"\""));
+        assert!(script.contains("pacman -Q \"$p\" >/dev/null 2>&1 || missing=\"$missing $p\""));
+        assert!(script.contains(
+            "if [ -n \"$missing\" ]; then\n    pacman -Sy --noconfirm --needed $missing\n  fi"
+        ));
     }
 }

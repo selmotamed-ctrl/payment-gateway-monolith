@@ -280,7 +280,10 @@ impl WorkerCursorStore for PgWorkerCursorStore {
         .fetch_optional(&self.pool)
         .await
         {
-            Ok(Some(value)) => Ok(value),
+            Ok(Some(value)) => {
+                self.fallback.lock().insert(name.to_owned(), value.clone());
+                Ok(value)
+            }
             Ok(None) => Ok(self.fallback.lock().get(name).cloned().flatten()),
             Err(error) => {
                 tracing::warn!(%error, cursor = name, "worker cursor store unavailable, using memory");
@@ -290,9 +293,16 @@ impl WorkerCursorStore for PgWorkerCursorStore {
     }
 
     async fn write(&self, name: &str, value: Option<&str>) -> Result<(), WorkerError> {
-        self.fallback
-            .lock()
-            .insert(name.to_owned(), value.map(str::to_owned));
+        {
+            let mut fallback = self.fallback.lock();
+            if fallback
+                .get(name)
+                .is_some_and(|existing| existing.as_deref() == value)
+            {
+                return Ok(());
+            }
+            fallback.insert(name.to_owned(), value.map(str::to_owned));
+        }
         if let Err(error) = sqlx::query(
             "INSERT INTO worker_cursors (name, cursor_value, updated_at)
              VALUES ($1, $2, now())

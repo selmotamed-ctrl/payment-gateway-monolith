@@ -21,7 +21,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,8 +42,8 @@ use crate::credentials::{
     apply_auth, assert_no_control_characters, place_body_api_key, AuthError, GatewayAuthConfig,
     GatewayCredentials,
 };
-use crate::error::GatewayError;
-use crate::ip_rules::normalize_host;
+use crate::error::{EgressError, GatewayError};
+use crate::ip_rules::{is_ip_literal, normalize_host};
 use crate::target::{validate_target_with, EgressPolicy, ResolvedTarget, Resolver};
 use crate::token_cache::{TokenCache, TokenKey, TokenValue};
 
@@ -62,6 +63,10 @@ pub const DEFAULT_RETRY_DELAY_MS: u64 = 100;
 pub const DEFAULT_MAX_RETRIES: u32 = 1;
 /// Bounded pool of per-destination clients (one per host + pinned address + TLS identity).
 pub const DEFAULT_CLIENT_CACHE_CAPACITY: u64 = 64;
+/// Short-TTL DNS cache for outbound target resolution.
+pub const DEFAULT_DNS_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Bounded capacity for cached DNS entries.
+pub const DEFAULT_DNS_CACHE_CAPACITY: u64 = 256;
 
 /// A monotonic-enough wall clock, injected so token expiry is testable.
 pub trait Clock: Send + Sync {
@@ -559,6 +564,35 @@ impl TlsIdentity {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TlsPathsKey {
+    ca_cert: PathBuf,
+    client_cert: PathBuf,
+    client_key: PathBuf,
+}
+
+impl From<&ClientTlsPaths> for TlsPathsKey {
+    fn from(paths: &ClientTlsPaths) -> Self {
+        Self {
+            ca_cert: paths.ca_cert.clone(),
+            client_cert: paths.client_cert.clone(),
+            client_key: paths.client_key.clone(),
+        }
+    }
+}
+
+struct CachedAddressesResolver<'a>(&'a [IpAddr]);
+
+impl Resolver for CachedAddressesResolver<'_> {
+    fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, EgressError> {
+        if self.0.is_empty() {
+            Err(EgressError::dns_failure(normalize_host(host)))
+        } else {
+            Ok(self.0.to_vec())
+        }
+    }
+}
+
 /// The gateway HTTP executor.
 pub struct EgressClient {
     config: EgressConfig,
@@ -567,6 +601,9 @@ pub struct EgressClient {
     token_locks: Mutex<HashMap<TokenKey, Arc<tokio::sync::Mutex<()>>>>,
     rotation: Option<Arc<dyn RefreshTokenSink>>,
     clients: Cache<ClientKey, Client>,
+    dns_cache: Cache<String, Vec<IpAddr>>,
+    tls_identities: Cache<TlsPathsKey, TlsIdentity>,
+    trust_roots: Vec<reqwest::Certificate>,
 }
 
 impl fmt::Debug for EgressClient {
@@ -584,16 +621,24 @@ impl EgressClient {
     pub fn new(config: EgressConfig) -> Result<Self, GatewayError> {
         pg_mtls::install_crypto_provider();
         // Parse the deployment roots once so a bad PEM fails at construction, not per request.
+        let mut trust_roots = Vec::new();
         for root in &config.trust_roots_pem {
-            reqwest::Certificate::from_pem_bundle(root.as_bytes()).map_err(|error| {
-                GatewayError::InvalidRequest(format!("invalid trust root: {error}"))
-            })?;
+            trust_roots.extend(
+                reqwest::Certificate::from_pem_bundle(root.as_bytes()).map_err(|error| {
+                    GatewayError::InvalidRequest(format!("invalid trust root: {error}"))
+                })?,
+            );
         }
+        let client_capacity = config.client_cache_capacity.max(1);
         Ok(Self {
             tokens: TokenCache::with_margin(config.token_cache_capacity, config.token_margin_ms),
-            clients: Cache::builder()
-                .max_capacity(config.client_cache_capacity.max(1))
+            clients: Cache::builder().max_capacity(client_capacity).build(),
+            dns_cache: Cache::builder()
+                .max_capacity(DEFAULT_DNS_CACHE_CAPACITY)
+                .time_to_live(DEFAULT_DNS_CACHE_TTL)
                 .build(),
+            tls_identities: Cache::builder().max_capacity(client_capacity).build(),
+            trust_roots,
             config,
             clock: Arc::new(SystemClock),
             token_locks: Mutex::new(HashMap::new()),
@@ -644,14 +689,47 @@ impl EgressClient {
         url: &str,
         policy: EgressPolicy,
     ) -> Result<ResolvedTarget, GatewayError> {
+        let parsed_host = Url::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(normalize_host));
+        if let Some(ref host) = parsed_host {
+            if is_ip_literal(host) {
+                return validate_target_with(url, &policy, self.config.resolver.as_ref())
+                    .map_err(GatewayError::from);
+            }
+            if let Some(cached) = self.dns_cache.get(host) {
+                return validate_target_with(url, &policy, &CachedAddressesResolver(&cached))
+                    .map_err(GatewayError::from);
+            }
+        }
         let url = url.to_owned();
         let resolver = Arc::clone(&self.config.resolver);
-        tokio::task::spawn_blocking(move || validate_target_with(&url, &policy, resolver.as_ref()))
-            .await
-            .map_err(|error| {
-                GatewayError::InvalidRequest(format!("outbound target validation failed: {error}"))
-            })?
-            .map_err(GatewayError::from)
+        let target = tokio::task::spawn_blocking(move || {
+            validate_target_with(&url, &policy, resolver.as_ref())
+        })
+        .await
+        .map_err(|error| {
+            GatewayError::InvalidRequest(format!("outbound target validation failed: {error}"))
+        })?
+        .map_err(GatewayError::from)?;
+        if !is_ip_literal(&target.host) {
+            self.dns_cache
+                .insert(target.host.clone(), target.addresses.clone());
+        }
+        Ok(target)
+    }
+
+    fn resolve_tls_identity(&self, context: &CallContext<'_>) -> Result<TlsIdentity, GatewayError> {
+        if let Some(paths) = context.tls_paths {
+            let key = TlsPathsKey::from(paths);
+            if let Some(cached) = self.tls_identities.get(&key) {
+                return Ok(cached);
+            }
+            let identity = TlsIdentity::from_paths(paths)?;
+            self.tls_identities.insert(key, identity.clone());
+            return Ok(identity);
+        }
+        TlsIdentity::resolve(context)
     }
 
     /// Execute a call with the TS `request` semantics: refresh once on 401/403, and retry a
@@ -792,7 +870,7 @@ impl EgressClient {
     ) -> Result<EgressResponse, GatewayError> {
         let target = self.resolve_target(&request.url).await?;
         let tls = if context.auth.method.requires_client_certificate() {
-            Some(TlsIdentity::resolve(context)?)
+            Some(self.resolve_tls_identity(context)?)
         } else {
             None
         };
@@ -899,12 +977,11 @@ impl EgressClient {
             return Err(GatewayError::XmlDtd { status, raw_text });
         }
 
-        let mut data = Value::String(raw_text.clone());
-        if !raw_text.is_empty()
+        let is_json = !raw_text.is_empty()
             && content_type
                 .as_deref()
-                .is_some_and(|value| value.contains("json"))
-        {
+                .is_some_and(|value| value.contains("json"));
+        let data = if is_json {
             let parsed: Value =
                 serde_json::from_str(&raw_text).map_err(|error| GatewayError::InvalidJson {
                     message: error.to_string(),
@@ -912,8 +989,10 @@ impl EgressClient {
                     raw_text: raw_text.clone(),
                 })?;
             check_json_depth(&parsed, self.config.max_json_depth, status, &raw_text)?;
-            data = parsed;
-        }
+            parsed
+        } else {
+            Value::String(raw_text.clone())
+        };
 
         Ok(EgressResponse {
             ok: (200..300).contains(&status),
@@ -1201,18 +1280,11 @@ impl EgressClient {
             .read_timeout(self.config.read_timeout)
             .timeout(self.config.total_timeout)
             .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(64)
             .tls_backend_rustls()
             // The pin: this host always connects to the address that passed validation.
             .resolve(&key.host, key.address);
-        let mut roots: Vec<reqwest::Certificate> = Vec::new();
-        for root in &self.config.trust_roots_pem {
-            roots.extend(
-                reqwest::Certificate::from_pem_bundle(root.as_bytes()).map_err(|error| {
-                    GatewayError::InvalidRequest(format!("invalid trust root: {error}"))
-                })?,
-            );
-        }
+        let mut roots = self.trust_roots.clone();
         let mut pinned_roots = false;
         if let Some(identity) = tls {
             if let Some(ca) = &identity.ca_pem {
@@ -1685,5 +1757,92 @@ mod tests {
     #[test]
     fn a_public_address_is_accepted_by_the_default_policy() {
         assert!(is_public_ip("93.184.216.34".parse().expect("ip")));
+    }
+
+    #[tokio::test]
+    async fn dns_cache_reuses_resolved_addresses_and_ip_literals_skip_resolver() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingResolver {
+            calls: AtomicUsize,
+        }
+        impl Resolver for CountingResolver {
+            fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, EgressError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec!["93.184.216.34".parse().expect("ip")])
+            }
+        }
+
+        let resolver = Arc::new(CountingResolver {
+            calls: AtomicUsize::new(0),
+        });
+        let allowlist = crate::target::HostAllowlist::new(&["gateway.example", "93.184.216.34"]);
+        let config = EgressConfig::new(EgressPolicy::new(allowlist), resolver.clone());
+        let egress = EgressClient::new(config).expect("client");
+
+        // IP literal must not invoke resolver.
+        let ip_target = egress
+            .resolve_target("https://93.184.216.34/pay")
+            .await
+            .expect("ip target");
+        assert_eq!(ip_target.pinned.to_string(), "93.184.216.34");
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+
+        // First hostname lookup calls resolver once; second hits the 30s DNS cache.
+        let first = egress
+            .resolve_target("https://gateway.example/pay")
+            .await
+            .expect("first");
+        let second = egress
+            .resolve_target("https://gateway.example/status")
+            .await
+            .expect("second");
+        assert_eq!(first.pinned, second.pinned);
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn tls_identity_cache_reads_files_once_per_paths() {
+        let dir = std::env::temp_dir().join(format!("pg-egress-tls-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ca = dir.join("ca.pem");
+        let cert = dir.join("cert.pem");
+        let key = dir.join("key.pem");
+        std::fs::write(
+            &ca,
+            b"-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n",
+        )
+        .expect("ca");
+        std::fs::write(
+            &cert,
+            b"-----BEGIN CERTIFICATE-----\nc\n-----END CERTIFICATE-----\n",
+        )
+        .expect("cert");
+        std::fs::write(
+            &key,
+            b"-----BEGIN PRIVATE KEY-----\nk\n-----END PRIVATE KEY-----\n",
+        )
+        .expect("key");
+
+        let paths = ClientTlsPaths {
+            ca_cert: ca.clone(),
+            client_cert: cert.clone(),
+            client_key: key.clone(),
+        };
+        let auth = GatewayAuthConfig::new(ApiConsumerAuth::MutualTls);
+        let creds = GatewayCredentials::new();
+        let ctx = CallContext::new(&auth, &creds, TokenKey::new("gw", "cs", "LIVE"))
+            .with_tls_paths(&paths);
+
+        let egress = client(policy());
+        let first = egress.resolve_tls_identity(&ctx).expect("first");
+        // Delete files on disk: second call must hit the cache.
+        let _ = std::fs::remove_file(&ca);
+        let _ = std::fs::remove_file(&cert);
+        let _ = std::fs::remove_file(&key);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let second = egress.resolve_tls_identity(&ctx).expect("second");
+        assert_eq!(first.digest, second.digest);
     }
 }

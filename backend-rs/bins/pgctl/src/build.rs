@@ -9,8 +9,6 @@ use pg_deploy_config::BuildStrategyMode;
 use pg_deploy_plan::telemetry::HostTelemetry;
 use sha2::{Digest, Sha256};
 
-use crate::release::build::RELEASE_BINARIES as BINARIES;
-
 /// Resolved build strategy after comparing control-host architecture vs target hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveBuildStrategy {
@@ -112,10 +110,83 @@ fn available_memory_kb() -> Option<u64> {
     })
 }
 
+/// All Rust packages shipped in a release (`pgctl` is control-plane only and never shipped).
+const ALL_RELEASE_PACKAGES: &[&str] = &[
+    "core-rs",
+    "admin-edge",
+    "merchant-edge",
+    "checkout-edge",
+    "fake-rails-rs",
+    "backup-daemon-rs",
+    "object-storage-daemon-rs",
+    "wal-fetch",
+];
+
+/// Map `--only` tier filters onto the subset of Rust release packages to compile.
+///
+/// Returns an empty vector when `--only` only names non-Rust tiers (such as `portals`, `nginx`,
+/// `firewall`, `observability`, `uat-studio`, `redis`, `pgbouncer`, `audit-log`, `clamav`, `minio`).
+#[must_use]
+pub fn packages_for_only(only: &[String]) -> Vec<&'static str> {
+    if only.is_empty() {
+        return ALL_RELEASE_PACKAGES.to_vec();
+    }
+    let mut selected: Vec<&'static str> = Vec::new();
+    let mut push_pkg = |pkg: &'static str| {
+        if !selected.contains(&pkg) {
+            selected.push(pkg);
+        }
+    };
+    for raw in only {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "core" | "core-sandbox" | "sandbox" | "migrate" => push_pkg("core-rs"),
+            "admin" => push_pkg("admin-edge"),
+            "merchant" => push_pkg("merchant-edge"),
+            "checkout" => push_pkg("checkout-edge"),
+            "edges" => {
+                push_pkg("admin-edge");
+                push_pkg("merchant-edge");
+                push_pkg("checkout-edge");
+            }
+            "fake-rails" => push_pkg("fake-rails-rs"),
+            "compute" => {
+                push_pkg("core-rs");
+                push_pkg("admin-edge");
+                push_pkg("merchant-edge");
+                push_pkg("checkout-edge");
+                push_pkg("fake-rails-rs");
+            }
+            "backup" | "backup-daemon" => {
+                push_pkg("backup-daemon-rs");
+                push_pkg("wal-fetch");
+            }
+            "object-storage" => push_pkg("object-storage-daemon-rs"),
+            "postgres" | "storage" => {
+                push_pkg("core-rs");
+                push_pkg("wal-fetch");
+            }
+            _ => {}
+        }
+    }
+    ALL_RELEASE_PACKAGES
+        .iter()
+        .copied()
+        .filter(|pkg| selected.contains(pkg))
+        .collect()
+}
+
+/// Whether fast-build mode is active via `--fast-build` or `PGCTL_BUILD_FAST=1`.
+fn is_fast_build(fast_flag: bool) -> bool {
+    fast_flag
+        || std::env::var("PGCTL_BUILD_FAST")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 /// Memory-safe Cargo settings for the current machine. The workspace release profile uses fat
-/// LTO and one codegen unit, which can exhaust a small WSL/CI host; low-memory machines get
-/// thin LTO, more codegen units and fewer rustc jobs. Explicit operator settings always win.
-fn adaptive_cargo_env() -> Vec<(&'static str, String)> {
+/// LTO and one codegen unit, which can exhaust a small WSL/CI host; low-memory machines and
+/// `--fast-build` / `PGCTL_BUILD_FAST=1` get thin LTO, 16 codegen units and `debug=0`.
+/// Explicit operator settings always win.
+fn adaptive_cargo_env(fast_build: bool) -> Vec<(&'static str, String)> {
     const GIB_KB: u64 = 1024 * 1024;
     let mem_kb = available_memory_kb().unwrap_or(4 * GIB_KB);
     let cpus = std::thread::available_parallelism().map_or(2, |value| value.get());
@@ -126,7 +197,7 @@ fn adaptive_cargo_env() -> Vec<(&'static str, String)> {
     if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
         env.push(("CARGO_BUILD_JOBS", jobs.to_string()));
     }
-    if mem_kb < 12 * GIB_KB {
+    if fast_build || mem_kb < 12 * GIB_KB {
         if std::env::var_os("CARGO_PROFILE_RELEASE_LTO").is_none() {
             env.push(("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned()));
         }
@@ -140,12 +211,21 @@ fn adaptive_cargo_env() -> Vec<(&'static str, String)> {
     env
 }
 
+fn debug_is_zero(env_pairs: &[(&'static str, String)]) -> bool {
+    env_pairs
+        .iter()
+        .any(|(k, v)| *k == "CARGO_PROFILE_RELEASE_DEBUG" && v == "0")
+        || std::env::var("CARGO_PROFILE_RELEASE_DEBUG").as_deref() == Ok("0")
+}
+
 /// Build or reuse Rust release binaries locally, optionally stripping debug symbols.
 pub fn build_rust_release(
     repo: &Path,
     bin_dir_override: Option<&Path>,
     skip_build: bool,
     strip: bool,
+    only: &[String],
+    fast_build: bool,
 ) -> Result<(PathBuf, bool), String> {
     let workspace = repo.join("backend-rs");
     let default_bin = workspace.join("target/release");
@@ -153,35 +233,25 @@ pub fn build_rust_release(
         .map(Path::to_path_buf)
         .unwrap_or(default_bin);
 
-    let all_present = BINARIES.iter().all(|b| bin_dir.join(b).is_file());
+    let packages = packages_for_only(only);
+    if packages.is_empty() {
+        return Ok((bin_dir, false));
+    }
+
+    let all_present = packages.iter().all(|b| bin_dir.join(b).is_file());
+    let fast = is_fast_build(fast_build);
+    let cargo_env = adaptive_cargo_env(fast);
+    let skip_strip = !strip || debug_is_zero(&cargo_env);
     let mut rebuilt = false;
     if !skip_build {
         let mut cargo = Command::new("cargo");
-        cargo.current_dir(&workspace).args([
-            "build",
-            "--release",
-            "--bins",
-            "--locked",
-            "--package",
-            "core-rs",
-            "--package",
-            "admin-edge",
-            "--package",
-            "merchant-edge",
-            "--package",
-            "checkout-edge",
-            "--package",
-            "fake-rails-rs",
-            "--package",
-            "backup-daemon-rs",
-            "--package",
-            "object-storage-daemon-rs",
-            "--package",
-            "pgctl",
-            "--package",
-            "wal-fetch",
-        ]);
-        for (key, value) in adaptive_cargo_env() {
+        cargo
+            .current_dir(&workspace)
+            .args(["build", "--release", "--bins", "--locked"]);
+        for pkg in &packages {
+            cargo.args(["--package", pkg]);
+        }
+        for (key, value) in &cargo_env {
             cargo.env(key, value);
         }
         let status = cargo
@@ -198,7 +268,7 @@ pub fn build_rust_release(
         ));
     }
 
-    if strip && !skip_build {
+    if !skip_strip && !skip_build {
         let strip_bin = if which_ok("strip") {
             Some("strip")
         } else {
@@ -206,7 +276,7 @@ pub fn build_rust_release(
         };
         if let Some(strip_cmd) = strip_bin {
             let pid = std::process::id();
-            for bin in BINARIES {
+            for bin in &packages {
                 let p = bin_dir.join(bin);
                 if p.is_file() {
                     // Strip into a sibling temp file and rename atomically so stripping a
@@ -423,5 +493,33 @@ mod tests {
             resolve_strategy(BuildStrategyMode::Skip, &[&other]),
             EffectiveBuildStrategy::Skip
         );
+    }
+
+    #[test]
+    fn packages_for_only_excludes_pgctl_and_scopes_tiers() {
+        let all = packages_for_only(&[]);
+        assert!(!all.contains(&"pgctl"));
+        assert_eq!(all.len(), crate::release::build::RELEASE_BINARIES.len());
+
+        assert_eq!(packages_for_only(&["core".to_owned()]), vec!["core-rs"]);
+        assert_eq!(
+            packages_for_only(&["edges".to_owned()]),
+            vec!["admin-edge", "merchant-edge", "checkout-edge"]
+        );
+        assert_eq!(
+            packages_for_only(&["backup".to_owned()]),
+            vec!["backup-daemon-rs", "wal-fetch"]
+        );
+        assert!(packages_for_only(&["portals".to_owned()]).is_empty());
+        assert!(packages_for_only(&["nginx".to_owned(), "uat-studio".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn fast_build_sets_thin_lto_and_skips_strip() {
+        let env = adaptive_cargo_env(true);
+        assert!(env.contains(&("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned())));
+        assert!(env.contains(&("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16".to_owned())));
+        assert!(env.contains(&("CARGO_PROFILE_RELEASE_DEBUG", "0".to_owned())));
+        assert!(debug_is_zero(&env));
     }
 }
