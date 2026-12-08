@@ -22,7 +22,9 @@ describe("system finalization F1-F5 regression contracts", () => {
 
   test("F2/F3 workers implement daily balances, delivery attempts, grace expiry, and AML monitoring", () => {
     const expiryRs = read("backend-rs/crates/pg-workers/src/expiry.rs");
-    expect(expiryRs).toContain("COALESCE(grace_expires_at, expires_at) <= $1");
+    // Campaign v2 made grace_expires_at a durable, indexed claim column; the sweeper now filters
+    // on it directly instead of COALESCE(grace_expires_at, expires_at).
+    expect(expiryRs).toContain("grace_expires_at <= $1");
 
     const joinExpiryRs = read(
       "backend-rs/crates/pg-workers/src/remaining_workers/join_request_expiry.rs",

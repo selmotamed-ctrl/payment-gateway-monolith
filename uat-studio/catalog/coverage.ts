@@ -641,91 +641,91 @@ export const SAFEGUARD_COVERAGE: SafeguardCoverageItem[] = [
 export const KNOWN_BUGS: KnownBugItem[] = [
   {
     id: "BUG-01",
-    area: "merchant-front / merchant-edge (Resolved)",
+    area: "Merchant Portal Wallets & Cashouts (Resolved)",
     severity: "MEDIUM",
     summary:
-      "[Resolved in F1.2] Previously, Merchant Wallets and Cashouts called /v1/merchant/options/{applications,wallets}; now routed and verified in merchant-edge / merchant-front.",
+      "[Resolved] Merchant Wallets and Cashouts previously failed when loading application/wallet dropdown options; now routed and working.",
     affectsStacks: "BOTH",
     stepIds: ["act06-s01", "act10-s01", "act16-s03"],
   },
   {
     id: "BUG-02",
-    area: "merchant-front Sandbox Studio & Mirror",
+    area: "Merchant Portal — Sandbox Studio & Mirror",
     severity: "LOW",
     summary:
-      "Internal cross-links inside Merchant Sandbox Studio and Sandbox Mirror pages omit the /portal prefix, causing 404 navigation redirects.",
+      "Some internal navigation links inside Merchant Sandbox Studio and Sandbox Mirror omit the `/portal` URL prefix, leading to a 404 page instead of the target screen.",
     affectsStacks: "BOTH",
     stepIds: ["act06-s03", "act16-s03"],
   },
   {
     id: "BUG-03",
-    area: "merchant-front Dashboard",
+    area: "Merchant Portal — Dashboard",
     severity: "MEDIUM",
     summary:
-      "/portal/dashboard period selector sends period=today vs last_7d|30d|90d with query parameter mismatch against backend summary aggregation.",
+      "The timeframe selector on `/portal/dashboard` sends `period=today` vs `last_7d|30d|90d` in a format that can disagree with the backend summary filter.",
     affectsStacks: "BOTH",
     stepIds: ["act06-s01", "act16-s03"],
   },
   {
     id: "BUG-04",
-    area: "merchant-front Payment Links",
+    area: "Merchant Portal — Payment Links",
     severity: "HIGH",
     summary:
-      "Live /portal/links create/edit dialog payload uses title/maxUses/allowedRails fields that mismatch backend useCount/redirectUrl/railWhitelist schema fields.",
+      "The create/edit payment link dialog on `/portal/links` sends field names (`title`, `maxUses`, `allowedRails`) that do not match the backend fields (`useCount`, `redirectUrl`, `railWhitelist`).",
     affectsStacks: "BOTH",
     stepIds: ["act07-s01", "act16-s03"],
   },
   {
     id: "BUG-05",
-    area: "merchant-front Developer Tokens",
+    area: "Merchant Portal — Developer API Tokens",
     severity: "MEDIUM",
     summary:
-      "/portal/developers/tokens omits the ipWhitelistEnabled toggle in the UI form and displays dot-vs-colon scope syntax mismatch in hints.",
+      "The `/portal/developers/tokens` form is missing the IP allowlist enable toggle and shows dot-separated scope hints where the API expects colon-separated scopes.",
     affectsStacks: "BOTH",
     stepIds: ["act06-s02", "act16-s03"],
   },
   {
     id: "BUG-06",
-    area: "merchant-front Onboarding Step 4 (Resolved)",
+    area: "Merchant Portal — Onboarding Step 4 (Resolved)",
     severity: "HIGH",
     summary:
-      "[Resolved] /portal/onboarding Step 4 (Bank Details) explicitly persists payout bank account fields alongside draft progress.",
+      "[Resolved] Step 4 (Bank Details) of `/portal/onboarding` now saves payout bank account fields reliably alongside draft progress.",
     affectsStacks: "BOTH",
     stepIds: ["act05-s02", "act16-s03"],
   },
   {
     id: "BUG-07",
-    area: "merchant-front Router Guard (Statements — Resolved)",
+    area: "Merchant Portal — Statements Navigation (Resolved)",
     severity: "HIGH",
     summary:
-      "[Resolved] Direct navigation to /portal/statements passes route-authority checks via merchant-front/src/layouts/sections.tsx.",
+      "[Resolved] Opening `/portal/statements` directly by URL now passes permission checks cleanly.",
     affectsStacks: "BOTH",
     stepIds: ["act10-s01", "act16-s03"],
   },
   {
     id: "BUG-08",
-    area: "checkout-front Routing & Push UX",
+    area: "Hosted Checkout — 404 Routing & Push/Transfer Screen",
     severity: "MEDIUM",
     summary:
-      "Unknown 404 paths in checkout-front can redirect into a Dashboard loop, and SHOW_PUSH_OR_TRANSFER lacks a Cancel/Back control while awaiting manual proof or push approval.",
+      "Visiting an unknown URL in Hosted Checkout can trigger a redirect loop, and the push/transfer payment screen lacks a Cancel or Back button while waiting for payment confirmation.",
     affectsStacks: "BOTH",
     stepIds: ["act07-s02", "act07-s03", "act16-s03"],
   },
   {
     id: "BUG-09",
-    area: "fake-rails-rs Code Aliasing & Webhook Path",
+    area: "Fake Rails — Rail Code Aliases & Default Webhook URL",
     severity: "MEDIUM",
     summary:
-      "Gateway code aliases (ly_pay vs cbl_lypay, evopay vs evo_pay) diverge across descriptors/routers, and WebhookDispatcher.defaultUrlFor() inserts an extra /webhook/ segment vs checkout's /api/v1/inbound/:gateway/:env/:pathToken.",
+      "Some rail codes use different aliases (`ly_pay` vs `cbl_lypay`, `evopay` vs `evo_pay`), and the default Fake Rails webhook URL inserts an extra `/webhook/` segment compared to Checkout's `/api/v1/inbound/:gateway/:env/:pathToken` route.",
     affectsStacks: "BOTH",
     stepIds: ["act04-s03", "act16-s03"],
   },
   {
     id: "BUG-10",
-    area: "admin-front Global Search (Ctrl+K)",
+    area: "Admin Portal — Global Search (Ctrl+K)",
     severity: "LOW",
     summary:
-      "Clicking a payment_attempt hit in Ctrl+K Global Search routes via targets.ts to MerchantDetail (?tab=transactions&reference=...) and returns null (dead click) when merchantId is absent instead of opening /transactions.",
+      "Clicking a payment attempt result in Admin Global Search (`Ctrl+K`) opens the merchant's Transactions tab when a merchant ID is attached, or does nothing if no merchant ID is present, instead of opening `/transactions` directly.",
     affectsStacks: "BOTH",
     stepIds: ["act01-s03", "act16-s03"],
   },
@@ -985,12 +985,12 @@ export const DATA_LAB_ACTIONS: DataLabAction[] = [
   {
     id: "cli-dev-users",
     category: "CLI_SEEDER",
-    title: "Seed Dev Admin & Merchant Persona Users",
+    title: "Seed Dev Admin & Merchant Test Accounts",
     description:
-      "Creates deterministic local development admin staff (Super Admin, Maker, Checker, Compliance, Finance) and merchant test users.",
+      "Creates or updates the local test accounts (`dev-admin@payment-gateway.local`, `dev-checker@payment-gateway.local`, and `dev-merchant@payment-gateway.local`) using your generated `DEV_PASSWORD`.",
     targetPlane: "BOTH",
     riskLevel: "SAFE",
-    appendOnlyNote: "Idempotent upsert; never deletes ledger or audit records.",
+    appendOnlyNote: "Safe to re-run (idempotent upsert); never deletes ledger or audit records.",
     relatedActIds: ["act-01", "act-05", "act-11"],
     previewCommands: ["cd backend-rs && cargo run -p core-rs -- admin dev-users"],
   },

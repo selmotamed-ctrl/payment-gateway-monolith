@@ -302,6 +302,95 @@ export function esc(value: unknown): string {
     .replaceAll("'", "&#39;");
 }
 
+function stripTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, "");
+}
+
+function deriveServerHost(urls: ServiceUrls): string {
+  const candidates = [urls.adminFront, urls.adminApi, urls.merchantFront, urls.coreLive];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const host = new URL(raw).hostname;
+      if (host) return host;
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return urls.postgresHost || "your-server";
+}
+
+export const RUN_TEMPLATE_KEYS = [
+  "adminFront",
+  "merchantFront",
+  "checkoutFront",
+  "fakeRailsFront",
+  "adminApi",
+  "merchantApi",
+  "checkoutApi",
+  "fakeRailsApi",
+  "coreLive",
+  "coreSandbox",
+  "objectStorage",
+  "backupDaemon",
+  "maildev",
+  "postgresHost",
+  "postgresPort",
+  "redisHost",
+  "redisPort",
+  "serverHost",
+] as const;
+
+/**
+ * Replace `{{token}}` placeholders in catalog copy & commands with the active
+ * UAT run's configured service/portal URLs so instructions always match the
+ * target deployed environment (never hardcoded to localhost).
+ */
+export function resolveRunText(
+  value: unknown,
+  urls?: Partial<ServiceUrls> | null,
+): string {
+  if (value === null || value === undefined) return "";
+  const effective: ServiceUrls = { ...DEFAULT_SERVICE_URLS, ...(urls ?? {}) };
+  const map: Record<string, string> = {
+    adminFront: stripTrailingSlash(effective.adminFront),
+    merchantFront: stripTrailingSlash(effective.merchantFront),
+    checkoutFront: stripTrailingSlash(effective.checkoutFront),
+    fakeRailsFront: stripTrailingSlash(effective.fakeRailsFront),
+    adminApi: stripTrailingSlash(effective.adminApi),
+    merchantApi: stripTrailingSlash(effective.merchantApi),
+    checkoutApi: stripTrailingSlash(effective.checkoutApi),
+    fakeRailsApi: stripTrailingSlash(effective.fakeRailsApi),
+    coreLive: stripTrailingSlash(effective.coreLive),
+    coreSandbox: stripTrailingSlash(effective.coreSandbox),
+    objectStorage: stripTrailingSlash(effective.objectStorage),
+    backupDaemon: stripTrailingSlash(effective.backupDaemon),
+    maildev: stripTrailingSlash(effective.maildev),
+    postgresHost: String(effective.postgresHost),
+    postgresPort: String(effective.postgresPort),
+    redisHost: String(effective.redisHost),
+    redisPort: String(effective.redisPort),
+    serverHost: deriveServerHost(effective),
+  };
+  return String(value).replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (full, key: string) =>
+    key in map ? map[key]! : full,
+  );
+}
+
+/**
+ * Safely render lightweight inline formatting (`code` and **bold**) after full HTML escaping.
+ */
+export function formatRichText(
+  value: unknown,
+  urls?: Partial<ServiceUrls> | null,
+): string {
+  const resolved = urls ? resolveRunText(value, urls) : String(value ?? "");
+  const escaped = esc(resolved);
+  return escaped
+    .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+}
+
 /**
  * Turns a portal identifier + routePath into a clickable live URL based on the active run's serviceUrls.
  */

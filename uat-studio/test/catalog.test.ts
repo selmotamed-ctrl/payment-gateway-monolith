@@ -15,6 +15,7 @@ import {
   WORKER_COVERAGE,
   getCatalogSummary,
 } from "../catalog/index.ts";
+import { RUN_TEMPLATE_KEYS, resolveRunText } from "../web/src/api.ts";
 
 describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
   test("contains all 17 sequential Story Acts with non-empty prose and steps", () => {
@@ -45,14 +46,56 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
       expect(step.learning.whyItExists.length).toBeGreaterThan(30);
       expect(step.learning.underTheHood.length).toBeGreaterThan(30);
       expect(step.learning.keyInvariants.length).toBeGreaterThanOrEqual(1);
+      expect(step.beforeYouStart?.length ?? 0).toBeGreaterThanOrEqual(2);
+      expect(step.glossary?.length ?? 0).toBeGreaterThanOrEqual(2);
       expect(step.checks.length).toBeGreaterThanOrEqual(6);
+
+      const validTokens = new Set<string>(RUN_TEMPLATE_KEYS);
+      const devLeakRe = /codespaces-start|\.local\/|localhost:510|127\.0\.0\.1:410|127\.0\.0\.1:400|127\.0\.0\.1:1080|start full/i;
+      const missingApiPrefixRe = /\{\{(adminApi|merchantApi|checkoutApi)\}\}\/v1\//;
+
+      const stepProse = [
+        step.title,
+        step.narrative,
+        step.learning.whyItExists,
+        step.learning.underTheHood,
+        step.rustParity.note,
+        ...(step.beforeYouStart ?? []),
+        ...(step.learning.keyInvariants ?? []),
+        ...(step.learning.watchOutFor ?? []),
+        ...(step.glossary ?? []).flatMap((g) => [g.term, g.meaning]),
+      ].join("\n");
+      expect(stepProse).not.toMatch(/\b(both stacks|ts stack|typescript backend|ts vs rust)\b/i);
+      expect(stepProse).not.toContain("/home/");
+      expect(stepProse).not.toMatch(devLeakRe);
+      expect(stepProse).not.toMatch(missingApiPrefixRe);
+      for (const m of stepProse.matchAll(/\{\{([^}]+)\}\}/g)) {
+        expect(validTokens.has(m[1]!)).toBe(true);
+      }
 
       for (const chk of step.checks) {
         const key = `${step.id}:${chk.id}`;
         expect(seenChecks.has(key)).toBe(false);
         seenChecks.add(key);
         expect(chk.label.length).toBeGreaterThan(3);
+        expect(chk.howTo?.length ?? 0).toBeGreaterThanOrEqual(2);
         expect(chk.expectedOutcome.length).toBeGreaterThan(5);
+        const chkProse = [
+          chk.label,
+          chk.detail,
+          ...(chk.howTo ?? []),
+          chk.command ?? "",
+          chk.expectedOutcome,
+        ].join("\n");
+        expect(chkProse).not.toMatch(/\b(both stacks|ts stack|typescript backend|ts vs rust)\b/i);
+        expect(chkProse).not.toMatch(devLeakRe);
+        expect(chkProse).not.toMatch(missingApiPrefixRe);
+        for (const m of chkProse.matchAll(/\{\{([^}]+)\}\}/g)) {
+          expect(validTokens.has(m[1]!)).toBe(true);
+        }
+        if (chk.command) {
+          expect(chk.command).not.toMatch(/^ssh\s+/m);
+        }
       }
 
       for (const actionId of step.dataActionIds) {
@@ -137,5 +180,46 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
       "RUST-501-SERVER-PDF",
     ]);
     expect(ALL_STEPS.some((s) => s.rustParity.status === "RUST_501_DEFERRED")).toBe(false);
+  });
+
+  test("resolves all Run Settings placeholders cleanly for a remote deployed environment and validates bash command syntax", () => {
+    const deployedUrls = {
+      adminFront: "https://102.203.203.96:8443/",
+      merchantFront: "https://102.203.203.96/",
+      checkoutFront: "https://102.203.203.96:8445/",
+      fakeRailsFront: "https://102.203.203.96:8444/",
+      adminApi: "https://102.203.203.96:8443/",
+      merchantApi: "https://102.203.203.96/",
+      checkoutApi: "https://102.203.203.96:8445/",
+      fakeRailsApi: "https://102.203.203.96:8444/",
+      coreLive: "https://127.0.0.1:4000",
+      coreSandbox: "https://127.0.0.1:4005",
+      objectStorage: "https://127.0.0.1:4095",
+      backupDaemon: "https://127.0.0.1:4090",
+      maildev: "http://102.203.203.96:1080/",
+      postgresHost: "102.203.203.96",
+      postgresPort: 5432,
+      redisHost: "102.203.203.96",
+      redisPort: 6379,
+    };
+
+    expect(resolveRunText("ssh root@{{serverHost}} && curl -ksf {{adminApi}}/health", deployedUrls)).toBe(
+      "ssh root@102.203.203.96 && curl -ksf https://102.203.203.96:8443/health",
+    );
+
+    let checkedCommands = 0;
+    for (const step of ALL_STEPS) {
+      for (const chk of step.checks) {
+        if (!chk.command) continue;
+        checkedCommands += 1;
+        const resolved = resolveRunText(chk.command, deployedUrls);
+        expect(resolved).not.toMatch(/\{\{[^}]+\}\}/);
+        const proc = Bun.spawnSync(["bash", "-n"], {
+          stdin: new TextEncoder().encode(resolved),
+        });
+        expect(proc.exitCode).toBe(0);
+      }
+    }
+    expect(checkedCommands).toBeGreaterThanOrEqual(100);
   });
 });

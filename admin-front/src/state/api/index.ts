@@ -49,13 +49,20 @@ export const liveSessionStillValid = (token: string): Promise<boolean> => {
     return liveSessionCheck;
 };
 
+let expireRequested = false;
+
 const expireSession = (): void => {
+    // Several page-level requests can fail with 401 in the same tick. Clear the session once.
+    if (expireRequested) return;
+    expireRequested = true;
     const redirect = router.currentRoute.value.fullPath;
     showSnackBar({
         type: "warning",
         message: "Your session expired. Please sign in again.",
     });
-    void logout({ redirect });
+    void logout({ redirect }).finally(() => {
+        expireRequested = false;
+    });
 };
 
 let sandboxWarningShown = false;

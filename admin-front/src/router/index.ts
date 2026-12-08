@@ -1,8 +1,9 @@
 import { routesRoles } from "@/layouts/sections";
 import { isSandboxPath, SANDBOX_ROUTE_ALIASES, sandboxMode, setSandboxMode } from "@/state/sandbox";
 import { resolveRouteRequirement } from "@/utils/routeAuthorities";
-import { hasOneOfAuthorities, isAuthenticated, user } from "@/state/user";
+import { hasOneOfAuthorities, isAuthenticated, setUserState, user, validateLiveSession } from "@/state/user";
 import { showSnackBar } from "@/utils/snackBar";
+import { isSandboxEnabled } from "@/constants/env";
 import { createRouter, createWebHistory } from "vue-router";
 import { routeError, routeLoading } from "@/state/route";
 
@@ -654,7 +655,7 @@ export const defaultRoute = {
     name: "Dashboard",
 };
 
-router.beforeEach((to, from) => {
+router.beforeEach(async (to, from) => {
     const wasSandbox = sandboxMode.value;
     setSandboxMode(isSandboxPath(to.path));
     if (wasSandbox && !isSandboxPath(to.path) && to.name) {
@@ -675,6 +676,25 @@ router.beforeEach((to, from) => {
         }
     }
     const authenticated = isAuthenticated();
+
+    // A fresh deployment can invalidate the stored token (the user table and signing material are
+    // replaced). Validate once per token before any protected component mounts, so a stale session
+    // produces one redirect instead of a burst of 401s from every page-level request.
+    if (authenticated) {
+        const token = user.value?.token ?? "";
+        if (token && !(await validateLiveSession(token))) {
+            setUserState(null);
+            showSnackBar({ type: "warning", message: "Your session expired. Please sign in again." });
+            if (to.matched.some((record) => record.meta?.requiresVisitor)) {
+                return true;
+            }
+            return {
+                name: "Login",
+                ...(to.fullPath && to.fullPath !== "/" ? { query: { redirect: to.fullPath } } : {}),
+            };
+        }
+    }
+
     if (to.fullPath !== from.fullPath) {
         routeLoading.value = true;
     }
@@ -698,6 +718,14 @@ router.beforeEach((to, from) => {
     }
 
     if (to.matched.some((r) => r.meta?.requiresVisitor) && authenticated) {
+        return forceRedirect(defaultRoute);
+    }
+
+    // The Sandbox is a separate execution plane. A deployment without it must not mount the
+    // Sandbox pages: they would fire `/sandbox/*` requests that can only answer 503.
+    if (isSandboxPath(to.path) && !isSandboxEnabled()) {
+        setSandboxMode(false);
+        showSnackBar({ type: "warning", message: "The Sandbox environment is not enabled on this deployment." });
         return forceRedirect(defaultRoute);
     }
 

@@ -3,8 +3,8 @@ id: testing.uat-studio
 title: Standalone Story-Driven UAT Studio
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-08
+verified_against: uat-studio-newcomer-rewrite-2026-12-08
 code:
   - uat-studio/package.json
   - uat-studio/README.md
@@ -40,7 +40,7 @@ It is a walkthrough and evidence tool, not a production service. It does not rep
   - **Live stack prober (`stackProbe.ts`):** parallel health/portal/mTLS/TCP probes for 15 endpoints: four portals, four edge APIs, Live and Sandbox core, object storage, backup daemon, Maildev, PostgreSQL and Redis.
   - **Data Lab controller (`dataControl.ts`):** 27 allowlisted actions. Enforces dry-run previews, exact confirmation phrases on destructive resets (`400 CONFIRMATION_REQUIRED`), the `system_execution_plane` `LIVE` guard (`403 LIVE_PLANE_GUARD`) and a hard refusal to touch any of the 11 append-only/no-delete tables (`journal_entries`, `journal_lines`, `audit_log`, `audit_chain_anchors`, `operator_case_events`, `gl_shard_repairs`, `storage_objects`, `storage_object_locks`, `storage_object_access_logs`, `report_execution_audit`, `merchant_report_execution_audit`).
   - **Run comparison and reporting (`parityRunner.ts`):** computes per-run coverage, compares a baseline run with a candidate run step by step (`MATCH_PASS`, `BOTH_PENDING`, `REGRESSION_IN_B`, `FIXED_IN_B`, `EXPECTED_RUST_501`, `KNOWN_DEVIATION_DIFF`, `MISMATCH`) and exports a Markdown sign-off report, JSON snapshots with import/restore and formula-injection-safe defect CSVs.
-- **Frontend SPA (`uat-studio/web/` -> `uat-studio/dist/`):** bundled offline by `Bun.build`, dark/light themes, EN/AR RTL chrome, `Ctrl+K` command palette and five views: Dashboard, Story Walkthrough, Data Lab, Coverage Matrix and Compare & Export.
+- **Frontend SPA (`uat-studio/web/` -> `uat-studio/dist/`):** bundled offline by `Bun.build`, dark/light themes, EN/AR RTL chrome, `Ctrl+K` command palette and five views: Dashboard (including a collapsible **5-Minute Newcomer Orientation** that displays the active run's configured endpoints from Run Settings and explains the 3-layer deployed architecture, mTLS certificate requirement on Core, and SSH + `systemd` discovery), Story Walkthrough (dynamically interpolating `{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc. from the active run's Run Settings across narratives, **Before You Start** prerequisites, plain-English **Terms Explained** glossaries, numbered `howTo` instructions and one-click copyable commands), Data Lab, Coverage Matrix and Compare & Export.
 - **API:** `/api/health`, `/api/catalog`, `/api/compare`, `/api/runs` (+ import), run/step/check CRUD, progress, probe, data-action preview/execute/logs, and Markdown/JSON/CSV exports. `/api/catalog` serves the full catalog including the Evolution v2 coverage matrix.
 
 ## 3. Curriculum and coverage
@@ -48,8 +48,8 @@ It is a walkthrough and evidence tool, not a production service. It does not rep
 | Dimension | Count | Notes |
 | :--- | ---: | :--- |
 | Story Acts | **17** | Act 17 adds the Evolution v2 surfaces |
-| Interactive steps | **70** | Narrative, learning brief, persona, route, APIs, workers, transcripts, safeguards, data actions and contract status |
-| Granular sub-checks | **485** | `UI_BUTTON`, `DIALOG`, `ROUTE`, `API`, `WORKER`, `TRANSCRIPT`, `INVARIANT`, `LINK`, `PARITY` |
+| Interactive steps | **70** | Narrative, Before You Start prerequisites, plain-English glossary, learning brief, persona, route, APIs, workers, transcripts, safeguards, data actions and contract status |
+| Granular sub-checks | **485** | `UI_BUTTON`, `DIALOG`, `ROUTE`, `API`, `WORKER`, `TRANSCRIPT`, `INVARIANT`, `LINK`, `PARITY` — every check carries concrete numbered `howTo` steps and copyable CLI/mTLS commands where applicable |
 | Workers and background loops | **33** | `pg-workers` families, core in-process event/replica stores and Fake Rails loops |
 | Portal routes | **138** | admin-front, merchant-front, checkout-front, fake-rails-front and companion-app |
 | Transcripts and schemas | **26** | Report/chrome transcripts, migration prompts, gateway AI spec transcripts and CBL baseline schemas |
@@ -99,7 +99,7 @@ bun test
 bun run build
 ```
 
-`uat-studio/test/catalog.test.ts` validates 17 sequential acts, unique ids, learning briefs, sub-checks, data-action references and zero dangling cross-references across all six coverage matrices (workers, transcripts, safeguards, bugs, deviations, routes, Evolution). `uat-studio/test/server.test.ts` boots `createUatServer` in memory and verifies SPA asset serving, catalog/run/step/bulk-check/check/defect persistence, CSV formula neutralisation, dry-run and confirmation guards, the LIVE-plane guard, Markdown export and JSON backup/restore round-tripping.
+`uat-studio/test/catalog.test.ts` validates 17 sequential acts, unique ids, learning briefs, newcomer prerequisites (`beforeYouStart`), plain-English glossaries, numbered `howTo` actions on every sub-check, zero stale dual-stack/TS-comparison copy, zero hardcoded dev-launcher/`.local/`/`localhost` assumptions, valid Run Settings `{{...}}` template tokens, `bash -n` syntax validation on every resolved command against a remote deployed profile, data-action references and zero dangling cross-references across all six coverage matrices (workers, transcripts, safeguards, bugs, deviations, routes, Evolution). `uat-studio/test/server.test.ts` boots `createUatServer` in memory and verifies SPA asset serving, catalog/run/step/bulk-check/check/defect persistence, CSV formula neutralisation, dry-run and confirmation guards, the LIVE-plane guard, Markdown export and JSON backup/restore round-tripping.
 
 The CI `uat-studio` job runs `bun install --frozen-lockfile && bun test && bun run build`.
 
@@ -145,3 +145,4 @@ The CI `uat-studio` job runs `bun install --frozen-lockfile && bun test && bun r
 
 - 2026-11-29: initial Story UAT Studio (Acts 1-16 baseline).
 - 2026-12-02: Act 17 / Evolution v2 added; counts corrected to 17 acts / 70 steps / 485 checks / 138 routes / 27 actions / 9 Evolution features; LOCAL/STAGING/RELEASE profiles; contract-status and coverage wording corrected.
+- 2026-12-08: Rewrote all 17 acts (70 steps, 485 sub-checks) from scratch for newcomer engineers running against deployed environments configured via Run Settings; added `resolveRunText` live URL interpolation (`{{adminFront}}`, `{{adminApi}}`, `{{coreLive}}`, `{{serverHost}}`, etc.), `beforeYouStart`, `glossary`, `howTo`, and copyable `command` fields using dynamic `systemd` (`systemctl` / `LoadCredential` / `EnvironmentFile` / `journalctl`) discovery with zero hardcoded `.local/` or localhost assumptions, Dashboard 5-Minute Orientation, safe rich-text formatting, and automated zero-hardcoding + `bash -n` tests in `catalog.test.ts`.

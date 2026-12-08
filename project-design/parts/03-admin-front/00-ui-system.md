@@ -197,7 +197,22 @@ Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 i
 | Payer layout | `checkout-front/src/layouts/checkout.tsx` |
 | Fake Rails layouts | `fake-rails-front/src/layouts/{portal,hosted}.tsx` |
 | Host config | `*/src/uiConfig.tsx` |
-| Deploy flags | `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_HELP_PANELS` (admin `runtime-config.js`) |
+| Deploy flags | `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_HELP_PANELS`, `sandboxEnabled` (admin `runtime-config.js`) |
+
+### Runtime feature flags and session bootstrap
+
+`admin-front/index.html` loads `/runtime-config.js` before the module bundle. The deploy writes
+`window.__PG_RUNTIME_CONFIG__` from `PgctlConfig`; the portal reads it through
+`admin-front/src/constants/env/index.ts` (`areChecklistsVisible`, `areHelpPanelsVisible`,
+`isSandboxEnabled`). `sandboxEnabled` is **fail-closed**: a deployment without the parallel
+Sandbox core hides the Sandbox menu/sections and refuses direct `/sandbox/*` navigation rather
+than issuing requests that can only answer `503 SANDBOX_NODE_UNAVAILABLE`. The same guard is
+enforced defensively in `admin-front/src/api/sandbox.ts`.
+
+The router validates the stored session once per token with `/v1/admin/auth/me` before mounting a
+protected route (`validateLiveSession` in `state/user`, async `beforeEach`). A token left in the
+browser by a previous deployment therefore produces one login redirect, not a burst of 401s from
+every page component; the Axios 401 interceptor remains as the fallback and is idempotent.
 
 ## 6. Operational usage
 
@@ -212,7 +227,7 @@ Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 i
 
 ## 7. Status and deviations
 
-Implemented: the shared package, provider, tokens, primitive families, icon registry, ECharts wrapper, four shells, three-mode theme, mobile date sheets, table family, governance gate and runtime visibility flags. All four portals type-check, build and pass `ui:audit`.
+Implemented: the shared package, provider, tokens, primitive families, icon registry, ECharts wrapper, four shells, three-mode theme, mobile date sheets, table family, governance gate and runtime visibility flags. The admin runtime also gates the Sandbox plane from `sandboxEnabled` and validates the stored Live session before the first protected render. All four portals type-check, build and pass `ui:audit`.
 
 Deviations and residuals:
 
@@ -260,6 +275,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## 10. Change history
 
+- 2026-12-08 — Runtime Sandbox visibility and session bootstrap: `sandboxEnabled` from `runtime-config.js` gates the Sandbox menu/routes (`isSandboxEnabled`, fail-closed), a direct `/sandbox/*` load on a deployment without the Sandbox core redirects to the dashboard, `validateLiveSession` probes `/auth/me` once per stored token before a protected route mounts, and the 401 interceptor expires the session once instead of per request.
 - 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.

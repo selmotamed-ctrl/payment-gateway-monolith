@@ -173,6 +173,7 @@ Sandbox merchant reset, demo/history seeding, Fake Rails account reset, scenario
 
 ## Change history
 
+- 2026-12-08: the fresh single-host test deployment runs with `SANDBOX_ENABLED=true` (`pg-core-sandbox` on `:4005`, `payment_gateway_sandbox`, schema 48/73 migrations). The admin, merchant and checkout edges carry `SANDBOX_CORE_BACK_URLS`; the portals read `sandboxEnabled` from `runtime-config.js` and hide/refuse the Sandbox only when a deployment truly has none. The seeded demo workspace has one merchant, a 3,000.00 LYD wallet, one application, three `sbx_` links and 20 payments; the UAT run `run-test-server-20261208` probes all 15 services (Live and Sandbox cores, both daemons, all four APIs/portals, PostgreSQL, Redis and mail). The physical backup and latest restore drill (65,177 journal lines, 0.0000 drift, 614 restored objects) include the shared cluster; the Sandbox database remains a non-target logical dataset.
 - 2026-11-13: v38 parallel plane, fence, sandbox control API and edge routing.
 - 2026-11-16: sandbox control authorities and mirror refresh in the then-current implementation.
 - 2026-11-23: safeguard checklists and reset confirmation.

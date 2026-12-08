@@ -8,17 +8,18 @@ export const ACTS_05_08: StoryAct[] = [
     id: "act-05",
     number: 5,
     title: "Onboarding Al-Noor Tech — Landing, Signup, KYB, Screening & Four-Eyes Activation",
-    subtitle: "From public Aurora Ledger simulator through 5-step KYB, AV quarantine, screening, and maker-checker activation",
+    subtitle:
+      "Walk a brand-new Libyan business from the public Merchant Portal landing page through account signup, 5-step KYB document upload, malware quarantine, sanctions screening, and two-person activation.",
     chapterTag: "ACT 05 · ONBOARDING & KYB",
     storyPrologue:
-      "Tariq Al-Mansouri and Salma Ben-Ali are launching Al-Noor Tech LLC in Tripoli—an electronics and software storefront that needs Sadad, Edfali, Moamalat, LYPay, and POS payments without integrating twenty banks individually. Before a single Libyan Dinar can flow, they explore the public merchant landing page, verify their account, complete the 5-step KYB dossier, survive antivirus and sanctions screening, and earn four-eyes activation from the platform's operations and compliance teams.",
+      "Tariq Al-Mansouri and Salma Ben-Ali are launching Al-Noor Tech LLC in Tripoli—an electronics and software store that wants to accept Sadad, Edfali, Moamalat, LYPay, and in-store POS payments through one gateway instead of negotiating with twenty banks. Before they can collect a single Libyan Dinar (LYD), they explore the public fee calculator, create and verify an account, submit a 5-step Know-Your-Business (KYB) dossier, pass antivirus and sanctions screening, and earn two-person (four-eyes) approval from platform operations.",
     storyEpilogue:
-      "Al-Noor Tech LLC is now an ACTIVE merchant with verified beneficial owners, clean pgos1-encrypted KYB artifacts, cleared screening dispositions, and an immutable four-eyes approval record. The onboarding gate held firm against EICAR malware and missing payout persistence (BUG-06) without leaking internal security verdicts.",
+      "Al-Noor Tech LLC is now an ACTIVE merchant with verified beneficial owners, encrypted KYB documents, cleared sanctions screening, and an auditable two-person activation record. Along the way, we confirmed that fake file uploads and EICAR test malware are quarantined safely without leaking internal security details.",
     personas: [
       "Merchant Founder (Al-Noor Tech)",
-      "Admin Operations Maker (OPERATOR)",
-      "Admin Operations Checker (SUPER_ADMIN)",
-      "KYB / Compliance Reviewer (COMPLIANCE)",
+      "Admin Operations Maker",
+      "Admin Operations Checker",
+      "KYB / Compliance Reviewer",
     ],
     estimatedMinutes: 75,
     steps: [
@@ -28,111 +29,200 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 5.1 · The Front Door",
         title: "Merchant Public Landing, Registration, Email Verification, Login & Google OAuth",
         narrative:
-          "Tariq visits the public Merchant Portal landing page to test fee math across Libya's payment rails before registering Al-Noor Tech LLC. Along the way, we verify every public auth lifecycle route, the retired identity-verification endpoint, Google OAuth state exchange, and hardened cookie + CSRF transport.",
+          "Tariq visits the public Merchant Portal landing page to preview how Libya's payment rails work and test exact LYD fee calculations before registering Al-Noor Tech LLC. Here you verify the public simulator, decimal fee math, maintenance banner, full registration and email verification flow, login with 2FA, password reset, Google sign-in, and session cookie + CSRF protection.",
         portal: "merchant-front",
         routePath: "/",
         persona: "Merchant Founder (Al-Noor Tech)",
         requiredAuthorities: [],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Confirm your target deployed environment (`{{serverHost}}`) is configured in UAT Studio Run Settings and have your provisioned Merchant, Admin (Maker), and Admin (Checker) credentials ready.",
+          "Open your configured email inbox (`{{maildev}}` or your environment's SMTP inbox) in a separate browser tab so you can read verification emails, password-reset links, and OTP codes immediately.",
+          "Open an incognito/private browser window at `{{merchantFront}}` (Merchant Portal) so no existing session cookie interferes with public landing and signup flows.",
+          "Keep a terminal open ready to run `curl` checks against the Merchant Edge BFF at `{{merchantApi}}`.",
+        ],
+        glossary: [
+          {
+            term: "Edge BFF (Backend-for-Frontend)",
+            meaning:
+              "The public-facing HTTP gateway (`merchant-edge` at `{{merchantApi}}`) that browsers and curl talk to. It enforces cookies, CSRF headers, and rate limits before forwarding requests over encrypted mTLS to the core engine (`{{coreLive}}`).",
+          },
+          {
+            term: "Fee Bearer Mode",
+            meaning:
+              "Who pays the payment processing fee: `MERCHANT_ABSORBS` (customer pays the sticker price, fee deducted from merchant), `PAYER_SURCHARGE` (fee added on top for the customer), or `SPLIT` (shared between both).",
+          },
+          {
+            term: "LYD & Dirhams",
+            meaning:
+              "Libyan Dinars use 3 decimal places (1 LYD = 1,000 dirhams, e.g., `125.750 LYD`). All money math uses exact decimal arithmetic, never floating-point numbers.",
+          },
+          {
+            term: "CSRF Header (`x-pg-csrf: 1`)",
+            meaning:
+              "A custom HTTP header required on every state-changing request (`POST`/`PUT`/`DELETE`) when using browser session cookies, blocking cross-site request forgery attacks.",
+          },
+          {
+            term: "HttpOnly Session Cookie",
+            meaning:
+              "A browser cookie that JavaScript cannot read (`document.cookie` cannot see it), protecting login sessions from cross-site scripting (XSS) theft.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Public onboarding and authentication are the outermost attack surface of the merchant edge. They must convert legitimate Libyan businesses smoothly while enforcing CSRF protection, strict Decimal fee previews, MFA readiness, and zero legacy identity-bypass endpoints.",
+            "Public signup and sign-in pages are the outermost security perimeter of the Merchant Portal. They must explain fees clearly to Libyan businesses while stopping CSRF attacks, password enumeration, and legacy identity-bypass endpoints.",
           underTheHood:
-            "`merchant-edge` terminates public HTTPS, enforces `SESSION_COOKIE_MODE` HttpOnly cookies alongside `x-pg-csrf: 1`, and forwards auth payloads over mTLS 1.3 to `core-rs`, which owns bcrypt hashing, email verification tokens, MFA challenge issuance, and Google OAuth nonce/exchange validation.",
+            "Browser traffic enters through `merchant-edge` (`{{merchantApi}}`), which validates the HttpOnly session cookie and requires `x-pg-csrf: 1` on mutations before proxying over mTLS 1.3 to `core-rs`. The core engine handles bcrypt cost-12 password hashing, cryptographically random verification/MFA tokens, explicit session-expiry clock checks, and Google OAuth exchange verification.",
           keyInvariants: [
-            "Landing fee calculations use `decimal.js` (4 dp internal, 2/3 dp display)—never IEEE-754 floats.",
-            "`POST /auth/verify-identity` permanently returns `410 IDENTITY_VERIFICATION_RETIRED` so legacy bypass flows cannot be revived.",
-            "Under `SESSION_COOKIE_MODE`, every state-changing merchant request without `x-pg-csrf: 1` is rejected before reaching `core-rs`.",
-            "Maintenance mode banner renders dynamically from public runtime status without requiring authentication.",
+            "Landing-page fee previews compute exact decimal totals (never IEEE-754 floating-point drift like `.0000000001`).",
+            "The retired endpoint `POST /api/v1/merchant/auth/verify-identity` permanently returns HTTP `410` with code `IDENTITY_VERIFICATION_RETIRED`.",
+            "When authenticating with an HttpOnly session cookie, every `POST`/`PUT`/`DELETE` request missing `x-pg-csrf: 1` is blocked with HTTP `403` before reaching the core engine.",
+            "The maintenance mode banner reads public runtime status safely without requiring login or exposing internal admin details.",
           ],
           guideRefs: ["book-1-chapter-1.1", "book-1-chapter-1.2", "book-9-chapter-9.1"],
           academyRefs: ["m1", "m2", "m4"],
           watchOutFor: [
-            "Ensure `SESSION_COOKIE_MODE` is tested with both browser cookies and missing `x-pg-csrf` header to confirm CSRF enforcement.",
-            "Verify Google OAuth finish route rejects replayed or expired exchange codes cleanly.",
+            "Always send API checks to `{{merchantApi}}` (the Merchant Edge BFF), not directly to `{{coreLive}}` (which requires internal server-side mTLS client certificates).",
+            "If you toggle platform maintenance mode during check 3, remember to turn it back off before continuing to signup.",
           ],
         },
         checks: [
           {
             id: "act05-s01-c01",
             kind: "UI_BUTTON",
-            label: "Aurora Ledger HeroDemo 5-rail interactive simulator",
+            label: "Interactive 5-rail payment simulator on the public landing page",
             detail:
-              "On `/`, switch across all 5 simulated rails inside `HeroDemo` (Sadad, Edfali, Moamalat, LYPay, MobiCash) and inspect the live status timeline and Arabic/English labels.",
+              "Verify the interactive payment flow preview on the Merchant Portal home page switches cleanly across all 5 Libyan payment rails in both English and Arabic.",
+            howTo: [
+              "Open `{{merchantFront}}/` in an incognito browser window and open DevTools (`F12` → Console tab).",
+              "Locate the interactive payment rail simulator in the hero section near the top of the page.",
+              "Click each of the 5 payment rails one by one: Sadad, Edfali, Moamalat, LYPay, and MobiCash.",
+              "Click the language switcher (`EN` / `AR`) in the top navigation bar and repeat clicking through the rails in Arabic (RTL layout).",
+            ],
             expectedOutcome:
-              "Each rail updates the simulated flow preview cleanly with zero console errors and synchronized EN/AR copy.",
+              "Each rail updates the simulated payment steps and status timeline cleanly in both English (LTR) and Arabic (RTL) with zero console errors or untranslated keys.",
           },
           {
             id: "act05-s01-c02",
             kind: "UI_BUTTON",
-            label: "FeePreview decimal.js calculator across all 3 fee bearers",
+            label: "Exact LYD decimal fee calculator across all 3 fee-bearer modes",
             detail:
-              "In `FeePreview` on `/`, enter `125.750` LYD and toggle `MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, and `SPLIT` fee bearer modes.",
+              "Verify the public fee calculator computes exact Libyan Dinar amounts (3 decimal places, 1 LYD = 1,000 dirhams) with zero floating-point rounding drift.",
+            howTo: [
+              "Scroll down on `{{merchantFront}}/` to the interactive Fee Calculator section.",
+              "Type `125.750` into the transaction amount field.",
+              "Select `MERCHANT_ABSORBS` (Merchant Pays Fee) and note the Payer Total, Gateway Fee, Platform Fee, and Merchant Net amounts.",
+              "Switch to `PAYER_SURCHARGE` (Customer Pays Fee), then to `SPLIT` (Shared Fee), verifying the numbers add up cleanly in every mode.",
+            ],
             expectedOutcome:
-              "Payer total, gateway fee, platform fee, and merchant net reconcile to exact Decimal values (zero floating-point drift like `.0000000001`).",
+              "Payer total, gateway fee, platform fee, and merchant net reconcile to exact decimal LYD figures in all 3 modes with no floating-point artifacts (like `125.7500000001`).",
           },
           {
             id: "act05-s01-c03",
             kind: "ROUTE",
-            label: "Maintenance banner check on public landing & login",
+            label: "Public maintenance banner on landing and login pages",
             detail:
-              "Verify the public maintenance status banner renders when platform maintenance mode is enabled and stays absent under normal operation on `/` and `/login`.",
+              "Verify the maintenance notice stays hidden during normal operation and displays bilingual advisory text on `/` and `/login` whenever maintenance mode is enabled.",
+            howTo: [
+              "On `{{merchantFront}}/` and `{{merchantFront}}/login`, confirm no maintenance warning banner appears while the platform is operating normally.",
+              "In a second browser window signed into Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) account, open System Settings and check (or temporarily toggle) platform maintenance mode if permitted, then reload `{{merchantFront}}/` and `/login`.",
+              "Toggle the language switcher (`EN` / `AR`) to inspect both English and Arabic banner copy, then turn maintenance mode back off.",
+            ],
             expectedOutcome:
-              "Maintenance notice displays bilingual advisory text without crashing public routes or exposing admin diagnostics.",
+              "No banner appears during normal operation; when maintenance mode is active, a clean bilingual notice displays on `/` and `/login` without crashing public routes or leaking internal diagnostics.",
           },
           {
             id: "act05-s01-c04",
             kind: "API",
-            label: "Registration & email verification lifecycle (`/register`, `/verify-email`)",
+            label: "New merchant registration, resend verification, and email verification",
             detail:
-              "Submit registration on `/register` (`POST /auth/register`), request a resend (`POST /auth/email/resend`), then complete `/verify-email` (`POST /auth/email/verify`).",
+              "Register a brand-new founder account for Al-Noor Tech LLC, test resending the verification email, and confirm the verification link activates the email address.",
+            howTo: [
+              "Navigate to `{{merchantFront}}/register` and fill in name `Tariq Al-Mansouri`, email `tariq.alnoor@example.ly`, and a strong password (e.g., `AlNoor#2026!Pass`), then click Register.",
+              "Open the configured email inbox (`{{maildev}}` or your environment's SMTP inbox) and confirm a verification email arrived for `tariq.alnoor@example.ly`.",
+              "Back on the verification notice screen, click Resend Verification Email (and click it repeatedly to verify rate-limiting protection triggers cleanly).",
+              "Click the newest verification link in the email inbox (opens `/verify-email?token=...`) and wait for confirmation.",
+            ],
             expectedOutcome:
-              "Account is created in unverified state, resend respects rate limits, and valid token flips email verification to true.",
+              "Registration creates an unverified account, resend delivers a fresh email while honoring rate limits, and visiting the valid verification link marks the email verified.",
           },
           {
             id: "act05-s01-c05",
             kind: "API",
-            label: "Password login, MFA challenge & forgot/reset password",
+            label: "Password login, 2FA verification, and forgot/reset password flow",
             detail:
-              "Exercise `/login` (`POST /auth/login`), complete 2FA (`POST /auth/mfa/verify`), and test `/forgot-password` + `/reset-password` end-to-end.",
+              "Verify wrong passwords do not reveal whether an email exists, valid sign-in completes 2FA cleanly, and password reset replaces the old password.",
+            howTo: [
+              "Go to `{{merchantFront}}/login` and try signing in as `tariq.alnoor@example.ly` with an intentionally wrong password (`WrongPass!123`), then try an unregistered email (`nobody@example.ly`). Compare both error messages.",
+              "Sign in with the valid password (or with your provisioned Merchant account for this environment) and complete the 2FA challenge if prompted.",
+              "Sign out, click Forgot Password (`/forgot-password`), submit `tariq.alnoor@example.ly`, and open the reset email in the configured email inbox (`{{maildev}}` or your SMTP inbox).",
+              "Follow the `/reset-password` link, set a new password (`AlNoor#2026!New`), confirm the old password is now rejected, and sign in with the new password.",
+            ],
             expectedOutcome:
-              "Invalid passwords fail without user enumeration; valid MFA issues session; password reset rotates hash and invalidates old sessions.",
+              "Wrong-password and unknown-email errors return the same generic failure (no user enumeration); valid login + 2FA issues a session; password reset rotates the hash and invalidates the old password.",
           },
           {
             id: "act05-s01-c06",
             kind: "ROUTE",
-            label: "Google OAuth start, callback & finish (`/auth/google/finish`)",
+            label: "Google OAuth start, callback, and invalid exchange rejection",
             detail:
-              "Initiate `GET /auth/google/start`, follow callback to `/auth/google/finish`, and submit `POST /auth/google/exchange`.",
+              "Verify the Google OAuth flow initiates cleanly when configured and rejects tampered or replayed exchange codes on `/auth/google/finish`.",
+            howTo: [
+              "On `{{merchantFront}}/login`, inspect the Continue with Google button (if Google OAuth is configured in the target environment, click it to observe the redirect to `/api/v1/merchant/auth/google/start`).",
+              "Open `{{merchantFront}}/auth/google/finish?code=tampered-invalid-code&state=bad-state` directly in the browser.",
+              "Also run the curl command below to test submitting a tampered exchange code directly to the Merchant Edge BFF.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/merchant/auth/google/exchange\" -H 'Content-Type: application/json' -d '{\"code\":\"tampered-invalid-code\",\"state\":\"bad-state\"}'",
             expectedOutcome:
-              "OAuth state/PKCE checks succeed for valid exchanges and reject tampered/replayed codes with 400/401.",
+              "Tampered, expired, or replayed OAuth exchange codes are rejected cleanly with HTTP `400` or `401` and a friendly error screen (never a 500 crash or accidental session).",
           },
           {
             id: "act05-s01-c07",
             kind: "INVARIANT",
-            label: "Retired identity verification endpoint returns 410",
+            label: "Retired identity-verification endpoint permanently returns HTTP 410",
             detail:
-              "Send a request to `/auth/verify-identity` on the merchant edge/core API.",
+              "Confirm the retired legacy identity-verification endpoint can never be abused as an authentication bypass.",
+            howTo: [
+              "Run the exact `curl` command below in your terminal against the Merchant Edge BFF (`{{merchantApi}}`).",
+              "Inspect the HTTP status line and JSON error code returned in the response body.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/merchant/auth/verify-identity\" -H 'Content-Type: application/json' -H 'x-pg-csrf: 1' -d '{}'",
             expectedOutcome:
-              "Returns HTTP `410` with error code `IDENTITY_VERIFICATION_RETIRED` on the Rust stack.",
+              "Returns HTTP `410 Gone` with error code `IDENTITY_VERIFICATION_RETIRED`.",
           },
           {
             id: "act05-s01-c08",
             kind: "INVARIANT",
-            label: "`SESSION_COOKIE_MODE` + `x-pg-csrf: 1` enforcement",
+            label: "Session cookie mode enforces the `x-pg-csrf: 1` header on mutations",
             detail:
-              "Issue an authenticated `POST` mutation using only the HttpOnly session cookie first without `x-pg-csrf: 1`, then with `x-pg-csrf: 1`.",
+              "Prove that authenticating with an HttpOnly session cookie alone cannot perform a state-changing request unless the `x-pg-csrf: 1` header is also present.",
+            howTo: [
+              "Have your provisioned Merchant email (`<MERCHANT_EMAIL>`) and password (`<MERCHANT_PASSWORD>`) for the target environment ready.",
+              "Run the command below (replacing `<MERCHANT_EMAIL>` and `<MERCHANT_PASSWORD>`) to sign in and save the HttpOnly cookie jar to `/tmp/merchant-cookies.txt`, then send a `POST` request first WITHOUT `x-pg-csrf: 1` and second WITH `x-pg-csrf: 1`.",
+              "Compare the HTTP status codes of both requests.",
+            ],
+            command:
+              "curl -k -s -c /tmp/merchant-cookies.txt -X POST \"{{merchantApi}}/api/v1/merchant/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<MERCHANT_EMAIL>\",\"password\":\"<MERCHANT_PASSWORD>\"}' >/dev/null && echo '--- WITHOUT CSRF (expect 403) ---' && curl -k -s -o /dev/null -w '%{http_code}\\n' -b /tmp/merchant-cookies.txt -X POST \"{{merchantApi}}/api/v1/merchant/auth/logout\" && echo '--- WITH CSRF (expect 200/204) ---' && curl -k -s -o /dev/null -w '%{http_code}\\n' -b /tmp/merchant-cookies.txt -H 'x-pg-csrf: 1' -X POST \"{{merchantApi}}/api/v1/merchant/auth/logout\"",
             expectedOutcome:
-              "Request without `x-pg-csrf: 1` is blocked with 403 CSRF error; request with header succeeds.",
+              "The `POST` request without `x-pg-csrf: 1` is blocked with HTTP `403` before reaching the core engine; adding `-H 'x-pg-csrf: 1'` succeeds (`200` or `204`).",
           },
           {
             id: "act05-s01-c09",
             kind: "PARITY",
-            label: "Rust auth cookie, MFA entropy & bcrypt cost-12 contract conformance",
+            label: "Auth response contract, HttpOnly cookie flags, and Authorization forwarding",
             detail:
-              "Verify `core-rs` responses for `/auth/login`, `/auth/mfa/verify`, and bearer passthrough when `Authorization` header is present (`DEV-014`, `DEV-015`, `DEV-016`, `DEV-082`).",
+              "Verify login responses set hardened cookie flags (`HttpOnly`, `SameSite`), check session expiry strictly against the server clock, hash passwords with bcrypt cost 12, and forward explicit `Authorization` headers verbatim.",
+            howTo: [
+              "Run the `curl -k -i` login command below (replacing `<MERCHANT_EMAIL>` and `<MERCHANT_PASSWORD>`) and inspect the `Set-Cookie` headers and JSON response fields.",
+              "Verify the session cookie includes `HttpOnly` and `SameSite` flags and never echoes the password or raw bcrypt hash.",
+              "Check that sending an invalid `Authorization: Bearer invalid-token` header to `/api/v1/merchant/auth/me` is forwarded and rejected cleanly with `401`.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/merchant/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<MERCHANT_EMAIL>\",\"password\":\"<MERCHANT_PASSWORD>\"}' && echo '--- BAD BEARER (expect 401) ---' && curl -k -s -o /dev/null -w '%{http_code}\\n' -H 'Authorization: Bearer invalid-token' \"{{merchantApi}}/api/v1/merchant/auth/me\"",
             expectedOutcome:
-              "Wire payloads, status codes, cookie flags, and session expiry behavior conform to the documented contract.",
+              "Login sets hardened `HttpOnly` cookies and returns documented user/session JSON; invalid bearer tokens are rejected with HTTP `401`.",
           },
         ],
         apis: [
@@ -153,7 +243,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding", "cli-dev-users"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Auth wire contract conforms to project-design. Rust forwards caller Authorization verbatim (DEV-014), sources MFA/token bytes from CSPRNG UUIDv4 (DEV-015), checks session `exp` against explicit clock (DEV-016), and hashes passwords with bcrypt cost 12 (DEV-082).",
+          note: "Authentication follows the documented wire contract: the edge forwards any caller `Authorization` header verbatim, MFA and verification tokens use cryptographically random UUIDv4 bytes, session expiry is checked explicitly against the server clock, and passwords are hashed with bcrypt cost 12.",
           deviationIds: ["DEV-014", "DEV-015", "DEV-016", "DEV-082"],
         },
       },
@@ -163,102 +253,177 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 5.2 · The Five-Step KYB Dossier",
         title: "Merchant Self-Service 5-Step KYB Onboarding Wizard",
         narrative:
-          "After verifying email and enrolling MFA, Tariq enters `/portal/onboarding` to file Al-Noor Tech's business profile, beneficial ownership structure, commercial registry documents, and Libyan settlement bank details—exposing BUG-06 on Step 4 before submitting, withdrawing, and re-submitting a clean application.",
+          "After verifying email and enrolling 2FA, Tariq opens `/portal/onboarding` to submit Al-Noor Tech LLC's legal profile, beneficial owners (capped at 100% total ownership), commercial registry documents (guarded by magic-byte inspection and a 10 MiB limit), and Libyan settlement bank details—verifying that Step 4 bank saving works reliably (regression check for BUG-06), then submitting, withdrawing, and re-submitting a clean application.",
         portal: "merchant-front",
         routePath: "/portal/onboarding",
         persona: "Merchant Founder (Al-Noor Tech)",
         requiredAuthorities: ["MERCHANT_ONBOARDING_SELF"],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Keep the newly registered `tariq.alnoor@example.ly` account from Scene 5.1 signed in at `{{merchantFront}}` (or register a fresh account if needed; you can clear old onboarding drafts via Data Lab action `Scoped Reset: Onboarding Drafts & KYB Revalidations`).",
+          "Have a TOTP authenticator app (or `oathtool` / browser extension) handy so you can enroll 2FA in check 1.",
+          "Prepare three synthetic test files in `/tmp` using the command in check 4: a valid PDF, a plain text file disguised as `.pdf`, and an 11 MiB oversized file. Never upload real personal IDs.",
+        ],
+        glossary: [
+          {
+            term: "KYB (Know Your Business)",
+            meaning:
+              "Regulatory verification of a company's legal existence, commercial registration, tax status, and real human owners before allowing it to accept customer money.",
+          },
+          {
+            term: "Beneficial Owner (UBO)",
+            meaning:
+              "Ultimate Beneficial Owner—any real person who owns or controls 25% or more of the business. Combined ownership across listed owners can never exceed 100%.",
+          },
+          {
+            term: "Magic-Byte Sniffing",
+            meaning:
+              "Checking the actual first bytes of an uploaded file (e.g., `%PDF-` for PDFs) rather than trusting the `.pdf` filename extension or browser MIME header, blocking disguised scripts or executables.",
+          },
+          {
+            term: "Encrypted Object Store (`pgos1`)",
+            meaning:
+              "The platform's shared encrypted file storage service where uploaded KYB scans are stored as encrypted blobs (never plaintext on disk) and referenced by `storage_object_id`.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Libyan PSP regulations require complete KYB dossiers—legal identity, 25%+ UBO disclosure, magic-byte verified documents, and payout IBAN—before activating live settlement.",
+            "Central Bank of Libya PSP rules require complete business identity, beneficial ownership disclosure, authentic document scans, and a verified payout IBAN before a merchant can collect live funds.",
           underTheHood:
-            "`core-rs` stores the draft `join_requests` row, validates UBO ownership totals (`<= 100%`), sniffs raw file magic bytes (rejecting renamed executables or >10 MiB payloads), stages encrypted blobs in the shared pgos1 object store (`storage_objects`), and triggers `KybScanWorker` asynchronously.",
+            "The wizard persists a draft join request in PostgreSQL, validates UBO ownership totals (`<= 100%`), inspects raw file magic bytes and enforces a 10 MiB cap, encrypts uploaded files into the shared `pgos1` object store, and queues `KybScanWorker` to run antivirus scanning asynchronously.",
           keyInvariants: [
-            "MFA enrollment is enforced before KYB submission can proceed.",
-            "Sum of beneficial owner percentages can never exceed 100%.",
-            "KYB uploads enforce magic-byte verification (PDF/PNG/JPEG only) and a hard 10 MiB cap regardless of file extension or MIME header.",
-            "Draft withdrawal cleanly transitions status and preserves an immutable audit record.",
+            "Enrolling 2FA (MFA) is mandatory before an onboarding application can be submitted.",
+            "The sum of beneficial owner ownership percentages can never exceed 100%.",
+            "KYB document uploads enforce magic-byte verification (PDF/PNG/JPEG only) and a hard 10 MiB size cap regardless of file extension.",
+            "Withdrawing a submitted application transitions status cleanly while keeping an immutable audit trail.",
           ],
           guideRefs: ["book-9-chapter-9.1", "book-9-chapter-9.2"],
           academyRefs: ["m4", "lab-kyb-desk"],
           watchOutFor: [
-            "BUG-06: On Step 4 (Bank Details), verify whether the Save button is missing and whether `saveProfile` omits payout bank fields when saving.",
-            "Do not test with real personal IDs; use synthetic PDF/PNG fixtures.",
+            "BUG-06 regression check: Step 4 (Bank Details) previously lacked a dedicated Save action and omitted bank fields in profile saves. Confirm payout bank fields now save and survive a full page reload.",
+            "Use synthetic test PDFs/PNGs only—never upload real passports, national IDs, or bank statements.",
           ],
         },
         checks: [
           {
             id: "act05-s02-c01",
             kind: "INVARIANT",
-            label: "MFA gate blocks onboarding submission until 2FA is active",
+            label: "2FA (MFA) gate blocks onboarding submission until 2FA is active",
             detail:
-              "Open `/portal/onboarding` with a newly registered user who has not enabled MFA yet, then enroll TOTP MFA and reload.",
+              "Confirm a brand-new merchant user cannot submit a KYB application until they enroll TOTP two-factor authentication.",
+            howTo: [
+              "Sign in at `{{merchantFront}}` as the newly registered `tariq.alnoor@example.ly` user (before enabling 2FA) and open `{{merchantFront}}/portal/onboarding`.",
+              "Observe the 2FA requirement gate/banner blocking onboarding submission.",
+              "Follow the prompt to enroll TOTP 2FA (scan the QR code or copy the base32 secret into an authenticator app, then enter the 6-digit code).",
+              "Reload `{{merchantFront}}/portal/onboarding`.",
+            ],
             expectedOutcome:
-              "Wizard presents the MFA requirement banner/gate until MFA is verified, then unlocks all 5 steps.",
+              "Before 2FA enrollment, submission is blocked with a clear MFA prompt; once 2FA is verified and the page reloads, all 5 onboarding steps unlock.",
           },
           {
             id: "act05-s02-c02",
             kind: "API",
-            label: "Step 1 — Business Profile persistence (`GET/PUT /onboarding/join-request`)",
+            label: "Step 1 — Business Profile saves and survives full page reload",
             detail:
-              "Fill Al-Noor Tech LLC legal name, trade name, commercial registration number, MCC/industry, Tripoli address, and contact details; click Save and reload page.",
+              "Fill in Al-Noor Tech LLC's legal profile on Step 1, save the draft, and reload the browser to confirm persistence.",
+            howTo: [
+              "On Step 1 (Business Profile) of `/portal/onboarding`, enter Legal Name `Al-Noor Tech LLC`, Trade Name `Al-Noor Tech`, Commercial Registry `CR-TRI-2026-0041`, Industry/MCC `Electronics & Software`, City `Tripoli`, and contact details.",
+              "Click Save / Continue to Step 2 and open DevTools (`F12` → Network tab) to confirm `PUT /api/v1/merchant/onboarding/join-request` returns HTTP `200`.",
+              "Press `F5` to reload the browser page and verify Step 1 re-hydrates every saved field from `GET /api/v1/merchant/onboarding/join-request`.",
+            ],
             expectedOutcome:
-              "`PUT /onboarding/join-request` persists fields and `GET /onboarding/join-request` hydrates them identically after reload.",
+              "All business profile fields save cleanly with HTTP `200` and appear identically after reloading the page.",
           },
           {
             id: "act05-s02-c03",
             kind: "API",
-            label: "Step 2 — Beneficial Owners CRUD & 100% cap (`POST/DELETE /onboarding/beneficial-owners`)",
+            label: "Step 2 — Beneficial Owners add/delete and 100% ownership cap",
             detail:
-              "Add Tariq (60%) and Salma (40%), attempt to add a third owner (10%) to trigger >100% rejection, then test deleting and re-adding Salma.",
+              "Add two owners totaling 100%, confirm the server blocks adding a third owner that exceeds 100%, and verify deleting and re-adding an owner works cleanly.",
+            howTo: [
+              "Move to Step 2 (Beneficial Owners) of `/portal/onboarding`.",
+              "Add owner #1: `Tariq Al-Mansouri` with `60%` ownership.",
+              "Add owner #2: `Salma Ben-Ali` with `40%` ownership and check that the ownership total displays `100%`.",
+              "Try adding owner #3 (`Karim Test`, `10%`) to push the total to `110%` and observe the rejection.",
+              "Delete `Salma Ben-Ali`, verify the total drops to `60%`, then re-add `Salma Ben-Ali` at `40%`.",
+            ],
             expectedOutcome:
-              "Total ownership indicator accurately sums to 100%; >100% addition is rejected server-side; delete removes row cleanly.",
+              "Ownership total sums to `100%`, adding a 10% third owner is rejected server-side with HTTP `400`, and deleting/re-adding an owner updates the list cleanly.",
           },
           {
             id: "act05-s02-c04",
             kind: "API",
-            label: "Step 3 — KYB Document upload across 9 doc types, magic-byte & 10 MiB guards",
+            label: "Step 3 — KYB document uploads, magic-byte sniffing, and 10 MiB size cap",
             detail:
-              "Upload valid PDF/PNG/JPEG files across required types (`COMMERCIAL_REGISTRY`, `TAX_CERTIFICATE`, `ID_CARD`, etc.), then test uploading a `.pdf`-renamed text file and an >10 MiB file (`POST /onboarding/kyb-documents`).",
+              "Upload valid PDFs across required document types, then prove disguised text files and files larger than 10 MiB are rejected regardless of filename extension.",
+            howTo: [
+              "Run the shell command below to create three test files: `/tmp/valid-kyb.pdf` (real PDF header), `/tmp/spoofed.pdf` (plain text disguised as `.pdf`), and `/tmp/too-large.pdf` (11 MiB PDF).",
+              "On Step 3 (KYB Documents) of `/portal/onboarding`, upload `/tmp/valid-kyb.pdf` for required document types (such as Commercial Registry, Tax Certificate, and Owner ID Card).",
+              "Try uploading `/tmp/spoofed.pdf` and inspect the error response in the UI and Network tab.",
+              "Try uploading `/tmp/too-large.pdf` and inspect the size-limit rejection.",
+            ],
+            command:
+              "printf '%%PDF-1.4\\n1 0 obj<<>>endobj\\ntrailer<<>>\\n%%%%EOF\\n' > /tmp/valid-kyb.pdf && echo 'this is plain text not a pdf' > /tmp/spoofed.pdf && { printf '%%PDF-1.4\\n'; dd if=/dev/zero bs=1M count=11 2>/dev/null; } > /tmp/too-large.pdf && ls -lh /tmp/valid-kyb.pdf /tmp/spoofed.pdf /tmp/too-large.pdf",
             expectedOutcome:
-              "Valid files upload with `PENDING_SCAN` status; spoofed magic bytes and >10 MiB payloads are rejected with 400/413.",
+              "Valid PDFs upload cleanly and enter `PENDING_SCAN` status; the disguised text `.pdf` fails magic-byte validation (`400`) and the 11 MiB file fails the 10 MiB cap (`400` or `413`).",
           },
           {
             id: "act05-s02-c05",
             kind: "UI_BUTTON",
-            label: "Step 4 — Bank Details & BUG-06 reproduction check",
+            label: "Step 4 — Settlement Bank Details persistence (BUG-06 regression check)",
             detail:
-              "Fill Bank Name, Account Holder, and Libyan IBAN on Step 4. Inspect whether a dedicated Save button exists and inspect the `PUT /onboarding/join-request` payload from `saveProfile`.",
+              "Fill in Al-Noor Tech's Libyan bank payout details on Step 4 and verify they save reliably and reload without data loss (verifying the fix for BUG-06).",
+            howTo: [
+              "Navigate to Step 4 (Bank Details) of `/portal/onboarding`.",
+              "Enter Bank Name `Jumhouria Bank`, Account Holder `Al-Noor Tech LLC`, and a synthetic Libyan IBAN (e.g., `LY38021000021000012345678`).",
+              "Open DevTools (`F12` → Network tab), click Save / Continue, and inspect the `PUT /api/v1/merchant/onboarding/join-request` request payload.",
+              "Reload the page (`F5`) and return to Step 4 to confirm all three bank fields remained saved.",
+            ],
             expectedOutcome:
-              "Explicitly records BUG-06 status: reproduces missing Step 4 Save button and omitted payout fields in `saveProfile` (or verifies fix if patched).",
+              "Step 4 saves cleanly, the `PUT` payload includes all payout bank fields, and reloading preserves them (if a Save button is missing or fields drop on reload, mark FAILED and cite BUG-06).",
           },
           {
             id: "act05-s02-c06",
             kind: "UI_BUTTON",
-            label: "Step 5 — Submit Application (`POST /onboarding/submit`) & Withdraw (`POST /onboarding/join-request/withdraw`)",
+            label: "Step 5 — Submit application, withdraw draft, and re-submit",
             detail:
-              "Complete checklist summary on Step 5, click Submit Application, verify status moves to `SUBMITTED`, then test Withdraw and re-submit.",
+              "Submit the completed 5-step application, verify draft fields lock, withdraw it back to editable state, and re-submit so Admin Operations can review it in Scene 5.3.",
+            howTo: [
+              "On Step 5 (Review & Submit), confirm all checklist sections show green/complete and click Submit Application.",
+              "Verify the application status badge changes to `SUBMITTED` and form fields become read-only.",
+              "Click Withdraw Application and confirm the withdrawal dialog.",
+              "Verify the status updates cleanly, then re-submit the application so Al-Noor Tech LLC is waiting in the Admin Join Requests queue for Scene 5.3.",
+            ],
             expectedOutcome:
-              "Submit locks editable draft fields and puts request in admin queue; Withdraw returns request to withdrawn/re-editable flow with audit trail.",
+              "Submitting locks edits and places Al-Noor Tech in the admin review queue; withdrawing transitions cleanly with an audit entry; re-submitting returns it to `SUBMITTED`.",
           },
           {
             id: "act05-s02-c07",
             kind: "UI_BUTTON",
-            label: "KYB re-verification replacement upload flow",
+            label: "KYB document replacement upload after admin request",
             detail:
-              "When an admin requests a replacement document (or revalidation), return to `/portal/onboarding` and upload the replacement artifact.",
+              "Verify that when a compliance reviewer asks for a replacement document, the merchant can upload a new version without erasing the original historical file.",
+            howTo: [
+              "In Scene 5.4 (or right now using a second tab logged into Admin Portal at `{{adminFront}}/kyb`), open one of Al-Noor Tech's uploaded KYB documents and trigger Request Replacement with a short note.",
+              "Return to `{{merchantFront}}/portal/onboarding` (or the KYB notice banner) as Tariq and observe the replacement request prompt.",
+              "Upload `/tmp/valid-kyb.pdf` as the replacement document.",
+            ],
             expectedOutcome:
-              "Replacement links to the prior document chain, resets scan status to `PENDING_SCAN`, and notifies reviewers without deleting historical blobs.",
+              "The replacement links to the prior document record, starts in `PENDING_SCAN`, notifies compliance reviewers, and keeps the previous document intact in history.",
           },
           {
             id: "act05-s02-c08",
             kind: "PARITY",
-            label: "Rust onboarding routes & pgos1 object-storage staging contract conformance",
+            label: "Encrypted object-store staging for uploaded KYB files",
             detail:
-              "Verify `GET/PUT /onboarding/join-request`, beneficial owners, and KYB uploads behave identically on Rust `core-rs` (`DEV-090`).",
+              "Verify uploaded KYB files are stored as encrypted blobs in the shared object store (referenced by `storage_object_id` / `storage_key`) rather than unencrypted database byte columns.",
+            howTo: [
+              "Open DevTools (`F12` → Network tab) on `/portal/onboarding` and inspect the JSON response from `GET /api/v1/merchant/onboarding/join-request`.",
+              "Confirm each uploaded KYB document entry reports metadata (filename, MIME type, byte size, SHA-256 hash, scan status) and never dumps raw file bytes or encryption keys in the API payload.",
+              "Verify in Scene 5.4 that Admin preview decrypts and streams the uploaded PDF cleanly from the encrypted object store.",
+            ],
             expectedOutcome:
-              "Both stacks stage encrypted blobs via the object store, enforce magic bytes/size caps, and return matching JSON shapes.",
+              "KYB upload responses match the documented JSON schema, blobs stage strictly via the encrypted object store, and no raw ciphertext or keys leak into API responses.",
           },
         ],
         apis: [
@@ -276,7 +441,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding"],
         rustParity: {
           status: "EXACT",
-          note: "Onboarding endpoints and pgos1 object-storage staging conform to the documented contract; Rust reads bytes strictly via `storage_object_id` / `storage_key` (DEV-090).",
+          note: "All onboarding routes and encrypted `pgos1` object-storage staging conform to the documented contract; uploaded document bytes are read exclusively through the object store via `storage_object_id` / `storage_key`.",
           deviationIds: ["DEV-090"],
         },
         knownBugIds: ["BUG-06"],
@@ -287,7 +452,7 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 5.3 · Screening & Four-Eyes Activation",
         title: "Admin-Assisted Onboarding & Join Request Four-Eyes Review",
         narrative:
-          "On the Admin Back Office LAN, Operations also tests white-glove admin-assisted onboarding for a partner branch, then reviews Al-Noor Tech's submitted join request: running sanctions screening, editing profile/UBOs/KYB docs, pausing the SLA with Request Information, and executing four-eyes Approve/Reject via safeguard cards.",
+          "Switching to the Admin Portal, Operations tests creating a white-glove admin-assisted merchant invite (with a one-time invitation token), then reviews Al-Noor Tech's submitted join request: assigning it, editing profile/UBOs/KYB files, running sanctions screening, pausing the SLA clock with Request Information, testing a four-eyes rejection on a test draft, and completing four-eyes approval so Al-Noor Tech becomes an active merchant.",
         portal: "admin-front",
         routePath: "/join-requests",
         persona: "Admin Operations Maker (OPERATOR) + Admin Checker (SUPER_ADMIN)",
@@ -298,105 +463,182 @@ export const ACTS_05_08: StoryAct[] = [
           "APPROVAL_DECIDE",
         ],
         estimatedMinutes: 20,
+        beforeYouStart: [
+          "Open two separate browser profiles or windows at `{{adminFront}}` (Admin Portal): sign in to Window A using your provisioned Admin (Maker) account and Window B using a separate provisioned Admin (Checker) account.",
+          "Ensure Al-Noor Tech LLC's application from Scene 5.2 is in `SUBMITTED` status (or create a fresh invite in check 1).",
+          "Keep your configured email inbox (`{{maildev}}` or SMTP inbox) open to verify merchant notification emails.",
+        ],
+        glossary: [
+          {
+            term: "Maker-Checker (Four-Eyes Governance)",
+            meaning:
+              "A security rule where the person who proposes a sensitive action (the Maker) can NEVER approve it themselves; a second authorized admin (the Checker) must review and approve it.",
+          },
+          {
+            term: "Safeguard Card",
+            meaning:
+              "A high-impact confirmation modal that summarizes the blast radius of a dangerous or irreversible action and requires a written reason before submitting.",
+          },
+          {
+            term: "HTTP 202 Accepted (Pending Proposal)",
+            meaning:
+              "Instead of executing a sensitive action immediately, the server returns `202` to confirm a pending approval proposal was created and is now waiting for a Checker.",
+          },
+          {
+            term: "SLA Pause (`INFO_REQUESTED`)",
+            meaning:
+              "When Operations asks a merchant for missing details, the internal review countdown pauses so Operations is not penalized while waiting on the merchant.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Activating a merchant grants access to Libya's payment rails and ledger wallets. No single operator may onboard and activate a merchant alone; screening, KYB review, and four-eyes governance prevent collusion and synthetic-merchant fraud.",
+            "Activating a merchant grants live access to Libyan payment rails and ledger wallets. Requiring sanctions screening, KYB verification, and two-person approval stops insider collusion and synthetic-merchant fraud.",
           underTheHood:
-            "Admin-assisted creation returns a one-time hashed invitation token (never retrievable again). Approving or rejecting a join request creates a `202` `ApprovalRequest` (`subjectType=JOIN_REQUEST`) whose execution atomically provisions the `Merchant`, default `Wallet`, `Application`, and primary merchant user.",
+            "Admin-assisted onboarding generates a one-time invitation token stored only as a cryptographic hash. Approving or rejecting a join request creates a `202` approval proposal (`JOIN_REQUEST`). When the Checker approves, the core engine atomically provisions the Merchant record, default LYD Wallet, primary Application, and Merchant Admin user in one database transaction.",
           keyInvariants: [
-            "Maker ≠ Checker is enforced server-side in `core-rs` for both Approve and Reject proposals.",
-            "Admin-assisted invitation token is shown exactly once in the creation modal and stored only as a cryptographic hash.",
-            "`Request information` pauses the review SLA timer until the merchant responds.",
-            "`JoinRequestExpiryWorker` automatically expires abandoned drafts (30 days) and overdue SLA windows.",
+            "Maker ≠ Checker is enforced server-side for both Approve and Reject proposals—self-approval always fails with HTTP `403`.",
+            "An admin-assisted invitation token is shown exactly once in the creation modal and can never be retrieved again.",
+            "Clicking Request Information transitions status to `INFO_REQUESTED` and pauses the review SLA clock.",
+            "`JoinRequestExpiryWorker` expires abandoned drafts (30 days) and overdue SLA requests without touching approved merchants.",
           ],
           guideRefs: ["book-2-chapter-2.2", "book-9-chapter-9.1", "book-9-chapter-9.2"],
           academyRefs: ["m3", "m4", "lab-approval-desk"],
           watchOutFor: [
-            "Confirm inline checker Approve/Reject banner hides or rejects self-approval when logged in as the Maker.",
-            "Verify `sg-approve-join-request` and `sg-reject-join-request` require a substantive reason before enabling submission.",
+            "Never sign in with the same admin email in both windows—use two distinct provisioned Admin accounts: one as Maker and a separate account as Checker.",
+            "Create a throwaway test draft for the Reject check (check 6) so Al-Noor Tech LLC stays available for the Approve check (check 7).",
           ],
         },
         checks: [
           {
             id: "act05-s03-c01",
             kind: "DIALOG",
-            label: "Admin-assisted onboarding (`/join-requests/new`) & one-time invitation token modal",
+            label: "Admin-assisted onboarding invite and one-time invitation token modal",
             detail:
-              "Create a new merchant invite via `/join-requests/new` (`POST /join-requests/admin-assisted`) and inspect the one-time invitation token modal; reload and confirm token cannot be re-viewed.",
+              "Create a new merchant join request from the Admin Portal and verify the one-time invitation token appears only once and never reappears after reload.",
+            howTo: [
+              "In Window A (Admin Maker), open `{{adminFront}}/join-requests` and click New / Admin-Assisted Onboarding (`/join-requests/new`).",
+              "Fill in a test partner business (e.g., `Benghazi Test Branch LLC`, founder email `branch.test@example.ly`) and submit the form.",
+              "In the One-Time Invitation Token modal that appears, verify the copy button works and copy the token.",
+              "Close the modal, reload the page (`F5`), and open the newly created join request detail view (checking the Network response too).",
+            ],
             expectedOutcome:
-              "Join request is created, one-time token displays with copy button, and subsequent GET responses never expose plaintext token.",
+              "The join request is created, the plaintext invitation token appears once in the creation modal, and after reload neither the UI nor the API ever exposes the plaintext token again.",
           },
           {
             id: "act05-s03-c02",
             kind: "ROUTE",
-            label: "Join Requests queue filters & detail workspace (`/join-requests`, `/join-requests/:id`)",
+            label: "Join Requests queue filters and reviewer self-assignment",
             detail:
-              "Filter `/join-requests` by status/assignee/search, open Al-Noor Tech's detail view, and click `Assign to me`.",
+              "Filter the Join Requests queue by status, assignee, and search text, then open Al-Noor Tech's detail view and assign it to yourself.",
+            howTo: [
+              "In Window A, go to `{{adminFront}}/join-requests`.",
+              "Test filtering by Status (`SUBMITTED`), Assignee (`Unassigned`), and Search (`Al-Noor`).",
+              "Click Al-Noor Tech LLC to open `/join-requests/:id`.",
+              "Click Assign to me and observe the assignee chip and activity/audit feed.",
+            ],
             expectedOutcome:
-              "Queue updates accurately and `Assign to me` binds current operator as reviewer with audit log entry.",
+              "Queue filters narrow rows accurately; clicking Assign to me assigns the request to your Admin Maker account and records an audit entry.",
           },
           {
             id: "act05-s03-c03",
             kind: "UI_BUTTON",
-            label: "Edit Profile, Screening card & `Retry screening` action",
+            label: "Edit business profile, inspect Screening card, and Retry screening",
             detail:
-              "Edit a business profile field inside `/join-requests/:id`, inspect the Screening card (entity + UBO hits), and click `Retry screening`.",
+              "Update a profile detail on the join request, review the sanctions/PEP screening card, and trigger a fresh screening run.",
+            howTo: [
+              "Inside Al-Noor Tech's `/join-requests/:id` detail page, click Edit Profile, adjust a minor field (such as street address or support phone), and click Save.",
+              "Locate the Sanctions & PEP Screening card showing entity and beneficial-owner screening results.",
+              "Click Retry screening and wait for the screening summary to refresh.",
+            ],
             expectedOutcome:
-              "Profile edit saves with before/after audit diff; `Retry screening` re-executes sanctions/PEP screening and refreshes match summary.",
+              "Profile changes persist with a before/after audit diff; Retry screening re-runs sanctions/PEP checks and updates the screening timestamp and verdict.",
           },
           {
             id: "act05-s03-c04",
             kind: "UI_BUTTON",
-            label: "Admin-side UBO CRUD & KYB upload/preview/review/delete",
+            label: "Admin-side beneficial owner edits and KYB document upload/preview/review",
             detail:
-              "Add/edit/remove a UBO on the join request, upload an admin-supplied KYB doc, preview it inline, accept/reject a doc, and test deleting an unapproved draft doc.",
+              "Verify Operations can manage UBOs and upload, preview, accept, reject, or delete unapproved draft KYB files directly inside the join request view.",
+            howTo: [
+              "In the Beneficial Owners section of `/join-requests/:id`, inspect Tariq (60%) and Salma (40%); test editing a note or adding/removing a 0% test entry if allowed without exceeding 100%.",
+              "In the KYB Documents section, upload `/tmp/valid-kyb.pdf` as an admin-supplied document, click Preview to view it inline, and test Accept on Al-Noor Tech's valid documents.",
+              "Upload one extra draft document, test Reject (supplying a rejection reason), and test deleting an unapproved draft document.",
+            ],
             expectedOutcome:
-              "All UBO and KYB operations update checklist completion live and preserve ownership/magic-byte invariants.",
+              "All UBO and KYB actions update the onboarding readiness checklist live while still enforcing the 100% ownership cap and file magic-byte rules.",
           },
           {
             id: "act05-s03-c05",
             kind: "UI_BUTTON",
-            label: "Onboarding Checklist & `Request information` (SLA pause)",
+            label: "7-point Onboarding Checklist and Request Information (SLA pause)",
             detail:
-              "Inspect the 7-point Onboarding Checklist, then trigger `Request information` with a message to Tariq.",
+              "Inspect the onboarding checklist and send a Request Information message to the merchant to verify the SLA timer pauses.",
+            howTo: [
+              "Review the 7-point Onboarding Checklist card on `/join-requests/:id` and verify each completed requirement turns green.",
+              "Click Request information, enter a clear message (e.g., `Please confirm your Tripoli branch phone number`), and submit.",
+              "Check the status badge, SLA timer indicator, and your configured email inbox (`{{maildev}}` or SMTP inbox) for the merchant notification email.",
+              "Have Tariq reply or re-submit from `{{merchantFront}}/portal/onboarding` (or move back to review) so the request is ready for approval in check 7.",
+            ],
             expectedOutcome:
-              "Status transitions to `INFO_REQUESTED`, SLA clock pauses, and merchant receives an email/in-app notice.",
+              "Status transitions to `INFO_REQUESTED`, the review SLA clock pauses, and the configured email inbox receives a bilingual notice addressed to the merchant.",
           },
           {
             id: "act05-s03-c06",
             kind: "DIALOG",
-            label: "Maker `Reject` proposal (`sg-reject-join-request`) → 202 `JOIN_REQUEST`",
+            label: "Maker Reject proposal via safeguard card returns HTTP 202 pending approval",
             detail:
-              "On a test draft request, click Reject, review safeguard card `sg-reject-join-request`, supply reason, and submit.",
+              "Propose rejecting the throwaway test branch invite from check 1 and confirm the safeguard card creates a pending four-eyes approval rather than rejecting immediately.",
+            howTo: [
+              "Open the throwaway `Benghazi Test Branch LLC` join request created in check 1 (do NOT reject Al-Noor Tech).",
+              "Click Reject to open the Reject Join Request safeguard card.",
+              "Confirm the Submit button stays disabled until you type a substantive rejection reason, then enter `Test draft rejection for UAT` and submit.",
+              "Open DevTools (`F12` → Network tab) to verify the response status is `202` and check the Pending Approval banner.",
+            ],
             expectedOutcome:
-              "Core returns `202` creating a pending `JOIN_REQUEST` approval proposal; status does not finalize until checker acts.",
+              "API returns HTTP `202` creating a pending `JOIN_REQUEST` approval proposal; the join request stays un-rejected until a separate Checker decides.",
           },
           {
             id: "act05-s03-c07",
             kind: "DIALOG",
-            label: "Maker `Approve` proposal (`sg-approve-join-request`) & inline Checker banner",
+            label: "Maker Approve proposal, self-approval block, and Checker inline approval",
             detail:
-              "Propose approval of Al-Noor Tech via `sg-approve-join-request` (Maker), confirm Maker cannot self-approve, then switch to Checker and approve via the inline Checker Approve/Reject banner.",
+              "Propose activating Al-Noor Tech as Maker, verify Maker cannot approve their own proposal, then approve as Checker to provision the live merchant.",
+            howTo: [
+              "In Window A (Admin Maker), open Al-Noor Tech LLC's `/join-requests/:id` page, click Approve, review the Approve Join Request safeguard card, enter reason `All KYB documents verified and screening clear`, and submit.",
+              "Confirm the response is HTTP `202` and check that Window A does NOT let you approve your own proposal (any direct self-approve API call returns `403`).",
+              "Switch to Window B (Admin Checker), open the same `/join-requests/:id` URL, and locate the inline Checker Approve / Reject banner.",
+              "Click Approve as Checker, enter a review note, and confirm. Then open `/merchants` in Window B to find the newly provisioned Al-Noor Tech LLC.",
+            ],
             expectedOutcome:
-              "Self-approval is blocked with 403; Checker approval executes provisioning atomically, creating active Al-Noor Tech merchant, default LYD wallet, and primary application.",
+              "Maker self-approval is blocked (`403`); Checker approval atomically creates the ACTIVE Al-Noor Tech merchant, default LYD wallet, and primary application.",
           },
           {
             id: "act05-s03-c08",
             kind: "WORKER",
-            label: "`JoinRequestExpiryWorker` 30-day draft & SLA expiry enforcement",
+            label: "Automatic expiry of abandoned 30-day drafts and overdue SLAs",
             detail:
-              "Verify `JoinRequestExpiryWorker` configuration/tick expires stale drafts (>30d) and breaches overdue SLA requests without touching approved/active merchants.",
+              "Verify `JoinRequestExpiryWorker` is active and healthy, configured to expire abandoned drafts older than 30 days and overdue SLA windows without touching active merchants.",
+            howTo: [
+              "In Window A (Admin Portal), open System → Workers (or query `/api/v1/admin/system/workers` via DevTools) and locate `JoinRequestExpiryWorker`.",
+              "Confirm its status is healthy/running with recent heartbeat timestamps and zero unhandled errors.",
+              "Verify Al-Noor Tech LLC's newly approved merchant remains ACTIVE and untouched across worker ticks.",
+            ],
             expectedOutcome:
-              "Expired requests transition cleanly to `EXPIRED` with audit and notice emission; active merchants remain untouched.",
+              "`JoinRequestExpiryWorker` reports healthy ticks; stale drafts/SLAs transition to `EXPIRED` with audit notices while approved merchants remain completely untouched.",
           },
           {
             id: "act05-s03-c09",
             kind: "PARITY",
-            label: "Rust `pg-gov-exec` join-request execution & expiry-worker contract conformance",
+            label: "Atomic merchant provisioning and timezone-aware expiry verification",
             detail:
-              "Verify `JoinRequestExpiryWorker` (IANA timezone-aware) and the `pg-gov-exec::commerce` join-request approval handler.",
+              "Verify that Checker approval provisioned the complete Merchant + default LYD Wallet + primary Application bundle atomically and that the expiry worker honors configured IANA timezones.",
+            howTo: [
+              "In Admin Portal (`{{adminFront}}/merchants`), open Al-Noor Tech LLC's Merchant 360 page.",
+              "Check the Wallets tab and confirm a default `LYD` wallet was created automatically with `0.000 LYD` balance.",
+              "Check the Applications tab and confirm a primary application was provisioned automatically alongside the merchant record.",
+            ],
             expectedOutcome:
-              "`core-rs` provisions exactly the documented merchant/wallet/application rows on checker approval.",
+              "Al-Noor Tech LLC has an ACTIVE merchant record, default LYD wallet, and primary application provisioned atomically by the Checker approval with matching audit records.",
           },
         ],
         apis: [
@@ -418,7 +660,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding", "cli-dev-users"],
         rustParity: {
           status: "EXACT",
-          note: "Join-request review, four-eyes provisioning, `JoinRequestExpiryWorker` and `JOIN_REQUEST` execution are native in `core-rs`.",
+          note: "Join-request review, four-eyes merchant/wallet/application provisioning, and timezone-aware `JoinRequestExpiryWorker` execution all run natively in `core-rs`.",
         },
       },
       {
@@ -427,102 +669,173 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 5.4 · The Malware Gate & KYB Forensics",
         title: "Global KYB Document Queue, EICAR AV Quarantine & Expiry Automation",
         narrative:
-          "Before leaving onboarding, Compliance audits the global `/kyb` forensics queue—testing all 12 filters, duplicate SHA-256 document detection across merchants, inline blob previews, an EICAR antivirus quarantine drill, and automated 30-day/7-day expiry and grace-period suspension.",
+          "Before leaving onboarding, Compliance audits the global `/kyb` forensics queue—testing all 12 search/filter controls, secure inline document preview, accept/reject review decisions, duplicate SHA-256 detection across merchants, a live EICAR antivirus quarantine drill, and automated 30-day/7-day expiry warnings and grace-period suspension.",
         portal: "admin-front",
         routePath: "/kyb",
         persona: "KYB / Compliance Reviewer (COMPLIANCE)",
         requiredAuthorities: ["KYB_READ", "KYB_REVIEW", "OPERATOR_CASE_READ"],
         estimatedMinutes: 19,
+        beforeYouStart: [
+          "Sign in to Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) / Compliance account and open the KYB Documents section (`/kyb`).",
+          "Keep Merchant Portal (`{{merchantFront}}/portal/onboarding`) open in another browser window so you can upload duplicate and EICAR test documents.",
+          "Open your configured email inbox (`{{maildev}}` or SMTP inbox) to verify that infected-file notices stay neutral and never leak antivirus engine details.",
+        ],
+        glossary: [
+          {
+            term: "EICAR Test String",
+            meaning:
+              "A completely harmless 68-byte standard test string recognized by every antivirus scanner as simulated malware—safe for verifying quarantine without real viruses.",
+          },
+          {
+            term: "Fail-Closed Antivirus Gate",
+            meaning:
+              "Documents are never treated as safe until the scanner explicitly returns CLEAN. Unscanned, errored, or infected files cannot be previewed as clean or approved.",
+          },
+          {
+            term: "Duplicate SHA-256 Detection",
+            meaning:
+              "Comparing the cryptographic fingerprint (SHA-256 hash) of every uploaded file across all merchants to catch fraud rings reusing forged commercial registries.",
+          },
+          {
+            term: "P1 Operator Case",
+            meaning:
+              "A highest-priority operations alert created automatically by the system (for example `kyb-infected:<document-id>`) requiring immediate human investigation.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Fraud rings reuse forged commercial registries across shell merchants and attempt to smuggle malware inside PDF uploads. Global KYB forensics catches duplicate hashes, quarantines infected artifacts fail-closed, and enforces ongoing document freshness.",
+            "Fraud rings often recycle the same forged commercial registry across shell companies or hide malware inside PDF uploads. Global KYB forensics catches duplicate files by hash, quarantines infected uploads fail-closed, and suspends merchants whose mandatory licenses expire.",
           underTheHood:
-            "`KybScanWorker` pulls staged bytes from `storage_objects` (pgos1 encrypted), scans via ClamAV (or fail-closed scanner), and on EICAR detection quarantines the blob, marks the KYB document `REJECTED`, opens a P1 operator case `kyb-infected:<id>`, and sends a neutral merchant notice. `KybExpiryWorker` tracks `expiresAt` to send 30d/7d warnings and suspend merchants (`KYB_EXPIRED`) after grace expiry.",
+            "`KybScanWorker` decrypts staged uploads from the shared `pgos1` object store, scans them via ClamAV (failing closed if the scanner flags malware or errors), quarantines infected blobs, marks the KYB document `REJECTED`, opens P1 operator case `kyb-infected:<id>`, and sends a neutral merchant notice. `KybExpiryWorker` sends 30-day and 7-day expiry reminders and suspends overdue merchants with reason `KYB_EXPIRED`.",
           keyInvariants: [
-            "Antivirus scanning is strictly fail-closed: un-scanned or infected documents can never be previewed as clean or accepted.",
-            "Infected upload triggers P1 operator case `kyb-infected:<id>` and sends a neutral merchant notice (never revealing AV signature names or internal scanner details).",
-            "Duplicate SHA-256 hash matches surface cross-merchant document reuse immediately in `/kyb/:id`.",
-            "Expired mandatory KYB documents past grace period automatically suspend merchant intake with reason `KYB_EXPIRED`.",
+            "Antivirus scanning is strictly fail-closed: unscanned or infected documents can never be previewed as clean or accepted.",
+            "An infected upload opens P1 operator case `kyb-infected:<id>` and sends only a neutral notice to the merchant (never naming the AV engine or signature).",
+            "Uploading the exact same file to two different merchants surfaces an immediate Duplicate SHA-256 match panel on `/kyb/:id`.",
+            "Expired mandatory KYB documents past their grace period suspend merchant payment intake with reason `KYB_EXPIRED`.",
           ],
           guideRefs: ["book-9-chapter-9.3", "book-12-chapter-12.2"],
           academyRefs: ["m4", "lab-kyb-desk"],
           watchOutFor: [
-            "Confirm `KybDocumentPreview` fetches authenticated blob streams and does not render quarantined/infected files.",
-            "Check that periodic revalidation creates a fresh replacement workflow without deleting the previously verified historical document.",
+            "Never put the EICAR test string inside a tracked git repository file—write it only to `/tmp/eicar-test.pdf` and delete it afterward.",
+            "Confirm quarantined documents return a blocked/forbidden preview state rather than downloading raw bytes.",
           ],
         },
         checks: [
           {
             id: "act05-s04-c01",
             kind: "ROUTE",
-            label: "Global KYB queue (`/kyb`) with all 12 filters",
+            label: "Global KYB queue with all 12 filter controls",
             detail:
-              "Exercise all 12 filter controls on `/kyb` (status, scan verdict, doc type, owner vs entity, merchant, join request, expiry window, duplicate hash flag, revalidation status, uploaded date range, reviewer, search query).",
+              "Verify every filter on `/kyb` narrows the server-paginated table accurately with matching badge counts.",
+            howTo: [
+              "Open `{{adminFront}}/kyb` in Admin Portal.",
+              "Exercise each of the 12 filter controls one by one: Status, Scan Verdict, Document Type, Owner vs Entity scope, Merchant, Join Request, Expiry Window, Duplicate Hash Flag, Revalidation Status, Uploaded Date Range, Reviewer, and Free-text Search.",
+              "Reset filters between combinations and confirm table rows and total counts update smoothly without console errors.",
+            ],
             expectedOutcome:
-              "Every filter narrows results cleanly with server-side pagination and accurate badge counts.",
+              "Every one of the 12 filters queries the server cleanly, updates row counts and status badges accurately, and resets cleanly.",
           },
           {
             id: "act05-s04-c02",
             kind: "DIALOG",
-            label: "`KybDocumentPreview` secure blob viewer on `/kyb/:id`",
+            label: "Secure inline document viewer on `/kyb/:id`",
             detail:
-              "Open a clean PDF and image document in `/kyb/:id` and inspect `KybDocumentPreview` zoom/page/download controls.",
+              "Open a clean PDF and image document in `/kyb/:id` and verify decrypted streaming headers and viewer controls.",
+            howTo: [
+              "Click a CLEAN PDF document from `/kyb` to open `/kyb/:id`.",
+              "Open DevTools (`F12` → Network tab) and inspect the `GET /api/v1/admin/kyb/:id/content` response headers.",
+              "Test the inline viewer's zoom, page navigation, and download controls, then repeat with an uploaded PNG/JPEG image if present.",
+            ],
             expectedOutcome:
-              "Decrypted blob streams via authenticated endpoint with strict `Content-Disposition`/`X-Content-Type-Options: nosniff` headers.",
+              "The decrypted file renders inside the secure viewer, and the response includes `X-Content-Type-Options: nosniff` and safe `Content-Disposition` headers.",
           },
           {
             id: "act05-s04-c03",
             kind: "DIALOG",
-            label: "`KybReviewDialog` Accept and Reject decisions",
+            label: "KYB Review dialog — Accept and Reject decisions",
             detail:
-              "Open `KybReviewDialog`, enter expiry date and reviewer notes, and test both Accept and Reject (with mandatory rejection reason).",
+              "Verify a compliance reviewer can accept a clean document with an expiry date or reject a document with a mandatory rejection reason.",
+            howTo: [
+              "On `/kyb/:id` for a clean pending document, click Review to open the review dialog.",
+              "Select Accept, enter a future expiry date (e.g., 1 year from today) and reviewer note `Verified against Tripoli CR registry`, and save.",
+              "Open a second test document, click Review, select Reject, verify you cannot submit without a reason, enter `Blurry scan — please re-upload`, and save.",
+            ],
             expectedOutcome:
-              "Decision updates document status, timestamps `reviewedAt`, writes `audit_log`, and updates merchant/join-request readiness.",
+              "Accept and Reject update the document status, record `reviewedAt`, write an audit log entry, and refresh merchant onboarding readiness immediately.",
           },
           {
             id: "act05-s04-c04",
             kind: "INVARIANT",
-            label: "Duplicate SHA-256 hash matches panel",
+            label: "Duplicate SHA-256 hash matches across merchants",
             detail:
-              "Upload the exact same PDF fixture to a second join request/merchant and inspect the Duplicate SHA-256 hash matches panel on `/kyb/:id`.",
+              "Upload the exact same byte-for-byte PDF to two different join requests or merchants and confirm the duplicate hash alert links them together.",
+            howTo: [
+              "Ensure `/tmp/valid-kyb.pdf` (from Scene 5.2) is uploaded to Al-Noor Tech's application.",
+              "Upload the exact same `/tmp/valid-kyb.pdf` file to a second join request (such as the `Benghazi Test Branch LLC` draft from Scene 5.3).",
+              "Open either document in `{{adminFront}}/kyb/:id` and scroll to the Duplicate SHA-256 Hash Matches panel.",
+            ],
             expectedOutcome:
-              "Both documents link to each other by identical SHA-256 digest so reviewers immediately spot reused paperwork.",
+              "Both documents display the identical SHA-256 digest and cross-link to each other in the Duplicate Hash Matches panel so reviewers spot reused paperwork immediately.",
           },
           {
             id: "act05-s04-c05",
             kind: "DIALOG",
-            label: "`KybActionDialog` — Request Replacement & Request Revalidation",
+            label: "KYB Action dialog — Request Replacement and Request Revalidation",
             detail:
-              "Trigger both `Request Replacement` and `Request Revalidation` from `KybActionDialog` with a due date and merchant instructions.",
+              "Trigger both a replacement request and a periodic revalidation request with a due date and confirm the merchant receives bilingual notice.",
+            howTo: [
+              "On `/kyb/:id` for an accepted or reviewed document, open the Actions menu and select Request Replacement.",
+              "Enter a due date (7 days out) and clear instructions (`Please upload updated 2026 registry`), then submit.",
+              "On another accepted document, trigger Request Revalidation with a due date and instructions.",
+              "Check the configured email inbox (`{{maildev}}` or SMTP inbox) and the Merchant Portal (`/portal/onboarding`) to confirm both obligations appear without deleting the original historical document.",
+            ],
             expectedOutcome:
-              "Creates revalidation/replacement obligation visible in `/portal/onboarding` and emits bilingual merchant notice.",
+              "Both replacement and revalidation obligations appear in the merchant portal, bilingual emails arrive in the email inbox, and prior verified documents remain intact.",
           },
           {
             id: "act05-s04-c06",
             kind: "WORKER",
-            label: "`KybScanWorker` fail-closed EICAR quarantine drill",
+            label: "Fail-closed EICAR antivirus quarantine drill",
             detail:
-              "Upload a file containing the standard EICAR antivirus test string and allow `KybScanWorker` to scan it.",
+              "Upload a file containing the harmless EICAR antivirus test string and prove the scanner quarantines it, opens a P1 operator case, and sends a neutral merchant notice.",
+            howTo: [
+              "Run the command below to generate `/tmp/eicar-test.pdf` containing the standard EICAR antivirus test payload.",
+              "Upload `/tmp/eicar-test.pdf` as a KYB document on a test join request (via Merchant Portal `/portal/onboarding` or Admin join-request upload).",
+              "Wait a few seconds for `KybScanWorker` to scan the blob, then refresh `/kyb` and `/operator-cases` in Admin Portal.",
+              "Check the configured email inbox (`{{maildev}}` or SMTP inbox) for the notice sent to the merchant, then delete `/tmp/eicar-test.pdf`.",
+            ],
+            command:
+              "printf '%%PDF-1.4\\n%s\\n' 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > /tmp/eicar-test.pdf && ls -l /tmp/eicar-test.pdf",
             expectedOutcome:
-              "Blob is quarantined in `storage_objects`, KYB document becomes `REJECTED`, P1 operator case `kyb-infected:<id>` opens automatically, and merchant receives only a neutral upload-rejected notice.",
+              "The blob is quarantined (preview blocked), the KYB document becomes `REJECTED`, P1 operator case `kyb-infected:<id>` opens in `/operator-cases`, and the merchant email states only a neutral upload rejection with zero AV signature names.",
           },
           {
             id: "act05-s04-c07",
             kind: "WORKER",
-            label: "`KybExpiryWorker` 30d/7d notices, `KYB_EXPIRED` grace suspension & periodic revalidations",
+            label: "KYB expiry automation — 30-day/7-day warnings, `KYB_EXPIRED` suspension, and periodic revalidations",
             detail:
-              "Verify `KybExpiryWorker` emits 30-day and 7-day warning notices, suspends merchants with reason `KYB_EXPIRED` once grace elapses, and schedules periodic revalidations.",
+              "Verify `KybExpiryWorker` tracks document expiry milestones, deduplicates notices, suspends merchants past grace with reason `KYB_EXPIRED`, and schedules periodic revalidations.",
+            howTo: [
+              "In Admin Portal, check System → Workers to verify `KybExpiryWorker` is running with healthy recent ticks.",
+              "Run Data Lab action `Backfill Operator Cases` (or inspect seeded expiring KYB fixtures in `/kyb` using the Expiry Window filter) to observe 30-day/7-day warning badges and revalidation tasks.",
+              "Verify that any merchant suspended for `KYB_EXPIRED` displays the suspension reason on `/merchants/:id` and cannot accept new live checkouts.",
+            ],
             expectedOutcome:
-              "Notices deduplicate per milestone, overdue merchants suspend cleanly (blocking live checkout intake), and periodic revalidation tasks appear in queue.",
+              "30-day and 7-day notices deduplicate cleanly per milestone, merchants past grace suspend with reason `KYB_EXPIRED`, and periodic revalidation items appear in `/kyb`.",
           },
           {
             id: "act05-s04-c08",
             kind: "PARITY",
-            label: "Rust `ObjectStorageKybContentSource` & AV quarantine contract conformance (`DEV-090`)",
+            label: "Encrypted object-store KYB scanning and quarantine verification",
             detail:
-              "Verify Rust `KybScanWorker` reads pgos1 blobs via `pg_objstore`, enforces fail-closed quarantine on EICAR, and rejects rows missing `storage_object_id`/`storage_key`.",
+              "Confirm the antivirus scanner reads document bytes strictly from the encrypted `pgos1` object store, enforces fail-closed quarantine on EICAR, and rejects records missing object-storage references.",
+            howTo: [
+              "Open the quarantined EICAR document in `{{adminFront}}/kyb/:id` and confirm its scan verdict is `INFECTED` / `QUARANTINED`.",
+              "Try calling `GET /api/v1/admin/kyb/:id/content` for the quarantined document (from DevTools or UI) and verify preview/download is refused.",
+              "Verify the linked P1 case key in `/operator-cases` follows the exact format `kyb-infected:<document-id>`.",
+            ],
             expectedOutcome:
-              "Identical scan verdict, quarantine state, P1 case key `kyb-infected:<id>`, and neutral merchant notice.",
+              "Quarantined blobs cannot be downloaded or previewed as clean, the P1 case key matches `kyb-infected:<id>`, and all clean previews decrypt smoothly via the object store.",
           },
         ],
         apis: [
@@ -539,7 +852,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding", "cli-seed-case-showcase"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust `KybScanWorker` decrypts via `pg_objstore` (`DEV-090`) rather than the dropped legacy `content_ciphertext` column; observable quarantine, P1 case `kyb-infected:<id>`, and neutral notice conform to the documented contract.",
+          note: "`KybScanWorker` reads and decrypts uploaded documents exclusively from the shared `pgos1` object store (legacy inline database ciphertext columns were removed); quarantine state, P1 case `kyb-infected:<id>`, and neutral merchant notices match the documented contract.",
           deviationIds: ["DEV-090"],
         },
       },
@@ -553,17 +866,18 @@ export const ACTS_05_08: StoryAct[] = [
     id: "act-06",
     number: 6,
     title: "Wiring Merchant Commerce — Wallets, Apps, Tokens, Webhooks, POS & Admin 360",
-    subtitle: "Configuring Al-Noor Tech across Live Portal, External API, 11-page Sandbox Studio, 14-route Mirror, and Admin 360 oversight",
+    subtitle:
+      "Configure Al-Noor Tech across the Live Merchant Portal, server-to-server External API, Sandbox Studio & Live Mirror, and Admin Merchant 360 emergency controls.",
     chapterTag: "ACT 06 · COMMERCE & SANDBOX",
     storyPrologue:
-      "With Al-Noor Tech LLC activated, Tariq and his lead engineer Rami wire up the storefront: configuring wallets and applications, vaulting direct gateway credentials, inviting cashiers with scoped permissions, minting `pg_live_` and `pg_test_` API tokens, subscribing to Standard Webhooks, rehearsing everything inside Sandbox Studio, and verifying that Admin Operations can see—and freeze—every moving piece from Merchant 360.",
+      "Now that Al-Noor Tech LLC is an active merchant, Tariq and his lead engineer Rami wire up their storefront: inspecting wallet balances and statements, configuring applications, storing direct gateway credentials safely in the vault, inviting cashiers scoped to one store, minting `pg_live_` and `pg_test_` API tokens, subscribing to signed outbound webhooks, rehearsing everything inside Sandbox Studio, and verifying that Admin Operations can oversee and freeze any wallet or channel from Merchant 360.",
     storyEpilogue:
-      "Al-Noor Tech's commerce plumbing is wired across both LIVE and SANDBOX planes with strict token-prefix routing, HMAC-signed outbound webhooks, closed authority sets, and verified admin kill switches. Known merchant-front regressions (BUG-01, BUG-02, BUG-03, BUG-05) are explicitly catalogued during execution.",
+      "Al-Noor Tech's commerce setup is wired across both LIVE and SANDBOX environments with strict token-prefix routing, HMAC-signed webhooks, closed team permissions, and verified admin kill switches. Active frontend bugs (BUG-02, BUG-03, BUG-05) and resolved regression checks (BUG-01) have been clearly verified.",
     personas: [
       "Merchant Admin (Al-Noor Tech)",
       "Merchant Developer (Rami)",
-      "Admin Operations Maker (OPERATOR)",
-      "Admin Operations Checker (SUPER_ADMIN)",
+      "Admin Operations Maker",
+      "Admin Operations Checker",
     ],
     estimatedMinutes: 85,
     steps: [
@@ -573,7 +887,7 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 6.1 · Live Merchant Control Room",
         title: "Merchant Live Portal — Dashboard, Wallets, Applications, Credentials & Team",
         narrative:
-          "Tariq logs into the activated Merchant Portal to inspect KPIs, check wallet balances and statements, configure Al-Noor Tech's webstore application, vault a `MERCHANT_DIRECT` credential set, and invite a cashier scoped strictly to one application—while verifying BUG-01 and BUG-03.",
+          "Tariq logs into the activated Merchant Portal to inspect dashboard metrics across timeframes, review wallet balances and statements, configure Al-Noor Tech's webstore application (splitting immediate edits from two-person governed edits), store write-only direct bank credentials, and invite an application-scoped cashier while verifying BUG-01 and BUG-03.",
         portal: "merchant-front",
         routePath: "/portal/dashboard",
         persona: "Merchant Admin (Al-Noor Tech)",
@@ -584,87 +898,157 @@ export const ACTS_05_08: StoryAct[] = [
           "MERCHANT_TEAM_MANAGE",
         ],
         estimatedMinutes: 20,
+        beforeYouStart: [
+          "Confirm your target deployed environment (`{{serverHost}}`) is configured in UAT Studio Run Settings and have your provisioned Merchant credentials ready.",
+          "Sign in to Merchant Portal (`{{merchantFront}}/login`) using your provisioned active Merchant account (or the activated Al-Noor Tech account from Act 5).",
+          "Open your configured email inbox (`{{maildev}}` or SMTP inbox) in another tab so you can accept the cashier team invite in check 5.",
+          "Open browser DevTools (`F12` → Network tab) before starting check 1 so you can inspect API query parameters and HTTP status codes.",
+        ],
+        glossary: [
+          {
+            term: "Write-Only Vault Credentials (`MERCHANT_DIRECT`)",
+            meaning:
+              "When a merchant enters their own bank API keys, the gateway encrypts them immediately. Future reads return only masked fingerprints—plaintext secrets can never be read back.",
+          },
+          {
+            term: "Descriptive vs Sensitive Application Edit",
+            meaning:
+              "Safe changes like a support email apply immediately (`200 OK`); money- or security-sensitive changes like allowed payment rails or callback domains return `202` and wait for admin approval.",
+          },
+          {
+            term: "Closed Authority Catalogue",
+            meaning:
+              "Every staff/team permission must come from a fixed list of known codes. Wildcard permissions like `*` or invented strings are always rejected with `400`.",
+          },
+          {
+            term: "Application Scoping (`appScopeIds`)",
+            meaning:
+              "Restricting a cashier or staff login to specific applications (for example, 'Tripoli Counter 1' only) so they get `403 Forbidden` on any other store's links or transactions.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Merchants need daily operational self-service—balances, statements, apps, credentials, and cashier access—while high-risk changes (like payout/commission-affecting app edits) still route through platform governance.",
+            "Merchants need daily self-service for balances, statements, credentials, and cashiers—while high-risk changes that affect fees, rails, or payout routing still require platform governance.",
           underTheHood:
-            "Dashboard KPIs aggregate read models by period; wallets expose live shard sums and immutable statements; application edits split into immediate descriptive fields vs `202` sensitive `APPLICATION` proposals; `MERCHANT_DIRECT` credentials encrypt via `core-rs`'s KMS/Vault envelope; team roles enforce a closed authority catalogue (no wildcards `*`).",
+            "Dashboard cards query daily summary read models by period; wallets aggregate sharded ledger balances and immutable monthly statements; direct gateway secrets encrypt via the core KMS envelope; team permissions validate against a strict server-side enum.",
           keyInvariants: [
-            "Sensitive application changes return `202` and require admin maker-checker approval before taking effect.",
-            "`MERCHANT_DIRECT` Vault secrets are write-only—read endpoints return masked metadata only, never plaintext ciphertext or keys.",
-            "Team invites enforce closed authority sets (`MERCHANT_ADMIN`, `STAFF`, `CASHIER`) and explicitly reject wildcard `*`.",
-            "Application-scoped team users (`appScopeIds`) cannot access links, POS, or payments outside their assigned applications.",
+            "Sensitive application edits return HTTP `202` and do not take effect until an admin Maker-Checker approval completes.",
+            "Direct bank credentials are strictly write-only—no UI or API response ever returns the saved secret in plaintext.",
+            "Team invites enforce closed role/authority sets (`MERCHANT_ADMIN`, `STAFF`, `CASHIER`) and reject wildcard `*`.",
+            "Application-scoped cashiers receive HTTP `403` when requesting links, POS terminals, or payments outside their assigned `appScopeIds`.",
           ],
           guideRefs: ["book-2-chapter-2.1", "book-3-chapter-3.1", "book-9-chapter-9.4"],
           academyRefs: ["m2", "m4"],
           watchOutFor: [
-            "BUG-03: On `/portal/dashboard`, test `period=today` vs `last_7d|30d|90d` to observe/verify the period query bug.",
-            "BUG-01: On `/portal/wallets`, watch network requests for unmounted `/options/applications` returning 404.",
+            "BUG-03 (active known bug): Switching `/portal/dashboard` to `today` vs `last_7d|last_30d|last_90d` may send a period value that disagrees with the backend summary filter—record exactly what you observe.",
+            "BUG-01 (resolved regression check): `/portal/wallets` previously sent a 404 request to `/options/applications`. Confirm no 404 appears in the Network tab.",
           ],
         },
         checks: [
           {
             id: "act06-s01-c01",
             kind: "API",
-            label: "Dashboard period selector & BUG-03 check (`/portal/dashboard`)",
+            label: "Dashboard timeframe selector check (`today` vs 7/30/90 days — BUG-03)",
             detail:
-              "Switch dashboard timeframe across `today`, `last_7d`, `last_30d`, and `last_90d` and inspect the backend KPI request/response.",
+              "Toggle every timeframe option on the Merchant Dashboard and inspect the backend KPI request to verify or document BUG-03.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/dashboard` with DevTools (`F12` → Network tab) open.",
+              "Click the timeframe selector and switch across `Today`, `Last 7 Days`, `Last 30 Days`, and `Last 90 Days`.",
+              "Inspect the `GET /api/v1/merchant/dashboard?period=...` request URL, status code, and returned KPI totals for each option.",
+            ],
             expectedOutcome:
-              "Documents BUG-03 behavior on `period=today` vs `last_7d|30d|90d` (whether `today` errors/mismatches or returns valid day totals).",
+              "Every timeframe returns HTTP `200` with matching period totals (if `period=today` returns an error or mismatches the backend summary filter, record the exact response under BUG-03).",
           },
           {
             id: "act06-s01-c02",
             kind: "API",
-            label: "Wallets list, `/options/applications` BUG-01 check, Statements & Refresh live balance",
+            label: "Wallets list, BUG-01 regression check, monthly statements, and live balance refresh",
             detail:
-              "Open `/portal/wallets`, inspect browser network panel for `/options/applications` (BUG-01 404 check), open Statements tab, and click `Refresh live balance`.",
+              "Verify the Wallets page loads with zero 404 dropdown calls (BUG-01), displays monthly statements, and refreshes live balances on demand.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/wallets` while watching the DevTools Network tab.",
+              "Confirm there are no `404` requests (specifically checking that `/options/applications` no longer 404s per BUG-01).",
+              "Open a wallet, switch to the Statements tab to verify statement rows load cleanly.",
+              "Click Refresh live balance and confirm the balance request returns HTTP `200` with exact 3-decimal LYD figures.",
+            ],
             expectedOutcome:
-              "Records BUG-01 404 status if present; Statements list renders accurately and `Refresh live balance` queries live shard totals.",
+              "Zero 404 network errors occur on page load, monthly statements list cleanly, and Refresh live balance updates the exact sharded wallet balance.",
           },
           {
             id: "act06-s01-c03",
             kind: "UI_BUTTON",
-            label: "Applications — Descriptive Edit (immediate) vs Sensitive Edit (`202` `APPLICATION` proposal)",
+            label: "Application edits — immediate descriptive edit vs HTTP 202 governed sensitive edit",
             detail:
-              "On `/portal/applications`, first update a descriptive field (display name/support email), then propose a sensitive change (callback domain/allowed rails/fee mode).",
+              "Verify safe descriptive edits apply immediately while sensitive policy/rail/callback edits queue for admin approval with HTTP 202.",
+            howTo: [
+              "Navigate to `{{merchantFront}}/portal/applications` and open your primary application.",
+              "Edit a descriptive field (such as display name or support email) and click Save; confirm HTTP `200` and immediate update.",
+              "Next, propose a sensitive edit (such as adding a callback domain, changing allowed rails, or changing fee-bearer mode) and click Save.",
+              "Check the Network tab for HTTP `202` and verify the UI displays a Pending Approval badge.",
+            ],
             expectedOutcome:
-              "Descriptive edit commits immediately with 200; sensitive edit returns `202` and surfaces a Pending Approval badge.",
+              "The descriptive edit saves immediately (`200 OK`); the sensitive edit returns HTTP `202` and displays a Pending Approval indicator without mutating live settings yet.",
           },
           {
             id: "act06-s01-c04",
             kind: "DIALOG",
-            label: "`MERCHANT_DIRECT` Vault credentials creation & write-only redaction (`/portal/credentials`)",
+            label: "Direct gateway credentials creation and write-only secret redaction",
             detail:
-              "Create a `MERCHANT_DIRECT` gateway credential set with API key/secret, save, and reload `/portal/credentials`.",
+              "Save a `MERCHANT_DIRECT` bank credential set and prove the secret can never be read back in the UI or network payload.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/credentials` and click Add Credential (or Configure Direct Credentials).",
+              "Choose a rail/gateway, enter a fake API key (`demo_key_123`) and fake secret (`super_secret_never_show_999`), and click Save.",
+              "Reload the page (`F5`) with DevTools Network tab open.",
+              "Inspect both the rendered screen and the `GET /api/v1/merchant/credentials` JSON response body for the string `super_secret_never_show_999`.",
+            ],
             expectedOutcome:
-              "Secret fields encrypt into Vault, UI shows masked key version/fingerprint only, and neither DOM nor network response leaks plaintext.",
+              "The credential saves cleanly, the UI displays only a masked fingerprint/key version, and `super_secret_never_show_999` never appears in the DOM or network JSON.",
           },
           {
             id: "act06-s01-c05",
             kind: "UI_BUTTON",
-            label: "Team roles (`MERCHANT_ADMIN`, `STAFF`, `CASHIER`) & `appScopeIds` scoping (`/portal/team`)",
+            label: "Team roles (`MERCHANT_ADMIN`, `STAFF`, `CASHIER`) and single-app scoping",
             detail:
-              "Invite a `STAFF` user and a `CASHIER` user restricted via `appScopeIds` to a single application; sign in as the cashier and confirm scope isolation.",
+              "Invite a Staff user and a Cashier restricted to a single application, then sign in as the cashier to confirm strict app isolation.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/team` and invite a `STAFF` user (`staff.alnoor@example.ly`).",
+              "Invite a `CASHIER` user (`cashier.alnoor@example.ly`) and assign `appScopeIds` to only ONE application (create a second app first if only one exists).",
+              "Open your configured email inbox (`{{maildev}}` or SMTP inbox), accept the cashier invitation in an incognito browser window, and sign in as the cashier.",
+              "Confirm the cashier sees only their scoped app's POS/links and receives `403 Forbidden` if attempting to view another application's resources.",
+            ],
             expectedOutcome:
-              "Cashier sees only their scoped application's POS/links and receives 403 when requesting another app's resources.",
+              "Both roles invite cleanly; the scoped cashier can work inside their assigned application and is blocked (`403`) from accessing any other application.",
           },
           {
             id: "act06-s01-c06",
             kind: "INVARIANT",
-            label: "Closed authority catalogue rejects wildcard `*`",
+            label: "Closed authority catalogue rejects wildcard `*` and unknown permissions",
             detail:
-              "Attempt via API to create/update a team member with `authorities: [\"*\"]` or an unknown authority code.",
+              "Prove the backend rejects any API request attempting to grant wildcard `*` or unregistered permission codes to a team member.",
+            howTo: [
+              "Sign in with your provisioned Merchant account (`<MERCHANT_EMAIL>`) and save the session cookie jar (or copy the cookie/header from DevTools).",
+              "Run the `curl` command below (replacing `<MERCHANT_EMAIL>` and `<MERCHANT_PASSWORD>`) to attempt creating a team invite with `\"authorities\":[\"*\"]`.",
+              "Inspect the HTTP status code and validation error response.",
+            ],
+            command:
+              "curl -k -s -c /tmp/m-auth.txt -X POST \"{{merchantApi}}/api/v1/merchant/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<MERCHANT_EMAIL>\",\"password\":\"<MERCHANT_PASSWORD>\"}' >/dev/null && curl -k -i -b /tmp/m-auth.txt -X POST \"{{merchantApi}}/api/v1/merchant/team\" -H 'Content-Type: application/json' -H 'x-pg-csrf: 1' -d '{\"email\":\"wildcard.test@example.ly\",\"name\":\"Wildcard Test\",\"role\":\"STAFF\",\"authorities\":[\"*\"]}'",
             expectedOutcome:
-              "Server rejects with `400` validation error; no wildcard or unregistered authority can ever be persisted.",
+              "Server rejects the request with HTTP `400 Bad Request` validation error; wildcard `*` or unknown authority strings can never be stored.",
           },
           {
             id: "act06-s01-c07",
             kind: "PARITY",
-            label: "Rust malformed-ID typed 404/400 & commerce read contract conformance (`DEV-076`)",
+            label: "Malformed UUID path parameters return clean HTTP 400/404 instead of 500",
             detail:
-              "Request `/wallets/not-a-uuid` and `/applications/not-a-uuid` against `core-rs`.",
+              "Confirm requesting a non-UUID wallet or application ID returns a structured 400/404 error rather than an unhandled 500 server crash.",
+            howTo: [
+              "Using the `/tmp/m-auth.txt` session cookie from check 6, run the `curl` command below against `/wallets/not-a-uuid` and `/applications/not-a-uuid`.",
+              "Verify both return clean JSON errors with status `400` or `404` (never `500`).",
+            ],
+            command:
+              "curl -k -i -b /tmp/m-auth.txt \"{{merchantApi}}/api/v1/merchant/wallets/not-a-uuid\" && echo '' && curl -k -i -b /tmp/m-auth.txt \"{{merchantApi}}/api/v1/merchant/applications/not-a-uuid\"",
             expectedOutcome:
-              "Rust returns typed 404/400 instead of an untyped 500 (`DEV-076`); valid IDs conform to the documented response shape exactly.",
+              "Both endpoints return typed HTTP `400` or `404` JSON errors (never HTTP `500`), while valid IDs return the documented wallet/application payloads.",
           },
         ],
         apis: [
@@ -682,7 +1066,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-db-seed", "cli-dev-users"],
         rustParity: {
           status: "EXACT",
-          note: "Live portal commerce endpoints conform to the documented contract. Rust rejects malformed UUID path params with typed 404/400 instead of an untyped 500 (DEV-076).",
+          note: "Live portal commerce routes conform to the documented API contract. Invalid UUID path parameters are validated up front and return typed HTTP `400`/`404` responses rather than generic `500` errors.",
           deviationIds: ["DEV-076"],
         },
         knownBugIds: ["BUG-01", "BUG-03"],
@@ -693,102 +1077,180 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 6.2 · API Tokens, Webhooks & External S2S",
         title: "Merchant Developer API Tokens, Outbound Webhooks & External Server-to-Server API",
         narrative:
-          "Rami integrates Al-Noor Tech's backend server: minting one-time `pg_live_` and `pg_test_` API tokens with IP CIDR allowlists, configuring Standard Webhooks endpoints with `whsec_` secrets, verifying HMAC `v1,<hmac>` signatures on test deliveries, and calling the External S2S API to prove token-prefix plane routing and scope enforcement.",
+          "Rami wires Al-Noor Tech's backend server to the gateway: minting one-time `pg_live_` and `pg_test_` API tokens with IP CIDR allowlists, creating Standard Webhooks endpoints with `whsec_` signing secrets, verifying HMAC `v1,<hmac>` signatures on delivered test events, and calling the External Server-to-Server API to prove plane isolation (`pg_test_` vs `pg_live_`) and strict scope enforcement.",
         portal: "merchant-front",
         routePath: "/portal/developers/tokens",
         persona: "Merchant Developer (Rami)",
         requiredAuthorities: ["MERCHANT_API_TOKEN_MANAGE", "MERCHANT_WEBHOOK_MANAGE"],
         estimatedMinutes: 22,
+        beforeYouStart: [
+          "Sign in to Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant account and open Developers → API Tokens (`/portal/developers/tokens`).",
+          "Keep a scratchpad ready to paste your one-time `pg_live_...`, `pg_test_...`, and `whsec_...` secrets—they are shown only once at creation time.",
+          "For check 3–5 (webhook signature verification), have a reachable test webhook receiver endpoint ready (or inspect a sandbox test delivery).",
+        ],
+        glossary: [
+          {
+            term: "Token Prefix Routing (`pg_live_` vs `pg_test_`)",
+            meaning:
+              "Every API key starts with `pg_live_` (routes strictly to LIVE production data) or `pg_test_` (routes strictly to SANDBOX test data), making it impossible for a staging server to charge real customers.",
+          },
+          {
+            term: "Standard Webhooks (`v1,<hmac>`)",
+            meaning:
+              "An open webhook signing standard using three headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) signed with HMAC-SHA256 using your `whsec_` secret so your server can prove an event truly came from the gateway.",
+          },
+          {
+            term: "IP CIDR Allowlist",
+            meaning:
+              "A list of allowed server IP ranges (e.g., `198.51.100.0/24`) attached to an API token so stolen keys cannot be used from unauthorized IP addresses.",
+          },
+          {
+            term: "SSRF Protection",
+            meaning:
+              "Server-Side Request Forgery protection: live outbound webhooks refuse private/loopback URLs like `http://127.0.0.1` or `http://169.254.169.254` so nobody can trick the gateway into probing internal servers.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Server-to-server commerce relies on revocable, least-privilege API keys, IP allowlists, and cryptographically signed outbound webhooks so merchants never rely on insecure browser callbacks.",
+            "Server-to-server integrations must never rely on browser redirects or permanent master keys. Scoped revocable tokens, IP allowlists, and cryptographically signed webhooks keep automated commerce secure.",
           underTheHood:
-            "`pg_live_` tokens route strictly to the LIVE plane and `pg_test_` tokens route strictly to the SANDBOX plane—preventing accidental production charges from staging servers. Outbound webhooks follow the Standard Webhooks specification (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64-hmac>`).",
+            "`merchant-edge` inspects the `pg_live_` / `pg_test_` prefix to route External API requests to Core Live (`{{coreLive}}`) or Core Sandbox (`{{coreSandbox}}`). Tokens are stored only as SHA-256 hashes. `MerchantWebhookWorker` signs each outbound delivery using `HMAC-SHA256(base64Decode(whsec_), \"<id>.<timestamp>.<rawBody>\")`.",
           keyInvariants: [
-            "API token plaintext (`pg_live_` / `pg_test_`) and webhook signing secret (`whsec_`) are shown exactly once at creation/rotation.",
-            "Token prefix deterministically enforces execution plane (`pg_live_` → LIVE, `pg_test_` → SANDBOX).",
-            "Calling an external endpoint without the required scope returns `403 API_TOKEN_SCOPE_VIOLATION`.",
-            "IP CIDR allowlists (`PUT /:id/ips`) reject requests originating outside permitted CIDRs when enabled.",
+            "Plaintext API tokens (`pg_live_` / `pg_test_`) and webhook secrets (`whsec_`) appear exactly once at creation or rotation.",
+            "`pg_test_` tokens can only create/read `sbx_*` sandbox links and `pg_live_` tokens can only create/read `pl_*` live links.",
+            "Calling an endpoint without the required token scope fails closed with HTTP `403` and code `API_TOKEN_SCOPE_VIOLATION`.",
+            "Revoking an API token invalidates it immediately with HTTP `401`.",
           ],
           guideRefs: ["book-4-chapter-4.2", "book-5-chapter-5.3"],
           academyRefs: ["m2", "m5"],
           watchOutFor: [
-            "BUG-05: On `/portal/developers/tokens`, inspect whether the `ipWhitelistEnabled` toggle is missing from the UI and whether scope hints display dot-vs-colon mismatch.",
-            "Verify secret rotation gracefully supports or transitions `whsec_` signing without breaking active redelivery diagnostics.",
+            "BUG-05 (active known bug): On `/portal/developers/tokens`, inspect whether the IP allowlist enable toggle is missing from the UI and whether scope hints display dots (e.g., `links.write`) instead of colons (`links:write`). Record what you see.",
+            "Do not lose the `pg_test_` and `pg_live_` tokens you mint in check 1—you will reuse them in checks 2, 6, and 7.",
           ],
         },
         checks: [
           {
             id: "act06-s02-c01",
             kind: "DIALOG",
-            label: "Create `pg_live_` & `pg_test_` API tokens + BUG-05 toggle/scope-hint check",
+            label: "Create `pg_live_` and `pg_test_` API tokens + BUG-05 UI inspection",
             detail:
-              "On `/portal/developers/tokens`, create both a `pg_live_` and `pg_test_` token. Inspect the modal for one-time secret display, check for missing `ipWhitelistEnabled` toggle, and inspect dot-vs-colon scope hints (BUG-05).",
+              "Mint one Live token and one Sandbox token, verify one-time secret display, and check the form for BUG-05 (missing IP allowlist toggle and dot-vs-colon scope hints).",
+            howTo: [
+              "Open `{{merchantFront}}/portal/developers/tokens` and click Create Token.",
+              "Inspect the form for BUG-05: check whether an IP Allowlist Enable toggle exists and whether scope hints show dot notation vs colon notation.",
+              "Create a LIVE token with link create/read/cancel scopes, copy the `pg_live_...` secret from the one-time modal, and close the modal.",
+              "Create a SANDBOX token with the same scopes, copy the `pg_test_...` secret, then reload the page (`F5`) and confirm neither plaintext secret can ever be viewed again.",
+            ],
             expectedOutcome:
-              "Plaintext token displays once with copy button and never reappears after reload; BUG-05 UI gaps are explicitly recorded.",
+              "Both tokens display plaintext once with a copy button and show only masked prefixes after reload; any BUG-05 UI discrepancy is explicitly recorded in your check notes.",
           },
           {
             id: "act06-s02-c02",
             kind: "API",
-            label: "IP CIDR allowlist (`PUT /:id/ips`) & Token Revoke",
+            label: "IP CIDR allowlist restriction and immediate token revocation",
             detail:
-              "Configure an IPv4 CIDR allowlist via `PUT /developers/tokens/:id/ips`, test blocked vs allowed caller IP, then click `Revoke` and confirm subsequent API calls return 401.",
+              "Attach an IPv4 CIDR allowlist to a test token, verify disallowed caller IPs fail, then revoke the token and verify immediate HTTP 401 rejection.",
+            howTo: [
+              "Mint a throwaway `pg_test_` token (`$REVOKE_TOKEN`) and copy its token ID (`$TOKEN_ID`).",
+              "Call `PUT /api/v1/merchant/developers/tokens/$TOKEN_ID/ips` (via UI or API) with an allowlist that excludes your current caller IP (e.g., `[\"203.0.113.0/24\"]`) and test calling `/api/v1/external/links` with `$REVOKE_TOKEN`.",
+              "Update the allowlist to include your caller IP (`<YOUR_IP>/32`, or disable restriction) and confirm the call succeeds.",
+              "Click Revoke on that token in `/portal/developers/tokens`, then re-run the `GET /api/v1/external/links` curl call.",
+            ],
+            command:
+              "curl -k -i -H 'Authorization: Bearer <REVOKE_TOKEN>' \"{{merchantApi}}/api/v1/external/links\"",
             expectedOutcome:
-              "Disallowed IPs are rejected; revoked token immediately fails authentication on both edges and core.",
+              "Requests from disallowed IPs are blocked; revoking the token immediately causes subsequent External API calls to fail with HTTP `401`.",
           },
           {
             id: "act06-s02-c03",
             kind: "DIALOG",
-            label: "Outbound Webhook endpoint creation & one-time `whsec_` secret (`/portal/developers/webhooks`)",
+            label: "Create outbound webhook endpoint, capture `whsec_`, and verify SSRF guard",
             detail:
-              "Click `Add Endpoint`, supply HTTPS URL and subscribed event topics, save, and capture the one-time `whsec_` signing secret.",
+              "Register a webhook endpoint on `/portal/developers/webhooks`, save the one-time `whsec_` signing secret, and verify private/loopback URLs are rejected in live mode.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/developers/webhooks` and click Add Endpoint.",
+              "First try entering a private/loopback URL like `http://127.0.0.1:9999/hook` or `http://169.254.169.254/latest/meta-data` in LIVE mode and verify SSRF protection rejects it.",
+              "Next enter a valid HTTPS webhook URL (e.g., `https://example.com/webhooks/alnoor` or a test webhook collector URL), select payment event topics (`payment.succeeded`, `payment.failed`), and click Save.",
+              "Copy the one-time `whsec_...` signing secret from the confirmation modal, reload the page, and confirm the secret is no longer visible.",
+            ],
             expectedOutcome:
-              "Endpoint registers cleanly, `whsec_` displays once, and SSRF-unsafe private/loopback URLs are rejected in live mode.",
+              "SSRF-unsafe private/loopback URLs are rejected in live mode; the valid HTTPS endpoint registers cleanly and displays its `whsec_` signing secret exactly once.",
           },
           {
             id: "act06-s02-c04",
             kind: "UI_BUTTON",
-            label: "Rotate Secret, `Send Test Event`, Deliveries filter & Redeliver",
+            label: "Rotate webhook secret, send test event, filter deliveries, and redeliver",
             detail:
-              "Click `Rotate Secret`, trigger `Send Test Event`, filter the Deliveries log by status/event type, and click `Redeliver` on a failed/test delivery.",
+              "Exercise full webhook lifecycle controls: secret rotation, test-event dispatch, delivery log filtering, and manual redelivery.",
+            howTo: [
+              "Open the webhook endpoint created in check 3 on `/portal/developers/webhooks`.",
+              "Click Rotate Secret, confirm the dialog, and save the new one-time `whsec_...` signing secret.",
+              "Click Send Test Event and wait 2–3 seconds for the delivery row to appear in the Deliveries log table.",
+              "Filter Deliveries by status and event type, then click Redeliver on a delivery row and observe a fresh attempt entry.",
+            ],
             expectedOutcome:
-              "Rotation issues a new `whsec_`, test delivery appears in Deliveries table with HTTP status and latency, and Redeliver queues a fresh attempt.",
+              "Secret rotation issues a fresh `whsec_`, Send Test Event creates a delivery record showing HTTP status and latency, filters narrow logs accurately, and Redeliver queues a new attempt.",
           },
           {
             id: "act06-s02-c05",
             kind: "INVARIANT",
-            label: "Standard Webhooks `v1,<hmac>` cryptographic signature verification",
+            label: "Verify Standard Webhooks `v1,<hmac>` signature byte-for-byte",
             detail:
-              "Compute `HMAC-SHA256(base64Decode(whsec_), \"${webhook-id}.${webhook-timestamp}.${rawBody}\")` on the received test webhook and compare against `webhook-signature`.",
+              "Independently compute the Standard Webhooks HMAC-SHA256 signature on a delivered test event and prove it matches the `webhook-signature` header.",
+            howTo: [
+              "Capture the `webhook-id`, `webhook-timestamp`, `webhook-signature`, and exact raw JSON body from a test delivery (either via your test webhook receiver or by inspecting a sandbox test delivery).",
+              "Run the Bun verification one-liner below, substituting your `whsec_...` secret, headers, and raw body.",
+              "Compare the computed `v1,<base64>` string against the received `webhook-signature` header.",
+            ],
+            command:
+              "bun -e 'const crypto=require(\"node:crypto\"); const secret=\"<WHSEC_SECRET>\".replace(/^whsec_/,\"\"); const id=\"<WEBHOOK_ID>\"; const ts=\"<WEBHOOK_TS>\"; const body=`<RAW_JSON_BODY>`; const sig=\"v1,\"+crypto.createHmac(\"sha256\",Buffer.from(secret,\"base64\")).update(`${id}.${ts}.${body}`).digest(\"base64\"); console.log(\"computed:\", sig);'",
             expectedOutcome:
-              "Computed `v1,<base64>` matches the delivered header byte-for-byte.",
+              "The computed `v1,<base64>` HMAC signature matches the delivered `webhook-signature` header byte-for-byte.",
           },
           {
             id: "act06-s02-c06",
             kind: "API",
-            label: "External S2S API links & payment lookup (`POST/GET /api/v1/external/links`, `cancel`, `payments/:ref`)",
+            label: "External S2S API link create/list/cancel & strict Live vs Sandbox plane routing",
             detail:
-              "Call `POST /api/v1/external/links`, `GET /api/v1/external/links`, `POST /api/v1/external/links/:id/cancel`, and `GET /api/v1/external/payments/:reference` using both `pg_test_` and `pg_live_` tokens.",
+              "Call the External Server-to-Server API with both `pg_test_` and `pg_live_` tokens to prove each prefix creates and reads strictly inside its own plane.",
+            howTo: [
+              "Run the command below with your `pg_test_` token to create a sandbox link (`sbx_*`), list links, and cancel it.",
+              "Repeat with your `pg_live_` token to confirm it creates a live link (`pl_*`) and lists only live links.",
+              "Attempt to fetch or cancel the `sbx_*` link key using the `pg_live_` token (and vice versa) and confirm cross-plane lookups return `404`.",
+            ],
+            command:
+              "curl -k -s -X POST \"{{merchantApi}}/api/v1/external/links\" -H 'Authorization: Bearer <PG_TEST_TOKEN>' -H 'Content-Type: application/json' -d '{\"amount\":\"25.000\",\"currency\":\"LYD\",\"description\":\"UAT S2S Test Link\",\"feeBearer\":\"MERCHANT_ABSORBS\"}' && echo '' && curl -k -s -H 'Authorization: Bearer <PG_TEST_TOKEN>' \"{{merchantApi}}/api/v1/external/links\"",
             expectedOutcome:
-              "Each token strictly creates/reads data in its own plane (`pg_test_` → `sbx_*` sandbox, `pg_live_` → `pl_*` live); cross-plane lookups return 404.",
+              "`pg_test_` creates `sbx_*` links and `pg_live_` creates `pl_*` links; listing and cancelling stay strictly isolated per plane, and cross-plane lookups return HTTP `404`.",
           },
           {
             id: "act06-s02-c07",
             kind: "INVARIANT",
-            label: "Scope enforcement returns `403 API_TOKEN_SCOPE_VIOLATION`",
+            label: "Missing token scope fails closed with `403 API_TOKEN_SCOPE_VIOLATION`",
             detail:
-              "Mint a read-only token lacking write scope and attempt `POST /api/v1/external/links` or `cancel`.",
+              "Mint a read-only API token and confirm any write call (`POST /api/v1/external/links` or cancel) is refused with HTTP 403.",
+            howTo: [
+              "On `/portal/developers/tokens`, create a `pg_test_` token granted ONLY read scope (no link write/create scope) and copy it as `<READ_ONLY_TOKEN>`.",
+              "Run the `curl` command below attempting to create a payment link with the read-only token.",
+              "Inspect the HTTP status code and JSON error code.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/external/links\" -H 'Authorization: Bearer <READ_ONLY_TOKEN>' -H 'Content-Type: application/json' -d '{\"amount\":\"10.000\",\"currency\":\"LYD\",\"description\":\"Should Fail Scope\"}'",
             expectedOutcome:
-              "Request fails closed with HTTP `403` and error code `API_TOKEN_SCOPE_VIOLATION`.",
+              "The request is rejected immediately with HTTP `403 Forbidden` and error code `API_TOKEN_SCOPE_VIOLATION`.",
           },
           {
             id: "act06-s02-c08",
             kind: "PARITY",
-            label: "Rust API-token prefix/hash & Standard Webhooks contract conformance (`DEV-015`)",
+            label: "API token prefix/hash format and Standard Webhooks wire verification",
             detail:
-              "Verify previously minted tokens still authenticate on `core-rs`, and webhook signatures verify against the documented Standard Webhooks scheme.",
+              "Confirm newly minted tokens follow the `pg_live_`/`pg_test_` prefix + cryptographically random token format, authenticate cleanly, and produce valid Standard Webhooks signatures.",
+            howTo: [
+              "Inspect the prefixes of your minted tokens (`pg_live_` for Live, `pg_test_` for Sandbox) and verify each authenticates cleanly on `GET {{merchantApi}}/api/v1/external/links`.",
+              "Confirm the verified `v1,<hmac>` signature from check 5 uses base64url/base64 Standard Webhooks formatting (`webhook-id`, `webhook-timestamp`, `webhook-signature`).",
+            ],
             expectedOutcome:
-              "Prefix, base64url encoding, SHA-256 hash verification, plane routing, and `v1,<hmac>` signatures are 100% interoperable.",
+              "Token prefixes, SHA-256 verification, plane routing, and Standard Webhooks headers conform 100% to the documented External API contract.",
           },
         ],
         apis: [
@@ -811,7 +1273,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-webhooks-notifs", "pg-reset-links-pos"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Token prefix routing, CIDR checks, scopes, and Standard Webhooks `v1,<hmac>` conform exactly to the documented contract; Rust sources token randomness via CSPRNG UUIDv4 (DEV-015).",
+          note: "Token prefix routing, IP CIDR checks, scope enforcement, and Standard Webhooks `v1,<hmac>` signing match the documented contract; token entropy is generated using cryptographically random UUIDv4 bytes.",
           deviationIds: ["DEV-015"],
         },
         knownBugIds: ["BUG-05"],
@@ -822,101 +1284,167 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 6.3 · Sandbox Studio & Live Mirror",
         title: "Merchant Sandbox Studio (11 Pages) & Sandbox Live Mirror (14 Routes)",
         narrative:
-          "Before touching real money, Rami spends an afternoon inside Sandbox Studio: seeding demo data and 20-payment history, manipulating sandbox wallet balances and cash-outs, simulating refunds and chargeback disputes won, inspecting test customer accounts, pinging sandbox tokens, and walking all 14 Sandbox Live Mirror routes—catching BUG-02 navigation prefix mismatches along the way.",
+          "Before touching real dinars, Rami spends an afternoon inside Sandbox Studio: seeding demo fixtures and 20-payment history, manipulating sandbox wallet balances and cash-outs without affecting Live wallets, simulating refunds and won disputes, inspecting test payer accounts, pinging sandbox tokens, and walking all 11 Studio pages plus all 14 Sandbox Live Mirror screens while checking for BUG-02 navigation prefix links.",
         portal: "merchant-front",
         routePath: "/portal/sandbox/overview",
         persona: "Merchant Developer (Rami)",
         requiredAuthorities: ["MERCHANT_SANDBOX_ACCESS"],
         estimatedMinutes: 23,
+        beforeYouStart: [
+          "Sign in to Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant account.",
+          "Note your current LIVE wallet balance on `{{merchantFront}}/portal/wallets` before entering Sandbox Studio so you can prove zero cross-plane contamination.",
+          "Open Sandbox Studio from the sidebar or visit `{{merchantFront}}/portal/sandbox/overview`.",
+        ],
+        glossary: [
+          {
+            term: "Execution Plane (`LIVE` vs `SANDBOX`)",
+            meaning:
+              "Two physically isolated core instances and databases: Core Live (`{{coreLive}}`) holds real merchant money, while Core Sandbox (`{{coreSandbox}}`) is a safe playground for testing.",
+          },
+          {
+            term: "Sandbox Studio",
+            meaning:
+              "An 11-page developer workbench inside Merchant Portal where merchants seed demo data, edit test balances, simulate disputes/refunds, and inspect test payer accounts.",
+          },
+          {
+            term: "Sandbox Live Mirror (`/portal/sandbox/mirror/*`)",
+            meaning:
+              "A 14-route mirror of the regular Merchant Portal UI pointed strictly at the Sandbox database, displaying a prominent Sandbox Mode banner so developers preview live workflows safely.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Merchants must be able to test happy paths, refunds, disputes, cash-outs, insufficient funds, and webhook consumers safely with zero risk of contaminating the LIVE ledger or touching real banks.",
+            "Merchants must be able to rehearse payments, refunds, chargeback disputes, cash-outs, and webhook handlers freely without ever risking a single dirham in the LIVE ledger.",
           underTheHood:
-            "Sandbox runs on an isolated `SANDBOX` execution plane (`core-rs` `:4005`) with its own database/schema boundary. Sandbox Studio exposes 11 developer workbench pages plus 14 Live Mirror routes (`/portal/sandbox/mirror/*`) so merchants preview live portal screens over sandbox data.",
+            "All `/portal/sandbox/*` traffic routes through `merchant-edge` to Core Sandbox (`{{coreSandbox}}`), backed by a separate PostgreSQL sandbox database. Destructive resets require typing the exact phrase `RESET` to prevent accidental fixture wipes.",
           keyInvariants: [
-            "Destructive sandbox reset requires typing the exact confirmation phrase `\"RESET\"`.",
-            "Sandbox wallet mutations (Credit, Debit, Set Exact, Freeze, Simulate Cash-out) never touch LIVE ledger tables.",
-            "Sandbox Live Mirror routes strictly route through sandbox headers/plane and never show LIVE merchant data.",
+            "Resetting sandbox data requires typing the exact uppercase confirmation word `RESET`.",
+            "Every sandbox wallet mutation (Credit, Debit, Set Exact, Freeze, Simulate Cash-out) is strictly confined to the Sandbox database and never alters LIVE balances.",
+            "Every Sandbox Live Mirror route displays a clear Sandbox Mode banner and reads strictly from Sandbox data.",
           ],
           guideRefs: ["book-1-chapter-1.2", "book-11-chapter-11.1"],
           academyRefs: ["m2", "m6"],
           watchOutFor: [
-            "BUG-02: Click internal cross-links across Sandbox Studio and Mirror pages to catch missing `/portal` prefix links that lead to 404.",
-            "Confirm `sbx-reset-merchant` clears only the active merchant's sandbox rows while `sbx-reset-global` resets the whole sandbox fixture.",
+            "BUG-02 (active known bug): Some internal links/breadcrumbs inside Sandbox Studio or Sandbox Mirror omit the `/portal` URL prefix and land on a 404 page—record every broken link URL you find in check 8.",
+            "Remember to run Seed Demo again after testing the `RESET` modal in check 1 so checks 2–7 have rich data to inspect.",
           ],
         },
         checks: [
           {
             id: "act06-s03-c01",
             kind: "UI_BUTTON",
-            label: "Sandbox Overview — Seed Demo, Seed 20 History & Reset `\"RESET\"` guard",
+            label: "Sandbox Overview — Seed Demo, Seed 20 History, and `RESET` phrase guard",
             detail:
-              "On `/portal/sandbox/overview`, trigger `Seed Demo`, then `Seed 20 History`, then open Reset modal—confirm mismatched phrase disables button and exact `\"RESET\"` clears sandbox state.",
+              "Seed demo data and 20-payment history on `/portal/sandbox/overview`, then prove the Reset dialog blocks mismatched text and succeeds only when typing `RESET`.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/overview`.",
+              "Click Seed Demo and wait for wallets, apps, and sample links to populate.",
+              "Click Seed 20 History and verify 20 historical sandbox payments appear.",
+              "Click Reset Sandbox: first type `reset` (lowercase) or `CLEAR` and confirm the confirm button remains disabled; then type exact uppercase `RESET` and confirm.",
+              "After reset completes, click Seed Demo and Seed 20 History again so data is ready for checks 2–7.",
+            ],
             expectedOutcome:
-              "Seed populates wallets/apps/links/payments immediately; Reset requires exact `\"RESET\"` confirmation and re-initializes clean sandbox.",
+              "Seed Demo and Seed 20 History populate immediately; Reset rejects any text other than exact `RESET` and cleanly re-initializes the sandbox.",
           },
           {
             id: "act06-s03-c02",
             kind: "DIALOG",
-            label: "Sandbox Wallets (`/portal/sandbox/wallets` & `/:id`) mutations",
+            label: "Sandbox Wallets mutations (Credit, Debit, Set Exact, Cash-out, Freeze/Unfreeze)",
             detail:
-              "Open a sandbox wallet detail page and run `Credit`, `Debit`, `Set Exact`, `Simulate Cash-out`, and `Freeze` / `Unfreeze`.",
+              "Exercise all five sandbox wallet controls and confirm your LIVE wallet balance remains completely unchanged.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/wallets` and click a sandbox LYD wallet to open `/portal/sandbox/wallets/:id`.",
+              "Run Credit (`+500.000 LYD`), Debit (`-100.000 LYD`), Set Exact (`1250.500 LYD`), Simulate Cash-out (`250.000 LYD`), and toggle Freeze then Unfreeze.",
+              "Verify each action updates the sandbox balance and adds a balanced ledger entry in wallet history.",
+              "Briefly check `{{merchantFront}}/portal/wallets` (LIVE) and confirm the LIVE balance did not change.",
+            ],
             expectedOutcome:
-              "Each operation updates sandbox balance and ledger journal history cleanly without affecting LIVE wallet balances.",
+              "All 5 sandbox wallet mutations update sandbox balances and journal entries cleanly while leaving LIVE wallets 100% untouched.",
           },
           {
             id: "act06-s03-c03",
             kind: "ROUTE",
-            label: "Sandbox Applications & Sandbox Links (`/portal/sandbox/applications`, `/portal/sandbox/links`)",
+            label: "Sandbox Applications and `sbx_*` Sandbox Links",
             detail:
-              "Create/edit a sandbox application and create a sandbox payment link (`sbx_*`), verifying link preview and fee breakdown.",
+              "Create and edit a sandbox application and a sandbox payment link, confirming `sbx_*` prefix and exact fee preview.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/applications`, create or edit a sandbox app (e.g., `Al-Noor Sandbox Web`), and save.",
+              "Open `{{merchantFront}}/portal/sandbox/links`, create a payment link for `75.500 LYD`, and inspect the generated URL prefix and fee breakdown.",
+              "Verify the new link does NOT appear on LIVE `{{merchantFront}}/portal/links`.",
+            ],
             expectedOutcome:
-              "Sandbox apps and `sbx_*` links persist strictly on the sandbox plane.",
+              "Sandbox applications save cleanly, links receive the `sbx_*` prefix with accurate decimal fee math, and nothing leaks into the LIVE portal.",
           },
           {
             id: "act06-s03-c04",
             kind: "DIALOG",
-            label: "Sandbox Payments (`/portal/sandbox/payments` & `/:id`) 6 tabs + Refund + Dispute + Resolve Won",
+            label: "Sandbox Payment detail (all 6 tabs) + Refund + Simulate Dispute + Resolve Won",
             detail:
-              "Open a succeeded sandbox payment, inspect all 6 tabs (Summary, Timeline/Steps, Ledger, Webhooks, Refunds, Disputes), then execute `Refund`, `Simulate Dispute`, and `Resolve Won`.",
+              "Inspect all 6 detail tabs on a succeeded sandbox payment, then run a refund and a full dispute-to-won simulation.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/payments` and click a `SUCCEEDED` payment to open `/portal/sandbox/payments/:id`.",
+              "Click through all 6 tabs: Summary, Timeline/Steps, Ledger, Webhooks, Refunds, and Disputes.",
+              "Trigger a partial Refund (e.g., `10.000 LYD`) on one succeeded payment and verify the Ledger and Refunds tabs update.",
+              "On another succeeded payment, click Simulate Dispute, then click Resolve Won and verify the dispute status and balanced ledger entries.",
+            ],
             expectedOutcome:
-              "Refund and dispute lifecycle transitions post balanced sandbox ledger entries and emit outbound webhooks.",
+              "All 6 tabs load real sandbox data; Refund, Simulate Dispute, and Resolve Won post balanced sandbox ledger entries and queue outbound webhooks.",
           },
           {
             id: "act06-s03-c05",
             kind: "DIALOG",
-            label: "Sandbox Test Accounts (`/portal/sandbox/accounts`) Inspect Drawer",
+            label: "Sandbox Test Payer Accounts and Inspect Drawer",
             detail:
-              "Open `/portal/sandbox/accounts`, select seeded Fake Rails test payer accounts, and open the Inspect Drawer to view balance, daily limit, and movements.",
+              "Inspect the simulated Libyan customer accounts (normal, low balance, daily limit, frozen) and view their movement history.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/accounts`.",
+              "Locate seeded test payer accounts (including funded phone `0910000001`, low-balance, daily-limit, and frozen test accounts).",
+              "Click Inspect on an account to open the slide-over Inspect Drawer and review its balance, daily limit, status, and recent movements.",
+            ],
             expectedOutcome:
-              "Inspect Drawer accurately displays account state (normal, low balance, daily limit, frozen) and recent movements.",
+              "The Inspect Drawer opens cleanly without clipping and shows accurate balance, daily spending cap, status badges, and recent movements.",
           },
           {
             id: "act06-s03-c06",
             kind: "UI_BUTTON",
-            label: "Sandbox Tokens (`/portal/sandbox/tokens`) & `Test Ping` button",
+            label: "Sandbox API Tokens and `Test Ping` button",
             detail:
-              "Create/select a `pg_test_` token on `/portal/sandbox/tokens` and click `Test Ping`.",
+              "Verify a `pg_test_` token on `/portal/sandbox/tokens` can ping the Sandbox plane directly from the UI.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/tokens`.",
+              "Select an existing `pg_test_` token (or create one if none exists).",
+              "Click the Test Ping button and inspect the confirmation response.",
+            ],
             expectedOutcome:
-              "`Test Ping` returns HTTP 200 with confirmed `SANDBOX` plane echo and latency readout.",
+              "Test Ping returns HTTP `200`, echoes `SANDBOX` as the confirmed execution plane, and displays round-trip latency.",
           },
           {
             id: "act06-s03-c07",
             kind: "ROUTE",
-            label: "All 11 Sandbox Studio pages & all 14 Sandbox Live Mirror routes (`/portal/sandbox/mirror/*`)",
+            label: "Walk all 11 Sandbox Studio pages and all 14 Sandbox Live Mirror routes",
             detail:
-              "Walk every Sandbox Studio route (overview, wallets, wallet detail, applications, links, payments, payment detail, accounts, tokens, webhooks, settings/docs) and all 14 `/portal/sandbox/mirror/*` routes.",
+              "Visit every Sandbox Studio workbench page and every `/portal/sandbox/mirror/*` screen to verify sandbox data isolation and Sandbox Mode banners.",
+            howTo: [
+              "Click through all 11 Sandbox Studio pages in the sidebar: Overview, Wallets, Wallet Detail, Applications, Links, Payments, Payment Detail, Test Accounts, Tokens, Webhooks, and Settings/Docs.",
+              "Switch into Sandbox Live Mirror (`/portal/sandbox/mirror/...`) and walk through all 14 mirrored portal routes (Dashboard, Wallets, Statements, Cashouts, Applications, Links, POS, Payments/Transactions, Team, Credentials, Tokens, Webhooks, Settings, Onboarding).",
+              "Confirm every screen displays the prominent Sandbox Mode banner and zero LIVE production records.",
+            ],
             expectedOutcome:
-              "Every route mounts with sandbox-scoped data and displays the clear Sandbox Mode banner.",
+              "All 11 Studio pages and all 14 Mirror routes mount cleanly with sandbox-only data and an unmistakable Sandbox Mode banner.",
           },
           {
             id: "act06-s03-c08",
             kind: "LINK",
-            label: "BUG-02 verification — missing `/portal` prefix navigation links",
+            label: "BUG-02 check — detect internal Sandbox/Mirror links missing `/portal` prefix",
             detail:
-              "Click every inter-page CTA/breadcrumb/table link inside Sandbox Studio and Mirror views to check whether any link drops the `/portal` prefix.",
+              "Click inter-page links, breadcrumbs, and table row links inside Sandbox Studio and Live Mirror to verify or catalogue BUG-02.",
+            howTo: [
+              "While walking the Sandbox Studio and Sandbox Live Mirror screens from check 7, click every breadcrumb, CTA button, and 'View details' table link.",
+              "Watch the browser address bar for any link that drops the `/portal` prefix (for example navigating to `/sandbox/...` instead of `/portal/sandbox/...`) and lands on a 404 screen.",
+              "List any broken source page + target URL in your test notes under BUG-02.",
+            ],
             expectedOutcome:
-              "Explicitly records every broken relative/unprefixed link matching BUG-02 (or verifies all links resolve inside `/portal/sandbox/...`).",
+              "Every broken relative/unprefixed link matching BUG-02 is documented with exact source route and broken href (or all links resolve cleanly inside `/portal/sandbox/...` if already patched).",
           },
         ],
         apis: [
@@ -944,7 +1472,7 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Sandbox `core-rs` listens on `:4005` (DEV-025; the DEV-033 `:4015` coexistence port is retired) with the documented route and simulation contract.",
+          note: "Core Sandbox runs natively at `{{coreSandbox}}` behind `merchant-edge` (`{{merchantApi}}`) with complete database isolation and the full Sandbox Studio simulation API.",
           deviationIds: ["DEV-025", "DEV-033"],
         },
         knownBugIds: ["BUG-02"],
@@ -955,7 +1483,7 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 6.4 · Admin 360 Oversight & Kill Switches",
         title: "Admin Commerce Oversight — Merchant 360, Wallets & Applications/Channels",
         narrative:
-          "Switching to the Admin Back Office, Operations opens Al-Noor Tech in Merchant 360 to inspect all 8 tabs, test immediate descriptive edits vs four-eyes sensitive proposals, rehearse emergency wallet freeze vs 202 unfreeze, inspect ledger shards and `GlAccountDrawer`, and verify that blocking an application/link/POS terminal immediately halts payment intake.",
+          "Back in the Admin Portal, Operations opens Al-Noor Tech in Merchant 360 to walk all 8 oversight tabs, test immediate descriptive edits vs four-eyes sensitive proposals (plus Maker withdrawal), rehearse emergency wallet freeze vs two-person unfreeze, inspect wallet ledger shards and backing GL accounts, and prove that blocking an app, cancelling a link, or deactivating a POS terminal halts payment intake immediately.",
         portal: "admin-front",
         routePath: "/merchants",
         persona: "Admin Operations Maker (OPERATOR) + Admin Checker (SUPER_ADMIN)",
@@ -969,96 +1497,165 @@ export const ACTS_05_08: StoryAct[] = [
           "APPROVAL_DECIDE",
         ],
         estimatedMinutes: 20,
+        beforeYouStart: [
+          "Keep two Admin Portal (`{{adminFront}}`) windows open: Window A signed in using your provisioned Admin (Maker) account and Window B signed in using a separate Admin (Checker) account.",
+          "Ensure at least one active merchant with wallets, links, and an application exists (Al-Noor Tech from Act 5 or a provisioned active merchant).",
+          "Keep Checkout Portal (`{{checkoutFront}}`) handy to verify blocked-intake checks in check 7.",
+        ],
+        glossary: [
+          {
+            term: "Asymmetry Rule (`EMERGENCY_RATIFICATION`)",
+            meaning:
+              "Stopping harm is fast (one authorized operator can freeze a wallet or suspend a merchant immediately), while re-opening money flow (Unfreeze / Reinstate) ALWAYS requires two-person approval (`202`).",
+          },
+          {
+            term: "Ledger Wallet Shards",
+            meaning:
+              "To prevent database row-lock bottlenecks on busy merchants, a wallet's balance is split across multiple internal ledger shards whose exact decimal sum always equals the displayed total.",
+          },
+          {
+            term: "General Ledger (GL) Account Drawer",
+            meaning:
+              "A slide-over panel on `/wallets/:id` showing the underlying double-entry accounting GL account and recent balanced debit/credit journal lines backing that wallet.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Operations needs a single 360-degree view of every merchant's risk, wallets, channels, and pending governance changes—plus asymmetric emergency brakes that stop hemorrhage immediately while requiring four-eyes approval to re-open.",
+            "Operations needs complete 360-degree visibility into every merchant's risk, wallets, channels, and pending proposals—plus instant emergency kill switches that cannot be unilaterally undone.",
           underTheHood:
-            "The Asymmetry Rule (`EMERGENCY_RATIFICATION`) lets an authorized operator freeze a wallet or suspend a merchant immediately while routing unfreeze/reinstate and sensitive edits through `202` four-eyes approvals (`sg-edit-merchant-sensitive`, `sg-suspend-merchant`, `sg-reinstate-merchant`).",
+            "Emergency freezes and suspensions apply immediately while recording an `EMERGENCY_RATIFICATION` audit trail; unfreezing, reinstating, or editing sensitive merchant fields emits a `202` proposal guarded by safeguard cards (`sg-edit-merchant-sensitive`, `sg-suspend-merchant`, `sg-reinstate-merchant`).",
           keyInvariants: [
-            "Wallet Freeze executes immediately (`EMERGENCY_RATIFICATION`); Wallet Unfreeze returns `202` and requires a second human Checker.",
-            "Blocking an Application, cancelling a Payment Link, or deactivating a POS Terminal immediately rejects new checkout attempts (`payment-intake blocking invariant`).",
-            "Pending merchant change proposals can be withdrawn by the Maker before checker decision without mutating live merchant rows.",
-            "Shard distribution sum on `/wallets/:id` equals the wallet's displayed total balance to 4 decimal places.",
+            "Wallet Freeze applies immediately; Wallet Unfreeze returns HTTP `202` and requires a second human Checker.",
+            "Blocking an Application, cancelling a Payment Link, or blocking a POS Terminal immediately rejects new checkout attempts before reaching any bank.",
+            "A Maker can withdraw their own pending proposal before a Checker decides without touching live merchant fields.",
+            "The sum of all wallet shard balances on `/wallets/:id` equals the displayed wallet total to exact decimal precision.",
           ],
           guideRefs: ["book-2-chapter-2.3", "book-8-chapter-8.1", "book-9-chapter-9.4"],
           academyRefs: ["m3", "m4", "m6"],
           watchOutFor: [
-            "Verify the `Detail Changes` drawer shows exact before/after field diffs for sensitive proposals.",
-            "Confirm `GlAccountDrawer` opens cleanly from `/wallets/:id` without clipping inside card containers.",
+            "Use a secondary test merchant (or reinstate Al-Noor Tech right after check 3) so Al-Noor Tech stays ACTIVE for Act 7 live payments.",
+            "Verify the GL Account slide-over drawer opens cleanly without being clipped inside a card.",
           ],
         },
         checks: [
           {
             id: "act06-s04-c01",
             kind: "ROUTE",
-            label: "Merchant 360 (`/merchants`, `/merchants/:id`) — all 8 tabs",
+            label: "Merchant 360 workspace — walk all 8 oversight tabs",
             detail:
-              "Search Al-Noor Tech on `/merchants`, open `/merchants/:id`, and inspect all 8 tabs (Overview, Wallets, Applications, Transactions, KYB & Owners, Risk/Velocity, Pending Changes, Audit).",
+              "Search for Al-Noor Tech on `/merchants`, open `/merchants/:id`, and confirm all 8 tabs load consistent real data.",
+            howTo: [
+              "In Window A (`{{adminFront}}/merchants`), search for `Al-Noor` (or a provisioned active merchant) and click the row to open `/merchants/:id`.",
+              "Click through all 8 tabs in order: Overview, Wallets, Applications, Transactions, KYB & Owners, Risk/Velocity, Pending Changes, and Audit.",
+              "Verify currency totals format cleanly in LYD and zero console or network errors appear.",
+            ],
             expectedOutcome:
-              "All 8 tabs load real data for Al-Noor Tech with consistent counts, currency formatting, and zero errors.",
+              "All 8 Merchant 360 tabs load accurate data with matching counts, exact LYD formatting, and zero errors.",
           },
           {
             id: "act06-s04-c02",
             kind: "DIALOG",
-            label: "Descriptive Edit vs Sensitive Propose (`sg-edit-merchant-sensitive`), Withdraw & Detail Changes drawer",
+            label: "Descriptive edit vs sensitive proposal safeguard card, Diff drawer & Maker Withdraw",
             detail:
-              "Apply a descriptive edit (contact phone), then propose a sensitive edit (commission override or settlement IBAN) via `sg-edit-merchant-sensitive`, open the `Detail Changes` drawer to inspect diff, and test `Withdraw` from Pending Changes.",
+              "Verify descriptive merchant edits apply immediately, sensitive edits create a `202` proposal with an accurate before/after diff drawer, and the Maker can withdraw the proposal.",
+            howTo: [
+              "On `/merchants/:id`, edit a descriptive field (e.g., support phone) and save; confirm immediate HTTP `200` update.",
+              "Next, propose a sensitive edit (such as a commission override or settlement IBAN) via the Edit Sensitive Merchant Details safeguard card, supply a reason, and submit.",
+              "Confirm HTTP `202`, open the Pending Changes tab, and click Detail Changes to inspect the before/after field diff drawer.",
+              "Click Withdraw as the Admin Maker and confirm the proposal cancels cleanly without changing the live merchant record.",
+            ],
             expectedOutcome:
-              "Descriptive edit saves immediately; sensitive edit creates `202` proposal with accurate diff drawer; Withdraw cancels proposal cleanly.",
+              "Descriptive edit commits immediately; sensitive edit creates a `202` proposal with an exact before/after diff; Withdraw cancels the proposal cleanly.",
           },
           {
             id: "act06-s04-c03",
             kind: "DIALOG",
-            label: "Suspend / Reinstate / Close merchant (`sg-suspend-merchant`, `sg-reinstate-merchant`)",
+            label: "Suspend, four-eyes Reinstate, and Close guard on non-zero wallet balance",
             detail:
-              "Suspend a test merchant via `sg-suspend-merchant`, verify live checkout is blocked, then propose and four-eyes approve Reinstate via `sg-reinstate-merchant` (and test Close guard on non-zero wallet balance).",
+              "Test suspending a merchant, proving live checkout blocks immediately, reinstating via four-eyes approval, and confirming Close refuses merchants with remaining balances or open disputes.",
+            howTo: [
+              "On a test merchant's `/merchants/:id` page in Window A (Maker), click Suspend, complete the Suspend Merchant safeguard card with a reason, and submit.",
+              "Try opening one of that merchant's live payment links on `{{checkoutFront}}/pay/<linkKey>` and confirm checkout is blocked.",
+              "In Window A, click Reinstate, complete the Reinstate Merchant safeguard card (`202` pending proposal), then switch to Window B (Admin Checker) and approve the reinstatement.",
+              "If the merchant has a non-zero wallet balance (or open dispute), attempt Close Merchant and confirm the backend refuses it.",
+            ],
             expectedOutcome:
-              "Suspension halts intake immediately; Reinstate requires maker-checker approval; Close refuses merchants with non-zero balance or open disputes.",
+              "Suspend halts checkout immediately; Reinstate requires Checker approval; Close refuses merchants with non-zero balances or open disputes.",
           },
           {
             id: "act06-s04-c04",
             kind: "ROUTE",
-            label: "Wallets & Wallet Detail (`/wallets`, `/wallets/:id`) — 4 tabs, Shard distribution & `GlAccountDrawer`",
+            label: "Wallet Detail (`/wallets/:id`) — 4 tabs, shard sum equality & GL Account drawer",
             detail:
-              "Open `/wallets/:id`, inspect all 4 tabs (Overview/Shards, Ledger Movements, Cash-outs, Holds/Adjustments), verify shard sum equals total balance, and open `GlAccountDrawer`.",
+              "Inspect all 4 tabs of an admin wallet view, verify shard balances sum exactly to the wallet total, and open the backing GL Account drawer.",
+            howTo: [
+              "Open `{{adminFront}}/wallets` and click a wallet to open `/wallets/:id`.",
+              "Click through all 4 tabs: Overview/Shards, Ledger Movements, Cash-outs, and Holds/Adjustments.",
+              "Add up the individual shard balances shown on the Overview/Shards tab and verify their sum matches the headline wallet total to exact decimal places.",
+              "Click the linked GL Account button to open the GL Account slide-over drawer and inspect its metadata and recent journal lines.",
+            ],
             expectedOutcome:
-              "Shard balances sum identically to wallet total; `GlAccountDrawer` displays backing GL account metadata and recent journal lines.",
+              "Shard balances sum identically to the total wallet balance, and the GL Account drawer renders full accounting metadata and journal lines without visual clipping.",
           },
           {
             id: "act06-s04-c05",
             kind: "UI_BUTTON",
-            label: "Asymmetric Freeze (immediate) vs Unfreeze (`202` four-eyes)",
+            label: "Asymmetric wallet Freeze (immediate) vs Unfreeze (HTTP 202 four-eyes)",
             detail:
-              "Click `Freeze` on Al-Noor Tech's test wallet, confirm immediate frozen badge and `EMERGENCY_RATIFICATION` audit, then click `Unfreeze` and complete approval as Checker.",
+              "Prove a single operator can freeze a wallet immediately in an emergency, while unfreezing requires a second Checker.",
+            howTo: [
+              "In Window A (Maker), open a test wallet at `{{adminFront}}/wallets/:id` and click Freeze with reason `UAT emergency freeze drill`.",
+              "Confirm the wallet badge immediately switches to `FROZEN` and an `EMERGENCY_RATIFICATION` audit record appears.",
+              "Click Unfreeze as Maker and observe HTTP `202` (wallet stays `FROZEN` while pending approval).",
+              "Switch to Window B (Admin Checker), approve the pending Unfreeze proposal, and verify the wallet returns to `ACTIVE`.",
+            ],
             expectedOutcome:
-              "Freeze takes effect immediately; Unfreeze returns `202` and lifts freeze only after Checker approval.",
+              "Freeze takes effect immediately; Unfreeze returns HTTP `202` and lifts the freeze only after Checker approval.",
           },
           {
             id: "act06-s04-c06",
             kind: "DIALOG",
-            label: "Applications & Channels (`/applications`) — all 4 tabs",
+            label: "Applications & Channels (`/applications`) — all 4 tabs and channel kill switches",
             detail:
-              "Inspect all 4 tabs on `/applications`: (1) Applications + Policy Modal, (2) API Tokens + Revoke, (3) Payment Links + Cancel, (4) POS Terminals + Block/Deactivate.",
+              "Exercise all 4 tabs on `/applications`: application policy modal, token revocation, link cancellation, and POS terminal blocking.",
+            howTo: [
+              "Open `{{adminFront}}/applications` in Window A.",
+              "Tab 1 (Applications): open the Policy Modal on a test application, inspect/update policy fields, and save.",
+              "Tab 2 (API Tokens): locate a throwaway API token and click Revoke.",
+              "Tab 3 (Payment Links): locate a test payment link and click Cancel.",
+              "Tab 4 (POS Terminals): locate a test POS terminal and click Block / Deactivate.",
+            ],
             expectedOutcome:
-              "Policy Modal updates application policies; Revoke, Cancel, and Block/Deactivate act cleanly with audit entries.",
+              "All 4 tabs function cleanly, policy updates persist, and Revoke / Cancel / Block actions take effect immediately with audit entries.",
           },
           {
             id: "act06-s04-c07",
             kind: "INVARIANT",
-            label: "Payment-intake blocking invariant on blocked app / cancelled link / blocked POS",
+            label: "Payment-intake blocking invariant for cancelled link, blocked app, or blocked POS",
             detail:
-              "Attempt to initiate checkout against a cancelled payment link, a blocked application, and a deactivated POS terminal.",
+              "Prove that initiating checkout against a cancelled payment link, blocked application, or deactivated POS terminal fails immediately before contacting any bank gateway.",
+            howTo: [
+              "Take the `<CANCELLED_LINK_KEY>` you cancelled in check 6 (and optionally a link belonging to a blocked application).",
+              "Open `{{checkoutFront}}/pay/<CANCELLED_LINK_KEY>` in the browser AND run the `curl` command below against Checkout Edge (`{{checkoutApi}}`).",
+              "Verify Fake Rails (`{{fakeRailsFront}}`) received zero outbound bank calls for the rejected attempt.",
+            ],
+            command:
+              "curl -k -i \"{{checkoutApi}}/api/v1/pay/<CANCELLED_LINK_KEY>\"",
             expectedOutcome:
-              "Core refuses every attempt before reaching any external bank gateway with deterministic 403/409/410 codes.",
+              "Checkout refuses the cancelled link / blocked app / deactivated POS deterministically (`403`, `409`, or `410`) without ever calling an external bank gateway.",
           },
           {
             id: "act06-s04-c08",
             kind: "PARITY",
-            label: "Rust `pg-gov-exec::commerce` execution contract conformance",
+            label: "Commerce maker-checker governance execution verification",
             detail:
-              "Confirm merchant sensitive edits, wallet unfreeze, and application/POS governance approvals execute natively on Rust `core-rs`.",
+              "Confirm merchant sensitive edits, wallet unfreeze, and application/POS governance approvals execute cleanly end-to-end with strict Maker ≠ Checker enforcement.",
+            howTo: [
+              "Open `{{adminFront}}/approvals` (Approvals Desk) in Window B (Checker) and filter for your recently completed commerce proposals (merchant reinstate, wallet unfreeze).",
+              "Open one completed proposal and verify it records distinct Maker ID, Checker ID, decision timestamps, and final `EXECUTED` status.",
+            ],
             expectedOutcome:
-              "Same approval state machine, maker≠checker enforcement, and post-execution database mutations.",
+              "Every commerce governance proposal transitions cleanly through `PENDING → EXECUTED` only when Maker ≠ Checker, mutating the target merchant/wallet/channel atomically.",
           },
         ],
         apis: [
@@ -1088,7 +1685,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "pg-reset-links-pos"],
         rustParity: {
           status: "EXACT",
-          note: "All commerce governance subjects execute natively via `pg-gov-exec::commerce` per the documented governance subject registry.",
+          note: "All commerce governance subjects (merchant sensitive edits, reinstate, wallet unfreeze, and channel controls) execute natively inside `core-rs` per the documented governance registry.",
         },
       },
     ],
@@ -1101,15 +1698,16 @@ export const ACTS_05_08: StoryAct[] = [
     id: "act-07",
     number: 7,
     title: "Money in Motion — All 9 Collection Modes, Checkout Renderers, POS SSE & Sandbox Inspector",
-    subtitle: "Payment links, live POS SSE screens, zero-trust checkout guards, all 5 renderers across 9 Libyan payment modes, and the Sandbox Inspector",
+    subtitle:
+      "Create payment links and real-time POS displays, prove zero-trust checkout guards reject tampered amounts and card numbers, pay across all 9 Libyan collection modes, and stress-test the Sandbox Checkout Inspector.",
     chapterTag: "ACT 07 · CHECKOUT & 9 MODES",
     storyPrologue:
-      "Opening day arrives at Al-Noor Tech. At the Tripoli showroom, a cashier pairs a customer-facing POS display over live SSE while online shoppers click payment links across Libya. Every customer prefers a different payment method—Sadad, Edfali, Tlync, MyPay, Moamalat, MPGS, OnePay, MobiCash, LyPay, NeomPay, Yussor, and Sahara—exercising all 5 client-action renderers, zero-trust checkout guards, Arabic input normalization, and the Sandbox Checkout Inspector.",
+      "Opening day arrives at Al-Noor Tech. At the Tripoli showroom, a cashier pairs a customer-facing POS display over a live Server-Sent Events (SSE) stream while online shoppers open hosted payment links across Libya. Every customer prefers a different payment method—Sadad, Edfali, Tlync, MyPay, Moamalat, MPGS, OnePay, MobiCash, LyPay, NeomPay, Yussor, and Sahara—testing all 5 checkout screen renderers, zero-trust security guards, Arabic digit normalization, and the Sandbox Checkout Inspector.",
     storyEpilogue:
-      "Dinars are flowing safely across all 9 collection modes without a single card PAN or client-supplied amount ever being trusted by the gateway. The Sandbox Checkout Inspector verified edge conditions (insufficient funds, daily limits, frozen accounts, amount mismatch, tampered webhooks) while the live plane fence rejected inspector access on `pl_*` links with `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
+      "Dinars are flowing cleanly across all 9 collection modes without a single client-supplied price or raw card number ever being trusted by the gateway. The Sandbox Checkout Inspector verified insufficient funds, daily limits, frozen accounts, `+0.0500 LYD` amount mismatches, and duplicate/tampered webhooks while the Live Plane Fence rejected every inspector call against live `pl_*` links with `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
     personas: [
-      "Merchant Cashier (CASHIER)",
-      "Retail Payer (Checkout)",
+      "Merchant Cashier / Admin",
+      "Retail Payer (Checkout Portal {{checkoutFront}})",
       "Sandbox Integration Engineer (Rami)",
     ],
     estimatedMinutes: 95,
@@ -1120,83 +1718,141 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 7.1 · Links, QR & Live POS Screens",
         title: "Payment Links, QR Generation & Real-Time POS SSE Screens",
         narrative:
-          "Al-Noor Tech creates both Live and Sandbox payment links—explicitly testing the BUG-04 live link schema mismatch—generates QR codes, inspects attempts, creates an in-store POS terminal, pairs `CASHIER` and `CUSTOMER` screens, and watches real-time payment updates stream over authenticated SSE with reconnect backoff.",
+          "Al-Noor Tech creates both Live (`pl_*`) and Sandbox (`sbx_*`) payment links—checking BUG-04's live form field mismatch—generates downloadable QR codes, opens the attempts drawer, sets up an in-store POS terminal, pairs separate Cashier and Customer displays, and verifies real-time payment status streaming over authenticated Server-Sent Events (SSE) with automatic reconnect backoff.",
         portal: "merchant-front",
         routePath: "/portal/links",
         persona: "Merchant Cashier (CASHIER) & Merchant Admin",
         requiredAuthorities: ["MERCHANT_LINK_MANAGE", "MERCHANT_POS_MANAGE"],
         estimatedMinutes: 20,
+        beforeYouStart: [
+          "Sign in to Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant account.",
+          "Make sure Fake Rails is seeded and running (`{{fakeRailsFront}}`, signed in with your provisioned Fake Rails admin account) so you can pay a POS QR code in check 4.",
+          "Open browser DevTools (`F12` → Network tab) to inspect the live payment-link request payload (BUG-04) and the live SSE event stream.",
+        ],
+        glossary: [
+          {
+            term: "Payment Link (`pl_*` vs `sbx_*`)",
+            meaning:
+              "A shareable checkout URL (`/pay/<linkKey>`) with a fixed server-side LYD amount and usage limit (`maxUses`). Live links start with `pl_`; sandbox links start with `sbx_`.",
+          },
+          {
+            term: "Server-Sent Events (SSE)",
+            meaning:
+              "A one-way real-time HTTP stream (`text/event-stream`) from server to browser so a customer-facing POS tablet updates from QR code to Paid immediately without page refreshes.",
+          },
+          {
+            term: "POS Pairing Code",
+            meaning:
+              "A short-lived, single-use code that binds a physical tablet or counter display to either the `CASHIER` role (can enter amounts) or `CUSTOMER` role (view-only QR + receipt).",
+          },
+        ],
         learning: {
           whyItExists:
-            "Payment links and paired POS displays let Libyan merchants accept digital payments in store and over WhatsApp/Instagram without building custom checkout software.",
+            "Payment links and paired counter displays let Libyan shops accept digital payments over WhatsApp, Instagram, and in-store counters with zero custom software.",
           underTheHood:
-            "Each payment link enforces slot capacity (`maxUses`/`useCount`) in PostgreSQL so a single-use link cannot be double-paid concurrently. POS screens connect over an authenticated Server-Sent Events (SSE) stream via `merchant-edge` / `checkout-edge` with per-IP caps, 10-minute deadlines, and automatic client reconnect backoff.",
+            "PostgreSQL enforces payment-link slot limits (`maxUses`/`useCount`) so a single-use link cannot be double-paid concurrently. POS displays connect over an authenticated SSE stream managed by the edge with per-IP stream caps, a 10-minute stream deadline, and bounded reconnect backoff.",
           keyInvariants: [
-            "QR codes encode only the opaque public `/pay/:linkKey` URL—never internal UUIDs or amounts.",
-            "POS screen pairing binds strictly to `CASHIER` or `CUSTOMER` role; customer screens never expose merchant admin controls.",
-            "SSE streams authenticate before upgrading and recover cleanly after transient network drops.",
+            "Generated QR codes encode only the public `/pay/:linkKey` URL—never internal database UUIDs or client-editable prices.",
+            "POS pairing codes are single-use and strictly separate `CASHIER` controls from `CUSTOMER` display screens.",
+            "Unauthenticated or invalid-code SSE connections fail closed with HTTP `401`/`403`; active streams recover cleanly after brief network drops.",
           ],
           guideRefs: ["book-1-chapter-1.1", "book-4-chapter-4.1"],
           academyRefs: ["m2", "m5"],
           watchOutFor: [
-            "BUG-04: On live `/portal/links`, inspect the create/edit request payload for `title`/`maxUses`/`allowedRails` vs backend `useCount`/`redirectUrl`/`railWhitelist` mismatch.",
-            "Test SSE reconnect backoff by briefly toggling browser offline/online on `/portal/pos/screen/:code`.",
+            "BUG-04 (active known bug): On LIVE `/portal/links`, the create/edit dialog may send `title`, `maxUses`, and `allowedRails` while the backend expects `useCount`, `redirectUrl`, and `railWhitelist`. Inspect the exact JSON payload in DevTools and record what happens.",
+            "Keep one browser window open on the paired Customer screen and a second window on the Cashier screen during check 4.",
           ],
         },
         checks: [
           {
             id: "act07-s01-c01",
             kind: "API",
-            label: "Live Payment Links (`/portal/links`) & BUG-04 schema mismatch check",
+            label: "Live Payment Links create/edit and BUG-04 field-schema check",
             detail:
-              "Create and inspect a live payment link (`pl_*`) on `/portal/links`, comparing UI form fields (`title`, `maxUses`, `allowedRails`) against the live API contract (`useCount`, `redirectUrl`, `railWhitelist`).",
+              "Create a live payment link (`pl_*`) on `/portal/links` while inspecting the Network request payload to check for BUG-04 field mismatches.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/links` with DevTools (`F12` → Network tab) open.",
+              "Click Create Payment Link, enter Title `Laptop Charger`, Amount `45.000`, Max Uses `1`, select allowed rails, and click Create.",
+              "Inspect the `POST /api/v1/merchant/links` request body and response in DevTools: check whether `title`, `maxUses`, or `allowedRails` are rejected or dropped compared to `useCount`, `redirectUrl`, and `railWhitelist`.",
+              "Record the exact behavior (created `pl_*` link or BUG-04 schema mismatch details).",
+            ],
             expectedOutcome:
-              "Explicitly captures BUG-04 mismatch details (fields dropped/rejected or mismatched column display) or confirms fix if remediated.",
+              "Either the live `pl_*` link creates and displays accurately, or the exact BUG-04 field mismatch (dropped/rejected fields or mismatched columns) is captured clearly in your notes.",
           },
           {
             id: "act07-s01-c02",
             kind: "DIALOG",
-            label: "Sandbox Links (`/portal/sandbox/links`) — Create, Copy, QR Modal, Attempts Inspector & Cancel",
+            label: "Sandbox Links — Create, Copy URL, QR Modal, Attempts Drawer & Cancel",
             detail:
-              "Create a `sbx_*` payment link, copy URL, open the QR Modal and verify scan payload, open the Attempts Inspector drawer, and cancel a second link.",
+              "Exercise the full payment link lifecycle inside `/portal/sandbox/links`, including QR download, attempt inspection, and link cancellation.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/sandbox/links` and click Create Link for `60.000 LYD` (single-use).",
+              "Click Copy URL and confirm it points to `{{checkoutFront}}/pay/sbx_...`.",
+              "Click the QR Code button to open the QR modal, verify the QR renders crisply and encodes only `/pay/sbx_...`, and test the Download button.",
+              "Open the Attempts Inspector drawer to verify attempt history renders cleanly, then create a second throwaway link and click Cancel—confirming opening that cancelled link in Checkout refuses payment.",
+            ],
             expectedOutcome:
-              "QR modal renders crisp downloadable QR; Attempts Inspector lists live attempt statuses; cancelled link immediately refuses new checkout visits.",
+              "QR modal renders cleanly and downloads; Attempts Inspector shows live attempt statuses; cancelled link immediately refuses new checkouts.",
           },
           {
             id: "act07-s01-c03",
             kind: "UI_BUTTON",
-            label: "Create POS Terminal & pair `CASHIER` / `CUSTOMER` screens (`/portal/pos`)",
+            label: "Create POS terminal and pair `CASHIER` and `CUSTOMER` screens",
             detail:
-              "On `/portal/pos`, create 'Tripoli Showroom Counter 1', generate pairing codes, and pair both a `CASHIER` screen and a `CUSTOMER` screen.",
+              "Create an in-store POS terminal and bind both a Cashier screen and a Customer screen using single-use pairing codes.",
+            howTo: [
+              "Open `{{merchantFront}}/portal/pos` and click Create Terminal named `Tripoli Showroom Counter 1`.",
+              "Generate a `CASHIER` pairing code, open it in Browser Tab A, and confirm Cashier controls appear.",
+              "Generate a `CUSTOMER` pairing code, open it in Browser Tab B (`/portal/pos/screen/:code`), and confirm only customer-safe display chrome appears (no merchant admin menus).",
+              "Try reusing the consumed pairing code in a third tab and confirm reuse is rejected.",
+            ],
             expectedOutcome:
-              "Pairing codes bind each screen to its role; pairing code cannot be reused after expiry/consumption.",
+              "Both screens pair cleanly to their respective roles, Customer screen exposes zero admin actions, and consumed/expired pairing codes cannot be reused.",
           },
           {
             id: "act07-s01-c04",
             kind: "ROUTE",
-            label: "Live authenticated SSE stream on `/portal/pos/screen/:code`",
+            label: "Live real-time POS payment updates over SSE on `/portal/pos/screen/:code`",
             detail:
-              "Keep `/portal/pos/screen/:code` open while initiating and completing a POS payment from the paired cashier view.",
+              "Start a payment from the paired Cashier screen and watch the Customer display update in real time without refreshing the page.",
+            howTo: [
+              "Place Browser Tab A (Cashier) and Browser Tab B (Customer `/portal/pos/screen/:code`) side by side.",
+              "In Tab A (Cashier), initiate a new POS charge for `35.000 LYD`.",
+              "Watch Tab B (Customer) update automatically to display the `35.000 LYD` amount and scannable QR code.",
+              "Complete the payment in a third tab using the QR checkout URL (with funded test payer `0910000001`), and watch Tab B transition immediately to Paid confirmation.",
+            ],
             expectedOutcome:
-              "Customer screen receives real-time QR/amount push and transitions immediately to Paid confirmation over SSE without page refresh.",
+              "Customer screen updates immediately from idle → QR/amount → Paid confirmation over SSE with zero manual page refresh.",
           },
           {
             id: "act07-s01-c05",
             kind: "INVARIANT",
-            label: "POS SSE reconnect backoff & unauthenticated refusal",
+            label: "POS SSE unauthenticated refusal and automatic reconnect backoff",
             detail:
-              "Verify unauthenticated/invalid-code SSE requests are rejected with 401/403, then disconnect network briefly on an active screen and observe reconnect backoff.",
+              "Confirm invalid/unauthenticated SSE requests fail with 401/403 and an active paired screen reconnects automatically after a network drop.",
+            howTo: [
+              "Run the `curl` command below to request an SSE stream with an invalid screen code and no session cookie.",
+              "Next, on your active paired `/portal/pos/screen/:code` tab, open DevTools (`F12` → Network tab), set throttling to `Offline` for 5 seconds, then switch back to `No throttling`.",
+              "Watch the Network tab show bounded exponential reconnect attempts followed by a fresh connected `events` stream.",
+            ],
+            command:
+              "curl -k -i -N \"{{merchantApi}}/api/v1/merchant/pos/screen/INVALID-CODE-999/events\"",
             expectedOutcome:
-              "Stream reconnects with bounded exponential backoff and resynchronizes current terminal state.",
+              "Unauthenticated/invalid SSE requests return HTTP `401` or `403`; the active screen reconnects cleanly with exponential backoff and resyncs terminal state once online.",
           },
           {
             id: "act07-s01-c06",
             kind: "PARITY",
-            label: "Rust edge SSE stream cap & 10-minute deadline contract conformance (`DEV-051`)",
+            label: "POS SSE event framing, per-IP stream limits, and 10-minute deadline verification",
             detail:
-              "Verify SSE framing, heartbeat, per-IP stream cap, and 10-minute deadline on Rust edge (`DEV-051`).",
+              "Verify the Merchant Edge SSE proxy delivers standard `text/event-stream` framing with heartbeats while enforcing per-IP connection caps and the 10-minute stream deadline.",
+            howTo: [
+              "On your active `/portal/pos/screen/:code` tab, open DevTools → Network → click the `events` request → EventStream sub-tab.",
+              "Verify response header `Content-Type: text/event-stream` and observe periodic heartbeat/keepalive events alongside structured JSON status events.",
+              "Confirm edge connection pooling handles concurrent cashier + customer streams cleanly without dropping frames.",
+            ],
             expectedOutcome:
-              "POS SSE updates arrive with identical event names and JSON payloads from `core-rs`, matching the documented SSE contract.",
+              "SSE events arrive with valid `text/event-stream` framing, JSON payloads matching the documented event schema, and zero dropped updates.",
           },
         ],
         apis: [
@@ -1213,7 +1869,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-links-pos", "sbx-seed-demo"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust edge uses one shared reqwest pool (64 idle/host) instead of separate 64/128 SSE agents while preserving per-IP stream caps and the 10-minute SSE deadline (DEV-051).",
+          note: "The edge uses a single shared HTTP client pool (64 idle connections per host) for both regular and SSE traffic while preserving per-IP stream limits and the 10-minute SSE stream deadline.",
           deviationIds: ["DEV-051"],
         },
         knownBugIds: ["BUG-04"],
@@ -1224,111 +1880,186 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 7.2 · Zero-Trust Checkout Guards & Visible Rails",
         title: "Hosted Checkout Zero-Trust Guards, Visible Rails & Fee Bearers",
         narrative:
-          "A shopper opens Al-Noor Tech's hosted checkout page `/pay/:linkKey`. Before entering a single payment detail, we verify the ironclad checkout perimeter: rejecting client-supplied amounts (`400 AMOUNT_NOT_ACCEPTED`), rejecting raw card PANs (`400 PAN_NOT_ACCEPTED`), calculating exact fee-bearer breakdowns, evaluating the 9-predicate Visible Rails formula, normalizing Arabic-Indic digits and `09` Libyan mobile numbers, surviving page reload via `sessionStorage`, and checking BUG-08's 404 redirect loop.",
+          "A shopper opens Al-Noor Tech's hosted checkout page (`{{checkoutFront}}/pay/:linkKey`). Before entering payment details, you prove the browser is never trusted: tampering with amounts returns `400 AMOUNT_NOT_ACCEPTED`, submitting a raw card number returns `400 PAN_NOT_ACCEPTED`, all 3 fee-bearer breakdowns compute exact server-side LYD totals, all 9 Visible Rails rules filter routes deterministically, Arabic digits normalize cleanly, reloading resumes in-flight attempts, and BUG-08's 404 routing behavior is verified.",
         portal: "checkout-front",
         routePath: "/pay/:linkKey",
         persona: "Retail Payer (Checkout)",
         requiredAuthorities: [],
         estimatedMinutes: 22,
+        beforeYouStart: [
+          "Have at least one active sandbox link key (`sbx_...`) ready from Scene 7.1 (or create three `sbx_*` links in `/portal/sandbox/links`—one each for `MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, and `SPLIT` fee bearers).",
+          "Make sure Fake Payment Rails gateways & routes are seeded (Data Lab action `Seed Fake Payment Rails Gateways & Routes` if rails don't appear).",
+          "Keep a terminal open ready to send security-guard `curl` tests to Checkout Edge at `{{checkoutApi}}`.",
+        ],
+        glossary: [
+          {
+            term: "Zero-Trust Checkout",
+            meaning:
+              "The server NEVER trusts prices, fees, or card numbers sent by a browser. The payment link's server-side record is the single source of truth for how much to charge.",
+          },
+          {
+            term: "PAN Guard (`400 PAN_NOT_ACCEPTED`)",
+            meaning:
+              "An edge middleware that scans incoming checkout JSON for raw 13–19 digit Luhn-valid credit/debit card numbers and rejects them immediately (without logging them) so the gateway stays out of raw-PAN PCI scope.",
+          },
+          {
+            term: "Visible Rails Formula (9 Predicates)",
+            meaning:
+              "The 9 deterministic checks deciding which payment rails a shopper sees: merchant/app allowlist, rail/route status, circuit-breaker health, currency, min/max amount, daily caps, credentials present, canary/weight, and capability match.",
+          },
+          {
+            term: "Arabic-Indic Digits",
+            meaning:
+              "Eastern Arabic numerals (`٠١٢٣٤٥٦٧٨٩`) typed on Arabic mobile keyboards. Checkout automatically converts them to ASCII `0123456789` before validation.",
+          },
+        ],
         learning: {
           whyItExists:
-            "The browser is untrusted territory. Zero-trust checkout guarantees that a tampered client cannot alter the price, smuggle raw PCI card numbers onto our servers, or invoke unhealthy/disabled payment rails.",
+            "Anyone can edit HTML or replay fetch requests in DevTools. Zero-trust edge guards guarantee a malicious shopper can never change a `125.000 LYD` order into `0.010 LYD`, leak a raw card PAN into server logs, or pay over a broken/disabled rail.",
           underTheHood:
-            "`checkout-edge` runs `assertNoMonetaryFields` and `panGuardMiddleware` (Luhn + PAN pattern detector) before proxying to `core-rs`. `VisibleRailsResolver` filters candidate routes through 9 deterministic predicates (merchant/app allowlist, rail/route status, health, currency, min/max amount, daily limits, credentials, canary/weight, and capability match).",
+            "`checkout-edge` (`{{checkoutApi}}`) inspects every initiate/confirm JSON payload for forbidden monetary keys (`amount`, `fee`, `total`, `currency`) and Luhn-valid PAN sequences before forwarding to `core-rs`. The checkout rail resolver filters active routes through 9 predicates and sorts them using the configured routing policy (`EFFECTIVE_COST`, `STRICT_PRIORITY`, or `WEIGHTED`).",
           keyInvariants: [
-            "Any checkout payload containing monetary fields (`amount`, `fee`, `total`, `currency`) is rejected with `400 AMOUNT_NOT_ACCEPTED`.",
-            "Any payload containing a raw card PAN (Luhn-valid 13–19 digits) is rejected with `400 PAN_NOT_ACCEPTED` and never logged.",
-            "All 3 fee-bearer breakdowns (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`) are computed server-side using `Decimal`.",
-            "Arabic-Indic digits (`٠١٢٣٤٥٦٧٨٩`) normalize to ASCII digits and Libyan mobile inputs normalize cleanly to `09XXXXXXXX`.",
+            "Any checkout payload containing monetary fields (`amount`, `fee`, `total`, `currency`) fails immediately with HTTP `400` and code `AMOUNT_NOT_ACCEPTED`.",
+            "Any payload containing a raw Luhn-valid card number fails immediately with HTTP `400` and code `PAN_NOT_ACCEPTED` with zero PAN digits logged.",
+            "All 3 fee-bearer breakdowns (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`) are calculated strictly server-side using exact decimals.",
+            "Arabic-Indic digits (`٠٩١٢٣٤٥٦٧٨`) and `+21891...` phone formats normalize cleanly to `09XXXXXXXX`.",
           ],
           guideRefs: ["book-3-chapter-3.2", "book-4-chapter-4.1", "book-8-chapter-8.1"],
           academyRefs: ["m5", "m8", "lab-rails-visibility"],
           watchOutFor: [
-            "DEV-019: On Rust, Visible-Rails status/health/canary filtering is exact, while ordering currently uses weight + route ID only (no `EFFECTIVE_COST` / `STRICT_PRIORITY` yet).",
-            "BUG-08: Navigating to an unknown/404 checkout path may redirect into a `Dashboard` loop—explicitly test and record.",
+            "Always test the `AMOUNT_NOT_ACCEPTED` and `PAN_NOT_ACCEPTED` curl commands with a synthetically valid Luhn test card like `4111111111111111`—never use a real card number.",
+            "BUG-08 (active known bug): Visiting an unknown Checkout URL like `/unknown-checkout-route` may trigger a redirect loop toward a missing Dashboard route—record exactly what happens in check 9.",
           ],
         },
         checks: [
           {
             id: "act07-s02-c01",
             kind: "API",
-            label: "Public checkout bootstrap (`GET /api/v1/pay/:linkKey`) & bilingual chrome",
+            label: "Hosted Checkout bootstrap (`GET /api/v1/pay/:linkKey`) & EN/AR bilingual chrome",
             detail:
-              "Open `/pay/:linkKey` in both English (LTR) and Arabic (RTL) and inspect `GET /api/v1/pay/:linkKey`.",
+              "Open a hosted checkout link in both English (LTR) and Arabic (RTL) and inspect the bootstrap JSON response.",
+            howTo: [
+              "Open `{{checkoutFront}}/pay/<SBX_LINK_KEY>` in your browser with DevTools (`F12` → Network tab) open.",
+              "Inspect the `GET /api/v1/pay/<SBX_LINK_KEY>` JSON payload: confirm it returns merchant name, authoritative LYD amount, fee breakdown, and visible rails, while omitting internal wallet/credential/secret IDs.",
+              "Toggle the language button between English (`EN` / LTR) and Arabic (`AR` / RTL) and verify layout mirroring and translations.",
+            ],
             expectedOutcome:
-              "Returns merchant branding, server-authoritative amount, fee breakdown, and filtered visible rails; never exposes internal wallet/credential IDs.",
+              "Checkout renders cleanly in both LTR and RTL with server-authoritative totals and zero leaked internal IDs or secrets.",
           },
           {
             id: "act07-s02-c02",
             kind: "INVARIANT",
-            label: "`assertNoMonetaryFields` rejects client amount tampering (`400 AMOUNT_NOT_ACCEPTED`)",
+            label: "Reject client-tampered price (`400 AMOUNT_NOT_ACCEPTED`)",
             detail:
-              "Send an initiate/confirm request to `checkout-edge` injecting `\"amount\": 0.01` or `\"fee\": 0` in the JSON body.",
+              "Prove Checkout Edge immediately rejects any initiate payload that tries to inject a client-supplied `amount` or `fee`.",
+            howTo: [
+              "Replace `<SBX_LINK_KEY>` in the command below with your active sandbox link key and run it in your terminal.",
+              "Inspect the HTTP status code and error code in the response.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{checkoutApi}}/api/v1/pay/<SBX_LINK_KEY>/initiate\" -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"amount\":\"0.010\",\"fee\":\"0.000\",\"fields\":{\"phone\":\"0910000001\"}}'",
             expectedOutcome:
-              "Middleware rejects immediately with HTTP `400` and code `AMOUNT_NOT_ACCEPTED` before touching `core-rs`.",
+              "Checkout Edge rejects the request immediately with HTTP `400 Bad Request` and error code `AMOUNT_NOT_ACCEPTED` before contacting `core-rs`.",
           },
           {
             id: "act07-s02-c03",
             kind: "INVARIANT",
-            label: "`panGuardMiddleware` rejects raw card numbers (`400 PAN_NOT_ACCEPTED`)",
+            label: "Reject raw card numbers (`400 PAN_NOT_ACCEPTED`) with zero log leakage",
             detail:
-              "Submit a Luhn-valid 16-digit card PAN inside a checkout form field or JSON payload.",
+              "Prove Checkout Edge blocks any payload containing a Luhn-valid 16-digit card number and never prints the digits to logs.",
+            howTo: [
+              "Run the command below submitting the standard fake test Visa number `4111111111111111` inside a checkout field and then inspecting the running `pg-core-back*` systemd logs on `{{serverHost}}` via `sudo journalctl` (repeat for the checkout-edge unit as well).",
+              "Inspect the HTTP status code and error code.",
+              "Confirm zero digits of `4111111111111111` appear in either the checkout-edge or core-back journal logs.",
+            ],
+            command:
+              "# 1. Send the test PAN to Checkout Edge (expect HTTP 400 PAN_NOT_ACCEPTED):\ncurl -k -i -X POST \"{{checkoutApi}}/api/v1/pay/<SBX_LINK_KEY>/initiate\" -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"fields\":{\"phone\":\"4111111111111111\"}}'\n\n# 2. Then SSH into {{serverHost}} and confirm zero digits were logged:\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager | grep 4111111111111111 || echo \"Clean: zero PAN matches\"",
             expectedOutcome:
-              "Middleware rejects immediately with HTTP `400` and code `PAN_NOT_ACCEPTED`, and zero digits of the PAN appear in server logs.",
+              "Checkout Edge returns HTTP `400 Bad Request` with error code `PAN_NOT_ACCEPTED`, and zero digits of `4111111111111111` appear in server logs.",
           },
           {
             id: "act07-s02-c04",
             kind: "UI_BUTTON",
-            label: "Amount Breakdown across `MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, and `SPLIT`",
+            label: "Exact LYD fee breakdown across `MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, and `SPLIT`",
             detail:
-              "Open three links configured with each fee bearer mode and compare Subtotal, Service Fee, and Total Payable in Checkout.",
+              "Open three checkout links configured with each fee-bearer mode and confirm exact Subtotal, Service Fee, and Total Payable display.",
+            howTo: [
+              "In `/portal/sandbox/links`, create three `100.000 LYD` links: Link A (`MERCHANT_ABSORBS`), Link B (`PAYER_SURCHARGE`), and Link C (`SPLIT`).",
+              "Open each link in `{{checkoutFront}}/pay/<linkKey>` and inspect the price summary card.",
+              "Compare Subtotal, Service Fee, and Total Payable across all three links.",
+            ],
             expectedOutcome:
-              "Under `MERCHANT_ABSORBS` payer sees zero surcharge; `PAYER_SURCHARGE` adds full fee; `SPLIT` reflects exact configured ratio to 2/3 dp.",
+              "Link A shows `100.000 LYD` total with zero surcharge; Link B adds the full fee cleanly; Link C adds the exact configured split share with exact 3-decimal LYD math.",
           },
           {
             id: "act07-s02-c05",
             kind: "INVARIANT",
-            label: "Visible-Rails 9-predicate formula & Rust `DEV-019` ordering check",
+            label: "Visible Rails 9-predicate filtering and routing policy ordering",
             detail:
-              "Verify rails disappear when route health is `CIRCUIT_OPEN`, amount is below min / above max, or rail is excluded from link whitelist; check ordering against the documented policy (`DEV-019`).",
+              "Confirm rails vanish immediately from Checkout when excluded by whitelist, outside min/max limits, or marked unhealthy (`CIRCUIT_OPEN`), and appear in the configured route order.",
+            howTo: [
+              "Create a link restricted to only 2 rails (e.g., Sadad + Edfali) and open it in Checkout: confirm only those 2 rails appear.",
+              "Create a link with an amount below a rail's minimum (or above its maximum) and confirm that rail is automatically hidden.",
+              "If a route's health is flipped to `CIRCUIT_OPEN` in Admin Portal (`/routes`), reload Checkout and confirm that unhealthy route is excluded cleanly while healthy rails follow the configured ordering (`EFFECTIVE_COST`, `STRICT_PRIORITY`, or `WEIGHTED`).",
+            ],
             expectedOutcome:
-              "All 9 filtering predicates match against the documented contract; note `DEV-019` if `EFFECTIVE_COST`/`STRICT_PRIORITY` ordering differs on Rust.",
+              "All 9 filtering predicates accurately show/hide rails, unhealthy or disallowed rails never render, and remaining rails follow the configured routing priority.",
           },
           {
             id: "act07-s02-c06",
             kind: "UI_BUTTON",
-            label: "`PerRailInstructionsBanner` (14 bilingual rail guides)",
+            label: "Bilingual step-by-step instructions banner across all Libyan rails",
             detail:
-              "Select each available rail in Checkout and toggle EN/AR to inspect `PerRailInstructionsBanner`.",
+              "Select each visible payment rail in Checkout and switch between English and Arabic to verify rail-specific customer instructions.",
+            howTo: [
+              "Open an unrestricted `sbx_*` checkout link in `{{checkoutFront}}/pay/<SBX_LINK_KEY>`.",
+              "Click through each available Libyan payment rail (Sadad, Edfali, Moamalat, LYPay, OnePay, MobiCash, Tlync, MyPay, etc.).",
+              "Inspect the instructions banner shown above the input form in both English (`EN`) and Arabic (`AR`).",
+            ],
             expectedOutcome:
-              "All 14 Libyan rail guides render clear bilingual step-by-step instructions tailored to the selected rail.",
+              "Every rail displays tailored, easy-to-follow bilingual payer instructions with zero missing translations or broken placeholders.",
           },
           {
             id: "act07-s02-c07",
             kind: "UI_BUTTON",
-            label: "`RailFieldForm` Arabic-Indic digits & `09` Libyan phone normalization",
+            label: "Arabic-Indic numeral (`٠٩١...`) & `+218` Libyan mobile number normalization",
             detail:
-              "Type Arabic-Indic digits `٠٩١٢٣٤٥٦٧٨` (and `+218912345678`) into phone/birth-year fields in `RailFieldForm`.",
+              "Confirm shoppers typing with an Arabic keyboard or international `+218` prefix are accepted seamlessly.",
+            howTo: [
+              "On `{{checkoutFront}}/pay/<SBX_LINK_KEY>`, select Sadad or Edfali.",
+              "Paste or type Arabic-Indic digits `٠٩١٠٠٠٠٠٠١` into the mobile number field (and Arabic-Indic birth year like `١٩٩٠` if prompted).",
+              "Also test entering `+218910000001` into the mobile field and inspect the normalized field value / submitted JSON payload in DevTools.",
+            ],
             expectedOutcome:
-              "Input normalizes cleanly to ASCII `0912345678` without rejecting Arabic keyboard users.",
+              "Both `٠٩١٠٠٠٠٠٠١` and `+218910000001` normalize cleanly to ASCII `0910000001` without rejecting the shopper.",
           },
           {
             id: "act07-s02-c08",
             kind: "INVARIANT",
-            label: "`sessionStorage` reload resume preserves in-flight attempt",
+            label: "Browser reload (`F5`) resumes in-flight attempt via `sessionStorage`",
             detail:
-              "Initiate an OTP/QR attempt, refresh the browser tab (F5), and verify Checkout resumes the existing `attemptToken` instead of creating a duplicate attempt.",
+              "Prove refreshing the page mid-payment restores the active OTP/QR step instead of creating a duplicate payment attempt.",
+            howTo: [
+              "On `{{checkoutFront}}/pay/<SBX_LINK_KEY>`, select Sadad, enter funded test phone `0910000001` (and birth year `1990` if required), and click Pay / Continue to reach the OTP entry screen.",
+              "Open DevTools → Application → Session Storage and note the saved attempt token.",
+              "Press `F5` to refresh the browser tab and check the Network tab.",
+            ],
             expectedOutcome:
-              "Checkout restores the active attempt phase seamlessly from `sessionStorage` and polls live state.",
+              "Checkout resumes directly on the OTP screen for the SAME attempt token by polling status, without calling `/initiate` a second time.",
           },
           {
             id: "act07-s02-c09",
             kind: "ROUTE",
-            label: "BUG-08 check — invalid/404 checkout path `Dashboard` loop",
+            label: "BUG-08 check — invalid link / unknown 404 checkout path behavior",
             detail:
-              "Navigate to `/pay/nonexistent-link-404` and `/unknown-checkout-route` on `checkout-front`.",
+              "Visit a nonexistent payment link and an unknown Checkout URL to test or document BUG-08's redirect-loop behavior.",
+            howTo: [
+              "Navigate to `{{checkoutFront}}/pay/nonexistent-link-404` and note what screen displays.",
+              "Navigate to `{{checkoutFront}}/unknown-checkout-route` and watch the browser address bar and DevTools Console.",
+              "Record whether Checkout shows a clean bilingual 404 screen or enters a redirect loop toward a missing `Dashboard` route (BUG-08).",
+            ],
             expectedOutcome:
-              "Records BUG-08 behavior if router loops or redirects to a missing `Dashboard` route instead of a clean bilingual 404 screen.",
+              "Explicitly records BUG-08 if `/unknown-checkout-route` loops or redirects to a missing Dashboard route, or confirms a clean bilingual 404 page if fixed.",
           },
         ],
         apis: [
@@ -1343,7 +2074,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "cli-seed-fake-rails"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Zero-trust guards (`AMOUNT_NOT_ACCEPTED`, `PAN_NOT_ACCEPTED`) and 9-predicate filtering are exact; the mounted Rust resolver supports EFFECTIVE_COST, STRICT_PRIORITY and WEIGHTED ordering (DEV-019). Guard transaction ownership is in `pg-guard` (DEV-080).",
+          note: "Zero-trust checkout guards (`AMOUNT_NOT_ACCEPTED`, `PAN_NOT_ACCEPTED`) and all 9 Visible Rails predicates match the documented contract; the mounted checkout resolver supports `EFFECTIVE_COST`, `STRICT_PRIORITY`, and `WEIGHTED` ordering, and guard transaction ownership runs natively inside `core-rs`.",
           deviationIds: ["DEV-019", "DEV-051", "DEV-080"],
         },
         knownBugIds: ["BUG-08"],
@@ -1354,103 +2085,172 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 7.3 · All 5 Renderers & 9 Collection Modes",
         title: "Exercising All 5 Client-Action Renderers Across the 9 Collection Modes",
         narrative:
-          "Nine customers pay Al-Noor Tech using Libya's full rail spectrum—proving that `checkout-front`'s 5 declarative client-action renderers drive all 9 collection modes cleanly, enforce `pointOfNoReturn=true` atomic confirmation, treat browser return URLs as untrusted hints, isolate embedded card iframes with SRI, and expose BUG-08's missing cancel button on push/transfer screens.",
+          "Nine customers pay Al-Noor Tech across Libya's full payment rail spectrum—proving that 5 reusable checkout screen types (OTP form, Hosted Redirect, Embedded Card Iframe, QR/Pay Code, and Push/Bank Transfer) cleanly power all 9 collection modes, enforce `pointOfNoReturn=true` before hitting bank debits, treat browser return URLs as untrusted hints, protect card iframes with Subresource Integrity (SRI), and document BUG-08's missing Cancel button on push/transfer screens.",
         portal: "checkout-front",
         routePath: "/pay/:linkKey",
         persona: "Retail Payer (Checkout)",
         requiredAuthorities: [],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure Fake Rails is running (`{{fakeRailsFront}}`, signed in with your provisioned Fake Rails admin account) and reset Fake Rails accounts via Data Lab (`Reset Fake Rails Simulated Customer Accounts`) so funded payer `0910000001` has plenty of balance.",
+          "Create a multi-use sandbox link (e.g., `maxUses = 20`, `25.000 LYD`, all rails allowed) or several single-use `sbx_*` links on `{{merchantFront}}/portal/sandbox/links` so you can pay across all 5 screen renderers cleanly.",
+          "Keep the Fake Rails Tester Portal (`{{fakeRailsFront}}`) open in a second tab to read live OTP codes and approve QR/Push requests.",
+        ],
+        glossary: [
+          {
+            term: "Client-Action Renderer (5 Screen Types)",
+            meaning:
+              "Instead of hardcoding a separate UI for every Libyan bank, Checkout renders one of 5 generic screens based on the bank's declarative flow: OTP form, Redirect, Embedded Iframe, QR/Code, or Push/Transfer.",
+          },
+          {
+            term: "`pointOfNoReturn=true`",
+            meaning:
+              "A database flag persisted right BEFORE the gateway sends a money-moving debit request to a bank. After this point, timeouts can never be blindly retried (preventing double charges).",
+          },
+          {
+            term: "Untrusted Browser Return Hint",
+            meaning:
+              "When a bank redirects a shopper's browser back to `/return/:attemptToken?status=success`, the gateway NEVER trusts the URL query string—it always asks the bank server-to-server (`inquire`) before marking a payment paid.",
+          },
+          {
+            term: "Subresource Integrity (SRI)",
+            meaning:
+              "A cryptographic `integrity=\"sha384-...\"` hash on embedded card scripts ensuring the browser refuses to run the script if a third-party CDN is tampered with.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Instead of writing bespoke frontend code for each bank, the gateway decouples Axis A (9 Collection Modes) into 5 reusable client-action renderers and Axis B (7 Confirmation Channels) into server-verified settlement truth.",
+            "Libyan payment rails span OTP wallets, bank redirects, card lightboxes, QR apps, and manual transfers. Separating payment collection into 5 declarative renderers lets new banks launch via configuration without rewriting Checkout.",
           underTheHood:
-            "`DynamicRailEngine` executes declarative flow steps and returns a typed `clientAction` (`SHOW_OTP_FORM`, `HTTP_REDIRECT`, `RENDER_EMBEDDED`, `SHOW_QR_OR_CODE`, `SHOW_PUSH_OR_TRANSFER`). Browser return callbacks (`GET/POST /return/:attemptToken`) are treated strictly as untrusted wake-up hints that trigger server-side `engine.inquire()`.",
+            "The declarative flow engine persists each step cursor in PostgreSQL, returns a typed screen action to Checkout, enforces a single winning `SUCCEEDED` attempt per single-use link (resolving races deterministically via unique constraint `23505`), and applies a 10-second per-process return-inquiry cooldown.",
           keyInvariants: [
-            "Confirming an OTP sets `pointOfNoReturn=true` before hitting the bank's debit endpoint—making money-step ambiguity explicit.",
-            "`HTTP_REDIRECT` validates destination host against the gateway's allowlist to prevent open-redirect phishing.",
-            "Browser `/return/:attemptToken` NEVER marks an attempt `SUCCEEDED` on its own; only server-verified inquiry/webhook truth commits the ledger.",
-            "`RENDER_EMBEDDED` verifies Subresource Integrity (SRI) and strict `postMessage` origin matching so PANs never touch our backend.",
-            "A single-use link can commit at most one `SUCCEEDED` attempt (`attempt_groups_single_success`).",
+            "Confirming an OTP sets `pointOfNoReturn=true` before calling the bank debit endpoint.",
+            "Redirect destinations are checked against the gateway's host allowlist to block open-redirect phishing.",
+            "Browser `/return/:attemptToken` query parameters NEVER mark a payment `SUCCEEDED`—only server-verified bank inquiry or signed webhooks commit the ledger.",
+            "Embedded card lightboxes load inside provider iframes with SRI verification and strict `postMessage` origin checks so raw PANs never touch `checkout-edge`.",
+            "A single-use link can commit at most one `SUCCEEDED` payment.",
           ],
           guideRefs: ["book-4-chapter-4.1", "book-4-chapter-4.2", "book-5-chapter-5.1"],
           academyRefs: ["m5", "m8", "lab-payment-reading"],
           watchOutFor: [
-            "BUG-08: During `SHOW_PUSH_OR_TRANSFER`, inspect whether a Cancel/Back button is missing while awaiting manual proof or push approval.",
-            "DEV-084: Return-inquiry cooldown (10s) is per-process in Rust.",
+            "Use funded Fake Rails test phone `0910000001` for happy-path OTP/wallet payments, and `0919999999` if you want to trigger an unknown/declined payer error.",
+            "BUG-08 (active known bug): While waiting on the Push/Transfer screen (check 7), check whether a Cancel or Switch Payment Method button is missing and record it explicitly.",
           ],
         },
         checks: [
           {
             id: "act07-s03-c01",
             kind: "UI_BUTTON",
-            label: "Renderer 1 (`SHOW_OTP_FORM`) — Edfali (4-digit OTP) & Sadad (6-digit OTP) happy path",
+            label: "Renderer 1 (OTP Form) — Edfali (4-digit OTP) & Sadad (6-digit OTP) happy path",
             detail:
-              "Complete one Edfali payment (4-digit OTP) and one Sadad payment (6-digit OTP), inspecting OTP box length, auto-advance, and atomic confirm (`pointOfNoReturn=true`).",
+              "Complete one Edfali payment and one Sadad payment using funded payer `0910000001`, verifying OTP input length, auto-advance, and wallet credit.",
+            howTo: [
+              "Open a `sbx_*` checkout link (`{{checkoutFront}}/pay/<SBX_LINK_KEY>`), choose Edfali, enter phone `0910000001`, and initiate.",
+              "Verify the OTP screen displays 4 digit boxes; read the live OTP from the Sandbox Checkout Inspector drawer (or Fake Rails `{{fakeRailsFront}}`), enter it, and confirm.",
+              "Repeat on a new link choosing Sadad with phone `0910000001`: verify 6 digit boxes with auto-advance, enter the live 6-digit OTP, and confirm.",
+              "Check `/portal/sandbox/wallets` to confirm the merchant wallet balance increased accurately.",
+            ],
             expectedOutcome:
-              "Both transitions reach `SUCCEEDED`, credit Al-Noor Tech's wallet atomically, and display localized receipt.",
+              "Both Edfali (4-digit) and Sadad (6-digit) complete to `SUCCEEDED`, credit the merchant wallet atomically, and render a localized receipt.",
           },
           {
             id: "act07-s03-c02",
             kind: "INVARIANT",
-            label: "OTP edge cases — wrong OTP, resend cooldown & max-attempts lockout",
+            label: "OTP edge cases — wrong OTP counter, resend cooldown timer & max-attempts lockout",
             detail:
-              "Enter an invalid OTP on Sadad, verify clear retry counter, click Resend (verifying cooldown timer), then exceed max OTP attempts.",
+              "Test entering wrong OTP codes, clicking Resend OTP to verify the cooldown countdown, and exceeding the max OTP retry cap.",
+            howTo: [
+              "Start a Sadad attempt on a `sbx_*` link with phone `0910000001`.",
+              "Enter wrong OTP `000000` and verify a clear localized error with remaining-attempt feedback displays.",
+              "Click Resend OTP and verify the cooldown countdown timer disables repeated immediate resends.",
+              "Enter `000000` repeatedly until max OTP attempts are exhausted, then verify you can cleanly start a fresh attempt on the same link.",
+            ],
             expectedOutcome:
-              "Wrong OTP decrements remaining attempts without locking slot prematurely; exceeding max attempts fails attempt cleanly so payer can retry on a new attempt.",
+              "Wrong OTPs decrement remaining attempts without stranding the payment link; resend honors cooldown; exceeding max attempts fails cleanly and frees the link for a new attempt.",
           },
           {
             id: "act07-s03-c03",
             kind: "ROUTE",
-            label: "Renderer 2 (`HTTP_REDIRECT`) — Tlync / MyPay allowlisted host & untrusted `/return/:attemptToken`",
+            label: "Renderer 2 (Hosted Redirect) — Tlync / MyPay allowlisted redirect & untrusted return URL",
             detail:
-              "Pay via Tlync or MyPay hosted page, confirm redirect host matches gateway allowlist, complete bank page, and inspect `GET/POST /return/:attemptToken` triggering `engine.inquire()`.",
+              "Complete a redirect-based payment and prove tampering with `?status=success` on the return URL has zero effect without server verification.",
+            howTo: [
+              "Start a Tlync or MyPay payment on a `sbx_*` link and confirm the browser redirects only to the gateway's allowlisted Fake Rails hosted page (`{{fakeRailsFront}}/...`).",
+              "On the first attempt, do NOT approve on the bank page—instead manually edit the browser URL back to `/pay/<SBX_LINK_KEY>/return/<attemptToken>?status=success&paid=true` and confirm Checkout still queries the server and does NOT mark it paid.",
+              "On a second attempt, click Approve on the Fake Rails hosted page and let it redirect back naturally.",
+            ],
             expectedOutcome:
-              "Tampering query params like `?status=success` on `/return/:attemptToken` has zero effect; final status comes strictly from server-side `engine.inquire()`.",
+              "Forging `?status=success` on `/return/:attemptToken` never tricks the gateway; only a server-side inquiry confirming bank approval marks the payment `SUCCEEDED`.",
           },
           {
             id: "act07-s03-c04",
             kind: "DIALOG",
-            label: "Renderer 3 (`RENDER_EMBEDDED`) — Moamalat / MPGS SRI script + iframe `postMessage` bridge",
+            label: "Renderer 3 (Embedded Card Iframe) — Moamalat / MPGS SRI script & `postMessage` bridge",
             detail:
-              "Pay via Moamalat Lightbox or MPGS Hosted Session; inspect `<script integrity=\"sha384-...\">` SRI tag and iframe `postMessage` origin verification.",
+              "Complete an embedded card payment and verify SRI script integrity, iframe isolation, and zero card PAN traffic hitting `checkout-edge`.",
+            howTo: [
+              "Start a Moamalat Lightbox or MPGS Hosted Session payment on a `sbx_*` link with DevTools (`F12` → Elements and Network tabs) open.",
+              "Inspect the injected `<script>` tag in Elements for its `integrity=\"sha384-...\"` Subresource Integrity attribute (where configured) and confirm card inputs live strictly inside the provider iframe.",
+              "Complete the test card flow inside the Fake Rails lightbox/iframe and verify the Network tab shows zero card digits sent to `{{checkoutApi}}`.",
+            ],
             expectedOutcome:
-              "Card fields render strictly inside provider iframe; completion message triggers server verification and ledger posting with zero PAN traffic to `checkout-edge`.",
+              "Card fields stay strictly inside the provider iframe, completion `postMessage` verifies origin and triggers server-side settlement, and zero PANs ever hit `checkout-edge`.",
           },
           {
             id: "act07-s03-c05",
             kind: "UI_BUTTON",
-            label: "Renderer 4 (`SHOW_QR_OR_CODE`) — OnePay / MobiCash / LyPay QR PNG + Pay Code + Deep Link",
+            label: "Renderer 4 (QR / Pay Code) — OnePay / MobiCash / LyPay QR PNG, Copy Code & live polling",
             detail:
-              "Initiate OnePay, MobiCash, or LyPay; verify crisp QR PNG rendering, one-click Copy Pay Code button, mobile Deep Link anchor, and live polling completion once approved in Fake Rails.",
+              "Initiate a QR/Code payment, inspect the QR image, Copy Pay Code button, and mobile deep link, then approve in Fake Rails to watch live completion.",
+            howTo: [
+              "On a `sbx_*` link, select OnePay, MobiCash, or LyPay and initiate the attempt.",
+              "Verify the screen renders a crisp QR PNG image, a one-click Copy Pay Code button, and a mobile deep-link anchor in both EN and AR.",
+              "Switch to Fake Rails (`{{fakeRailsFront}}`) or the Sandbox Inspector drawer and click Approve on the pending QR attempt.",
+              "Return to Checkout and watch live polling transition automatically to `SUCCEEDED`.",
+            ],
             expectedOutcome:
-              "QR/code/deep-link render cleanly in LTR & RTL; approving in Fake Rails transitions Checkout automatically to `SUCCEEDED`.",
+              "QR image, copyable code, and deep link render cleanly in LTR and RTL; approving in Fake Rails transitions Checkout to `SUCCEEDED` automatically.",
           },
           {
             id: "act07-s03-c06",
             kind: "UI_BUTTON",
-            label: "Renderer 5 (`SHOW_PUSH_OR_TRANSFER`) — NeomPay / Yussor / Sahara transfer ref & proof upload",
+            label: "Renderer 5 (Push / Bank Transfer) — NeomPay / Yussor / Sahara reference & proof upload",
             detail:
-              "Initiate a push/transfer rail (NeomPay, Yussor, or Sahara), enter bank transfer reference, upload proof-of-transfer image/PDF, and inspect waiting state.",
+              "Initiate a push or bank-transfer payment, submit a transfer reference number and proof-of-transfer PDF/image, and verify attachment.",
+            howTo: [
+              "On a `sbx_*` link, select NeomPay, Yussor, or Sahara Bank transfer.",
+              "Enter a sample bank transfer reference (e.g., `TRF-2026-88412`) and upload `/tmp/valid-kyb.pdf` (from Act 5) as proof of transfer.",
+              "Submit and verify the screen enters the waiting-for-confirmation state cleanly.",
+            ],
             expectedOutcome:
-              "Transfer reference and magic-byte validated proof attach cleanly to the attempt for server/operator confirmation.",
+              "The transfer reference and magic-byte-verified proof attach cleanly to the attempt record and await server/operator confirmation.",
           },
           {
             id: "act07-s03-c07",
             kind: "UI_BUTTON",
-            label: "BUG-08 check — missing cancel button on `SHOW_PUSH_OR_TRANSFER`",
+            label: "BUG-08 check — missing Cancel / Switch Method button on Push/Transfer screen",
             detail:
-              "While waiting on `SHOW_PUSH_OR_TRANSFER`, check whether the payer has a working Cancel / Switch Payment Method button.",
+              "While waiting on the Push/Transfer confirmation screen from check 6, verify whether the shopper has a Cancel or Switch Payment Method button.",
+            howTo: [
+              "Stay on the active waiting screen from check 6 (`SHOW_PUSH_OR_TRANSFER`).",
+              "Look across the card header, body, and footer for any Cancel or Switch Payment Method button.",
+              "Record whether the button is missing (reproducing BUG-08) or present and functional.",
+            ],
             expectedOutcome:
-              "Explicitly records BUG-08 if cancel button is absent in the push/transfer renderer (or confirms fix if present).",
+              "Explicitly records BUG-08 if no Cancel/Back control exists on the Push/Transfer waiting screen (or marks pass if fixed and cancels cleanly).",
           },
           {
             id: "act07-s03-c08",
             kind: "PARITY",
-            label: "Rust flow engine per-step persistence, `DEV-075`/`DEV-077`/`DEV-079`/`DEV-083`/`DEV-084`",
+            label: "Single-use link race protection, step persistence & 10-second return-inquiry cooldown",
             detail:
-              "Run representative OTP, Redirect, and QR attempts against Rust `core-rs` and verify idempotent replay (`23505` winner, `DEV-083`), slot lock (`DEV-077`), and 10s return-inquiry cooldown (`DEV-084`).",
+              "Confirm a single-use link allows at most one `SUCCEEDED` payment, step cursors persist cleanly per attempt, and rapid return-URL refreshes honor the 10-second inquiry cooldown.",
+            howTo: [
+              "Try reopening a single-use `sbx_*` link that already reached `SUCCEEDED` in check 1 and confirm it displays Paid / Already Completed and blocks new attempts.",
+              "On a redirect attempt returning to `/return/:attemptToken`, refresh twice within 2 seconds and inspect the Fake Rails request log (`{{fakeRailsFront}}`) to confirm the 10-second cooldown prevents hammering the bank with duplicate inquiry calls.",
+            ],
             expectedOutcome:
-              "Attempt status lifecycle, ledger journal postings, and checkout action payloads conform to the documented contract.",
+              "Completed single-use links refuse duplicate payments deterministically, attempt step history is complete, and rapid return refreshes are throttled by the 10-second inquiry cooldown.",
           },
         ],
         apis: [
@@ -1468,7 +2268,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-seed-fake-rails", "fr-reset-accounts", "sbx-seed-demo"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "All 5 renderers and 9 collection modes execute on `pg-flow` + `core-rs` with per-step cursor persistence (DEV-075/DEV-077), per-attempt engine binding (DEV-079), SQLSTATE 23505 replay winner (DEV-083), and per-process 10s return-inquiry cooldown (DEV-084).",
+          note: "All 5 client-action renderers and 9 collection modes run on `core-rs` with per-step cursor persistence, per-attempt engine binding, deterministic single-winner replay protection on PostgreSQL unique constraint `23505`, and a per-process 10-second return-inquiry cooldown.",
           deviationIds: ["DEV-075", "DEV-077", "DEV-079", "DEV-083", "DEV-084"],
         },
         knownBugIds: ["BUG-08"],
@@ -1479,102 +2279,169 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 7.4 · Sandbox Inspector, Live Fence & Help Center",
         title: "Sandbox Checkout Inspector, Live Plane Fence & Checkout Help Center",
         narrative:
-          "Rami opens a `sbx_*` checkout link to stress-test every failure mode using the built-in `SandboxCheckoutInspector` drawer—insufficient funds, daily limits, frozen accounts, auto-filled OTPs, `+0.0500` LYD amount mismatch, duplicate and tampered webhooks—then proves the Live Plane Fence blocks the inspector on every `pl_*` link, and verifies `CheckoutHelpDrawer` and opt-in Return to Merchant.",
+          "Rami opens a `sbx_*` checkout link to stress-test every failure mode from the built-in Sandbox Checkout Inspector drawer—5 LYD insufficient funds, 45/50 LYD daily spending limits, frozen accounts, auto-filled OTPs, wrong OTP `000000`, `+0.0500 LYD` amount mismatch, duplicate webhooks, and tampered HMAC webhooks—then proves the Live Plane Fence blocks every inspector endpoint on live `pl_*` links with `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`, and verifies the contextual Help Drawer and opt-in Return to Merchant receipt.",
         portal: "checkout-front",
         routePath: "/pay/:linkKey",
         persona: "Sandbox Integration Engineer (Rami) & Retail Payer",
         requiredAuthorities: [],
         estimatedMinutes: 23,
+        beforeYouStart: [
+          "Run Data Lab action `Reset Fake Rails Simulated Customer Accounts` (or `POST {{fakeRailsApi}}/portal-api/accounts/reset`) so the 5 LYD low-balance, 45/50 LYD daily-limit, and Frozen test accounts start in their clean default states.",
+          "Have ONE active Sandbox link (`sbx_*`, e.g., `20.000 LYD`) AND ONE active Live link (`pl_*`) ready so you can test the Live Plane Fence in check 5.",
+          "Open your `sbx_*` link at `{{checkoutFront}}/pay/<SBX_LINK_KEY>` and locate the floating Sandbox Inspector button.",
+        ],
+        glossary: [
+          {
+            term: "Sandbox Checkout Inspector",
+            meaning:
+              "A developer-only slide-over drawer visible exclusively on `sbx_*` links that lets engineers inspect test payer balances, auto-fill OTPs, and simulate bank bugs right inside Checkout.",
+          },
+          {
+            term: "Live Plane Fence (`403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`)",
+            meaning:
+              "A hard server-side security wall ensuring simulator/inspector endpoints can NEVER be called against any real `pl_*` live payment link.",
+          },
+          {
+            term: "Amount Mismatch (`+0.0500 LYD`)",
+            meaning:
+              "A simulated bank bug where the bank webhook claims it settled 50 dirhams more than requested. The gateway refuses to credit the wallet and opens a discrepancy case instead.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Developers need instant, repeatable control over bank failure modes directly inside sandbox checkout—while production shoppers must be cryptographically isolated from any simulator endpoint.",
+            "Engineers integrating a merchant storefront need one-click control over real-world bank errors in Sandbox—while production shoppers must be cryptographically fenced off from every simulator tool.",
           underTheHood:
-            "`SandboxCheckoutInspector` calls sandbox-only proxy endpoints tagged with `x-execution-plane: SANDBOX` / `x-sandbox-proxy`. Any inspector call targeting a LIVE `pl_*` link is unconditionally rejected with `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
+            "`checkout-edge` tags sandbox inspector requests with `x-execution-plane: SANDBOX` and `x-sandbox-proxy` headers and passes `railCode` as a real query parameter. Any inspector call targeting a `pl_*` link is blocked unconditionally with `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
           keyInvariants: [
-            "Sandbox inspector endpoints ALWAYS return `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` when invoked for a Live `pl_*` link.",
-            "Approving a payment with `+0.0500` LYD mismatch never credits the merchant wallet.",
-            "Duplicate webhooks are deduplicated idempotently; tampered HMAC webhooks are rejected fail-closed.",
-            "Return-to-Merchant redirect is opt-in and validates safe `https://` scheme (no `javascript:` open redirect).",
+            "Every sandbox inspector endpoint returns HTTP `403` (`SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`) when invoked for a Live `pl_*` link.",
+            "A bank approval reporting `+0.0500 LYD` more than expected NEVER auto-credits the merchant wallet.",
+            "Replaying an identical signed webhook deduplicates safely (only one ledger journal entry); a tampered HMAC webhook fails verification closed.",
+            "Return-to-Merchant redirects are opt-in and validate safe `https://` URLs (blocking `javascript:` injection).",
           ],
           guideRefs: ["book-4-chapter-4.2", "book-7-chapter-7.1"],
           academyRefs: ["m5", "lab-customer-calls"],
           watchOutFor: [
-            "Reset Fake Rails accounts (`fr-reset-accounts`) if prior tests exhausted the 45/50 LYD daily-limit fixture.",
-            "Verify `CheckoutHelpDrawer` shows distinct contextual guidance for `VERIFYING`, `UNKNOWN`, `FAILED`, `EXPIRED`, and `CANCELLED` states.",
+            "Make sure your `sbx_*` link amount is at least `10.000 LYD` (e.g., `20.000 LYD`) so it cleanly exceeds both the `5.000 LYD` low-balance account and the remaining `5.000 LYD` on the `45/50 LYD` daily-limit account.",
+            "Keep the Help Drawer open across different failure states to verify the reassurance warning telling customers NOT to pay twice during `VERIFYING` or `UNKNOWN`.",
           ],
         },
         checks: [
           {
             id: "act07-s04-c01",
             kind: "DIALOG",
-            label: "Inspector Test Accounts tab — 5 LYD insufficient funds, 45/50 LYD daily limit & Frozen account",
+            label: "Inspector Test Accounts — 5 LYD low balance, 45/50 LYD daily limit & Frozen account",
             detail:
-              "On a `sbx_*` checkout link, open `SandboxCheckoutInspector` → Test Accounts tab and attempt payments using the 5 LYD low-balance account, the 45/50 LYD daily-limit account, and the Frozen account.",
+              "Trigger all three bank-side decline scenarios on a `20.000 LYD` sandbox checkout link using the Inspector's Test Accounts tab.",
+            howTo: [
+              "Open a `20.000 LYD` `sbx_*` link at `{{checkoutFront}}/pay/<SBX_LINK_KEY>` and click the Sandbox Inspector button.",
+              "Open the Test Accounts tab and copy the phone number of the 5 LYD low-balance account; attempt a Sadad/Edfali payment and observe the insufficient-funds decline.",
+              "Repeat with the 45/50 LYD daily-limit account (only 5 LYD remaining today) and observe the daily-limit decline.",
+              "Repeat with the Frozen test account and observe the account-frozen decline.",
+            ],
             expectedOutcome:
-              "Each bank rule fails cleanly with clear localized payer reason without posting a ledger entry.",
+              "All three declines fail cleanly with clear localized payer messages and zero ledger entries posted to the merchant wallet.",
           },
           {
             id: "act07-s04-c02",
             kind: "UI_BUTTON",
-            label: "Inspector Test Accounts mutations — `Set Exact`, `+5,000 LYD` & Movements",
+            label: "Inspector Test Account balance tools — `Set Exact`, `+5,000 LYD` & Movements",
             detail:
-              "Use `Set Exact` and `+5,000 LYD` on a test account, open its Movements view, and re-run the previously failing checkout.",
+              "Top up the low-balance test account directly inside the Inspector drawer, inspect its Movements history, and re-run the checkout to succeed.",
+            howTo: [
+              "In the Sandbox Inspector → Test Accounts tab, select the 5 LYD low-balance test account from check 1.",
+              "Click `Set Exact` (e.g., set to `100.000 LYD`), then click `+5,000 LYD`.",
+              "Open the account's Movements tab inside the drawer to confirm the credit adjustments appear.",
+              "Re-run the `20.000 LYD` checkout using that same test account phone number.",
+            ],
             expectedOutcome:
-              "Balance updates immediately, Movements lists the credit, and subsequent checkout succeeds.",
+              "Account balance updates immediately, Movements logs each credit, and the previously failing checkout now succeeds.",
           },
           {
             id: "act07-s04-c03",
             kind: "UI_BUTTON",
-            label: "Inspector Live OTP & Simulator tab — Auto-fill OTP, Wrong OTP `000000`, Approve/Reject Push/QR",
+            label: "Inspector Live OTP & Simulator — Auto-fill OTP, Wrong OTP `000000` & Approve/Reject Push/QR",
             detail:
-              "Exercise `Auto-fill OTP`, `Wrong OTP (000000)`, `Approve Push/QR`, and `Reject` from the Live OTP & Simulator tab.",
+              "Use the Inspector's Live OTP & Simulator controls to drive OTP and Push/QR attempts directly from Checkout.",
+            howTo: [
+              "Start a Sadad OTP attempt with `0910000001` and open Inspector → Live OTP & Simulator tab.",
+              "Click `Wrong OTP (000000)` to confirm invalid-OTP rejection triggers cleanly.",
+              "Click `Auto-fill OTP` to populate the live Fake Rails OTP automatically and submit to reach `SUCCEEDED`.",
+              "Start a QR/Push attempt (e.g., OnePay/LyPay) and test both `Reject` (on one attempt) and `Approve Push/QR` (on the next attempt).",
+            ],
             expectedOutcome:
-              "Auto-fill populates real Fake Rails OTP and succeeds; `000000` triggers invalid-OTP rejection; Approve/Reject drive QR/Push status live.",
+              "Wrong OTP `000000` rejects cleanly, Auto-fill OTP succeeds immediately, and Approve/Reject Push/QR drive live checkout status transitions.",
           },
           {
             id: "act07-s04-c04",
             kind: "INVARIANT",
-            label: "Simulator attacks — Approve `+0.0500` mismatch, Replay Duplicate Webhook & Fire Tampered Webhook",
+            label: "Simulator attacks — `+0.0500 LYD` mismatch, Replay Duplicate Webhook & Tampered Webhook",
             detail:
-              "Trigger (1) `Approve +0.0500` amount mismatch, (2) `Replay Duplicate Webhook` on a succeeded attempt, and (3) `Fire Tampered Webhook`.",
+              "Run all three simulated bank-webhook attacks from the Inspector drawer and verify money safety invariants hold.",
+            howTo: [
+              "On an active `sbx_*` attempt, open Inspector → Live OTP & Simulator and click `Approve +0.0500` (amount mismatch) and observe the rejection/discrepancy behavior (confirm wallet is NOT credited).",
+              "On a `SUCCEEDED` attempt, note the merchant sandbox wallet balance, then click `Replay Duplicate Webhook` and verify the balance does NOT double-credit.",
+              "Click `Fire Tampered Webhook` (bad HMAC signature) and verify the gateway rejects it fail-closed.",
+            ],
             expectedOutcome:
-              "Amount mismatch is rejected and opens discrepancy/case without crediting wallet; duplicate webhook deduplicates safely (single ledger journal); tampered HMAC fails verification.",
+              "Amount mismatch refuses auto-settlement without crediting the wallet; duplicate webhook deduplicates to a single ledger posting; tampered HMAC webhook fails verification.",
           },
           {
             id: "act07-s04-c05",
             kind: "INVARIANT",
-            label: "Live Plane Fence — `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` on `pl_*`",
+            label: "Live Plane Fence blocks Sandbox Inspector on `pl_*` links (`403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`)",
             detail:
-              "Open a LIVE `pl_*` link (confirm Inspector button is hidden in UI), then send a direct HTTP request to the sandbox inspector API using that live `pl_*` key.",
+              "Prove the Inspector UI is hidden on live `pl_*` links AND direct API requests to sandbox inspector endpoints using a live `pl_*` key return HTTP 403.",
+            howTo: [
+              "Open a LIVE `pl_*` link at `{{checkoutFront}}/pay/<LIVE_PL_LINK_KEY>` and verify the Sandbox Inspector button does NOT appear anywhere on the page.",
+              "Run the `curl` command below against Checkout Edge (`{{checkoutApi}}`) substituting your live `<LIVE_PL_LINK_KEY>`.",
+              "Inspect the HTTP status code and exact JSON error code.",
+            ],
+            command:
+              "curl -k -i \"{{checkoutApi}}/api/v1/pay/<LIVE_PL_LINK_KEY>/sandbox-accounts\"",
             expectedOutcome:
-              "Backend returns HTTP `403` with exact code `SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
+              "UI hides the Inspector completely on `pl_*` links, and the API unconditionally returns HTTP `403 Forbidden` with error code `SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
           },
           {
             id: "act07-s04-c06",
             kind: "DIALOG",
-            label: "`CheckoutHelpDrawer` — state alerts (`VERIFYING`/`UNKNOWN`/`FAILED`/`EXPIRED`/`CANCELLED`), FAQ & WhatsApp/Tel/Email",
+            label: "Checkout Help Drawer — state-aware guidance, bilingual FAQs & support links",
             detail:
-              "Open `CheckoutHelpDrawer` across terminal/ambiguous states, expand bilingual FAQs, and verify WhatsApp, `tel:`, and `mailto:` support links populate the safe public attempt reference.",
+              "Verify the Help Drawer adapts its guidance for each payment state (`VERIFYING`, `UNKNOWN`, `FAILED`, `EXPIRED`, `CANCELLED`) and formats WhatsApp, phone, and email support links safely.",
+            howTo: [
+              "Open the Help / Need Help? button in Checkout during a `FAILED` or `CANCELLED` attempt and (if reachable in Act 8) during `VERIFYING`/`UNKNOWN`.",
+              "Verify the contextual alert banner adapts to the state—specifically warning shoppers NOT to pay a second time when a payment is `VERIFYING` or `UNKNOWN`.",
+              "Expand several FAQ items in both EN and AR, and inspect the `href` of the WhatsApp, `tel:`, and `mailto:` links to verify they include only the safe public attempt reference.",
+            ],
             expectedOutcome:
-              "Each state displays accurate non-alarming guidance (especially warning payers NOT to pay twice during `VERIFYING`/`UNKNOWN`), and support links format properly.",
+              "Contextual alerts, bilingual FAQs, and WhatsApp/`tel:`/`mailto:` links render cleanly with the safe public reference and clear anti-double-pay guidance.",
           },
           {
             id: "act07-s04-c07",
             kind: "UI_BUTTON",
-            label: "Receipt screen & opt-in `Return to Merchant` button",
+            label: "Payment Receipt screen and opt-in `Return to Merchant` button",
             detail:
-              "Upon `SUCCEEDED`, inspect the printable/copyable receipt details (reference, rail, timestamp, fees, total) and click opt-in `Return to Merchant`.",
+              "Inspect the completed payment receipt details and verify the Return to Merchant redirect triggers safely.",
+            howTo: [
+              "Complete a `sbx_*` payment link configured with a valid `https://` return URL.",
+              "On the `SUCCEEDED` receipt screen, verify reference number, payment rail, timestamp, fee breakdown, and total payable LYD amount, and test copying/printing the receipt.",
+              "Click the opt-in Return to Merchant button and confirm clean navigation to the merchant's validated HTTPS return URL.",
+            ],
             expectedOutcome:
-              "Receipt displays authoritative server totals; Return button navigates cleanly to the merchant's validated redirect URL only when clicked (or opt-in countdown).",
+              "Receipt displays exact authoritative server totals and reference details; Return to Merchant navigates safely only to a validated HTTPS URL.",
           },
           {
             id: "act07-s04-c08",
             kind: "PARITY",
-            label: "Rust sandbox proxy header & `railCode` query-param contract conformance (`DEV-051`)",
+            label: "Sandbox proxy headers (`x-execution-plane` / `x-sandbox-proxy`) & `railCode` query forwarding",
             detail:
-              "Run Sandbox Inspector actions through Rust `checkout-rs` (`DEV-051` adds `x-execution-plane`/`x-sandbox-proxy` and passes `railCode` as a real query parameter).",
+              "Verify Checkout Edge passes `railCode` as a real query parameter and stamps sandbox proxy headers cleanly across inspector actions.",
+            howTo: [
+              "With DevTools (`F12` → Network tab) open on a `sbx_*` checkout link, open the Sandbox Inspector → Test Accounts tab and switch rails.",
+              "Verify `GET /api/v1/pay/<SBX_LINK_KEY>/sandbox-accounts?railCode=...` returns HTTP `200` with rail-filtered test accounts.",
+              "Re-confirm check 5's `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` response on a `pl_*` key.",
+            ],
             expectedOutcome:
-              "All inspector tabs and the `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` fence behave exactly as documented on `core-rs`.",
+              "All inspector tabs filter cleanly by `railCode` query parameter on `sbx_*` links and fail closed with `403` on every `pl_*` link.",
           },
         ],
         apis: [
@@ -1593,7 +2460,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "fr-reset-accounts", "pg-reset-links-pos"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust `checkout-rs` normalizes `railCode` as a real query parameter and stamps `x-execution-plane`/`x-sandbox-proxy` headers (DEV-051); inspector controls and Live Plane 403 fence conform exactly to the documented contract.",
+          note: "`checkout-edge` normalizes `railCode` as a real query parameter and stamps `x-execution-plane: SANDBOX` / `x-sandbox-proxy` headers on sandbox inspector calls; all inspector tools and the `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` live fence match the documented contract.",
           deviationIds: ["DEV-051"],
         },
       },
@@ -1607,17 +2474,18 @@ export const ACTS_05_08: StoryAct[] = [
     id: "act-08",
     number: 8,
     title: "Surviving Chaos — `UNKNOWN` Payments, Webhooks, Operator Cases & Background Workers",
-    subtitle: "Money-step retry boundaries, Fake Rails chaos injection, 17-type Operator Cases workbench, Late Success, Outbox Relay & Housekeeping workers",
+    subtitle:
+      "Prove the gateway never double-charges during bank outages: inspect redacted transaction step logs, trigger `UNKNOWN` money-step chaos in Fake Rails, resolve all 17 Operator Case types under four-eyes governance, and verify the self-healing worker fleet.",
     chapterTag: "ACT 08 · CHAOS & RECOVERY",
     storyPrologue:
-      "At peak afternoon traffic, a Libyan bank switch drops connections mid-confirmation. A payment hangs after `pointOfNoReturn=true`, webhooks arrive twice or return 503, a late confirmation lands after expiry, and a rogue payload claims `+0.0500` LYD extra. Now we prove the platform's most important promise: never double-charge a customer, never fabricate a settlement, and resolve every anomaly through audited workers and four-eyes operator cases.",
+      "At peak afternoon traffic, a Libyan bank switch drops connections mid-confirmation. A payment hangs right after `pointOfNoReturn=true`, webhooks arrive twice or hit a temporary 503 lock, a late bank settlement arrives after checkout expired, and a buggy webhook reports `+0.0500 LYD` extra. Now you verify the platform's most important promise: never double-charge a customer, never fabricate a ledger entry, and resolve every anomaly through audited background workers and four-eyes operator cases.",
     storyEpilogue:
-      "Every chaos vector was absorbed without a single double-posted dinar or orphaned slot. `UNKNOWN` attempts stayed locked and un-retried until verified truth arrived; all 17 operator case types were triaged and resolved under four-eyes governance; Late Success, Amount Mismatch, Outbox Relay projections, Webhook parking, Consistency Audit, and 6-pass Housekeeping completed cleanly.",
+      "Every chaos scenario was absorbed without a single double-posted dirham or stranded payment link. `UNKNOWN` attempts stayed locked and un-retried until authoritative bank truth arrived; all 17 operator case types were triaged and resolved under maker-checker governance; and Late Success, Amount Mismatch, Outbox Relay read-model projections, Webhook parking, Consistency Audit, and 6-pass Housekeeping workers all ran cleanly.",
     personas: [
-      "Operations Analyst (OPERATOR)",
-      "Operations Checker (SUPER_ADMIN)",
-      "Support Agent (SUPPORT)",
-      "Fake Rails Chaos Engineer",
+      "Operations Analyst (Admin Maker)",
+      "Operations Checker (Admin Checker)",
+      "Support Agent (SUPPORT role)",
+      "Fake Rails Chaos Engineer ({{fakeRailsFront}})",
     ],
     estimatedMinutes: 90,
     steps: [
@@ -1627,92 +2495,157 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 8.1 · Transaction Forensics & Inbound Webhooks",
         title: "Cross-Merchant Transactions, Step Logs & Inbound Webhooks",
         narrative:
-          "Before injecting chaos, Operations and Support inspect `/transactions` to verify cross-merchant visibility: exercising all 8 attempt filters and 4 inbound webhook filters, opening the 4-tab `MerchantTransactionDialog`, inspecting `InboundEventDrawer`, confirming raw-body SHA-256 deduplication and `404 INBOUND_NOT_FOUND` error collapse, and proving `SUPPORT` role amount redaction.",
+          "Before injecting chaos, Operations and Support inspect `/transactions` to verify cross-merchant forensics: testing all 8 attempt filters and all 4 inbound webhook filters, opening the 4-tab Transaction Detail dialog (proving step logs re-redact every OTP, API key, and secret), inspecting the Inbound Event drawer, confirming SHA-256 raw-body deduplication and `404 INBOUND_NOT_FOUND` anti-oracle collapse, and proving server-side amount redaction for the `SUPPORT` role.",
         portal: "admin-front",
         routePath: "/transactions",
         persona: "Operations Analyst (OPERATOR) & Support Agent (SUPPORT)",
         requiredAuthorities: ["TRANSACTION_READ", "INBOUND_WEBHOOK_READ"],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Sign in to Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) account and open Transactions (`/transactions`).",
+          "Ensure there are completed transactions and inbound webhooks to inspect (from Act 7 payments, or run Data Lab action `Run Multi-Year Synthetic Seeder (COMPACT)`).",
+          "Keep a terminal ready to send inbound webhook `curl` tests to Checkout Edge (`{{checkoutApi}}/api/v1/inbound/...`) and Admin Edge (`{{adminApi}}/api/v1/admin/...`).",
+          "For check 6, have a `SUPPORT`-role admin user account available (or create one in Admin → Staff with `SUPPORT` role).",
+        ],
+        glossary: [
+          {
+            term: "Step Logs Re-Redaction",
+            meaning:
+              "Every HTTP request and response exchanged with a bank is sanitized before storage AND scrubbed a second time on read so OTPs, passwords, API keys, and card numbers always display as `[REDACTED]`.",
+          },
+          {
+            term: "Raw-Body SHA-256 Deduplication",
+            meaning:
+              "Hashing the exact raw bytes of every incoming bank webhook so duplicate deliveries from a retrying bank switch are recognized immediately and never double-processed.",
+          },
+          {
+            term: "Error Collapse (`404 INBOUND_NOT_FOUND`)",
+            meaning:
+              "Returning the exact same generic `404 INBOUND_NOT_FOUND` response whether the gateway slug, environment, path token, or signature target is unknown—so attackers cannot probe what exists.",
+          },
+          {
+            term: "Server-Side Amount Redaction (`SUPPORT` role)",
+            meaning:
+              "Customer support staff can check whether a payment succeeded or failed using its public reference, while `core-rs` strips monetary LYD amounts from the JSON before sending it to the browser.",
+          },
+        ],
         learning: {
           whyItExists:
-            "When a shopper calls asking where their dinars went, Operations must trace every bank HTTP step and inbound webhook in seconds—without ever exposing secrets, OTPs, card PANs, or leaking existence oracles to external callers.",
+            "When a customer calls asking what happened to their payment, Operations needs second-by-second bank HTTP forensics without ever exposing secrets, OTPs, or existence oracles to attackers.",
           underTheHood:
-            "`core-rs` re-redacts step request/response payloads before returning them to `/transactions`, hashes raw inbound webhook bytes (`SHA-256`) for idempotent deduplication, collapses unknown attempt/route/signature misses into `404 INBOUND_NOT_FOUND`, and masks monetary amounts for `SUPPORT` callers lacking finance view authority.",
+            "`core-rs` re-redacts bank step logs on read, computes a raw-body SHA-256 digest on every inbound webhook entering `checkout-edge` (`/api/v1/inbound/:gateway/:env/:pathToken`), collapses unknown inbound targets into `404 INBOUND_NOT_FOUND`, and masks monetary amounts server-side for `SUPPORT` callers.",
           keyInvariants: [
-            "Step Logs in `MerchantTransactionDialog` are re-redacted on read—no OTPs, API keys, passwords, or PANs ever render.",
-            "Identical raw webhook bodies deduplicate deterministically by SHA-256 digest.",
-            "External inbound webhook endpoints collapse missing/unmatched targets to `404 INBOUND_NOT_FOUND` (zero oracle leakage).",
-            "Users with `SUPPORT` role see redacted amounts while still able to verify status, timestamps, and public references.",
+            "Transaction Step Logs never render OTPs, API keys, bearer tokens, passwords, or raw card numbers—all sensitive fields show `[REDACTED]`.",
+            "Delivering the exact same raw inbound webhook bytes twice deduplicates deterministically by SHA-256 hash.",
+            "External inbound webhook requests to unknown gateways or path tokens always return `404 INBOUND_NOT_FOUND`.",
+            "`SUPPORT` users receive redacted amounts directly from the server API, not just hidden via CSS.",
           ],
           guideRefs: ["book-7-chapter-7.1", "book-5-chapter-5.1"],
           academyRefs: ["m5", "lab-payment-reading", "lab-customer-calls"],
           watchOutFor: [
-            "Sign in with a `SUPPORT` account separately to confirm server-side amount redaction in the API response, not just CSS hiding.",
+            "In check 6, open DevTools (`F12` → Network tab) while signed in as `SUPPORT` to verify the raw JSON response itself hides monetary amounts (not just visual masking).",
           ],
         },
         checks: [
           {
             id: "act08-s01-c01",
             kind: "ROUTE",
-            label: "Payment Attempts tab — all 8 filters (`/transactions`)",
+            label: "Payment Attempts tab — verify all 8 server-side filters",
             detail:
-              "Exercise all 8 filters on `/transactions` Payment Attempts tab (merchant, status, rail, route, currency, date range, amount range, reference/id search).",
+              "Exercise every filter control on `/transactions` Payment Attempts tab and confirm accurate server pagination and sorting.",
+            howTo: [
+              "Open `{{adminFront}}/transactions` on the Payment Attempts tab.",
+              "Exercise all 8 filters individually and in combination: Merchant, Status, Rail, Route, Currency (`LYD`), Date Range, Amount Range, and Reference/ID Search.",
+              "Verify row counts, pagination controls, and clear/reset behavior work cleanly without console errors.",
+            ],
             expectedOutcome:
-              "Server-side filtering and pagination return accurate matching attempts with deterministic sort order.",
+              "All 8 filters narrow the server-paginated list accurately with deterministic ordering and clean reset.",
           },
           {
             id: "act08-s01-c02",
             kind: "ROUTE",
-            label: "Inbound Webhooks tab — all 4 filters & `InboundEventDrawer`",
+            label: "Inbound Webhooks tab — all 4 filters & Inbound Event detail drawer",
             detail:
-              "Switch to Inbound Webhooks tab, test all 4 filters (gateway, status/verdict, date range, reference/hash search), and open `InboundEventDrawer`.",
+              "Switch to the Inbound Webhooks tab, test all 4 filters, and inspect a received webhook inside the detail drawer.",
+            howTo: [
+              "On `{{adminFront}}/transactions`, click the Inbound Webhooks tab.",
+              "Test all 4 filters: Gateway, Status/Verdict, Date Range, and Reference/Hash Search.",
+              "Click any inbound webhook row to open the Inbound Event slide-over drawer and inspect its signature verdict, raw-body SHA-256 hash, redacted headers, processing timeline, and linked attempt link.",
+            ],
             expectedOutcome:
-              "`InboundEventDrawer` displays signature verdict, raw-body SHA-256 hash, headers (redacted), processing timeline, and linked attempt.",
+              "All 4 filters work accurately, and the Inbound Event drawer renders the signature verdict, SHA-256 hash, redacted headers, timeline, and linked attempt cleanly.",
           },
           {
             id: "act08-s01-c03",
             kind: "DIALOG",
-            label: "`MerchantTransactionDialog` — all 4 tabs & Step Logs re-redaction",
+            label: "Transaction Detail dialog — all 4 tabs & `[REDACTED]` step logs",
             detail:
-              "Open an attempt in `MerchantTransactionDialog` and inspect all 4 tabs: (1) Summary, (2) Step Logs, (3) Inbound Webhooks, (4) Retry Group.",
+              "Open a completed payment attempt in the Transaction Detail dialog and confirm all 4 tabs populate with zero unredacted secrets or OTPs.",
+            howTo: [
+              "On `/transactions` → Payment Attempts, click a Sadad or Edfali OTP attempt from Act 7 to open the Transaction Detail dialog.",
+              "Inspect all 4 tabs: (1) Summary, (2) Step Logs, (3) Inbound Webhooks, and (4) Retry Group.",
+              "In Step Logs, expand the request/response JSON of both the initiate and confirm steps and search visually for any OTP digits, API keys, or Authorization headers.",
+            ],
             expectedOutcome:
-              "All 4 tabs populate cleanly; Step Logs show HTTP status/latency/sanitized payloads with all secrets, tokens, and OTPs replaced by `[REDACTED]`.",
+              "All 4 tabs render accurate details; Step Logs display HTTP status codes and latencies while replacing every OTP, token, and credential with `[REDACTED]`.",
           },
           {
             id: "act08-s01-c04",
             kind: "INVARIANT",
-            label: "Inbound raw-body SHA-256 deduplication",
+            label: "Inbound webhook raw-body SHA-256 deduplication",
             detail:
-              "Deliver the exact same signed webhook payload twice to the inbound endpoint and inspect Inbound Webhooks tab.",
+              "Send the exact same signed inbound webhook body twice and prove the second delivery deduplicates safely without double-processing.",
+            howTo: [
+              "Either click `Replay Duplicate Webhook` from the Sandbox Inspector (Act 7 Scene 7.4) or resend an exact signed Fake Rails webhook payload twice to Checkout Edge (`{{checkoutApi}}/api/v1/inbound/<gateway>/sandbox/<pathToken>`).",
+              "Refresh `{{adminFront}}/transactions` → Inbound Webhooks tab and locate the duplicate event.",
+              "Verify both deliveries share the identical raw-body SHA-256 digest and the merchant wallet was credited only ONCE.",
+            ],
             expectedOutcome:
-              "Second delivery is recognized via identical raw-body SHA-256 hash as duplicate/idempotent and never double-processes the attempt.",
+              "The second identical raw payload is detected by its SHA-256 hash as an idempotent duplicate and never double-credits or re-transitions the attempt.",
           },
           {
             id: "act08-s01-c05",
             kind: "INVARIANT",
-            label: "`404 INBOUND_NOT_FOUND` error collapse on unknown route/attempt",
+            label: "`404 INBOUND_NOT_FOUND` anti-oracle error collapse on unknown targets",
             detail:
-              "POST an inbound webhook to an unknown gateway slug or non-existent reference.",
+              "POST inbound webhooks to an unknown gateway slug and to an unknown path token and confirm both return the exact same collapsed 404 response.",
+            howTo: [
+              "Run the `curl` command below against Checkout Edge (`{{checkoutApi}}`) hitting both a nonexistent gateway slug and a real gateway slug with a nonexistent path token.",
+              "Compare the HTTP status code and JSON body of both responses.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{checkoutApi}}/api/v1/inbound/nonexistent-gw/live/faketoken12345\" -H 'Content-Type: application/json' -d '{\"event\":\"test\"}' && echo '' && curl -k -i -X POST \"{{checkoutApi}}/api/v1/inbound/sadad/live/wrongtoken99999\" -H 'Content-Type: application/json' -d '{\"event\":\"test\"}'",
             expectedOutcome:
-              "Responds with collapsed `404 INBOUND_NOT_FOUND` without disclosing whether the gateway, route, or attempt ID exists.",
+              "Both calls return the exact same collapsed HTTP `404` with error code `INBOUND_NOT_FOUND`, revealing zero information about whether the gateway or token exists.",
           },
           {
             id: "act08-s01-c06",
             kind: "INVARIANT",
-            label: "`SUPPORT` role server-side amount redaction",
+            label: "`SUPPORT` role server-side monetary amount redaction",
             detail:
-              "Log in as a `SUPPORT` persona and open `/transactions` + `MerchantTransactionDialog` while inspecting the raw JSON response.",
+              "Sign in with a `SUPPORT`-role staff account and prove monetary LYD amounts are redacted in the raw API JSON response itself.",
+            howTo: [
+              "Sign into Admin Portal (`{{adminFront}}`) in an incognito window as a `SUPPORT`-role user (create one via Admin → Staff if not already seeded).",
+              "Open DevTools (`F12` → Network tab) and navigate to `{{adminFront}}/transactions`.",
+              "Inspect the raw JSON response of `GET /api/v1/admin/transactions` and open one Transaction Detail dialog.",
+            ],
             expectedOutcome:
-              "Monetary amount fields are redacted server-side (`core-rs`) for `SUPPORT`, while status and public references remain visible.",
+              "The server API itself redacts monetary amounts for the `SUPPORT` role while keeping payment status, timestamps, and public attempt references visible.",
           },
           {
             id: "act08-s01-c07",
             kind: "PARITY",
-            label: "Rust transaction & inbound webhook read contract conformance (`DEV-076`)",
+            label: "Malformed UUID lookups return typed HTTP 400/404 instead of 500",
             detail:
-              "Verify malformed UUID lookups return typed 404/400 on Rust (`DEV-076`) and valid attempt/webhook payloads conform to the documented contract.",
+              "Verify requesting a malformed transaction or inbound-webhook UUID from Admin Edge returns a clean typed 400/404 response.",
+            howTo: [
+              "Using your provisioned Admin account (`<ADMIN_EMAIL>` / `<ADMIN_PASSWORD>`), run the `curl` command below (or paste the URL in an authenticated browser tab) requesting `/transactions/not-a-uuid` and `/inbound-webhooks/not-a-uuid`.",
+              "Verify both return structured HTTP `400` or `404` JSON errors rather than HTTP `500`.",
+            ],
+            command:
+              "curl -k -s -c /tmp/admin-auth.txt -X POST \"{{adminApi}}/api/v1/admin/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<ADMIN_EMAIL>\",\"password\":\"<ADMIN_PASSWORD>\"}' >/dev/null && curl -k -i -b /tmp/admin-auth.txt \"{{adminApi}}/api/v1/admin/transactions/not-a-uuid\"",
             expectedOutcome:
-              "Identical tab counts, redaction masks, and deduplication behavior against the documented contract.",
+              "Malformed UUIDs return typed HTTP `400`/`404` JSON responses (never HTTP `500`), while valid transaction lookups match the documented 4-tab contract.",
           },
         ],
         apis: [
@@ -1730,7 +2663,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-fake-rails"],
         rustParity: {
           status: "EXACT",
-          note: "Cross-merchant transaction queries, step log re-redaction, SHA-256 webhook dedupe, `404 INBOUND_NOT_FOUND` collapse, and `SUPPORT` amount redaction conform to the documented contract; Rust returns typed 404/400 on invalid UUIDs (DEV-076).",
+          note: "Cross-merchant transaction reads, step-log re-redaction, SHA-256 inbound deduplication, `404 INBOUND_NOT_FOUND` collapse, and `SUPPORT` amount redaction match the documented contract; invalid UUID path parameters return typed HTTP `400`/`404` errors.",
           deviationIds: ["DEV-076"],
         },
       },
@@ -1740,94 +2673,158 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 8.2 · The Money-Step Retry Boundary",
         title: "Triggering `UNKNOWN` & Proving the Money-Step Retry Boundary",
         narrative:
-          "We flip Fake Rails into chaos mode (`timeout_confirm`, `http_500`, and malformed HTTP 200) right after `pointOfNoReturn=true`. This proves the cardinal rule of payment engineering: once a money-moving request crosses the wire and returns ambiguity, the engine moves the attempt to `UNKNOWN`, locks the link slot, NEVER auto-retries the debit, holds expiry (`ATTEMPT_EXPIRY_HELD_UNKNOWN`), polls with `[5,15,30,60,120,300]`s backoff, and escalates to P1 case `attempt.unknown:<id>`—while `InboundInboxWorker` cleanly retries transient `503 Retry-After: 30` states.",
+          "You turn on Fake Rails chaos presets (`timeout_confirm`, `http_500`, and malformed HTTP 200) right after `pointOfNoReturn=true`. This proves the golden rule of payment engineering: once a money-moving bank debit crosses the wire and returns ambiguity, the attempt moves to `UNKNOWN`, locks the payment-link slot, NEVER auto-retries the debit, blocks checkout expiry (`ATTEMPT_EXPIRY_HELD_UNKNOWN`), runs read-only inquiry polling on `[5, 15, 30, 60, 120, 300]`s backoff, and escalates to P1 case `attempt.unknown:<id>`—while `InboundInboxWorker` cleanly retries transient `503 Retry-After: 30` events.",
         portal: "fake-rails-front",
         routePath: "/chaos",
         persona: "Fake Rails Chaos Engineer & Operations Analyst",
         requiredAuthorities: ["FAKE_RAILS_ADMIN", "TRANSACTION_READ", "OPERATOR_CASE_READ"],
         estimatedMinutes: 24,
+        beforeYouStart: [
+          "Open Fake Rails Tester Portal at `{{fakeRailsFront}}` and sign in using your provisioned Fake Rails admin account.",
+          "Navigate to the Chaos page (`{{fakeRailsFront}}/chaos`) in Tab A, keep Admin Portal (`{{adminFront}}/transactions` and `/operator-cases`) open in Tab B, and have 2–3 fresh single-use `sbx_*` payment links ready in Tab C.",
+          "Remember: reset Fake Rails chaos back to `NONE` (healthy) when you finish Scene 8.2 or before running ad-hoc bank inquiry in Scene 8.3.",
+        ],
+        glossary: [
+          {
+            term: "`UNKNOWN` Status (Money Uncertain)",
+            meaning:
+              "A protective holding state entered when a bank times out or returns a 500/garbled response AFTER a debit was already sent. We do not know if the customer was charged, so we freeze retries and ask the bank read-only (`INQUIRE`) instead.",
+          },
+          {
+            term: "Payment-Link Slot Lock",
+            meaning:
+              "While an attempt is `UNKNOWN`, its payment link's usage slot stays reserved (`409` if someone tries paying again) so the shopper cannot accidentally pay twice.",
+          },
+          {
+            term: "Inquiry Backoff Ladder (`[5, 15, 30, 60, 120, 300]`s)",
+            meaning:
+              "Automatic read-only bank status checks scheduled at 5s, 15s, 30s, 60s, 120s, and 300s after an `UNKNOWN` outcome. If all 6 fail to get a clear answer, a P1 human case opens.",
+          },
+          {
+            term: "`ATTEMPT_EXPIRY_HELD_UNKNOWN`",
+            meaning:
+              "An audit event emitted when the expiry sweeper skips an `UNKNOWN` attempt whose checkout timer elapsed—proving we NEVER silently expire an uncertain debit.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Retrying an ambiguous debit call is the #1 cause of double-charging customers in payment gateways. Moving to `UNKNOWN`, locking the slot, and switching to read-only inquiry guarantees zero double debits.",
+            "Blindly retrying a timed-out bank debit is the #1 cause of double-charging customers in payment systems. Moving to `UNKNOWN`, locking the link slot, and switching strictly to read-only status inquiries eliminates duplicate debits.",
           underTheHood:
-            "Before transmitting any debit/confirm step marked `pointOfNoReturn=true`, the engine persists the transition boundary. On timeout, 500, or unparseable 200, `ApiConsumer` flags `moneyUncertain=true`, transitions the attempt to `UNKNOWN`, keeps the payment-link slot reserved, and hands off to `PollWorker` (`[5, 15, 30, 60, 120, 300]`s). `ExpirySweeperWorker` explicitly skips expiring `UNKNOWN` attempts (`ATTEMPT_EXPIRY_HELD_UNKNOWN`).",
+            "Right before sending a debit step marked `pointOfNoReturn=true`, the engine persists the boundary in PostgreSQL. On timeout, HTTP 500, or unparseable HTTP 200, it marks `moneyUncertain=true`, sets status `UNKNOWN`, keeps the slot locked, and schedules `PollWorker` (`[5, 15, 30, 60, 120, 300]`s). `ExpirySweeperWorker` refuses to expire `UNKNOWN` rows (`ATTEMPT_EXPIRY_HELD_UNKNOWN`).",
           keyInvariants: [
-            "A step with `pointOfNoReturn=true` is NEVER automatically retried after timeout, 500, or malformed 200.",
-            "While an attempt is `UNKNOWN`, its payment-link slot remains locked so the payer cannot accidentally double-pay.",
-            "`ExpirySweeperWorker` never marks an `UNKNOWN` attempt `EXPIRED`; it logs `ATTEMPT_EXPIRY_HELD_UNKNOWN`.",
-            "`PollWorker` follows `[5, 15, 30, 60, 120, 300]`s inquiry backoff and opens P1 operator case `attempt.unknown:<id>` once the window exhausts.",
-            "`InboundInboxWorker` responds/retries transient conflicts with `503 Retry-After: 30` and `RETRY_PENDING` without losing events.",
+            "A step marked `pointOfNoReturn=true` is NEVER automatically retried after a timeout, HTTP 500, or malformed HTTP 200.",
+            "While an attempt is `UNKNOWN`, its single-use payment-link slot remains locked (`409`) so the shopper cannot pay twice.",
+            "`ExpirySweeperWorker` never marks an `UNKNOWN` attempt `EXPIRED`; it keeps it `UNKNOWN` and logs `ATTEMPT_EXPIRY_HELD_UNKNOWN`.",
+            "`PollWorker` runs read-only `INQUIRE` calls on `[5, 15, 30, 60, 120, 300]`s intervals and opens deduplicated P1 case `attempt.unknown:<id>` once exhausted.",
+            "`InboundInboxWorker` handles transient lock/retry conflicts with `503 Retry-After: 30` / `RETRY_PENDING` without ever dropping an inbound webhook.",
           ],
           guideRefs: ["book-7-chapter-7.1", "book-7-chapter-7.2"],
           academyRefs: ["m5", "m9", "lab-incident-unknown"],
           watchOutFor: [
-            "Reset Fake Rails chaos preset back to `NONE` after verifying `UNKNOWN` escalation so subsequent steps run cleanly (or keep chaos targeted to one rail).",
-            "DEV-046: On Rust Fake Rails, `SOCKET_RESET` closes with 499/`Connection: close` instead of a raw TCP RST.",
+            "Note on `SOCKET_RESET` in Fake Rails: Fake Rails performs a genuine TCP socket reset (terminating the connection without sending an HTTP response), simulating a real bank switch crash.",
+            "Do NOT clear Fake Rails chaos until check 5 has confirmed the inquiry schedule and `attempt.unknown:<id>` escalation—then reset chaos back to `NONE`.",
           ],
         },
         checks: [
           {
             id: "act08-s02-c01",
             kind: "UI_BUTTON",
-            label: "Inject `timeout_confirm` chaos preset in Fake Rails (`/chaos`)",
+            label: "Inject `timeout_confirm` chaos in Fake Rails and verify zero auto-retry",
             detail:
-              "Enable `timeout_confirm` on Fake Rails for Sadad/Edfali, run a checkout attempt through OTP confirmation (`pointOfNoReturn=true`), and inspect Step Logs.",
+              "Enable confirm-timeout chaos in Fake Rails for Sadad/Edfali, submit an OTP confirm (`pointOfNoReturn=true`), and verify the attempt moves to `UNKNOWN` with exactly ONE outbound confirm call.",
+            howTo: [
+              "In Fake Rails (`{{fakeRailsFront}}/chaos`), enable the `timeout_confirm` preset for `sadad` (or `edfali`) and save.",
+              "Open a fresh single-use `sbx_*` checkout link (`{{checkoutFront}}/pay/<SBX_LINK_KEY>`), start a Sadad attempt with funded phone `0910000001`, enter the live OTP, and click Confirm.",
+              "Wait for the timeout to trigger, then open `{{adminFront}}/transactions` and open the attempt's Step Logs tab.",
+              "Count the number of outbound `confirm` calls and verify the merchant sandbox wallet balance did NOT change.",
+            ],
             expectedOutcome:
-              "Attempt transitions to `UNKNOWN`, Step Logs show exactly ONE confirm outbound call (zero automatic retry), and no ledger journal is posted.",
+              "Attempt enters `UNKNOWN`, Step Logs show strictly ONE outbound confirm call (zero automatic debit retry), and zero ledger entries post.",
           },
           {
             id: "act08-s02-c02",
             kind: "INVARIANT",
-            label: "Inject `http_500` & malformed HTTP 200 after `pointOfNoReturn=true`",
+            label: "Inject `http_500` and malformed HTTP 200 after `pointOfNoReturn=true`",
             detail:
-              "Repeat with `http_500` and malformed/truncated HTTP 200 JSON responses on the confirm step.",
+              "Repeat the post-`pointOfNoReturn` fault test with both HTTP 500 and truncated/garbled HTTP 200 responses from Fake Rails.",
+            howTo: [
+              "On `{{fakeRailsFront}}/chaos`, switch the confirm fault preset to `http_500` and run a fresh `sbx_*` Sadad OTP confirm with phone `0910000001`.",
+              "Inspect the attempt in `/transactions`: confirm status is `UNKNOWN`, `moneyUncertain=true`, and only ONE confirm request was sent.",
+              "Switch the confirm fault preset to malformed/truncated HTTP 200 JSON (or `SOCKET_RESET`), run another `sbx_*` confirm, and verify the exact same `UNKNOWN` + zero-retry behavior.",
+            ],
             expectedOutcome:
-              "Both faults flag `moneyUncertain=true`, transition attempt to `UNKNOWN`, and never auto-retry the debit.",
+              "Both `http_500` and malformed HTTP 200 mark `moneyUncertain=true`, transition the attempt to `UNKNOWN`, and never auto-retry the debit.",
           },
           {
             id: "act08-s02-c03",
             kind: "INVARIANT",
-            label: "Payment-link slot remains locked while attempt is `UNKNOWN`",
+            label: "Single-use payment link stays locked (`409`) while attempt is `UNKNOWN`",
             detail:
-              "Attempt to start a second checkout session on the same single-use payment link while the first attempt is in `UNKNOWN`.",
+              "Try starting a second checkout payment on the exact same single-use link while its first attempt is in `UNKNOWN` status.",
+            howTo: [
+              "Take the `<SBX_LINK_KEY>` from check 1 whose attempt is currently `UNKNOWN`.",
+              "Open `{{checkoutFront}}/pay/<SBX_LINK_KEY>` in a fresh incognito tab AND run the `curl` command below attempting to initiate a new payment on that link.",
+              "Verify the response refuses creating a second payment while the slot is reserved.",
+            ],
+            command:
+              "curl -k -i -X POST \"{{checkoutApi}}/api/v1/pay/<SBX_LINK_KEY>/initiate\" -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"fields\":{\"phone\":\"0910000001\"}}'",
             expectedOutcome:
-              "Core refuses with `409` slot-held error so customer cannot double-pay while bank outcome is uncertain.",
+              "Core refuses the second attempt with HTTP `409` (slot reservation held) so the customer cannot double-pay while the bank outcome is uncertain.",
           },
           {
             id: "act08-s02-c04",
             kind: "WORKER",
-            label: "`ExpirySweeperWorker` emits `ATTEMPT_EXPIRY_HELD_UNKNOWN`",
+            label: "`ExpirySweeperWorker` holds `UNKNOWN` attempts (`ATTEMPT_EXPIRY_HELD_UNKNOWN`)",
             detail:
-              "Let an `UNKNOWN` attempt pass its normal checkout expiry timestamp and observe `ExpirySweeperWorker`'s tick.",
+              "Confirm that once an `UNKNOWN` attempt passes its normal checkout expiry time, `ExpirySweeperWorker` leaves it `UNKNOWN` instead of expiring it.",
+            howTo: [
+              "Wait for an `UNKNOWN` attempt's checkout expiry window to pass (or inspect `ExpirySweeperWorker` in Admin → System → Workers and the attempt's audit/timeline events on `/transactions`).",
+              "Verify the attempt status remains `UNKNOWN` (NOT `EXPIRED`) and the link slot remains reserved.",
+              "Check the attempt's audit/timeline log for the `ATTEMPT_EXPIRY_HELD_UNKNOWN` event.",
+            ],
             expectedOutcome:
-              "Attempt stays `UNKNOWN` (NOT `EXPIRED`), slot remains held, and audit/event records `ATTEMPT_EXPIRY_HELD_UNKNOWN`.",
+              "The attempt stays `UNKNOWN`, the link slot stays held, and `ATTEMPT_EXPIRY_HELD_UNKNOWN` is recorded cleanly in the audit trail.",
           },
           {
             id: "act08-s02-c05",
             kind: "WORKER",
             label: "`PollWorker` `[5, 15, 30, 60, 120, 300]`s backoff → P1 case `attempt.unknown:<id>`",
             detail:
-              "Inspect the `GatewayInquirySchedule` created for the `UNKNOWN` attempt, verify backoff intervals `[5, 15, 30, 60, 120, 300]`s while chaos persists, and confirm exhaustion opens P1 case `attempt.unknown:<id>`.",
+              "Verify the automatic inquiry schedule executes read-only status checks along the `[5, 15, 30, 60, 120, 300]`s ladder and opens P1 case `attempt.unknown:<id>` if chaos persists.",
+            howTo: [
+              "Keep Fake Rails inquiry chaos active temporarily, then open `{{adminFront}}/operator-cases/inquiries`.",
+              "Locate the inquiry schedule created for your `UNKNOWN` attempt and inspect its attempt count and backoff schedule (`5s, 15s, 30s, 60s, 120s, 300s`).",
+              "Verify each scheduled tick fires read-only `INQUIRE` requests (never a second `confirm` debit) and that exhausting the ladder creates a single deduplicated P1 case `attempt.unknown:<attempt-id>` in `/operator-cases`.",
+            ],
             expectedOutcome:
-              "Schedule executes read-only `INQUIRE` calls on the exact backoff ladder and creates deduplicated P1 case `attempt.unknown:<id>` once exhausted.",
+              "Read-only inquiries follow the `[5, 15, 30, 60, 120, 300]`s backoff schedule and escalate once exhausted into deduplicated P1 case `attempt.unknown:<id>`.",
           },
           {
             id: "act08-s02-c06",
             kind: "WORKER",
-            label: "`InboundInboxWorker` `503 Retry-After: 30` & `RETRY_PENDING` recovery",
+            label: "`InboundInboxWorker` transient `503 Retry-After: 30` and `RETRY_PENDING` recovery",
             detail:
-              "Trigger a transient lock/processing retry on inbound webhook ingestion and inspect inbox row state and worker retry.",
+              "Verify that transient inbound webhook lock/processing errors return `503 Retry-After: 30` or queue as `RETRY_PENDING` and recover cleanly on worker retry.",
+            howTo: [
+              "Open Admin → System → Workers and confirm `InboundInboxWorker` is active and healthy.",
+              "Inspect `/transactions` → Inbound Webhooks tab for any `RETRY_PENDING` / retried webhook rows (or trigger an inbound webhook while an attempt row is transiently locked).",
+              "Verify the worker retries queued events cleanly until `PROCESSED` without losing the webhook payload.",
+            ],
             expectedOutcome:
-              "Edge/inbox emits `503` with `Retry-After: 30` or marks row `RETRY_PENDING`, and `InboundInboxWorker` processes it cleanly on retry without dropping the webhook.",
+              "Transient processing conflicts signal `503` with `Retry-After: 30` or mark the inbox row `RETRY_PENDING`, and `InboundInboxWorker` completes processing cleanly on retry.",
           },
           {
             id: "act08-s02-c07",
             kind: "PARITY",
-            label: "Rust `pg-flow` & `fake-rails-rs` chaos/slot contract conformance (`DEV-017`, `DEV-018`, `DEV-046`, `DEV-075`, `DEV-077`)",
+            label: "Verify chaos presets, `409` slot-reservation conflicts & real TCP `SOCKET_RESET`",
             detail:
-              "Verify `UNKNOWN` boundary, `409 SLOT_RESERVATION_FAILED` / `ATTEMPT_GROUP_ALREADY_SUCCEEDED` (`DEV-018`, `DEV-077`), and Fake Rails chaos presets (`DEV-046`) on Rust.",
+              "Confirm Fake Rails chaos modes (including real TCP reset on `SOCKET_RESET`), pre-checked group slot locks (`409`), and per-step cursor persistence all behave cleanly end-to-end.",
+            howTo: [
+              "Confirm your check 1–5 results: zero debit auto-retries after `pointOfNoReturn=true`, deterministic `409` conflict on locked link slots, and deduplicated P1 `attempt.unknown:<id>` escalation.",
+              "Now return to `{{fakeRailsFront}}/chaos` and reset all chaos presets back to `NONE` (healthy) so Scene 8.3 ad-hoc bank inquiries succeed.",
+            ],
             expectedOutcome:
-              "Zero auto-retries after `pointOfNoReturn=true`, identical slot lock, and identical P1 case escalation against the documented contract.",
+              "All chaos modes, slot reservation locks (`409`), and `UNKNOWN` P1 escalations behave deterministically with zero double debits, and Fake Rails is reset to healthy for Scene 8.3.",
           },
         ],
         apis: [
@@ -1842,7 +2839,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["fr-chaos-preset", "fr-reset-accounts", "pg-reset-jobs-inquiries"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Money-step boundary and backoff ladder conform exactly to the documented contract. Rust notes: `DEV-017` transition codes, `DEV-018` pre-checked group conflict, real TCP reset for `SOCKET_RESET` (DEV-046), `DEV-075` per-step cursor, `DEV-077` slot wrapper.",
+          note: "The money-step retry boundary and `[5, 15, 30, 60, 120, 300]`s backoff ladder match the documented contract: transition errors use typed codes, group slot locks pre-check conflicts cleanly, per-step flow cursors persist atomically, and Fake Rails `SOCKET_RESET` performs a genuine TCP reset without an HTTP response.",
           deviationIds: ["DEV-017", "DEV-018", "DEV-046", "DEV-075", "DEV-077"],
         },
       },
@@ -1852,7 +2849,7 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 8.3 · The 17-Type Operator Cases Workbench",
         title: "Type-Aware Operator Cases Workbench & Gateway Inquiry Schedules",
         narrative:
-          "We seed all 17 operator case types via `cli-seed-case-showcase` and work the live operations desk: running bulk Assign, Change State, and Inquire Gateway (`sg-bulk-inquiry`), performing single-actor `acknowledge`, resolving an `UNKNOWN` attempt through four-eyes maker-checker (`sg-resolve-unknown` → `202 OPERATOR_CASE`), steering Gateway Inquiry Schedules (`Run Now`, `Retry`, `Cancel`, and ad-hoc `POST /attempts/:id/inquire`), and verifying `DeadlineWorker` SLA escalation (`P3 → P2 → P1`).",
+          "You populate all 17 operator case types using the showcase seeder and run the live Operations Desk: testing bulk Assign, bulk Change State, and bulk Inquire Gateway (behind safeguard card `sg-bulk-inquiry`), performing a fast single-actor `acknowledge`, resolving an `UNKNOWN` payment through two-person Maker-Checker approval (`sg-resolve-unknown` → `202 OPERATOR_CASE`), steering Gateway Inquiry Schedules (`Run Now`, `Retry`, `Cancel`) plus ad-hoc bank inquiry (`POST /attempts/:id/inquire`), and verifying automatic SLA priority escalation (`P3 → P2 → P1`).",
         portal: "admin-front",
         routePath: "/operator-cases",
         persona: "Operations Analyst (OPERATOR) & Operations Checker (SUPER_ADMIN)",
@@ -1864,96 +2861,171 @@ export const ACTS_05_08: StoryAct[] = [
           "APPROVAL_DECIDE",
         ],
         estimatedMinutes: 24,
+        beforeYouStart: [
+          "Make sure Fake Rails chaos (`{{fakeRailsFront}}/chaos`) has been reset back to `NONE` (healthy) so bank inquiries succeed in checks 5–6.",
+          "Open two Admin Portal (`{{adminFront}}`) windows: Window A signed in using your provisioned Admin (Maker) account and Window B signed in using a separate Admin (Checker) account.",
+          "Seed all 17 operator case types using the deployed binary command in check 1 (or Data Lab action `Backfill Operator Cases`).",
+        ],
+        glossary: [
+          {
+            term: "Type-Aware Operator Case (17 Types)",
+            meaning:
+              "Every anomaly—from `attempt.unknown` and `kyb-infected` to `outbox.parked` and `link.slot_drift`—renders a tailored evidence panel and standard operating procedure (SOP) runbook (`RB-01`–`RB-05`) instead of raw JSON.",
+          },
+          {
+            term: "Single-Actor Triage vs Four-Eyes Resolution",
+            meaning:
+              "Acknowledging, assigning, or inquiring on a case is fast (single operator), whereas resolving an `UNKNOWN` money case ALWAYS requires two people (`202 OPERATOR_CASE` Maker-Checker) because it can move ledger funds.",
+          },
+          {
+            term: "Ad-Hoc Gateway Inquiry (`POST /attempts/:id/inquire`)",
+            meaning:
+              "An on-demand read-only status check sent straight to the bank to settle an `UNKNOWN` payment immediately once a bank outage clears.",
+          },
+          {
+            term: "SLA Priority Escalation (`P3 → P2 → P1`)",
+            meaning:
+              "`DeadlineWorker` watches case age and automatically bumps unaddressed overdue cases up from P3 to P2, and from P2 to P1, firing escalation alerts.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Automated workers catch anomalies, but humans with bank-portal proof must adjudicate ambiguous money outcomes. The type-aware workbench renders tailored evidence and runbooks (`RB-01`–`RB-05`) for every one of the 17 case types.",
+            "Automated workers catch every anomaly, but real humans verifying bank-portal statements must decide uncertain money outcomes. Dedicated evidence panels, runbooks, and four-eyes controls turn chaotic incidents into repeatable operations.",
           underTheHood:
-            "Single-actor actions (`acknowledge`, `assign`, `inquire`) speed up triage, while money-affecting case resolutions (`resolve` on `UNKNOWN`/discrepancy) emit a `202` `OPERATOR_CASE` approval request enforced by maker ≠ checker before updating attempt status or posting ledger entries.",
+            "Single-actor actions (`acknowledge`, `assign`, `inquire`) commit immediately with audit logs. Money-impacting resolutions (`resolve`) emit a `202` `OPERATOR_CASE` approval proposal; only after a separate Checker approves does the core engine transition the attempt, post balanced ledger entries (if `SUCCEEDED`), and close the case.",
           keyInvariants: [
-            "All 17 case types render type-specific context panels and SOP runbooks without crashing or falling back to raw JSON dumps.",
-            "`acknowledge` is single-actor; money-impacting `resolve` (`sg-resolve-unknown`) ALWAYS requires four-eyes approval (`202 OPERATOR_CASE`).",
-            "`DeadlineWorker` automatically escalates breached SLA cases `P3 → P2 → P1` and emits escalation notices.",
-            "Manual `Run Now` / `POST /attempts/:id/inquire` performs a read-only bank status check and settles immediately if the bank returns a conclusive verdict.",
+            "All 17 operator case types render structured type-aware evidence cards and runbooks without crashing.",
+            "`acknowledge` completes immediately as one operator; resolving an `UNKNOWN` case (`sg-resolve-unknown`) ALWAYS returns HTTP `202` and enforces Maker ≠ Checker.",
+            "`DeadlineWorker` escalates breached SLA cases deterministically (`P3 → P2 → P1`) without duplicating cases.",
+            "Manual `Run Now` and `POST /api/v1/admin/attempts/:id/inquire` run read-only bank status checks and settle/unlock the link immediately when the bank gives a conclusive verdict.",
           ],
           guideRefs: ["book-2-chapter-2.2", "book-7-chapter-7.2"],
           academyRefs: ["m5", "m9", "lab-incident-unknown", "lab-runbook-drill"],
           watchOutFor: [
-            "Run `cli-seed-case-showcase` first so every one of the 17 case types is visibly populated in `/operator-cases`.",
-            "Verify `sg-bulk-inquiry` safeguard card warns about rate-limiting when firing bulk gateway inquiries.",
+            "Keep at least one `UNKNOWN` attempt from Scene 8.2 untouched for check 4 (four-eyes resolution) and one for check 6 (ad-hoc bank inquiry).",
+            "Confirm the Bulk Inquire safeguard card (`sg-bulk-inquiry`) warns about bank rate-limiting before executing.",
           ],
         },
         checks: [
           {
             id: "act08-s03-c01",
             kind: "ROUTE",
-            label: "Seed & inspect all 17 showcase case types on `/operator-cases` & `/operator-cases/:id`",
+            label: "Seed and inspect all 17 type-aware Operator Case types",
             detail:
-              "Run `cli-seed-case-showcase`, filter `/operator-cases` across priorities/states/types, and open representative cases from all 17 types.",
+              "Run the showcase backfill command, filter `/operator-cases` by priority/state/type, and open representative cases across all 17 types.",
+            howTo: [
+              "SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the command below (which discovers the deployed `core-rs` binary and `DATABASE_URL` from `systemd`) — or trigger **Backfill Operator Cases** from UAT Studio Data Lab.",
+              "Open `{{adminFront}}/operator-cases` in Window A (Admin Maker).",
+              "Test filtering by Priority (`P1`, `P2`, `P3`), State (`OPEN`, `ACKNOWLEDGED`, `RESOLVED`), and Case Type.",
+              "Click through representative cases across the seeded types to open `/operator-cases/:id` and verify each renders its type-specific evidence card, deduplication key, SLA timer, runbook (`RB-01`–`RB-05`), and entity deep link.",
+            ],
+            command:
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCORE_BIN=$(systemctl cat \"$UNIT\" | sed -n 's/^ExecStart=//p' | tail -n1 | awk '{print $1}')\nDB_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=DATABASE_URL://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nDB_URL=$([ -n \"$DB_CRED\" ] && sudo cat \"$DB_CRED\" || sudo grep -h '^DATABASE_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nDB_CA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-ca://p' | tail -n1)\nDB_CERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-cert://p' | tail -n1)\nDB_KEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-key://p' | tail -n1)\nsudo env DATABASE_URL=\"$DB_URL\" ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} \"$CORE_BIN\" cases backfill",
             expectedOutcome:
-              "All 17 case types render their dedicated type-aware context cards, deduplication keys, SLA countdowns, and linked entity deep links.",
+              "Every populated case type opens cleanly with tailored context panels, deduplication keys, SLA countdowns, and working deep links (no raw JSON dumps or crashes).",
           },
           {
             id: "act08-s03-c02",
             kind: "DIALOG",
-            label: "Bulk toolbar — Bulk Assign, Bulk Change State & Bulk Inquire Gateway (`sg-bulk-inquiry`)",
+            label: "Bulk toolbar — Bulk Assign, Bulk Change State & Bulk Inquire Gateway safeguard card",
             detail:
-              "Select multiple open cases on `/operator-cases`, execute Bulk Assign, Bulk Change State, and Bulk Inquire Gateway (confirming `sg-bulk-inquiry` safeguard card).",
+              "Select multiple open cases on `/operator-cases` and run all three bulk toolbar actions, confirming the Bulk Inquire safeguard warning.",
+            howTo: [
+              "On `{{adminFront}}/operator-cases`, check the selection boxes next to 2–3 open cases.",
+              "Click Bulk Assign in the floating bulk toolbar, assign them to your Admin Maker account, and verify the succeeded/skipped summary toast.",
+              "Click Bulk Change State to transition eligible cases cleanly.",
+              "Select 2 payment-related cases and click Bulk Inquire Gateway: inspect the Bulk Inquire safeguard card warning about bank rate-limiting, confirm, and check the result summary.",
+            ],
             expectedOutcome:
-              "Bulk actions apply atomically per eligible case, report skipped/succeeded counts, and write audit entries.",
+              "All three bulk actions report exact succeeded/skipped counts, update rows cleanly, and write audit records.",
           },
           {
             id: "act08-s03-c03",
             kind: "UI_BUTTON",
-            label: "Single-actor `acknowledge` on `/operator-cases/:id`",
+            label: "Single-actor `Acknowledge` on `/operator-cases/:id`",
             detail:
-              "Click `Acknowledge` on an open case as Operations Maker.",
+              "Confirm an operator can acknowledge an open case immediately in one step without needing a second Checker.",
+            howTo: [
+              "In Window A (Admin Maker), open an `OPEN` case at `{{adminFront}}/operator-cases/:id`.",
+              "Click Acknowledge and watch the status badge and audit timeline.",
+            ],
             expectedOutcome:
-              "Case immediately moves to `ACKNOWLEDGED` without requiring a second checker, recording operator timestamp and audit log.",
+              "Case immediately moves to `ACKNOWLEDGED` (`200 OK`) with the operator's name and timestamp recorded—no Checker approval required.",
           },
           {
             id: "act08-s03-c04",
             kind: "DIALOG",
-            label: "Four-eyes `resolve` (`sg-resolve-unknown`) → `202 OPERATOR_CASE` approval",
+            label: "Four-eyes `Resolve` (`sg-resolve-unknown`) → HTTP 202 `OPERATOR_CASE` approval",
             detail:
-              "Open the `attempt.unknown:<id>` case, select resolution verdict with bank evidence notes, confirm `sg-resolve-unknown`, verify `202 OPERATOR_CASE` pending state, then approve as Checker.",
+              "Propose resolving an `attempt.unknown:<id>` case as Maker, verify Maker self-approval is blocked, then approve as Checker to execute resolution.",
+            howTo: [
+              "In Window A (Admin Maker), open your `attempt.unknown:<id>` case from Scene 8.2.",
+              "Click Resolve, pick the verified bank verdict (`SUCCEEDED` or `FAILED`), enter bank evidence notes (`Verified in bank settlement portal ref #8821`), confirm the Resolve Unknown safeguard card, and submit.",
+              "Verify DevTools Network shows HTTP `202` creating a pending `OPERATOR_CASE` approval, and confirm Window A cannot self-approve it.",
+              "Switch to Window B (Admin Checker), open the same `/operator-cases/:id` (or `/approvals`), approve the proposal, and verify the attempt status, ledger posting (if `SUCCEEDED`), and case `RESOLVED` state.",
+            ],
             expectedOutcome:
-              "Maker self-approval is blocked; Checker approval executes the attempt resolution (and ledger posting if `SUCCEEDED`) and closes the case.",
+              "Maker gets HTTP `202` and cannot self-approve (`403`); Checker approval executes the attempt resolution, posts balanced ledger entries if `SUCCEEDED`, and closes the case.",
           },
           {
             id: "act08-s03-c05",
             kind: "UI_BUTTON",
             label: "Gateway Inquiry Schedules (`/operator-cases/inquiries`) — Run Now, Retry & Cancel",
             detail:
-              "Open `/operator-cases/inquiries`, trigger `Run Now` on a scheduled inquiry, `Retry` on an exhausted schedule, and `Cancel` on a superseded schedule.",
+              "Steer active, exhausted, and superseded gateway inquiry schedules directly from `/operator-cases/inquiries`.",
+            howTo: [
+              "Open `{{adminFront}}/operator-cases/inquiries` in Window A.",
+              "On a pending inquiry schedule, click Run Now and confirm an immediate read-only inquiry executes.",
+              "On an exhausted schedule, click Retry and confirm the backoff schedule re-arms cleanly.",
+              "On a superseded/unneeded test schedule, click Cancel and confirm polling stops cleanly.",
+            ],
             expectedOutcome:
-              "`Run Now` fires immediate inquiry; `Retry` re-arms backoff schedule; `Cancel` halts further polling cleanly.",
+              "`Run Now` triggers an immediate inquiry, `Retry` re-arms backoff, and `Cancel` cleanly halts further polling with audit entries.",
           },
           {
             id: "act08-s03-c06",
             kind: "API",
-            label: "Ad-hoc gateway inquiry (`POST /attempts/:id/inquire`)",
+            label: "Ad-hoc gateway inquiry (`POST /api/v1/admin/attempts/:id/inquire`)",
             detail:
-              "Clear Fake Rails chaos, then invoke `POST /api/v1/admin/attempts/:id/inquire` on an `UNKNOWN` attempt.",
+              "With Fake Rails healthy again, trigger a synchronous read-only bank inquiry on a remaining `UNKNOWN` attempt to resolve it automatically.",
+            howTo: [
+              "Ensure Fake Rails chaos (`{{fakeRailsFront}}/chaos`) is set to `NONE`.",
+              "Grab the UUID (`<UNKNOWN_ATTEMPT_ID>`) of a remaining `UNKNOWN` attempt from Scene 8.2.",
+              "Either click Inquire Gateway on its `/transactions` or `/operator-cases` page, OR run the `curl` command below against Admin Edge (`{{adminApi}}`).",
+              "Refresh the attempt and its payment link to confirm the attempt transitioned out of `UNKNOWN` and unlocked/committed the link slot.",
+            ],
+            command:
+              "curl -k -i -b /tmp/admin-auth.txt -H 'x-pg-csrf: 1' -X POST \"{{adminApi}}/api/v1/admin/attempts/<UNKNOWN_ATTEMPT_ID>/inquire\" -H 'Content-Type: application/json' -d '{}'",
             expectedOutcome:
-              "Core queries Fake Rails synchronously, receives authoritative bank verdict, transitions attempt out of `UNKNOWN`, and unlocks/commits the link slot.",
+              "Core synchronously queries Fake Rails, receives the authoritative verdict, transitions the attempt out of `UNKNOWN`, and unlocks or commits the payment-link slot cleanly.",
           },
           {
             id: "act08-s03-c07",
             kind: "WORKER",
-            label: "`DeadlineWorker` SLA escalation (`P3 → P2 → P1`)",
+            label: "`DeadlineWorker` automatic SLA priority escalation (`P3 → P2 → P1`)",
             detail:
-              "Verify overdue P3 and P2 cases escalate via `DeadlineWorker` (`P3 → P2`, `P2 → P1`) while recording escalation audit events and notices.",
+              "Verify `DeadlineWorker` monitors case SLA deadlines and escalates overdue cases deterministically from P3 to P2 and from P2 to P1.",
+            howTo: [
+              "Open Admin Portal → System → Workers and verify `DeadlineWorker` is running with healthy recent ticks.",
+              "Open `/operator-cases` and inspect cases that have SLA escalation history (or filter by `P1`/`P2` and open their Activity/Audit timeline).",
+              "Verify escalations bump priority cleanly without creating duplicate case records and emit operator notices.",
+            ],
             expectedOutcome:
-              "Breached cases climb priority tiers deterministically without creating duplicate cases.",
+              "Overdue cases escalate deterministically (`P3 → P2 → P1`) with audit trails and escalation notices and zero duplicate cases.",
           },
           {
             id: "act08-s03-c08",
             kind: "PARITY",
-            label: "Rust `pg-gov-exec::finance` `OPERATOR_CASE` resolution contract conformance",
+            label: "Four-eyes `OPERATOR_CASE` financial resolution & audit trail verification",
             detail:
-              "Execute maker-checker resolution of an `OPERATOR_CASE` on Rust `core-rs` and verify post-approval attempt, ledger, and case states match the documented outcome.",
+              "Confirm the Checker-approved `OPERATOR_CASE` resolution from check 4 updated attempt state, double-entry ledger journals, and audit logs atomically.",
+            howTo: [
+              "Open the resolved attempt from check 4 in `{{adminFront}}/transactions`.",
+              "Verify the attempt status matches the Checker-approved verdict (`SUCCEEDED` or `FAILED`).",
+              "If resolved as `SUCCEEDED`, check the merchant's wallet movements on `/wallets` to confirm exactly one balanced ledger journal posted; if `FAILED`, confirm zero ledger posting and link slot release.",
+            ],
             expectedOutcome:
-              "State transitions, ledger postings, and audit trail match the documented outcome exactly.",
+              "Attempt status, balanced ledger postings, case closure, and Maker/Checker audit records match the approved resolution atomically.",
           },
         ],
         apis: [
@@ -1976,7 +3048,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-seed-case-showcase", "pg-reset-jobs-inquiries"],
         rustParity: {
           status: "EXACT",
-          note: "All 17 case types, inquiry schedules, and `DeadlineWorker` escalations are native; `OPERATOR_CASE` maker-checker execution runs in `pg-gov-exec::finance`.",
+          note: "All 17 operator case types, gateway inquiry schedules, `DeadlineWorker` SLA escalations, and four-eyes `OPERATOR_CASE` financial resolutions run natively in `core-rs`.",
         },
       },
       {
@@ -1985,103 +3057,174 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 8.4 · Late Success, Mismatch & The Worker Fleet",
         title: "Late Success, Amount Mismatch, Outbox Relay & Housekeeping Workers",
         narrative:
-          "Finally, we verify the deep resilience machinery: a Late Success confirmation arriving after `FAILED`/`EXPIRED` (opening a P2 `LATE_SUCCESS` case), a `+0.0500` LYD amount mismatch refusal, `OutboxRelayWorker` read-model projections (`rm_merchant_daily_stats` / `rm_route_daily_volumes`) + webhook fan-out + parked outbox case `outbox.parked:<topic>`, `MerchantWebhookWorker`'s 8-retry parking and 5-day auto-disable, `ConsistencyAuditWorker`'s `link.slot_drift` detection, and `ExpiryHousekeepingWorker`'s 6 cleanup passes.",
+          "Finally, you verify the gateway's deep self-healing machinery: a Late Success bank confirmation arriving after `FAILED`/`EXPIRED` (posting the ledger once AND opening a P2 `LATE_SUCCESS` case), a `+0.0500 LYD` amount-mismatch refusal under the Trusted Facts rule, `OutboxRelayWorker` updating daily stats read models + fanning out merchant webhooks + parking poison topics into `outbox.parked:<topic>`, `MerchantWebhookWorker`'s 8-retry parking and 5-day auto-disable, `ConsistencyAuditWorker`'s `link.slot_drift` detection, and `ExpiryHousekeepingWorker`'s 6 bounded cleanup passes.",
         portal: "admin-front",
         routePath: "/operator-cases",
         persona: "Operations Analyst (OPERATOR) & Platform Engineer",
         requiredAuthorities: ["OPERATOR_CASE_READ", "SYSTEM_WORKER_READ", "TRANSACTION_READ"],
         estimatedMinutes: 24,
+        beforeYouStart: [
+          "Sign in to Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) account and open `/operator-cases` in Tab A and System → Workers (`/system/workers`) in Tab B.",
+          "Sign in to Merchant Portal (`{{merchantFront}}/portal/developers/webhooks`) in Tab C so you can watch webhook delivery retries and parking in check 6.",
+          "Keep Fake Rails (`{{fakeRailsFront}}`) open in Tab D for Late Success and `+0.0500 LYD` amount-mismatch simulation.",
+        ],
+        glossary: [
+          {
+            term: "Late Success (`LATE_SUCCESS`)",
+            meaning:
+              "When a bank confirms a customer's money actually settled AFTER Checkout already marked the attempt `FAILED` or `EXPIRED`. The gateway posts the ledger accurately once AND opens a P2 case so Operations can alert the merchant/customer.",
+          },
+          {
+            term: "Trusted Facts Rule",
+            meaning:
+              "Before crediting any wallet, the gateway cross-checks the bank's reported currency and amount against the original authoritative attempt. Even a `+0.0500 LYD` discrepancy blocks auto-settlement.",
+          },
+          {
+            term: "Transactional Outbox (`OutboxRelayWorker`)",
+            meaning:
+              "Writing outbound events into `outbox_events` inside the exact same SQL transaction as the payment/ledger write so dashboard stats and merchant webhooks are guaranteed never to be lost on a crash.",
+          },
+          {
+            term: "Parked Event / Parked Webhook",
+            meaning:
+              "A repeatedly failing outbox message or merchant webhook (after 8 exponential retries) moved aside into `PARKED` status so it never clogs healthy traffic and can be redelivered later.",
+          },
+          {
+            term: "Slot Drift (`link.slot_drift`)",
+            meaning:
+              "A mismatch between a payment link's reserved/used slot counter and its actual attempts in the database, detected automatically by `ConsistencyAuditWorker`.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Real banks settle asynchronously—sometimes minutes after a checkout expires or with penny discrepancies. Transactional outbox, webhook backoff, consistency audits, and housekeeping workers keep the database, dashboards, and merchant webhooks self-healing.",
+            "Real-world banks settle asynchronously, sometimes minutes after a checkout expires or with penny discrepancies. Transactional outbox relay, bounded webhook retries, consistency audits, and safe housekeeping keep money, dashboards, and merchant integrations accurate without human babysitting.",
           underTheHood:
-            "Every critical state change writes an `outbox_events` row in the same SQL transaction as the ledger/attempt write. `OutboxRelayWorker` fans out read-model updates and merchant webhook deliveries; unprocessable topics park cleanly into `outbox.parked:<topic>`. `ConsistencyAuditWorker` verifies invariants like `link.slot_drift`, and `ExpiryHousekeepingWorker` runs 6 bounded cleanup passes.",
+            "`OutboxRelayWorker` processes `attempt.transitioned` events with adaptive polling delay, updating `rm_merchant_daily_stats` and `rm_route_daily_volumes` inside the same relay transaction while fanning out merchant webhooks. `ConsistencyAuditWorker` checks invariants like `link.slot_drift`, and `ExpiryHousekeepingWorker` runs 6 bounded cleanup passes using IANA timezone rules without ever deleting financial ledger or audit records.",
           keyInvariants: [
-            "Late Success (`FAILED`/`EXPIRED` → `SUCCEEDED`) commits the ledger accurately AND opens a P2 `LATE_SUCCESS` operator case for merchant/customer awareness.",
-            "Trusted Facts rule: a bank confirmation claiming `+0.0500` LYD more (or less) than the authoritative attempt amount is NEVER auto-posted as a clean settlement.",
-            "Failed merchant webhooks retry 8 times with exponential backoff before moving to `PARKED`; endpoints failing continuously for 5 days auto-disable.",
-            "`ConsistencyAuditWorker` catches and reports `link.slot_drift` whenever reserved/used slot counts diverge from actual attempts.",
-            "`ExpiryHousekeepingWorker` completes all 6 bounded passes without deleting financial ledger or immutable audit rows.",
+            "Late Success (`FAILED`/`EXPIRED` → `SUCCEEDED`) commits one balanced ledger entry AND automatically opens P2 case `LATE_SUCCESS`.",
+            "Trusted Facts rule: a bank confirmation claiming `+0.0500 LYD` extra (or less) is NEVER auto-posted as a clean settlement.",
+            "Failing merchant webhooks retry 8 times with exponential backoff before moving to `PARKED`; endpoints broken continuously for 5 days auto-disable with a merchant notice.",
+            "`ConsistencyAuditWorker` detects and surfaces `link.slot_drift` whenever reserved/used link counters disagree with actual attempt rows.",
+            "`ExpiryHousekeepingWorker` executes all 6 bounded cleanup passes without deleting financial ledger or immutable audit rows.",
           ],
           guideRefs: ["book-4-chapter-4.2", "book-7-chapter-7.1", "book-7-chapter-7.2"],
           academyRefs: ["m5", "m6", "m9"],
           watchOutFor: [
-            "DEV-037: On Rust, `OutboxRelayWorker` acknowledges `attempt.transitioned` and projects `rm_merchant_daily_stats` / `rm_route_daily_volumes` in the same relay transaction.",
-            "DEV-036: Rust workers use an adaptive `next_delay` hook to drain busy outbox queues faster.",
+            "Make sure you verify the live worker heartbeats in Admin → System → Workers (`GET /api/v1/admin/system/workers`) across all 4 workers named in this scene.",
           ],
         },
         checks: [
           {
             id: "act08-s04-c01",
             kind: "INVARIANT",
-            label: "Late Success (`FAILED`/`EXPIRED` → `SUCCEEDED`) opens P2 `LATE_SUCCESS` case",
+            label: "Late Success (`FAILED`/`EXPIRED` → `SUCCEEDED`) credits once & opens P2 `LATE_SUCCESS` case",
             detail:
-              "Expire or fail a test attempt, then deliver an authoritative signed bank confirmation webhook (or Fake Rails inquiry verdict) proving the customer's funds actually settled.",
+              "Confirm that when a bank reports a late settlement on an already failed/expired attempt, the ledger posts cleanly once and a P2 `LATE_SUCCESS` case opens.",
+            howTo: [
+              "Start a sandbox attempt on a `sbx_*` link and let it reach `FAILED` (e.g., via Reject or wrong OTP lockout) or `EXPIRED`.",
+              "From Fake Rails (`{{fakeRailsFront}}`) or the Sandbox Inspector, deliver an authoritative signed bank confirmation webhook proving the funds actually settled for that attempt.",
+              "Check `/transactions` (confirm status is now `SUCCEEDED` with one balanced ledger entry) and `/operator-cases` (filter for `LATE_SUCCESS`).",
+            ],
             expectedOutcome:
-              "Attempt transitions safely via Late Success path, balanced ledger entry posts once, and P2 operator case (`LATE_SUCCESS`) opens automatically.",
+              "Attempt transitions cleanly via the Late Success path, exactly one balanced ledger entry posts, and a P2 `LATE_SUCCESS` operator case opens automatically.",
           },
           {
             id: "act08-s04-c02",
             kind: "INVARIANT",
-            label: "`+0.0500` LYD amount mismatch rejection (Trusted Facts rule)",
+            label: "`+0.0500 LYD` amount-mismatch refusal under the Trusted Facts rule",
             detail:
-              "Deliver a bank webhook/confirmation reporting `expectedAmount + 0.0500` LYD on an active attempt.",
+              "Deliver a bank confirmation reporting `expectedAmount + 0.0500 LYD` and prove the gateway refuses to auto-credit the merchant wallet.",
+            howTo: [
+              "Start a fresh `sbx_*` checkout attempt (e.g., `20.000 LYD`) and note the merchant sandbox wallet balance.",
+              "Trigger `Approve +0.0500` in the Sandbox Checkout Inspector (or send a signed Fake Rails webhook reporting `20.0500 LYD`).",
+              "Verify the wallet balance did NOT increase, then open `{{adminFront}}/operator-cases` to inspect the discrepancy case showing exact expected (`20.0000`) vs reported (`20.0500`) decimal figures.",
+            ],
             expectedOutcome:
-              "Engine rejects auto-settlement, refuses to post a mismatched ledger entry, and raises an operator discrepancy case with exact expected vs reported Decimal values.",
+              "Engine rejects auto-settlement, posts zero mismatched ledger entries, and opens an operator discrepancy case showing exact expected vs reported decimal LYD amounts.",
           },
           {
             id: "act08-s04-c03",
             kind: "WORKER",
-            label: "`OutboxRelayWorker` read-model projection (`rm_merchant_daily_stats`, `rm_route_daily_volumes`) & webhook fan-out",
+            label: "`OutboxRelayWorker` updates daily stats read models and fans out merchant webhooks",
             detail:
-              "Complete a payment and verify `OutboxRelayWorker` updates `rm_merchant_daily_stats` and `rm_route_daily_volumes` while enqueuing merchant webhook delivery rows.",
+              "Complete a payment and verify `OutboxRelayWorker` updates both merchant/route daily stats and queues the outbound merchant webhook delivery within seconds.",
+            howTo: [
+              "Note the current totals on Merchant Portal Dashboard (`{{merchantFront}}/portal/dashboard`) and Admin Portal route volumes.",
+              "Complete one `25.000 LYD` payment via Checkout (`{{checkoutFront}}/pay/<SBX_LINK_KEY>`).",
+              "Within 5 seconds, refresh the Merchant Dashboard, Admin route stats, and `/portal/developers/webhooks` → Deliveries log.",
+            ],
             expectedOutcome:
-              "Both read-model tables increment atomically and webhook delivery queues within seconds.",
+              "Merchant daily stats (`rm_merchant_daily_stats`) and route daily volumes (`rm_route_daily_volumes`) increment atomically and the outbound merchant webhook delivery queues within seconds.",
           },
           {
             id: "act08-s04-c04",
             kind: "PARITY",
-            label: "Rust `DEV-037` check — `attempt.transitioned` projection & `DEV-036` adaptive delay",
+            label: "Transactional read-model projection & adaptive outbox drain cadence verification",
             detail:
-              "Run the same payment against Rust `core-rs` and inspect `rm_merchant_daily_stats` / `rm_route_daily_volumes` plus outbox drain cadence (`DEV-036`, `DEV-037`).",
+              "Confirm `OutboxRelayWorker` acknowledges `attempt.transitioned` and writes daily read-model projections inside the same relay transaction while draining bursts adaptively.",
+            howTo: [
+              "Open Admin Portal → System → Workers (`GET /api/v1/admin/system/workers`) and locate `OutboxRelayWorker`.",
+              "Run two payments back-to-back and verify outbox backlog drops promptly back to `0` (adaptive drain delay speeds up when events are queued) and dashboard daily totals match transaction sums exactly.",
+            ],
             expectedOutcome:
-              "Rust `OutboxRelayWorker` acknowledges `attempt.transitioned`, updates the `rm_*` projections in the relay transaction, and keeps webhook fan-out plus adaptive drain (`DEV-036`) working.",
+              "`OutboxRelayWorker` drains queued `attempt.transitioned` events quickly with adaptive delay, updating daily stats projections atomically inside the relay transaction.",
           },
           {
             id: "act08-s04-c05",
             kind: "WORKER",
-            label: "Parked outbox event opens `outbox.parked:<topic>` case",
+            label: "Poison outbox event parks cleanly and opens `outbox.parked:<topic>` case",
             detail:
-              "Verify that an outbox event exceeding max relay retries is parked (never blocking healthy topics) and creates operator case `outbox.parked:<topic>`.",
+              "Confirm an unprocessable outbox event exceeding max relay retries moves to `PARKED` without blocking healthy events and creates `outbox.parked:<topic>`.",
+            howTo: [
+              "Open `{{adminFront}}/operator-cases` and search/filter for `outbox.parked` (populated via `cases backfill` or a simulated poison outbox event).",
+              "Verify the case key follows `outbox.parked:<topic>` and displays the failed topic, retry count, and diagnostic context.",
+              "Complete a normal payment afterward to confirm healthy outbox topics continue relaying unaffected.",
+            ],
             expectedOutcome:
-              "Poison event parks cleanly, healthy events continue relaying, and `outbox.parked:<topic>` surfaces in `/operator-cases`.",
+              "Poison events park cleanly without head-of-line blocking healthy topics, and `outbox.parked:<topic>` surfaces clearly in `/operator-cases`.",
           },
           {
             id: "act08-s04-c06",
             kind: "WORKER",
             label: "`MerchantWebhookWorker` 8 exponential retries → `PARKED` & 5-day auto-disable",
             detail:
-              "Point a test webhook endpoint to a failing 500 receiver, verify retry progression through 8 attempts into `PARKED`, and verify endpoints failing continuously for 5 days auto-disable with merchant notice.",
+              "Point a sandbox webhook endpoint at an HTTP 500 receiver and verify exponential retry tracking, parking after 8 attempts, manual Redeliver eligibility, and 5-day auto-disable behavior.",
+            howTo: [
+              "In Merchant Portal (`{{merchantFront}}/portal/developers/webhooks`), add a sandbox webhook endpoint pointing to an unreachable or HTTP 500 test URL and click Send Test Event.",
+              "Open the Deliveries tab and observe `MerchantWebhookWorker` recording failure status, HTTP error details, and increasing exponential backoff retry timestamps.",
+              "Verify the worker configuration/status in Admin → System → Workers confirms parking after 8 retries (`PARKED`, still eligible for manual Redeliver) and automatic endpoint disable after 5 continuous days of failure with merchant notice.",
+            ],
             expectedOutcome:
-              "Delivery stops at 8 retries as `PARKED` (eligible for manual Redeliver); 5-day broken endpoint disables automatically with notification.",
+              "Failing deliveries retry with exponential backoff up to 8 attempts before moving to `PARKED` (eligible for manual Redeliver), and endpoints failing for 5 days auto-disable with a notification.",
           },
           {
             id: "act08-s04-c07",
             kind: "WORKER",
-            label: "`ConsistencyAuditWorker` detects `link.slot_drift`",
+            label: "`ConsistencyAuditWorker` detects and surfaces `link.slot_drift`",
             detail:
-              "Verify `ConsistencyAuditWorker` checks payment-link reserved/completed slot counters against actual attempt rows and opens/repairs `link.slot_drift`.",
+              "Verify `ConsistencyAuditWorker` runs healthy periodic sweeps checking payment-link reserved/completed slot counts against actual attempts and surfaces `link.slot_drift` discrepancies.",
+            howTo: [
+              "Open Admin Portal → System → Workers and verify `ConsistencyAuditWorker` shows healthy recent ticks and zero crashes.",
+              "In `/operator-cases`, filter for `link.slot_drift` (seeded via `cases backfill`) and open the case to confirm it displays expected vs actual slot counts and the linked payment link.",
+            ],
             expectedOutcome:
-              "Drift is detected and surfaced as `link.slot_drift` operator case (or safely repaired when `CONSISTENCY_AUDIT_REPAIR` is enabled).",
+              "`ConsistencyAuditWorker` sweeps cleanly and surfaces any reserved/completed counter divergence as a `link.slot_drift` operator case (or safely repairs it when repair mode is enabled).",
           },
           {
             id: "act08-s04-c08",
             kind: "WORKER",
-            label: "`ExpiryHousekeepingWorker` 6 bounded cleanup passes (`DEV-078`)",
+            label: "`ExpiryHousekeepingWorker` 6 bounded cleanup passes without touching ledger/audit",
             detail:
-              "Run/inspect `ExpiryHousekeepingWorker` across all 6 passes (expired OTP/MFA challenges, stale invitations, expired links, expired POS pairings, expired idempotency/session tokens, expired approval proposals).",
+              "Verify `ExpiryHousekeepingWorker` runs all 6 bounded cleanup passes (OTP/MFA challenges, stale invites, expired links, expired POS pairings, expired sessions/idempotency keys, expired approval proposals) while never deleting financial or audit rows.",
+            howTo: [
+              "Open Admin Portal → System → Workers (`{{adminFront}}/system/workers`) and locate `ExpiryHousekeepingWorker`.",
+              "Confirm it reports healthy ticks with bounded batch metrics and zero lock-timeout errors.",
+              "Optionally SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the `journalctl` command below to confirm clean worker execution.",
+            ],
+            command:
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager -n 100",
             expectedOutcome:
-              "All 6 passes complete with bounded batches, zero lock contention, and zero mutations to ledger or immutable audit tables.",
+              "All 6 bounded cleanup passes run cleanly with IANA timezone awareness, zero lock contention, and zero mutations to financial ledger or immutable audit tables.",
           },
         ],
         apis: [
@@ -2106,7 +3249,7 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust `OutboxRelayWorker` acknowledges `attempt.transitioned` and writes the `rm_merchant_daily_stats`/`rm_route_daily_volumes` projections in the relay transaction (DEV-037); it also uses adaptive `next_delay` (DEV-036) and IANA timezones in housekeeping/consistency workers (DEV-078).",
+          note: "`OutboxRelayWorker` acknowledges `attempt.transitioned` and updates `rm_merchant_daily_stats` and `rm_route_daily_volumes` inside the same relay transaction, uses adaptive polling delay to drain busy queues faster, and runs housekeeping/consistency sweeps with full IANA timezone support.",
           deviationIds: ["DEV-036", "DEV-037", "DEV-078"],
         },
       },

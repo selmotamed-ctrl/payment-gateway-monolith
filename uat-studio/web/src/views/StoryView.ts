@@ -2,6 +2,8 @@ import {
   buildPortalUrl,
   esc,
   flattenSteps,
+  formatRichText,
+  resolveRunText,
   type CheckKind,
   type RunProgress,
   type StepVerdict,
@@ -18,7 +20,7 @@ import {
   type Locale,
 } from "../i18n.ts";
 
-export type LearningTab = "why" | "invariants" | "watch" | "refs";
+export type LearningTab = "why" | "glossary" | "invariants" | "watch" | "refs";
 
 export interface StoryViewParams {
   catalog: UatCatalog;
@@ -211,31 +213,52 @@ export function renderStoryView(params: StoryViewParams): string {
     activeCheckKind === "ALL" ? step.checks : step.checks.filter((c) => c.kind === activeCheckKind);
 
   // Learning Brief body
+  const urls = run.serviceUrls;
+  const rt = (v: unknown) => formatRichText(v, urls);
+  const glossaryItems = step.glossary ?? [];
+  const effectiveLearningTab: LearningTab =
+    activeLearningTab === "glossary" && glossaryItems.length === 0 ? "why" : activeLearningTab;
+
   let learningBodyHtml = "";
-  if (activeLearningTab === "why") {
+  if (effectiveLearningTab === "why") {
     learningBodyHtml = `
       <div style="display: grid; gap: 14px;">
         <div>
-          <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); margin-bottom: 4px;">Why It Exists</div>
-          <p class="brief-prose">${esc(step.learning.whyItExists)}</p>
+          <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); margin-bottom: 4px;">Why This Matters (Plain English)</div>
+          <p class="brief-prose">${rt(step.learning.whyItExists)}</p>
         </div>
         <div>
-          <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--pass); margin-bottom: 4px;">How It Works Under The Hood</div>
-          <p class="brief-prose">${esc(step.learning.underTheHood)}</p>
+          <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--pass); margin-bottom: 4px;">How It Works Behind the Scenes</div>
+          <p class="brief-prose">${rt(step.learning.underTheHood)}</p>
         </div>
       </div>
     `;
-  } else if (activeLearningTab === "invariants") {
+  } else if (effectiveLearningTab === "glossary") {
+    learningBodyHtml = `
+      <div class="glossary-grid">
+        ${glossaryItems
+          .map(
+            (g) => `
+          <div class="glossary-item">
+            <div class="glossary-term">${esc(g.term)}</div>
+            <div class="glossary-meaning">${rt(g.meaning)}</div>
+          </div>
+        `,
+          )
+          .join("")}
+      </div>
+    `;
+  } else if (effectiveLearningTab === "invariants") {
     learningBodyHtml =
       step.learning.keyInvariants.length > 0
-        ? `<ul class="brief-list">${step.learning.keyInvariants.map((inv) => `<li>${esc(inv)}</li>`).join("")}</ul>`
-        : `<p class="brief-prose">No special invariants listed for this step.</p>`;
-  } else if (activeLearningTab === "watch") {
+        ? `<ul class="brief-list">${step.learning.keyInvariants.map((inv) => `<li>${rt(inv)}</li>`).join("")}</ul>`
+        : `<p class="brief-prose">No special rules listed for this scene.</p>`;
+  } else if (effectiveLearningTab === "watch") {
     const items = step.learning.watchOutFor ?? [];
     learningBodyHtml =
       items.length > 0
-        ? `<ul class="brief-list">${items.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>`
-        : `<p class="brief-prose">No special pitfalls flagged for this scene — verify standard error handling and audit logs.</p>`;
+        ? `<ul class="brief-list">${items.map((w) => `<li>${rt(w)}</li>`).join("")}</ul>`
+        : `<p class="brief-prose">No special gotchas flagged for this scene — verify standard error messages and audit logs.</p>`;
   } else {
     learningBodyHtml = `
       <div class="two-col-grid">
@@ -302,7 +325,7 @@ export function renderStoryView(params: StoryViewParams): string {
           <div class="prologue-banner">
             <div class="banner-eyebrow">ACT ${esc(String(currentAct.number).padStart(2, "0"))} · ${esc(t(locale, "actPrologue"))} — ${esc(currentAct.chapterTag)}</div>
             <div style="font-weight: 700; font-size: 15px; margin-bottom: 4px;">${esc(currentAct.title)} — ${esc(currentAct.subtitle)}</div>
-            <div style="font-size: 13.5px; color: var(--text-secondary);">${esc(currentAct.storyPrologue)}</div>
+            <div style="font-size: 13.5px; color: var(--text-secondary);">${rt(currentAct.storyPrologue)}</div>
           </div>
         `
             : ""
@@ -342,7 +365,7 @@ export function renderStoryView(params: StoryViewParams): string {
             step.rustParity.note
               ? `
             <div class="rust-callout">
-              <strong>Rust Contract Status (${esc(step.rustParity.status)}):</strong> ${esc(step.rustParity.note)}
+              <strong>Platform Note (${esc(step.rustParity.status)}):</strong> ${rt(step.rustParity.note)}
               ${
                 step.rustParity.deviationIds && step.rustParity.deviationIds.length > 0
                   ? `<span style="margin-inline-start: 8px;">${step.rustParity.deviationIds
@@ -365,7 +388,7 @@ export function renderStoryView(params: StoryViewParams): string {
                 <span class="pill pill-muted">${esc(bug.affectsStacks)}</span>
                 <span style="font-size: 12px; color: var(--text-muted);">${esc(bug.area)}</span>
               </div>
-              <div style="font-size: 13px; color: var(--text);">${esc(bug.summary)}</div>
+              <div style="font-size: 13px; color: var(--text);">${rt(bug.summary)}</div>
             </div>
           `,
             )
@@ -377,19 +400,38 @@ export function renderStoryView(params: StoryViewParams): string {
           <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); margin-bottom: 6px;">
             ${esc(t(locale, "storyContext"))}
           </div>
-          ${esc(step.narrative)}
+          ${rt(step.narrative)}
         </section>
 
-        <!-- Deep System Learning Brief -->
+        <!-- Before You Start Prerequisites -->
+        ${
+          step.beforeYouStart && step.beforeYouStart.length > 0
+            ? `
+          <section class="prereq-card">
+            <div class="prereq-eyebrow">🚦 ${esc(t(locale, "beforeYouStartTitle"))}</div>
+            <ul class="prereq-list">
+              ${step.beforeYouStart.map((item) => `<li>${rt(item)}</li>`).join("")}
+            </ul>
+          </section>
+        `
+            : ""
+        }
+
+        <!-- Plain-English Guide & Background -->
         <section class="card">
           <div class="section-head" style="margin-bottom: 10px;">
             <h2 class="section-title">📘 ${esc(t(locale, "learningBrief"))}</h2>
           </div>
           <div class="tabs-bar">
-            <button class="tab-pill ${activeLearningTab === "why" ? "active" : ""}" data-action="learning-tab" data-tab="why">${esc(t(locale, "tabWhy"))}</button>
-            <button class="tab-pill ${activeLearningTab === "invariants" ? "active" : ""}" data-action="learning-tab" data-tab="invariants">${esc(t(locale, "tabInvariants"))} (${step.learning.keyInvariants.length})</button>
-            <button class="tab-pill ${activeLearningTab === "watch" ? "active" : ""}" data-action="learning-tab" data-tab="watch">${esc(t(locale, "tabWatchOut"))} (${step.learning.watchOutFor?.length ?? 0})</button>
-            <button class="tab-pill ${activeLearningTab === "refs" ? "active" : ""}" data-action="learning-tab" data-tab="refs">${esc(t(locale, "tabRefs"))}</button>
+            <button class="tab-pill ${effectiveLearningTab === "why" ? "active" : ""}" data-action="learning-tab" data-tab="why">${esc(t(locale, "tabWhy"))}</button>
+            ${
+              glossaryItems.length > 0
+                ? `<button class="tab-pill ${effectiveLearningTab === "glossary" ? "active" : ""}" data-action="learning-tab" data-tab="glossary">${esc(t(locale, "tabGlossary"))} (${glossaryItems.length})</button>`
+                : ""
+            }
+            <button class="tab-pill ${effectiveLearningTab === "invariants" ? "active" : ""}" data-action="learning-tab" data-tab="invariants">${esc(t(locale, "tabInvariants"))} (${step.learning.keyInvariants.length})</button>
+            <button class="tab-pill ${effectiveLearningTab === "watch" ? "active" : ""}" data-action="learning-tab" data-tab="watch">${esc(t(locale, "tabWatchOut"))} (${step.learning.watchOutFor?.length ?? 0})</button>
+            <button class="tab-pill ${effectiveLearningTab === "refs" ? "active" : ""}" data-action="learning-tab" data-tab="refs">${esc(t(locale, "tabRefs"))}</button>
           </div>
           ${learningBodyHtml}
         </section>
@@ -425,9 +467,12 @@ export function renderStoryView(params: StoryViewParams): string {
             ${filteredChecks
               .map((chk) => {
                 const isChecked = Boolean(stepState.checks[chk.id]);
+                const inputId = `chk-${step.id}-${chk.id}`;
+                const resolvedCommand = chk.command ? resolveRunText(chk.command, urls) : "";
                 return `
-                  <label class="check-row ${isChecked ? "checked" : ""}">
+                  <div class="check-row ${isChecked ? "checked" : ""}">
                     <input
+                      id="${esc(inputId)}"
                       type="checkbox"
                       class="check-box"
                       ${isChecked ? "checked" : ""}
@@ -436,14 +481,39 @@ export function renderStoryView(params: StoryViewParams): string {
                       data-check-id="${esc(chk.id)}"
                     />
                     <div class="check-body">
-                      <div class="check-head">
+                      <label class="check-head" for="${esc(inputId)}" style="cursor: pointer;">
                         <span class="pill ${checkKindPillClass(chk.kind)} mono">${esc(chk.kind)}</span>
-                        <span class="check-label">${esc(chk.label)}</span>
-                      </div>
-                      <div class="check-detail">${esc(chk.detail)}</div>
-                      <div class="check-expected"><strong>${esc(t(locale, "expectedOutcome"))}:</strong> ${esc(chk.expectedOutcome)}</div>
+                        <span class="check-label">${rt(chk.label)}</span>
+                      </label>
+                      <div class="check-detail">${rt(chk.detail)}</div>
+                      ${
+                        chk.howTo && chk.howTo.length > 0
+                          ? `
+                        <div class="check-howto">
+                          <div class="check-howto-title">${esc(t(locale, "howToTitle"))}</div>
+                          <ol class="check-steps">
+                            ${chk.howTo.map((line) => `<li>${rt(line)}</li>`).join("")}
+                          </ol>
+                        </div>
+                      `
+                          : ""
+                      }
+                      ${
+                        resolvedCommand
+                          ? `
+                        <div class="cmd-block">
+                          <div class="cmd-head">
+                            <span>Command to run</span>
+                            <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="${esc(resolvedCommand)}">📋 ${esc(t(locale, "copyCommand"))}</button>
+                          </div>
+                          <pre class="cmd-pre">${esc(resolvedCommand)}</pre>
+                        </div>
+                      `
+                          : ""
+                      }
+                      <div class="check-expected"><strong>${esc(t(locale, "expectedOutcome"))}:</strong> ${rt(chk.expectedOutcome)}</div>
                     </div>
-                  </label>
+                  </div>
                 `;
               })
               .join("")}
@@ -632,7 +702,7 @@ export function renderStoryView(params: StoryViewParams): string {
             ? `
           <div class="epilogue-banner">
             <div class="banner-eyebrow">ACT ${esc(String(currentAct.number).padStart(2, "0"))} · ${esc(t(locale, "actEpilogue"))}</div>
-            <div style="font-size: 13.5px; color: var(--text);">${esc(currentAct.storyEpilogue)}</div>
+            <div style="font-size: 13.5px; color: var(--text);">${rt(currentAct.storyEpilogue)}</div>
           </div>
         `
             : ""

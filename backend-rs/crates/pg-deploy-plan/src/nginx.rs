@@ -1860,6 +1860,14 @@ fn render_public_portal_vhost(input: &PublicVhostInput<'_>) -> String {
     let _ = writeln!(out, "    root {};", input.static_root);
     let _ = writeln!(out, "    index index.html;");
     let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /index.html {{");
+    let _ = writeln!(out, "        expires -1;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /runtime-config.js {{");
+    let _ = writeln!(out, "        expires -1;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
     write_api_proxy_location(&mut out, input.upstream_name);
     write_sse_location(&mut out, input.kind, input.upstream_name);
     let _ = writeln!(out);
@@ -1956,6 +1964,14 @@ fn render_lan_portal_vhost(input: &LanPortalVhostInput<'_>) -> String {
     let _ = writeln!(out, "    root {};", input.static_root);
     let _ = writeln!(out, "    index index.html;");
     let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /index.html {{");
+    let _ = writeln!(out, "        expires -1;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /runtime-config.js {{");
+    let _ = writeln!(out, "        expires -1;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
     write_api_proxy_location(&mut out, input.upstream_name);
     write_sse_location(&mut out, input.kind, input.upstream_name);
     let _ = writeln!(out);
@@ -2040,6 +2056,14 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     let _ = writeln!(out);
     let _ = writeln!(out, "    root {};", input.static_root);
     let _ = writeln!(out, "    index index.html;");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /index.html {{");
+    let _ = writeln!(out, "        expires -1;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    location = /runtime-config.js {{");
+    let _ = writeln!(out, "        expires -1;");
+    let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
     for prefix in ["/rails/", "/portal-api/"] {

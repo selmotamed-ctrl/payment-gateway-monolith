@@ -24,6 +24,7 @@ interface ImportMetaEnv {
     readonly VITE_SHOW_CHECKLISTS?: string;
     readonly VITE_SHOW_HELP_PANELS?: string;
     readonly VITE_SHOW_SNAPSHOT_EXPORT_CHECKLIST?: string;
+    readonly VITE_SANDBOX_ENABLED?: string;
 }
 
 interface ImportMeta {
@@ -35,6 +36,7 @@ interface Window {
         showChecklists?: boolean;
         showSnapshotExportChecklist?: boolean;
         showHelpPanels?: boolean;
+        sandboxEnabled?: boolean;
         academyCertificateVerifyUrl?: string;
     };
     $confirmDialog: {

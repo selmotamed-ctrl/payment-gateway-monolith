@@ -44,7 +44,16 @@ export interface UatSubCheck {
   kind: CheckKind;
   label: string;
   detail: string;
+  /** Numbered, concrete step-by-step instructions for a newcomer engineer. */
+  howTo?: string[];
+  /** Optional copy-pasteable shell or curl command to execute this check. */
+  command?: string;
   expectedOutcome: string;
+}
+
+export interface GlossaryTerm {
+  term: string;
+  meaning: string;
 }
 
 export interface LearningBrief {
@@ -67,6 +76,10 @@ export interface UatStep {
   persona: string;
   requiredAuthorities: string[];
   estimatedMinutes: number;
+  /** Plain-English prerequisites: what must be running, which account to sign in with, or what tab to open first. */
+  beforeYouStart?: string[];
+  /** Plain-English definitions of domain or security terms introduced in this scene. */
+  glossary?: GlossaryTerm[];
   learning: LearningBrief;
   checks: UatSubCheck[];
   apis: string[];

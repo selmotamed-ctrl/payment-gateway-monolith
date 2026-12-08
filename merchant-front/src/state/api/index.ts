@@ -32,7 +32,7 @@ let liveSessionCheck: Promise<boolean> | null = null;
  * signs the user out, and a network error keeps them signed in.
  */
 export const liveSessionStillValid = (token: string): Promise<boolean> => {
-    liveSessionCheck ??= fetch(`${getBaseUrl()}/v1/merchant/auth/me`, {
+    liveSessionCheck ??= fetch(`${getBaseUrl()}/v1/merchant/onboarding/join-request`, {
         method: "GET",
         credentials: "same-origin",
         headers: { ...sessionHeaders(token), "X-Client-Channel": "merchant" },
@@ -48,6 +48,16 @@ export const liveSessionStillValid = (token: string): Promise<boolean> => {
 };
 
 let sandboxWarningShown = false;
+let expireRequested = false;
+
+const expireSession = (): void => {
+    if (expireRequested) return;
+    expireRequested = true;
+    showSnackBar({ type: "warning", message: "Your session expired. Please sign in again." });
+    void logout().finally(() => {
+        expireRequested = false;
+    });
+};
 
 api.interceptors.response.use(undefined, async (error) => {
     const extractedError = extractApiError(error);
@@ -69,10 +79,10 @@ api.interceptors.response.use(undefined, async (error) => {
                     });
                 }
             } else if (user.value?.token === token) {
-                void logout();
+                expireSession();
             }
         } else if (isAppSuspendedError(extractedError)) {
-            void logout();
+            expireSession();
         }
     }
     throw error;

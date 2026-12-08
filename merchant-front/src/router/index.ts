@@ -1,7 +1,8 @@
 import { routesAuthorities } from "@/layouts/sections";
 import { isSandboxPath, SANDBOX_ROUTE_ALIASES, sandboxMode, setSandboxMode } from "@/state/sandbox";
-import { hasOneOfAuthorities, isAuthenticated } from "@/state/user";
+import { hasOneOfAuthorities, isAuthenticated, setUserState, user, validateLiveSession } from "@/state/user";
 import { showSnackBar } from "@/utils/snackBar";
+import { isSandboxEnabled } from "@/constants/env";
 import { createRouter, createWebHistory } from "vue-router";
 
 const router = createRouter({
@@ -337,7 +338,7 @@ export const defaultRoute = {
     name: "Dashboard",
 };
 
-router.beforeEach((to, from) => {
+router.beforeEach(async (to, from) => {
     const wasSandbox = sandboxMode.value;
     setSandboxMode(isSandboxPath(to.path));
     if (wasSandbox && !isSandboxPath(to.path) && to.name) {
@@ -359,6 +360,20 @@ router.beforeEach((to, from) => {
     }
     const authenticated = isAuthenticated();
 
+    // A fresh deployment replaces the user table; validate the stored token once before any
+    // protected page mounts so a stale session redirects to Login without a 401 storm.
+    if (authenticated) {
+        const token = user.value?.token ?? "";
+        if (token && !(await validateLiveSession(token))) {
+            setUserState(null);
+            showSnackBar({ type: "warning", message: "Your session expired. Please sign in again." });
+            if (to.matched.some((record) => record.meta?.requiresVisitor)) {
+                return true;
+            }
+            return { name: "Login" };
+        }
+    }
+
     const forceRedirect = (props: { path?: string; name: string }) => {
         if (from.name == props.name) {
             return false;
@@ -378,6 +393,14 @@ router.beforeEach((to, from) => {
     }
 
     if (to.name === "Landing" && authenticated) {
+        return forceRedirect(defaultRoute);
+    }
+
+    // A deployment without a Sandbox core must not mount the Sandbox Studio / Live mirror: every
+    // request there can only answer 503 SANDBOX_NODE_UNAVAILABLE.
+    if (isSandboxPath(to.path) && !isSandboxEnabled()) {
+        setSandboxMode(false);
+        showSnackBar({ type: "warning", message: "The Sandbox environment is not enabled on this deployment." });
         return forceRedirect(defaultRoute);
     }
 

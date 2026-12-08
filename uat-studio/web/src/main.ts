@@ -1216,7 +1216,9 @@ document.addEventListener("click", async (event) => {
       if (copyVal && navigator.clipboard) {
         try {
           await navigator.clipboard.writeText(copyVal);
-          showToast(`Copied: ${copyVal}`, "info");
+          const preview = copyVal.replace(/\s+/g, " ").trim();
+          const label = preview.length > 68 ? `${preview.slice(0, 65)}…` : preview;
+          showToast(`Copied: ${label}`, "info");
         } catch {
           showToast("Clipboard permission denied.", "warn");
         }

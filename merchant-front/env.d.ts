@@ -20,6 +20,9 @@ interface String {
 }
 
 interface Window {
+    __PG_RUNTIME_CONFIG__?: {
+        sandboxEnabled?: boolean;
+    };
     $confirmDialog: {
         show: (opts: ConfirmOptions) => Promise<boolean>;
     };
