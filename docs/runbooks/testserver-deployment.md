@@ -128,8 +128,9 @@ The UAT Studio is deployed with basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
 
 The run probe is 15/15 for each track: all four edge APIs, both cores, both daemons, PostgreSQL,
 Redis, the mail inbox and all four portals. The UAT catalog currently has 17 acts, 70 steps and
-485 checks. The running UAT bundle is `/opt/pg-uat/releases/v0.1.0-d0dfaca6` (redeployed
-2026-12-08; the SQLite database and runs are preserved across UAT releases). `deploy/deploy.testserver.env` sets
+485 checks. The running UAT bundle is `/opt/pg-uat/releases/v0.1.0-508e5b9e` (redeployed
+2026-12-08 from the deployed-environment rewrite with Run Settings interpolation; the SQLite
+database and runs are preserved across UAT releases). `deploy/deploy.testserver.env` sets
 `UAT_STUDIO_TRACKS=ayoub,salem,moatasem`, so a future deploy recreates the per-tester runs
 idempotently (the full run is also retained).
 
