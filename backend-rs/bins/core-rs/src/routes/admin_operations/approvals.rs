@@ -267,7 +267,23 @@ fn columns() -> ColumnMap {
         .with("updatedAt", "ar.updated_at", ColumnKind::Timestamp)
         .with("expiresAt", "ar.expires_at", ColumnKind::Timestamp)
         .with("state", "ar.state::text", ColumnKind::Text)
+        .with(
+            "stateFilter",
+            "ar.state",
+            ColumnKind::Enum {
+                cast: "\"ApprovalState\"",
+                allowed: STATES,
+            },
+        )
         .with("mode", "ar.mode::text", ColumnKind::Text)
+        .with(
+            "modeFilter",
+            "ar.mode",
+            ColumnKind::Enum {
+                cast: "\"ApprovalMode\"",
+                allowed: MODES,
+            },
+        )
         .with("subjectType", "ar.subject_type", ColumnKind::Text)
         .with("subjectId", "ar.subject_id", ColumnKind::Text)
         .with("subjectTypeFilter", "ar.subject_type", ColumnKind::Text)
@@ -280,8 +296,8 @@ fn columns() -> ColumnMap {
 fn spec() -> ListSpec {
     ListSpec::default()
         .with_search(&["subjectId", "subjectType", "makerEmail", "checkerEmail"])
-        .with_in("state", "state")
-        .with_in("mode", "mode")
+        .with_in("state", "stateFilter")
+        .with_in("mode", "modeFilter")
         .with_equals("makerUserId", "makerUserId")
         .with_equals("checkerUserId", "checkerUserId")
         .with_date(DateFilter::new("createdAt", "createdAt"))

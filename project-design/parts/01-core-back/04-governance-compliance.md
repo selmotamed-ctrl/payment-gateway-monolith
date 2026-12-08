@@ -3,7 +3,7 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-03
+last_verified: 2026-12-08
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-domain-gov/src/**
@@ -346,3 +346,9 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
 
 - 2026-12-06: reduced AML window CPU. Inlined the fixed active-status set as enum literals (a bound `text[]` parameter made PostgreSQL choose a generic plan and ignore the status index), added covering AML indexes, and added the configurable 1 s per-merchant window cache. On the test server the window read dropped from ~323 calls/43 s to ~78 calls/8.3 s; the trade-off is at most one second of window lag and is configurable.
+
+## Campaign v2 (2026-12-08)
+
+- Velocity windows use one `UNION ALL` aggregate for all matching rules (4-7 scans/round trips per
+  initiate reduced to one; a single rule keeps the original query). Predicates and Decimal sums are
+  unchanged; `AmlEvaluationContext.window_stats` is an `Arc` (no per-initiate amount-vector copy).

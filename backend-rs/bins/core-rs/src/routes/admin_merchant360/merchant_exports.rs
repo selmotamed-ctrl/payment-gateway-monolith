@@ -353,7 +353,7 @@ pub async fn merchant_summary_export(
     let open_aml_cases = if flags.can_aml {
         count_metric(
             pool,
-            "SELECT count(*) FROM aml_cases WHERE subject_type::text = 'MERCHANT' \
+            "SELECT count(*) FROM aml_cases WHERE subject_type = 'MERCHANT' \
              AND subject_id = $1::text AND status::text IN ('OPEN', 'IN_REVIEW', 'PENDING_CHECKER')",
             merchant_id,
         )

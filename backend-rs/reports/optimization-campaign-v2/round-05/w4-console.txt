@@ -1,0 +1,7 @@
+pg-bench ledger: run=pg-bench-ledger-01a252a5-14b6-746c-91c6-c92951c39570 shards=16 treasury=01a252a5-14b6-746c-91c6-c92a276d7544 wallet=01a252a5-14b6-746c-91c6-c92baad1db69
+posters      post/s       ok     fail    p50ms    p95ms      p99ms  cpu_ms/op
+1            1853.8    27809        0     0.51     0.62       0.88      0.086 [D1-D5: OK (32 shards)]
+8            8972.2   134600        0     0.86     1.09       1.33      0.146 [D1-D5: OK (32 shards)]
+16          11670.1   175078        0     1.31     1.83       2.12      0.156 [D1-D5: OK (32 shards)]
+32          11550.4   173296        0     2.58     4.29       5.58      0.156 [D1-D5: OK (32 shards)]
+64          10371.4   155657        0     4.92    13.81      26.43      0.167 [D1-D5: OK (32 shards)]

@@ -5,7 +5,7 @@
 - Models: **153**
 - Enums: **131**
 - Schema version: **48**
-- Migrations: **60**
+- Migrations: **73**
 
 ## Models
 
@@ -359,3 +359,16 @@
 - `20261203090000_system_finalization_runtime`
 - `20261203100000_finalization_followups`
 - `20261206150000_ledger_projection_shards_and_hot_indexes`
+- `20261207010000_r1_ledger_shards_trigger_hot_indexes`
+- `20261207020000_r2_route_daily_cov_idx`
+- `20261207030000_r3_aml_cov_indexes`
+- `20261207040000_r4_plane_fence_trigger_fastpath`
+- `20261207050000_r5_reporting_rules_subject_idx`
+- `20261207060000_r6_ledger_shard_widen_64_128`
+- `20261207070000_r8_partition_prune_and_dedup_indexes`
+- `20261207080000_r9_outbox_autovacuum_and_index`
+- `20261207120000_v2_r1_created_keyset_index`
+- `20261207121000_v2_r1_merchant_read_indexes`
+- `20261207122000_v2_r1_search_recency_indexes`
+- `20261207124000_v2_r2_grace_expiry_index`
+- `20261207125000_v2_r4_drop_unused_tz_index`

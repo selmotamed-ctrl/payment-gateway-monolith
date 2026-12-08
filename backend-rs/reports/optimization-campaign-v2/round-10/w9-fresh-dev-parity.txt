@@ -1,0 +1,62 @@
+=== W9 FRESH-INSTALL + DEV-PARITY (database payment_gateway_monolith_w9) ===
+Tue Dec  8 12:28:32 AM UTC 2026
+NOTICE:  database "payment_gateway_monolith_w9" does not exist, skipping
+migrations applied: 73 noOp: False
+seed: 20 platform settings, 33 GL accounts (0 shards created), 7 admin baselines, 2 chrome specs, 18 notification templates (14 auth templates created), 1 commission profiles, 13 gateways, 13 rails, 13 routes, 26 platform credential sets created, 1 reporting rules created, 13 rail help guides
+Fake Rails blueprints seeded: 26 environment(s), 2 widget(s), 11 webhook channel(s), 22 credential set(s). Base URL: http://127.0.0.1:14104. Allowed hosts: 127.0.0.1, localhost
+Dev merchant:      Development Test Merchant (wallet 01a2530d-57a5-747f-91a3-23f6bad65eea, application 01a2530d-57a5-747f-91a3-23f79798a45f)
+Sign in to the admin and merchant portals with the emails above and the supplied password.
+--- fresh install counts ---
+schema_version=48
+gateways=13
+rails=13
+routes=13
+attempts=0
+journal=0
+users=10
+
+## Resource use per stage
+
+| concurrency | achieved/s | CPU avg/max | load/core | mem max | DB conn max | locks avg/max | commits/s | WAL MB/s | hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 2 | 393.13 | 15% / 17% | 0.10 | 36% | 10% | 0.1 / 1 | 4184.3 | 17.36 | other-pg 1% |
+
+CPU/load/DB are sample averages (CPU max is the peak 1 Hz interval); locks are waiting `pg_locks` rows. Per-service CPU is in `resources.csv` and `summary.json`.
+
+## Latency (secondary)
+
+Raw journey latency is payer-perspective and includes ~0 ms of network RTT per request. Use the stress result above for capacity decisions; use this section only for a payer-experience SLO.
+
+- **Latency-stable point:** concurrency 2 at 393.13 journeys/s (p99 ≤ 2500 ms).
+- **First latency breach:** not reached in the tested stages.
+
+## Server during the run
+
+- Samples: 18
+- CPU cores: 16
+- Max 1-minute load: 1.75
+- Max CPU busy: 17%
+- Max iowait: 1%
+- Min available memory: 20507 MiB
+- Max memory used: 36%
+- Max DB backends: 24 (10% of the connection limit)
+- Max waiting locks: 1
+- Commits: 76012
+- Rollbacks: 0
+- WAL bytes: 323076745
+- Deadlocks: 0
+
+## Notes
+
+- As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.
+- Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.
+
+## Reproduce
+
+```bash
+pg-bench run --env <deploy.env> --profile as-deployed --scenario checkout-e2e --closed-loop --stages ...
+```
+
+
+report: reports/bench/pg-bench-20261208002837/report.md
+[W9] done -> /home/salem/payment-gateway/backend-rs/reports/optimization-campaign-v2/round-10/w9-fresh-dev-parity.txt

@@ -1,0 +1,9 @@
+warm-up 3s at concurrency 8
+stage concurrency 8 for 15s
+  achieved 34.67/s success=264 failure=256 dropped=0 p95=461.8ms p99=464.6ms
+stage concurrency 16 for 15s
+  achieved 69.33/s success=528 failure=512 dropped=0 p95=460.0ms p99=462.1ms
+stage concurrency 32 for 15s
+  achieved 138.67/s success=1056 failure=1024 dropped=0 p95=460.6ms p99=466.1ms
+stage concurrency 64 for 15s
+  achieved 277.33/s success=2112 failure=2048 dropped=0 p95=460.9ms p99=467.4ms

@@ -30,7 +30,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::cases::{
-    annotate_open_case, ensure_system_actor, ledger_shard_subject_key, raise_ledger_case,
+    annotate_open_case, ensure_system_actor_fresh, ledger_shard_subject_key, raise_ledger_case,
     write_system_audit, CaseKind, SystemAudit,
 };
 use crate::db::now_utc;
@@ -857,7 +857,7 @@ impl LedgerCheckpointWorker {
             .execute(&mut *tx)
             .await
             .map_err(checkpoint_error)?;
-        let actor_id = ensure_system_actor(&mut tx).await?;
+        let actor_id = ensure_system_actor_fresh(&mut tx).await?;
         let repair_id: Uuid = sqlx::query_scalar(REPAIR_INSERT_SQL)
             .bind(Uuid::now_v7())
             .bind(shard.id)

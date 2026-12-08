@@ -1,0 +1,4 @@
+warm-up 5s at concurrency 4
+stage concurrency 4 for 900s
+  achieved 1001.90/s success=524392 failure=377320 dropped=0 p95=7.4ms p99=8.4ms
+pg-bench: updating Fake Rails scenario at http://127.0.0.1:14104/control/scenarios/edfali failed with HTTP 500: SERVER_ERROR

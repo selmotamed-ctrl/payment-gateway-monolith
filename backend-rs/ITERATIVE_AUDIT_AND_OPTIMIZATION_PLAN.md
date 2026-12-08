@@ -3,7 +3,7 @@
 > **Target codebase:** `payment-gateway` monorepo (`backend-rs/` Rust/ntex workspace + local deployment stack)
 > **Target host:** Current local machine — Garuda Linux (Arch-based, Kernel `7.2.11-zen1-1-zen`), Intel Core i5-14400F (10C/16T, AVX2/AES-NI/SHA-NI/VAES), 31 GiB RAM (~22 GiB available), PostgreSQL 18.6, Redis, Nginx
 > **Date:** 2026-12-06
-> **Status:** Ready to execute (includes pre-seeded Round 1 findings from an initial code audit)
+> **Status:** Completed (Campaign 1, Rounds 0–10 finished 2026-12-07; see `reports/optimization-campaign/SCORECARD.md` and `round-10/round-report.md`). **For new `/goal` campaigns, use the upgraded battle-tested v2 plan:** [ITERATIVE_AUDIT_AND_OPTIMIZATION_PLAN_V2.md](file:///home/salem/payment-gateway/backend-rs/ITERATIVE_AUDIT_AND_OPTIMIZATION_PLAN_V2.md).
 
 ---
 

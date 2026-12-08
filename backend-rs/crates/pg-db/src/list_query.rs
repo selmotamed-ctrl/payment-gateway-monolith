@@ -33,6 +33,7 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::Postgres;
 use sqlx::Row;
+use uuid::Uuid;
 
 use crate::error::DbError;
 
@@ -213,6 +214,13 @@ pub enum ColumnKind {
     Decimal,
     BigInt,
     Integer,
+    /// A PostgreSQL enum: binds as `$n::"TypeName"` so the column stays sargable. The
+    /// `allowed` list validates the value before binding, so an unknown label is a 400
+    /// instead of a database `22P02`/500.
+    Enum {
+        cast: &'static str,
+        allowed: &'static [&'static str],
+    },
 }
 
 impl ColumnKind {
@@ -227,6 +235,7 @@ impl ColumnKind {
             Self::Decimal => "numeric",
             Self::BigInt => "bigint",
             Self::Integer => "integer",
+            Self::Enum { cast, .. } => cast,
         }
     }
 }
@@ -603,7 +612,7 @@ pub enum SqlBind {
 /// A built query: the WHERE clause, its binds and the pagination.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuiltListQuery {
-    /// `WHERE …` or empty.
+    /// `WHERE …` or empty (includes the keyset predicate when a cursor was applied).
     pub where_sql: String,
     pub binds: Vec<SqlBind>,
     pub order_by_sql: String,
@@ -639,7 +648,11 @@ impl BuiltListQuery {
         )
     }
 
-    /// `SELECT count(*) FROM <table> <where>` (same binds, no ORDER BY/LIMIT).
+    /// `SELECT count(*) FROM <table> <where>` (same bind set, no ORDER BY/LIMIT).
+    ///
+    /// This reuses the full filter, including the keyset predicate when a cursor is applied
+    /// (TypeScript parity). A cursor-aware total is a separate contract change, not a silent
+    /// one: post-build filters (merchant scope, extra predicates) must never be dropped here.
     #[must_use]
     pub fn count_sql(&self, table: &str) -> String {
         let where_clause = if self.where_sql.is_empty() {
@@ -672,6 +685,23 @@ impl BuiltListQuery {
             };
         }
         query
+    }
+}
+
+/// A malformed UUID in a client-supplied filter is a 400 (`InvalidFilter`), never a
+/// database `22P02` that would surface as a 500. Server-set scope values are canonical
+/// UUIDs, so this cannot reject a normal request.
+fn validate_filter_value(column: &Column, path: &str, value: &str) -> Result<(), DbError> {
+    match column.kind {
+        ColumnKind::Uuid if Uuid::parse_str(value).is_err() => Err(DbError::InvalidFilter {
+            field: path.to_owned(),
+        }),
+        ColumnKind::Enum { allowed, .. } if !allowed.contains(&value) => {
+            Err(DbError::InvalidFilter {
+                field: path.to_owned(),
+            })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -716,18 +746,26 @@ impl Renderer<'_> {
                     format!("({})", clauses.join(" OR "))
                 })
             }
-            Condition::Equals { column, value } => {
-                let column = self.column(column)?;
+            Condition::Equals {
+                column: path,
+                value,
+            } => {
+                let column = self.column(path)?;
+                validate_filter_value(&column, path, value)?;
                 let placeholder = self.text_placeholder(column.clone(), value.clone());
                 Ok(format!("{} = {}", column.sql, placeholder))
             }
-            Condition::In { column, values } => {
-                let column = self.column(column)?;
+            Condition::In {
+                column: path,
+                values,
+            } => {
+                let column = self.column(path)?;
                 if values.is_empty() {
                     return Ok("FALSE".to_owned());
                 }
                 let mut placeholders = Vec::with_capacity(values.len());
                 for value in values {
+                    validate_filter_value(&column, path, value)?;
                     placeholders.push(self.text_placeholder(column.clone(), value.clone()));
                 }
                 Ok(format!("{} IN ({})", column.sql, placeholders.join(", ")))
@@ -1243,6 +1281,78 @@ mod tests {
     fn repeated_query_keys_keep_the_first_value() {
         let query = parse_list_query_pairs([("status", "ACTIVE"), ("status", "SUSPENDED")]);
         assert_eq!(query.get("status"), Some("ACTIVE"));
+    }
+
+    #[test]
+    fn uuid_equality_and_in_are_cast_and_validated() {
+        let spec = ListSpec::default()
+            .with_equals("id", "id")
+            .with_in("ids", "id");
+        let built = build_list_query(
+            &map(&[("id", "0c92ff3e-5895-7a3d-85a2-00000000063a")]),
+            &spec,
+            &columns(),
+        )
+        .expect("valid uuid");
+        assert!(built.where_sql.contains("m.id = $1::uuid"));
+
+        let built = build_list_query(
+            &map(&[(
+                "ids",
+                "0c92ff3e-5895-7a3d-85a2-00000000063a,04114bf6-6705-73d1-8a6f-0000000002bd",
+            )]),
+            &spec,
+            &columns(),
+        )
+        .expect("valid uuids");
+        assert!(built.where_sql.contains("m.id IN ($1::uuid, $2::uuid)"));
+
+        for (key, value) in [("id", "not-a-uuid"), ("ids", "bad"), ("ids", "ok,bad")] {
+            let error = build_list_query(&map(&[(key, value)]), &spec, &columns())
+                .expect_err("malformed uuid must be a 400");
+            assert!(
+                matches!(error, DbError::InvalidFilter { ref field } if field == "id"),
+                "{key}={value} produced {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enum_filters_cast_the_bind_not_the_column() {
+        let columns = ColumnMap::new()
+            .with("id", "m.id", ColumnKind::Uuid)
+            .with(
+                "statusFilter",
+                "m.status",
+                ColumnKind::Enum {
+                    cast: "\"MerchantStatus\"",
+                    allowed: &["ACTIVE", "SUSPENDED"],
+                },
+            )
+            .with("status", "m.status::text", ColumnKind::Text);
+        let spec = ListSpec::default()
+            .with_in("status", "statusFilter")
+            .with_sortable("status", "status");
+        let built = build_list_query(
+            &map(&[("status", "ACTIVE,SUSPENDED"), ("sortKey", "status")]),
+            &spec,
+            &columns,
+        )
+        .expect("build");
+        assert!(
+            built
+                .where_sql
+                .contains(r#"m.status IN ($1::"MerchantStatus", $2::"MerchantStatus")"#),
+            "{}",
+            built.where_sql
+        );
+        assert_eq!(
+            built.order_by_sql, "m.status::text ASC, m.id DESC",
+            "the sort must stay textual"
+        );
+        let error = build_list_query(&map(&[("status", "ACTIVE,BOGUS")]), &spec, &columns)
+            .expect_err("an unknown enum label must be a 400, not a database 22P02");
+        assert!(matches!(error, DbError::InvalidFilter { ref field } if field == "statusFilter"));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use pg_gov_exec::common::{ApprovalSubjectLike, AuditContext, ExecutionInput, Gov
 use pg_gov_exec::refund_inquiry::{
     fail_reconciled_refund_adjustment, finalize_reconciled_refund_adjustment,
 };
-use pg_workers::cases::ensure_system_actor;
+use pg_workers::cases::ensure_system_actor_fresh;
 use pg_workers::lifecycle_workers::{
     BackgroundJobHandler, RefundInquiryHandlerConfig, RefundInquiryJobHandler, RefundInquiryPort,
     RefundResolutionPort,
@@ -105,7 +105,7 @@ impl RefundResolution {
         action: ResolutionAction<'_>,
     ) -> Result<String, WorkerError> {
         let mut tx = self.pool.begin().await.map_err(db_error)?;
-        let actor = ensure_system_actor(&mut tx).await?;
+        let actor = ensure_system_actor_fresh(&mut tx).await?;
         let actor_id = actor.to_string();
         // The approval is only the borrow `ExecutionInput` needs; the reconciled path has no
         // approval, and none of its audit rows carry one (`approvalRequestId: null` in TS).

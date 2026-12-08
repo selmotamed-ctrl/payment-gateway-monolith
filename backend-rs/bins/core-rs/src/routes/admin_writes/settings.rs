@@ -1127,6 +1127,9 @@ async fn settings_transaction(
         written.push((entry.key.clone(), version));
     }
     tx.commit().await.map_err(database_error)?;
+    // The worker notification pipeline caches the communication snapshot for up to 30 s;
+    // an admin write in this same process invalidates it immediately (Campaign v2 R3 review).
+    pg_workers::lifecycle_workers::notification::reset_communication_config_cache();
     Ok(written)
 }
 
@@ -2893,6 +2896,8 @@ pub fn restore_apply<'a>(
         )
         .await?;
         tx.commit().await.map_err(database_error)?;
+        // A restore can change communication.* / SMTP secrets; burst the worker snapshot cache.
+        pg_workers::lifecycle_workers::notification::reset_communication_config_cache();
         Ok(json_ok(&json!({
             "applied": written.len(),
             "settings": written,

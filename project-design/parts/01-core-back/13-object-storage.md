@@ -3,7 +3,7 @@ id: core.object-storage
 title: Shared Object & Asset Storage Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-05
+last_verified: 2026-12-08
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-objstore/src/**
@@ -197,3 +197,10 @@ Implemented end to end. Deviations:
 - 2026-11-25 — GC lock/claim/legal-hold accuracy remediation.
 - 2026-11-16 — Shared-vault orphan sweep fixed after it trashed the other plane's blobs.
 - 2026-12-02 — Rewritten for the Rust implementation: `pg-objstore`, `object-storage-daemon-rs`, `pg-deploy-plan`, KEK keyring, worker controls, 7 admin routes and the backup manifest/escrow/drill. Retired the `core-back/lib/objectStorageSdk` and `deploy/object-storage-daemon` paths.
+
+## Campaign v2 (2026-12-08)
+
+- `FsBlobStore::stat` now returns `Err` for EACCES/EIO (only `NotFound` maps to absent), so the WORM
+  audit-anchor publisher fails closed instead of overwriting an anchor on a transient vault error.
+- The restore-drill decrypt preallocation is capped at 8 MiB for an untrusted stored `byte_size`;
+  the exact-size and SHA-256 checks are unchanged.

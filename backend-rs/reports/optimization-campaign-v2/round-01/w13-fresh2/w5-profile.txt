@@ -1,0 +1,296 @@
+=== W5 PROFILE (post-W1) ===
+ synchronous_commit 
+--------------------
+ on
+(1 row)
+
+ fsync 
+-------
+ on
+(1 row)
+
+ shared_buffers 
+----------------
+ 4GB
+(1 row)
+
+--- Top 30 by total_exec_time ---
+  calls  | total_ms | mean_ms |  rows   |                                                                               sql                                                                                
+---------+----------+---------+---------+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  140979 | 84872.55 |    0.60 |  140979 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, application_id, merchant_id, rail_id, route_id, credential_
+  140804 | 74954.72 |    0.53 |  140804 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = jsonb_set( customer_fields_masked, $3, to_jsonb($4::
+  140804 | 74301.79 |    0.53 |  140804 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_at = now(), next_check_at = $9, first_terminal_at = COALESCE(first_
+  140979 | 61144.67 |    0.43 |  140979 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", context_ciphertext = $2, public_outputs = $3, last_otp_sent_at = COALESCE(la
+  140804 | 51126.82 |    0.36 |  704020 | UPDATE gl_account_shards AS s SET current_balance = s.current_balance + t.delta, line_seq = s.line_seq + t.n, updated_at = now() FROM unnest($1::uuid[], $2::sma
+ 4368880 | 50955.48 |    0.01 | 4368880 | SELECT $2 FROM ONLY "public"."merchants" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+  140804 | 45218.28 |    0.32 |  704020 | INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) SELECT t.id, now(), $1::uuid, t.account_id, t.direct
+    1899 | 38792.63 |   20.43 |  422762 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, redacted_request_json, redacted_response_text, http_s
+  140979 | 34980.06 |    0.25 |  140979 | UPDATE payment_links SET active_locked_count = GREATEST($2, active_locked_count + $3) WHERE id = $1
+  140804 | 20793.81 |    0.15 |  704020 | INSERT INTO rm_ledger_daily_balances (balance_date, gl_account_id, currency, shard_id, debit_total, credit_total, net_balance, line_count) SELECT $1::date, t.gl
+  140804 | 17504.02 |    0.12 |  140804 | INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description, payload_hash) VALUES ($1, now(), $2::"JournalRefType", $3, $4, $5) ON CONFLICT (ref_
+  140804 | 16805.92 |    0.12 |  140804 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id::text AS merchant_id, pa.application_id::text AS 
+  140804 | 15404.89 |    0.11 |  140804 | UPDATE payment_links SET state = CASE WHEN infinite_use = $2 AND confirmed_count + $3 >= use_count THEN $4 ELSE state END, confirmed_count = confirmed_count + $
+  140804 | 13350.69 |    0.09 |  140804 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id::text AS merchant_id, pa.application_id::text AS 
+  140979 | 11528.44 |    0.08 |  140979 | INSERT INTO attempt_groups (id, link_id, customer_fingerprint, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (link_id, customer_fingerprint) DO UPDATE SET 
+  140979 | 11403.47 |    0.08 |  140979 | INSERT INTO payment_attempt_details (attempt_id, client_action, public_outputs, rail_metadata) VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb) ON CONFLICT (attempt
+  141375 |  8596.46 |    0.06 |  141375 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id::text AS merchant_id, pa.application_id::text AS 
+  140979 |  7057.33 |    0.05 |  140979 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json, created_at) VALUES ($5, $6, $1, $2, $3::jsonb, $4)
+  140804 |  7035.63 |    0.05 |  140804 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json) VALUES ($4, $5, $1, $2, $3)
+  140979 |  5909.63 |    0.04 |  140979 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url, pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS fee_bearer,
+  140979 |  4568.26 |    0.03 |  140979 | SELECT pl.id, pl.application_id, a.status::text AS application_status, pl.wallet_id, w.status::text AS wallet_status, w.gl_account_id AS wallet_gl_account_id, p
+    2958 |  4366.72 |    1.48 |  281983 | INSERT INTO merchant_events (merchant_id, application_id, event_type, schema_version, payload_json, created_at) SELECT DISTINCT ON (t.event_type, t.event_id) t.
+  140804 |  3384.61 |    0.02 |  140804 | SELECT COUNT(*), COALESCE(SUM( CASE WHEN direction::text = $20 THEN amount ELSE -amount END ), $21) FROM "journal_lines" WHERE entry_id = NEW.entry_id AND creat
+    1899 |  3146.87 |    1.66 |  281783 | INSERT INTO gateway_wire_logs (id, created_at, attempt_id, gateway_id, phase, method, url, request_headers_json, response_status, response_body_redacted, latenc
+  140979 |  2950.75 |    0.02 |       0 | SELECT pa.id, pa.reference, pa.status::text AS status, pa.public_outputs, pad.client_action FROM payment_attempts pa LEFT JOIN payment_attempt_details pad ON pa
+    2958 |  2817.11 |    0.95 |  281983 | SELECT id, topic, aggregate_type, aggregate_id, merchant_id, payload_json, attempts FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NULL AND ($2:
+    2958 |  2082.34 |    0.70 |  281983 | UPDATE outbox_events SET processed_at = now() WHERE id = ANY($1::bigint[])
+  140979 |  1677.45 |    0.01 |  140979 | SELECT m.id, m.legal_name, m.trade_name, m.tax_id, m.registration_no, m.status::text AS status, m.risk_tier::text AS risk_tier, m.country::text AS country, m.co
+  281783 |  1081.27 |    0.00 |  281783 | SELECT pg_current_wal_flush_lsn()::text
+  141180 |  1076.38 |    0.01 |  141180 | SELECT "plane" FROM public."system_execution_plane" WHERE "id" = $1
+(30 rows)
+
+--- Top 15 by mean_exec_time ---
+ calls  | total_ms | mean_ms |  rows  |                                                                               sql                                                                                
+--------+----------+---------+--------+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+     25 |   941.81 |   37.67 |     25 | SELECT count(*)::bigint AS count, COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, $1)), $2)::text AS total FROM payment_attempts WHERE merchant_id
+      5 |   152.50 |   30.50 |      5 | SELECT EXISTS(SELECT $3 FROM payment_attempts WHERE application_id = $1 AND merchant_id IS DISTINCT FROM $2 LIMIT $4)
+   1899 | 38792.63 |   20.43 | 422762 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, redacted_request_json, redacted_response_text, http_s
+     25 |   437.43 |   17.50 |      0 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, grace_expires_at, created_at, terminal_at, next_ch
+     24 |   290.22 |   12.09 |    198 | WITH claimed AS ( SELECT id FROM payment_attempts WHERE next_check_at IS NOT NULL AND next_check_at <= $1 AND terminal_at IS NULL AND status IN ($2 /*, ... */) 
+    115 |   463.73 |    4.03 |    115 | SELECT json_build_object($1, (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()),$2, (SELECT count(*) FROM pg_stat_activity WHERE datname
+    200 |   351.57 |    1.76 |    200 | WITH s AS ( SELECT sh.current_balance AS balance, sh.line_seq AS line_seq, COALESCE(c.checkpoint_balance, $4) AS cp_balance, COALESCE(c.checkpoint_seq, $5) AS c
+   1899 |  3146.87 |    1.66 | 281783 | INSERT INTO gateway_wire_logs (id, created_at, attempt_id, gateway_id, phase, method, url, request_headers_json, response_status, response_body_redacted, latenc
+   2958 |  4366.72 |    1.48 | 281983 | INSERT INTO merchant_events (merchant_id, application_id, event_type, schema_version, payload_json, created_at) SELECT DISTINCT ON (t.event_type, t.event_id) t.
+   2958 |  2817.11 |    0.95 | 281983 | SELECT id, topic, aggregate_type, aggregate_id, merchant_id, payload_json, attempts FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NULL AND ($2:
+   2958 |  2082.34 |    0.70 | 281983 | UPDATE outbox_events SET processed_at = now() WHERE id = ANY($1::bigint[])
+ 140979 | 84872.55 |    0.60 | 140979 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, application_id, merchant_id, rail_id, route_id, credential_
+    352 |   211.75 |    0.60 |    352 | SELECT EXISTS(SELECT 1 FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NULL AND ($1::text[] IS NULL OR topic = ANY($1::text[])))
+ 140804 | 74954.72 |    0.53 | 140804 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = jsonb_set( customer_fields_masked, $3, to_jsonb($4::
+ 140804 | 74301.79 |    0.53 | 140804 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_at = now(), next_check_at = $9, first_terminal_at = COALESCE(first_
+(15 rows)
+
+--- payment_attempts HOT / bloat ---
+     relname      | n_live_tup | n_dead_tup | seq_scan | idx_scan | n_tup_ins | n_tup_upd | n_tup_hot_upd | hot_pct |        last_autovacuum        
+------------------+------------+------------+----------+----------+-----------+-----------+---------------+---------+-------------------------------
+ journal_entries  |     140663 |          0 |        4 |   980457 |    140065 |         0 |             0 |    0.00 | 2026-12-07 22:18:22.195519+02
+ payment_attempts |     158513 |     168153 |      146 |  1683603 |    159491 |    459359 |             0 |    0.00 | 2026-12-07 22:18:12.959733+02
+ operator_cases   |          2 |          0 |       33 |       11 |         2 |         0 |             0 |    0.00 | 
+ outbox_events    |     341068 |      15639 |       73 |     8666 |    341070 |    340662 |             0 |    0.00 | 2026-12-07 22:18:28.398202+02
+ journal_lines    |          0 |          0 |        0 |        0 |         0 |         0 |             0 |    0.00 | 
+(5 rows)
+
+--- payment_attempts indexes ---
+                    indexrelname                    | idx_scan |    size    
+----------------------------------------------------+----------+------------
+ payment_attempts_trgm_search_idx                   |        0 | 155 MB
+ payment_attempts_search_recency_cov_idx            |       86 | 140 MB
+ payment_attempts_merchant_keyset_cov_idx           |        3 | 98 MB
+ payment_attempts_aml_application_cov_idx           |        4 | 57 MB
+ payment_attempts_aml_merchant_cov_idx              |       73 | 56 MB
+ payment_attempts_link_id_idempotency_key_key       |   159306 | 51 MB
+ payment_attempts_active_grace_expiry_partial_idx   |    14473 | 20 MB
+ payment_attempts_status_created_at_idx             |      429 | 19 MB
+ payment_attempts_active_poll_partial_idx           |       28 | 19 MB
+ payment_attempts_merchant_id_status_created_at_idx |       32 | 19 MB
+ payment_attempts_active_expiry_partial_idx         |      412 | 15 MB
+ payment_attempts_link_id_created_at_idx            |     1359 | 11 MB
+ payment_attempts_ledger_entry_id_key               |        0 | 11 MB
+ payment_attempts_status_next_check_at_idx          |      100 | 11 MB
+ payment_attempts_first_terminal_at_route_id_idx    |        5 | 11 MB
+ payment_attempts_reference_key                     |        0 | 9800 kB
+ payment_attempts_pkey                              |  1507267 | 7264 kB
+ payment_attempts_succeeded_settled_at_idx          |        0 | 6832 kB
+ payment_attempts_application_id_created_at_idx     |        0 | 6112 kB
+ payment_attempts_rail_id_created_at_idx            |        0 | 6088 kB
+ payment_attempts_route_id_status_idx               |       18 | 5848 kB
+ payment_attempts_provider_ref_idx                  |        0 | 4760 kB
+ payment_attempts_created_at_tz_idx                 |        0 | 4560 kB
+ payment_attempts_merchant_rail_idx                 |        4 | 3728 kB
+ payment_attempts_first_unknown_at_route_id_idx     |        1 | 3576 kB
+ payment_attempts_gateway_version_id_idx            |        0 | 3576 kB
+ payment_attempts_wallet_id_idx                     |        3 | 3432 kB
+ payment_attempts_created_brin_idx                  |        0 | 32 kB
+ payment_attempts_gateway_ref_idx                   |        0 | 8192 bytes
+ payment_attempts_network_ref_idx                   |        0 | 8192 bytes
+(30 rows)
+
+--- pg_stat_wal ---
+ wal_records | wal_fpi |  wal_bytes  | wal_buffers_full 
+-------------+---------+-------------+------------------
+    46381276 |  492903 | 11403470990 |              964
+(1 row)
+
+--- EXPLAIN admin transactions page 1 ---
+                                                                                                      QUERY PLAN                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1.35..78.80 rows=25 width=246) (actual time=0.137..0.280 rows=25.00 loops=1)
+   Buffers: shared hit=55
+   ->  Nested Loop Left Join  (cost=1.35..417035.70 rows=134613 width=246) (actual time=0.136..0.278 rows=25.00 loops=1)
+         Buffers: shared hit=55
+         ->  Nested Loop  (cost=1.20..94306.99 rows=134613 width=204) (actual time=0.098..0.231 rows=25.00 loops=1)
+               Buffers: shared hit=45
+               ->  Nested Loop  (cost=1.04..90908.56 rows=134613 width=188) (actual time=0.083..0.210 rows=25.00 loops=1)
+                     Buffers: shared hit=43
+                     ->  Nested Loop  (cost=0.88..87555.38 rows=134613 width=188) (actual time=0.076..0.197 rows=25.00 loops=1)
+                           Buffers: shared hit=41
+                           ->  Nested Loop  (cost=0.73..84200.83 rows=134613 width=172) (actual time=0.070..0.185 rows=25.00 loops=1)
+                                 Buffers: shared hit=39
+                                 ->  Nested Loop  (cost=0.57..80841.26 rows=134613 width=156) (actual time=0.061..0.171 rows=25.00 loops=1)
+                                       Buffers: shared hit=37
+                                       ->  Index Scan using payment_attempts_search_recency_cov_idx on payment_attempts pa  (cost=0.42..77514.42 rows=134613 width=140) (actual time=0.032..0.133 rows=25.00 loops=1)
+                                             Index Searches: 1
+                                             Buffers: shared hit=35
+                                       ->  Memoize  (cost=0.15..0.17 rows=1 width=16) (actual time=0.001..0.001 rows=1.00 loops=25)
+                                             Cache Key: pa.merchant_id
+                                             Cache Mode: logical
+                                             Hits: 24  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                                             Buffers: shared hit=2
+                                             ->  Index Only Scan using merchants_pkey on merchants m  (cost=0.14..0.16 rows=1 width=16) (actual time=0.020..0.020 rows=1.00 loops=1)
+                                                   Index Cond: (id = pa.merchant_id)
+                                                   Heap Fetches: 1
+                                                   Index Searches: 1
+                                                   Buffers: shared hit=2
+                                 ->  Memoize  (cost=0.16..0.18 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=25)
+                                       Cache Key: pa.application_id
+                                       Cache Mode: logical
+                                       Hits: 24  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                                       Buffers: shared hit=2
+                                       ->  Index Only Scan using applications_pkey on applications ap  (cost=0.15..0.17 rows=1 width=16) (actual time=0.007..0.007 rows=1.00 loops=1)
+                                             Index Cond: (id = pa.application_id)
+                                             Heap Fetches: 1
+                                             Index Searches: 1
+                                             Buffers: shared hit=2
+                           ->  Memoize  (cost=0.15..0.17 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=25)
+                                 Cache Key: pa.rail_id
+                                 Cache Mode: logical
+                                 Hits: 24  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                                 Buffers: shared hit=2
+                                 ->  Index Only Scan using rails_pkey on rails r  (cost=0.14..0.16 rows=1 width=16) (actual time=0.006..0.006 rows=1.00 loops=1)
+                                       Index Cond: (id = pa.rail_id)
+                                       Heap Fetches: 1
+                                       Index Searches: 1
+                                       Buffers: shared hit=2
+                     ->  Memoize  (cost=0.15..0.17 rows=1 width=32) (actual time=0.000..0.000 rows=1.00 loops=25)
+                           Cache Key: pa.route_id
+                           Cache Mode: logical
+                           Hits: 24  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                           Buffers: shared hit=2
+                           ->  Index Scan using rail_routes_pkey on rail_routes rt  (cost=0.14..0.16 rows=1 width=32) (actual time=0.005..0.005 rows=1.00 loops=1)
+                                 Index Cond: (id = pa.route_id)
+                                 Index Searches: 1
+                                 Buffers: shared hit=2
+               ->  Memoize  (cost=0.16..0.26 rows=1 width=16) (actual time=0.001..0.001 rows=1.00 loops=25)
+                     Cache Key: rt.gateway_id
+                     Cache Mode: logical
+                     Hits: 24  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+                     Buffers: shared hit=2
+                     ->  Index Only Scan using gateways_pkey on gateways g  (cost=0.15..0.25 rows=1 width=16) (actual time=0.011..0.011 rows=1.00 loops=1)
+                           Index Cond: (id = rt.gateway_id)
+                           Heap Fetches: 1
+                           Index Searches: 1
+                           Buffers: shared hit=2
+         ->  Memoize  (cost=0.16..0.18 rows=1 width=17) (actual time=0.000..0.000 rows=1.00 loops=25)
+               Cache Key: pa.gateway_version_id
+               Cache Mode: logical
+               Hits: 24  Misses: 1  Evictions: 0  Overflows: 0  Memory Usage: 1kB
+               Buffers: shared hit=2
+               ->  Index Scan using gateway_settings_gateway_version_id_key on gateway_settings gs  (cost=0.15..0.17 rows=1 width=17) (actual time=0.004..0.005 rows=1.00 loops=1)
+                     Index Cond: (gateway_version_id = pa.gateway_version_id)
+                     Index Searches: 1
+                     Buffers: shared hit=2
+         SubPlan 2
+           ->  Seq Scan on operator_cases oc  (cost=0.00..11.05 rows=59 width=16) (actual time=0.011..0.012 rows=2.00 loops=1)
+                 Filter: ((state)::text <> 'RESOLVED'::text)
+                 Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=2117
+ Planning Time: 8.756 ms
+ Execution Time: 0.404 ms
+(83 rows)
+
+--- EXPLAIN count no joins ---
+                                                                                   QUERY PLAN                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=20988.15..20988.16 rows=1 width=8) (actual time=75.867..75.867 rows=1.00 loops=1)
+   Buffers: shared hit=37415 dirtied=207
+   ->  Index Only Scan using payment_attempts_wallet_id_idx on payment_attempts pa  (cost=0.42..20651.61 rows=134613 width=0) (actual time=0.027..71.185 rows=160209.00 loops=1)
+         Heap Fetches: 247563
+         Index Searches: 1
+         Buffers: shared hit=37415 dirtied=207
+ Planning:
+   Buffers: shared hit=737 dirtied=1
+ Planning Time: 0.790 ms
+ Execution Time: 75.919 ms
+(10 rows)
+
+--- EXPLAIN merchant payments filter ---
+                                                                                              QUERY PLAN                                                                                               
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=44319.70..44319.71 rows=1 width=8) (actual time=116.769..116.771 rows=1.00 loops=1)
+   Buffers: shared hit=74849 dirtied=212
+   InitPlan 1
+     ->  Limit  (cost=22159.86..22159.86 rows=1 width=24) (actual time=76.494..76.495 rows=1.00 loops=1)
+           Buffers: shared hit=37434 dirtied=212
+           ->  Sort  (cost=22159.86..22159.86 rows=1 width=24) (actual time=76.493..76.493 rows=1.00 loops=1)
+                 Sort Key: (count(*)) DESC
+                 Sort Method: quicksort  Memory: 25kB
+                 Buffers: shared hit=37434 dirtied=212
+                 ->  GroupAggregate  (cost=0.42..22159.85 rows=1 width=24) (actual time=76.470..76.471 rows=1.00 loops=1)
+                       Group Key: payment_attempts.merchant_id
+                       Buffers: shared hit=37431 dirtied=212
+                       ->  Index Only Scan using payment_attempts_merchant_rail_idx on payment_attempts  (cost=0.42..21486.77 rows=134613 width=16) (actual time=0.037..69.403 rows=160209.00 loops=1)
+                             Heap Fetches: 242705
+                             Index Searches: 1
+                             Buffers: shared hit=37431 dirtied=212
+   ->  Index Only Scan using payment_attempts_merchant_rail_idx on payment_attempts pa  (cost=0.42..21823.30 rows=134613 width=0) (actual time=76.524..112.143 rows=160209.00 loops=1)
+         Index Cond: (merchant_id = (InitPlan 1).col1)
+         Heap Fetches: 236456
+         Index Searches: 1
+         Buffers: shared hit=74849 dirtied=212
+ Planning:
+   Buffers: shared hit=770
+ Planning Time: 1.351 ms
+ Execution Time: 116.820 ms
+(25 rows)
+
+--- EXPLAIN short-term search window ---
+                                                                                                                                             QUERY PLAN                                                                                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=10115.97..10115.98 rows=5 width=24) (actual time=27.715..27.717 rows=2.00 loops=1)
+   Buffers: shared hit=35121 dirtied=1
+   CTE recent
+     ->  Limit  (cost=0.42..1514.19 rows=5000 width=233) (actual time=0.013..8.847 rows=5000.00 loops=1)
+           Buffers: shared hit=9796
+           ->  Index Only Scan using payment_attempts_search_recency_cov_idx on payment_attempts a_1  (cost=0.42..40755.04 rows=134613 width=233) (actual time=0.012..8.639 rows=5000.00 loops=1)
+                 Heap Fetches: 18338
+                 Index Searches: 1
+                 Buffers: shared hit=9796
+   ->  Sort  (cost=8601.78..8606.85 rows=2027 width=24) (actual time=27.714..27.715 rows=2.00 loops=1)
+         Sort Key: a.created_at DESC
+         Sort Method: quicksort  Memory: 25kB
+         Buffers: shared hit=35121 dirtied=1
+         ->  Hash Left Join  (cost=11.54..8568.11 rows=2027 width=24) (actual time=1.147..27.701 rows=2.00 loops=1)
+               Hash Cond: (a.merchant_id = m.id)
+               Filter: ((a.reference ~~* '%PL%'::text) OR (a.provider_reference ~~* '%PL%'::text) OR (a.network_reference ~~* '%PL%'::text) OR (a.gateway_reference ~~* '%PL%'::text) OR (a.idempotency_key ~~* '%PL%'::text) OR (m.trade_name ~~* '%PL%'::text) OR (m.legal_name ~~* '%PL%'::text))
+               Rows Removed by Filter: 4998
+               Buffers: shared hit=35118 dirtied=1
+               ->  Nested Loop  (cost=0.42..8541.00 rows=5000 width=233) (actual time=0.022..17.686 rows=5000.00 loops=1)
+                     Buffers: shared hit=35117 dirtied=1
+                     ->  CTE Scan on recent r  (cost=0.00..100.00 rows=5000 width=16) (actual time=0.015..10.175 rows=5000.00 loops=1)
+                           Storage: Memory  Maximum Storage: 1039kB
+                           Buffers: shared hit=9796
+                     ->  Index Scan using payment_attempts_pkey on payment_attempts a  (cost=0.42..1.69 rows=1 width=233) (actual time=0.001..0.001 rows=1.00 loops=5000)
+                           Index Cond: (id = r.id)
+                           Index Searches: 5000
+                           Buffers: shared hit=22379
+               ->  Hash  (cost=10.50..10.50 rows=50 width=80) (actual time=0.012..0.012 rows=1.00 loops=1)
+                     Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                     Buffers: shared hit=1
+                     ->  Seq Scan on merchants m  (cost=0.00..10.50 rows=50 width=80) (actual time=0.008..0.008 rows=1.00 loops=1)
+                           Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=1208
+ Planning Time: 2.624 ms
+ Execution Time: 27.805 ms
+(36 rows)
+

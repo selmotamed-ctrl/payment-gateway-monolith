@@ -1,0 +1,475 @@
+=== pgctl plan profile ===
+Topology: 1 host(s), 11 service(s), deploy mode: update (offline)
+  local  127.0.0.1:22  [core, admin, merchant, checkout, fake-rails, object-storage]  mode=update  (4096 MiB RAM, 4 CPU, profile=Compact)
+    - pg-admin-back :14101  (rs -> pg-admin-back)
+    - pg-admin-nginx :8443  (rs -> nginx)
+    - pg-checkout-back :14103  (rs -> pg-checkout-back)
+    - pg-checkout-nginx :443  (rs -> nginx)
+    - pg-core-back :14000  (rs -> pg-core-back)
+    - pg-fake-rails-back :14104  (rs -> pg-fake-rails-back)
+    - pg-fake-rails-nginx :8444  (rs -> nginx)
+    - pg-merchant-back :14102  (rs -> pg-merchant-back)
+    - pg-merchant-nginx :443  (rs -> nginx)
+    - pg-object-storage-daemon :14095  (rs -> pg-object-storage-daemon)
+    - pg-redis :56379  (rs -> redis)
+Resources: core_workers=4, edge_workers=2, core_db_pool_max=40, worker_db_pool_max=13, pgbouncer_pool=53/636
+PKI: /home/salem/payment-gateway/backend-rs/.local/certs (root + intermediate CA, 7 storage client certificate(s)); storage TLS: 0 PostgreSQL, 0 PgBouncer, 1 Redis, 0 Sentinel endpoint(s) — see 'pgctl pki storage'
+warning [NO_HOST_FOR_ROLE] redis: no host carries role = "redis"; the planner will place it on the first host
+warning [NO_HOST_FOR_ROLE] pg-redis: no host carries role "redis"; pg-redis is planned on local
+0 error(s), 2 warning(s)
+=== W1 checkout-e2e (8,16,32,64,96,128 @ 20s) ===
+warm-up 5s at concurrency 8
+stage concurrency 8 for 20s
+  achieved 930.85/s success=18617 failure=0 dropped=0 p95=9.9ms p99=12.3ms
+stage concurrency 16 for 20s
+  achieved 1210.60/s success=24212 failure=0 dropped=0 p95=15.4ms p99=17.3ms
+stage concurrency 32 for 20s
+  achieved 1284.55/s success=25691 failure=0 dropped=0 p95=30.1ms p99=36.8ms
+stage concurrency 64 for 20s
+  achieved 1229.80/s success=24596 failure=0 dropped=0 p95=59.4ms p99=80.5ms
+stage concurrency 96 for 20s
+  achieved 1179.35/s success=23587 failure=0 dropped=0 p95=96.9ms p99=133.2ms
+stage concurrency 128 for 20s
+  achieved 1166.30/s success=23326 failure=0 dropped=0 p95=126.6ms p99=175.3ms
+# Payment Gateway stress benchmark — pg-local-bench
+
+- **Target:** `127.0.0.1` (development)
+- **Profile:** `as-deployed`
+- **Scenario:** `checkout-e2e`
+- **Run:** `pg-bench-20261207155749`
+- **Started:** 2026-12-07T15:57:50.042006967+00:00
+- **Finished:** 2026-12-07T15:59:55.061030615+00:00
+- **Env fingerprint:** `791eed816c9978e58610e872e525fa856054de939326729c6a5ba4d04867b95b`
+
+## Readiness
+
+- Merchant: `dev-merchant@payment-gateway.local`
+- API token id: `01a25139-c345-721d-a2af-8e98cbd8470b`
+- Link pool: 200 links
+- Route-health override: true
+- Velocity rules relaxed: false
+- Edge limits raised: false
+- Fake Rails clean profile: true
+
+Preflight passed.
+
+## Results
+
+| concurrency | achieved/s | success | failure | cutoff | p50 ms | p95 ms | p99 ms | p99.9 ms | max ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 930.85 | 18617 | 0 | 8 | 8.3 | 9.9 | 12.3 | 46.4 | 162.7 |
+| 16 | 1210.60 | 24212 | 0 | 15 | 12.9 | 15.4 | 17.3 | 59.7 | 219.7 |
+| 32 | 1284.55 | 25691 | 0 | 32 | 24.3 | 30.1 | 36.8 | 94.0 | 290.7 |
+| 64 | 1229.80 | 24596 | 0 | 63 | 50.9 | 59.4 | 80.5 | 252.9 | 364.8 |
+| 96 | 1179.35 | 23587 | 0 | 96 | 79.1 | 96.9 | 133.2 | 293.1 | 422.4 |
+| 128 | 1166.30 | 23326 | 0 | 127 | 106.6 | 126.6 | 175.3 | 256.1 | 505.8 |
+
+`cutoff` is the one request per worker that was still in flight at the window deadline; it is not an error or an admission drop.
+
+## Stress result
+
+- **Max measured throughput:** 1284.55 journeys/s at concurrency 32 (tested up to concurrency 128).
+- **Resource saturation:** reached at concurrency 32 (1284.55/s achieved).
+- **Limiting resource:** `CPU` — CPU busy 88% average, 89% peak.
+- **Throughput plateau:** yes — concurrency rose while completed throughput stayed flat, which is the practical max for this host.
+- **Per-tier CPU at the reference stage:** `core` 349%, `edges` 85%, `fake-rails` 79%, `postgresql` 780%, `redis` 18% (percent of one core; the host has 16 cores).
+- **Hottest tier:** `postgresql`.
+- **Network floor:** ~0 ms RTT × 3 requests = 0 ms per journey. Raw p50 24 ms → **~24 ms server-side estimate** (network ≈ 0% of raw p50).
+- **Headroom at the reference stage:** CPU 12% free, memory 47% free, PostgreSQL connections 83% free.
+
+## Scaling projection
+
+| Scenario | Projected rate | Basis | Confidence |
+| :--- | ---: | :--- | :--- |
+| 2× CPU (same single-node shape) | 2569.1/s | CPU is the limiting resource at 88% average; the workload has roughly linear CPU cost per journey. The DB and lock path must stay below saturation. | medium |
+| 4× CPU (same single-node shape) | 5138.2/s | Same linear CPU assumption, but this is where PostgreSQL WAL, lock waits and the single-primary write path usually stop scaling. Treat it as an upper bound, not a promise. | low |
+| Move PostgreSQL to its own host | 1669.9/s | PostgreSQL is the hottest tier on the co-located box. Separating it removes CPU/disk contention with core and Fake Rails; the ledger remains single-primary, so this raises the ceiling only until DB CPU or WAL becomes limiting. | low |
+
+These are model-based projections from the measured resource point and per-tier CPU shares, not measurements on larger hardware. The ledger remains single-primary; PostgreSQL WAL and lock contention are the usual first limits after CPU.
+
+## Resource use per stage
+
+| concurrency | achieved/s | CPU avg/max | load/core | mem max | DB conn max | locks avg/max | commits/s | WAL MB/s | hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 8 | 930.85 | 48% / 50% | 0.13 | 43% | 17% | 0.1 / 1 | 11174.7 | 47.13 | postgresql 402% |
+| 16 | 1210.60 | 74% / 75% | 0.33 | 48% | 17% | 0.1 / 1 | 13634.2 | 61.33 | postgresql 585% |
+| 32 | 1284.55 | 88% / 89% | 0.69 | 53% | 17% | 0.0 / 0 | 15217.7 | 74.67 | postgresql 780% |
+| 64 | 1229.80 | 90% / 91% | 0.97 | 57% | 17% | 0.3 / 2 | 13131.9 | 63.61 | postgresql 715% |
+| 96 | 1179.35 | 90% / 91% | 1.16 | 60% | 17% | 2.0 / 6 | 13201.5 | 70.84 | postgresql 745% |
+| 128 | 1166.30 | 88% / 89% | 1.33 | 62% | 17% | 1.0 / 2 | 12414.2 | 73.01 | postgresql 718% |
+
+CPU/load/DB are sample averages (CPU max is the peak 1 Hz interval); locks are waiting `pg_locks` rows. Per-service CPU is in `resources.csv` and `summary.json`.
+
+## Latency (secondary)
+
+Raw journey latency is payer-perspective and includes ~0 ms of network RTT per request. Use the stress result above for capacity decisions; use this section only for a payer-experience SLO.
+
+- **Latency-stable point:** concurrency 128 at 1166.30 journeys/s (p99 ≤ 2500 ms).
+- **First latency breach:** not reached in the tested stages.
+
+## Server during the run
+
+- Samples: 47
+- CPU cores: 16
+- Max 1-minute load: 22.03
+- Max CPU busy: 91%
+- Max iowait: 0%
+- Min available memory: 12100 MiB
+- Max memory used: 62%
+- Max DB backends: 43 (17% of the connection limit)
+- Max waiting locks: 6
+- Commits: 1581375
+- Rollbacks: 0
+- WAL bytes: 8125650452
+- Deadlocks: 0
+
+## Notes
+
+- As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.
+- Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.
+- Edge-direct profile: Nginx and public TLS are bypassed; the edge limiter still applies.
+- A temporary HEALTHY route override was used; the cleanup command restores the previous state.
+
+## Reproduce
+
+```bash
+pg-bench run --env <deploy.env> --profile as-deployed --scenario checkout-e2e --closed-loop --stages ...
+```
+
+
+report: reports/bench/pg-bench-20261207155749/report.md
+=== W3 mixed (8,16,32,64 @ 15s) ===
+warm-up 3s at concurrency 8
+stage concurrency 8 for 15s
+  achieved 1484.93/s success=22274 failure=0 dropped=0 p95=9.8ms p99=10.8ms
+stage concurrency 16 for 15s
+  achieved 1856.53/s success=27848 failure=0 dropped=0 p95=16.4ms p99=18.7ms
+stage concurrency 32 for 15s
+  achieved 1958.60/s success=29379 failure=0 dropped=0 p95=31.3ms p99=36.6ms
+stage concurrency 64 for 15s
+  achieved 1991.27/s success=29869 failure=0 dropped=0 p95=57.5ms p99=68.3ms
+# Payment Gateway stress benchmark — pg-local-bench
+
+- **Target:** `127.0.0.1` (development)
+- **Profile:** `as-deployed`
+- **Scenario:** `mixed`
+- **Run:** `pg-bench-20261207155955`
+- **Started:** 2026-12-07T15:59:55.833255520+00:00
+- **Finished:** 2026-12-07T16:00:59.127052823+00:00
+- **Env fingerprint:** `791eed816c9978e58610e872e525fa856054de939326729c6a5ba4d04867b95b`
+
+## Readiness
+
+- Merchant: `dev-merchant@payment-gateway.local`
+- API token id: `01a2513b-ae0c-73ca-8e0d-ee79463bb02d`
+- Link pool: 200 links
+- Route-health override: true
+- Velocity rules relaxed: false
+- Edge limits raised: false
+- Fake Rails clean profile: true
+
+Preflight passed.
+
+## Results
+
+| concurrency | achieved/s | success | failure | cutoff | p50 ms | p95 ms | p99 ms | p99.9 ms | max ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 1484.93 | 22274 | 0 | 8 | 6.0 | 9.8 | 10.8 | 90.5 | 202.2 |
+| 16 | 1856.53 | 27848 | 0 | 15 | 9.3 | 16.4 | 18.7 | 92.0 | 257.6 |
+| 32 | 1958.60 | 29379 | 0 | 30 | 18.2 | 31.3 | 36.6 | 123.8 | 404.7 |
+| 64 | 1991.27 | 29869 | 0 | 62 | 39.5 | 57.5 | 68.3 | 215.4 | 423.7 |
+
+`cutoff` is the one request per worker that was still in flight at the window deadline; it is not an error or an admission drop.
+
+## Stress result
+
+- **Max measured throughput:** 1991.27 journeys/s at concurrency 64 (tested up to concurrency 64).
+- **Resource saturation:** reached at concurrency 32 (1958.60/s achieved).
+- **Limiting resource:** `CPU` — CPU busy 88% average, 91% peak.
+- **Throughput plateau:** yes — concurrency rose while completed throughput stayed flat, which is the practical max for this host.
+- **Per-tier CPU at the reference stage:** `core` 337%, `edges` 103%, `fake-rails` 62%, `postgresql` 730%, `redis` 15% (percent of one core; the host has 16 cores).
+- **Hottest tier:** `postgresql`.
+- **Network floor:** ~0 ms RTT × 2 requests = 0 ms per journey. Raw p50 18 ms → **~18 ms server-side estimate** (network ≈ 0% of raw p50).
+- **Headroom at the reference stage:** CPU 12% free, memory 32% free, PostgreSQL connections 83% free.
+
+## Scaling projection
+
+| Scenario | Projected rate | Basis | Confidence |
+| :--- | ---: | :--- | :--- |
+| 2× CPU (same single-node shape) | 3917.2/s | CPU is the limiting resource at 88% average; the workload has roughly linear CPU cost per journey. The DB and lock path must stay below saturation. | medium |
+| 4× CPU (same single-node shape) | 7834.4/s | Same linear CPU assumption, but this is where PostgreSQL WAL, lock waits and the single-primary write path usually stop scaling. Treat it as an upper bound, not a promise. | low |
+| Move PostgreSQL to its own host | 2546.2/s | PostgreSQL is the hottest tier on the co-located box. Separating it removes CPU/disk contention with core and Fake Rails; the ledger remains single-primary, so this raises the ceiling only until DB CPU or WAL becomes limiting. | low |
+
+These are model-based projections from the measured resource point and per-tier CPU shares, not measurements on larger hardware. The ledger remains single-primary; PostgreSQL WAL and lock contention are the usual first limits after CPU.
+
+## Resource use per stage
+
+| concurrency | achieved/s | CPU avg/max | load/core | mem max | DB conn max | locks avg/max | commits/s | WAL MB/s | hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 8 | 1484.93 | 51% / 52% | 1.26 | 64% | 18% | 0.0 / 0 | 10835.4 | 158.39 | postgresql 348% |
+| 16 | 1856.53 | 73% / 74% | 1.13 | 66% | 17% | 0.2 / 1 | 13417.4 | 58.54 | postgresql 569% |
+| 32 | 1958.60 | 88% / 91% | 1.16 | 68% | 17% | 0.8 / 1 | 14157.6 | 70.13 | postgresql 730% |
+| 64 | 1991.27 | 88% / 90% | 1.33 | 69% | 17% | 0.0 / 0 | 13907.2 | 201.87 | postgresql 634% |
+
+CPU/load/DB are sample averages (CPU max is the peak 1 Hz interval); locks are waiting `pg_locks` rows. Per-service CPU is in `resources.csv` and `summary.json`.
+
+## Latency (secondary)
+
+Raw journey latency is payer-perspective and includes ~0 ms of network RTT per request. Use the stress result above for capacity decisions; use this section only for a payer-experience SLO.
+
+- **Latency-stable point:** concurrency 64 at 1991.27 journeys/s (p99 ≤ 2500 ms).
+- **First latency breach:** not reached in the tested stages.
+
+## Server during the run
+
+- Samples: 18
+- CPU cores: 16
+- Max 1-minute load: 22.28
+- Max CPU busy: 91%
+- Max iowait: 0%
+- Min available memory: 9895 MiB
+- Max memory used: 69%
+- Max DB backends: 46 (18% of the connection limit)
+- Max waiting locks: 1
+- Commits: 784284
+- Rollbacks: 0
+- WAL bytes: 6613204830
+- Deadlocks: 0
+
+## Notes
+
+- As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.
+- Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.
+- Edge-direct profile: Nginx and public TLS are bypassed; the edge limiter still applies.
+- A temporary HEALTHY route override was used; the cleanup command restores the previous state.
+
+## Reproduce
+
+```bash
+pg-bench run --env <deploy.env> --profile as-deployed --scenario mixed --closed-loop --stages ...
+```
+
+
+report: reports/bench/pg-bench-20261207155955/report.md
+=== W3 checkout-page (8,16,32 @ 10s) ===
+warm-up 2s at concurrency 8
+stage concurrency 8 for 10s
+  achieved 25617.20/s success=256172 failure=0 dropped=0 p95=0.5ms p99=0.6ms
+stage concurrency 16 for 10s
+  achieved 29970.20/s success=299702 failure=0 dropped=0 p95=0.9ms p99=1.1ms
+stage concurrency 32 for 10s
+  achieved 32881.70/s success=328817 failure=0 dropped=0 p95=1.7ms p99=2.1ms
+# Payment Gateway stress benchmark — pg-local-bench
+
+- **Target:** `127.0.0.1` (development)
+- **Profile:** `as-deployed`
+- **Scenario:** `checkout-page`
+- **Run:** `pg-bench-20261207160100`
+- **Started:** 2026-12-07T16:01:00.775232159+00:00
+- **Finished:** 2026-12-07T16:01:32.787735412+00:00
+- **Env fingerprint:** `791eed816c9978e58610e872e525fa856054de939326729c6a5ba4d04867b95b`
+
+## Readiness
+
+- Merchant: `dev-merchant@payment-gateway.local`
+- API token id: `01a2513c-ac3b-706e-9aa6-30e34b1517ad`
+- Link pool: 200 links
+- Route-health override: true
+- Velocity rules relaxed: false
+- Edge limits raised: false
+- Fake Rails clean profile: true
+
+Preflight passed.
+
+## Results
+
+| concurrency | achieved/s | success | failure | cutoff | p50 ms | p95 ms | p99 ms | p99.9 ms | max ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 25617.20 | 256172 | 0 | 0 | 0.3 | 0.5 | 0.6 | 1.0 | 108.7 |
+| 16 | 29970.20 | 299702 | 0 | 4 | 0.5 | 0.9 | 1.1 | 2.0 | 115.4 |
+| 32 | 32881.70 | 328817 | 0 | 12 | 1.0 | 1.7 | 2.1 | 3.1 | 113.7 |
+
+`cutoff` is the one request per worker that was still in flight at the window deadline; it is not an error or an admission drop.
+
+## Stress result
+
+- **Max measured throughput:** 32881.70 journeys/s at concurrency 32 (tested up to concurrency 32).
+- **Resource saturation:** not reached in the tested stages.
+- **Limiting resource:** `NONE` — no CPU, memory, connection, lock, I/O, error or throughput threshold was crossed in the tested stages; raise --stages until throughput plateaus or a resource crosses 85%
+- **Throughput plateau:** yes — concurrency rose while completed throughput stayed flat, which is the practical max for this host.
+- **Per-tier CPU at the reference stage:** `core` 373%, `edges` 207%, `fake-rails` 0%, `postgresql` 0%, `redis` 0% (percent of one core; the host has 16 cores).
+- **Hottest tier:** `core`.
+- **Network floor:** ~0 ms RTT × 1 requests = 0 ms per journey. Raw p50 1 ms → **~1 ms server-side estimate** (network ≈ 3% of raw p50).
+- **Headroom at the reference stage:** CPU 37% free, memory 29% free, PostgreSQL connections 83% free.
+
+## Scaling projection
+
+| Scenario | Projected rate | Basis | Confidence |
+| :--- | ---: | :--- | :--- |
+| 2× CPU (same single-node shape) | 65763.4/s | CPU is the limiting resource at 63% average; the workload has roughly linear CPU cost per journey. The DB and lock path must stay below saturation. | medium |
+| 4× CPU (same single-node shape) | 131526.8/s | Same linear CPU assumption, but this is where PostgreSQL WAL, lock waits and the single-primary write path usually stop scaling. Treat it as an upper bound, not a promise. | low |
+| Add a second core node | 59187.1/s | Core is the hottest tier. Two core nodes behind the edges should roughly double HTTP/guard capacity if the DB and Fake Rails stay below saturation; the single-primary ledger write path remains the long-term vertical limit. | low |
+
+These are model-based projections from the measured resource point and per-tier CPU shares, not measurements on larger hardware. The ledger remains single-primary; PostgreSQL WAL and lock contention are the usual first limits after CPU.
+
+## Resource use per stage
+
+| concurrency | achieved/s | CPU avg/max | load/core | mem max | DB conn max | locks avg/max | commits/s | WAL MB/s | hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 8 | 25617.20 | 43% / 44% | 1.34 | 70% | 17% | 0.0 / 0 | 263.6 | 0.04 | core 249% |
+| 16 | 29970.20 | 63% / 64% | 1.23 | 70% | 17% | 0.0 / 0 | 308.8 | 0.06 | core 418% |
+| 32 | 32881.70 | 63% / 63% | 1.12 | 71% | 17% | 0.0 / 0 | 362.2 | 110.46 | core 373% |
+
+CPU/load/DB are sample averages (CPU max is the peak 1 Hz interval); locks are waiting `pg_locks` rows. Per-service CPU is in `resources.csv` and `summary.json`.
+
+## Latency (secondary)
+
+Raw journey latency is payer-perspective and includes ~0 ms of network RTT per request. Use the stress result above for capacity decisions; use this section only for a payer-experience SLO.
+
+- **Latency-stable point:** concurrency 32 at 32881.70 journeys/s (p99 ≤ 2500 ms).
+- **First latency breach:** not reached in the tested stages.
+
+## Server during the run
+
+- Samples: 11
+- CPU cores: 16
+- Max 1-minute load: 23.38
+- Max CPU busy: 64%
+- Max iowait: 0%
+- Min available memory: 9343 MiB
+- Max memory used: 71%
+- Max DB backends: 43 (17% of the connection limit)
+- Max waiting locks: 0
+- Commits: 9340
+- Rollbacks: 0
+- WAL bytes: 696533672
+- Deadlocks: 0
+
+## Notes
+
+- As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.
+- Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.
+- Edge-direct profile: Nginx and public TLS are bypassed; the edge limiter still applies.
+- A temporary HEALTHY route override was used; the cleanup command restores the previous state.
+
+## Reproduce
+
+```bash
+pg-bench run --env <deploy.env> --profile as-deployed --scenario checkout-page --closed-loop --stages ...
+```
+
+
+report: reports/bench/pg-bench-20261207160100/report.md
+=== W3 link-create (8,16,32 @ 10s) ===
+warm-up 2s at concurrency 8
+stage concurrency 8 for 10s
+  achieved 7445.60/s success=74456 failure=0 dropped=0 p95=1.4ms p99=1.6ms
+stage concurrency 16 for 10s
+  achieved 142909.80/s success=10982 failure=1418116 dropped=0 p95=0.2ms p99=0.3ms
+stage concurrency 32 for 10s
+  achieved 162929.70/s success=0 failure=1629297 dropped=0 p95=0.3ms p99=0.5ms
+# Payment Gateway stress benchmark — pg-local-bench
+
+- **Target:** `127.0.0.1` (development)
+- **Profile:** `as-deployed`
+- **Scenario:** `link-create`
+- **Run:** `pg-bench-20261207160132`
+- **Started:** 2026-12-07T16:01:33.295260967+00:00
+- **Finished:** 2026-12-07T16:02:06.057396441+00:00
+- **Env fingerprint:** `791eed816c9978e58610e872e525fa856054de939326729c6a5ba4d04867b95b`
+
+## Readiness
+
+- Merchant: `dev-merchant@payment-gateway.local`
+- API token id: `01a2513d-2b71-70d4-b1e5-736ce1a5827b`
+- Link pool: 200 links
+- Route-health override: true
+- Velocity rules relaxed: false
+- Edge limits raised: false
+- Fake Rails clean profile: true
+
+Preflight passed.
+
+## Results
+
+| concurrency | achieved/s | success | failure | cutoff | p50 ms | p95 ms | p99 ms | p99.9 ms | max ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 7445.60 | 74456 | 0 | 0 | 1.0 | 1.4 | 1.6 | 2.2 | 115.2 |
+| 16 | 142909.80 | 10982 | 1418116 | 0 | 0.1 | 0.2 | 0.3 | 2.0 | 3.9 |
+| 32 | 162929.70 | 0 | 1629297 | 0 | 0.2 | 0.3 | 0.5 | 0.8 | 2.4 |
+
+`cutoff` is the one request per worker that was still in flight at the window deadline; it is not an error or an admission drop.
+
+## Stress result
+
+- **Max measured throughput:** 162929.70 journeys/s at concurrency 32 (tested up to concurrency 32).
+- **Resource saturation:** reached at concurrency 16 (142909.80/s achieved).
+- **Limiting resource:** `ERRORS` — 1418116 failed requests in this stage.
+- **Throughput plateau:** not detected in the tested stages.
+- **Per-tier CPU at the reference stage:** `core` 1%, `edges` 341%, `fake-rails` 0%, `postgresql` 4%, `redis` 0% (percent of one core; the host has 16 cores).
+- **Hottest tier:** `edges`.
+- **Network floor:** ~0 ms RTT × 1 requests = 0 ms per journey. Raw p50 0 ms → **~0 ms server-side estimate** (network ≈ 38% of raw p50).
+- **Headroom at the reference stage:** CPU 39% free, memory 27% free, PostgreSQL connections 83% free.
+
+## Scaling projection
+
+| Scenario | Projected rate | Basis | Confidence |
+| :--- | ---: | :--- | :--- |
+| Fix the failure before scaling | not a hardware change | The run failed before the hardware maxed out: 1418116 failed requests in this stage. More capacity would only produce more failures. | high |
+
+These are model-based projections from the measured resource point and per-tier CPU shares, not measurements on larger hardware. The ledger remains single-primary; PostgreSQL WAL and lock contention are the usual first limits after CPU.
+
+## Resource use per stage
+
+| concurrency | achieved/s | CPU avg/max | load/core | mem max | DB conn max | locks avg/max | commits/s | WAL MB/s | hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 8 | 7445.60 | 48% / 48% | 0.97 | 71% | 17% | 0.0 / 0 | 22445.6 | 18.58 | postgresql 373% |
+| 16 | 142909.80 | 61% / 63% | 0.92 | 73% | 17% | 0.0 / 0 | 1141.6 | 1.30 | edges 341% |
+| 32 | 162929.70 | 63% / 65% | 0.88 | 75% | 17% | 0.0 / 0 | 30.2 | 6.90 | edges 355% |
+
+CPU/load/DB are sample averages (CPU max is the peak 1 Hz interval); locks are waiting `pg_locks` rows. Per-service CPU is in `resources.csv` and `summary.json`.
+
+## Latency (secondary)
+
+Raw journey latency is payer-perspective and includes ~0 ms of network RTT per request. Use the stress result above for capacity decisions; use this section only for a payer-experience SLO.
+
+- **Latency-stable point:** concurrency 8 at 7445.60 journeys/s (p99 ≤ 2500 ms).
+- **First latency breach:** concurrency 16 at 142909.80 journeys/s (concurrency 16: 1418116 failures, first error Some("RATE_LIMITED"))
+
+## Server during the run
+
+- Samples: 12
+- CPU cores: 16
+- Max 1-minute load: 16.26
+- Max CPU busy: 65%
+- Max iowait: 0%
+- Min available memory: 7867 MiB
+- Max memory used: 75%
+- Max DB backends: 43 (17% of the connection limit)
+- Max waiting locks: 0
+- Commits: 285093
+- Rollbacks: 0
+- WAL bytes: 327504612
+- Deadlocks: 0
+
+## Error codes
+
+`RATE_LIMITED` ×1418116, `RATE_LIMITED` ×1629297
+
+## Notes
+
+- As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.
+- Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.
+- Edge-direct profile: Nginx and public TLS are bypassed; the edge limiter still applies.
+- A temporary HEALTHY route override was used; the cleanup command restores the previous state.
+
+## Reproduce
+
+```bash
+pg-bench run --env <deploy.env> --profile as-deployed --scenario link-create --closed-loop --stages ...
+```
+
+
+report: reports/bench/pg-bench-20261207160132/report.md
+=== PANICS CHECK ===
+panics=0

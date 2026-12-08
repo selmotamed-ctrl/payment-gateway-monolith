@@ -528,7 +528,7 @@ impl RailEngine {
         let steps = match steps {
             Some(steps) => steps,
             None => {
-                owned_steps = self.flow.get_steps(phase, &attempt).await?;
+                owned_steps = self.flow.get_steps_arc(phase, &attempt).await?;
                 owned_steps.as_slice()
             }
         };
@@ -679,7 +679,8 @@ impl RailEngine {
         attempt: &mut Attempt,
         form_data: &Map<String, Value>,
     ) -> Result<PhaseExecution, EngineError> {
-        let steps = self.flow.get_steps(phase, attempt).await?;
+        // Shared `Arc` from the provider cache: no deep clone of the step list per phase.
+        let steps = self.flow.get_steps_arc(phase, attempt).await?;
         if steps.is_empty() {
             return Ok(PhaseExecution {
                 status: phase_status(phase, false),
@@ -1493,7 +1494,7 @@ impl RailEngine {
     /// the local attempt atomically (`E-F07`).
     pub async fn cancel_at_gateway(&self, attempt_id: &str) -> Result<CancelResult, EngineError> {
         let mut current = self.get_attempt(attempt_id).await?;
-        let cancel_steps = self.flow.get_steps(FlowPhase::Cancel, &current).await?;
+        let cancel_steps = self.flow.get_steps_arc(FlowPhase::Cancel, &current).await?;
         if !cancel_steps.is_empty() {
             let execution = self
                 .run_phase(FlowPhase::Cancel, &mut current, &Map::new())
@@ -1531,7 +1532,10 @@ impl RailEngine {
     /// without creating a new attempt or re-reserving a slot.
     pub async fn resend_otp(&self, attempt_id: &str) -> Result<RailResult, EngineError> {
         let mut current = self.get_attempt(attempt_id).await?;
-        let steps = self.flow.get_steps(FlowPhase::Initiate, &current).await?;
+        let steps = self
+            .flow
+            .get_steps_arc(FlowPhase::Initiate, &current)
+            .await?;
         if steps.is_empty() {
             return Ok(RailResult::persisted(current));
         }

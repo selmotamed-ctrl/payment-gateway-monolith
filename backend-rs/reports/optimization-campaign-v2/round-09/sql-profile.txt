@@ -1,0 +1,42 @@
+=== ROUND 9 — SOAK / CHAOS / SIGKILL PROFILE ===
+
+--- 15-minute gauntlet soak (C=2, velocity relaxed) ---
+duration 900 s; achieved **378.32 journeys/s**; **340,486 success / 0 failure**; p50 5.04 ms,
+p99 6.66 ms, p99.9 60.90 ms.
+Trend (15 s samples, round-09/gauntlet/soak.csv):
+  core RSS        72.2 MB start -> 128.5 MB end (peak 205.2 MB then down; plateau)
+  checkout RSS    34.4 -> 35.0 MB
+  fake-rails RSS  54.6 -> 692.2 MB (SQLite mmap/cache; file swept every 2 min)
+  object RSS      27.5 MB; backup RSS 26.8 -> 31.6 MB
+  DB size         31 MB -> 6.07 GB; attempts 342,304; journal lines 1.71M
+  dead attempts   0 -> peak 75,835 -> 58,070 (autovacuum)
+  WAL bytes       cluster 51.5 -> 78.6 GB cumulative; 0 waiting locks at every sample
+  active backends <=3; deadlocks 0; tmpfs 46% -> 90% (cap reached only after 900 s)
+
+--- 15-minute C=4 stress probe (first attempt, kept as an upper-bound probe) ---
+1,001.9 achieved/s, 524,392 success / 377,320 4xx (seeded velocity rules active; `--velocity
+relaxed` was not passed), p99 8.4 ms, core RSS 56.7 -> 62.6 MB. The 16 GB tmpfs filled at the last
+sample (9.3 GB DB + Fake Rails); this is a harness/disk limit, not a service failure.
+
+--- W8 adversarial (inside the gauntlet) ---
+double-confirm 64 x 2xx / SUCCEEDED / 1 journal entry; duplicate idempotency 1 attempt / 64 ok /
+0 x 5xx; single-use {ok:1, 4xx:63}, 0 x 500, one slot; cross-tenant 404/404, 0 leaks;
+service log panics 0.
+
+--- Chaos: Fake Rails 100% failure -> recovery ---
+100% failure for 10 s: 5 success / 9 failure at the preflight-limited rate, clean errors, no
+ledger side effects. After an explicit 0% restore + route-health reset: **3,546 success / 0
+failure, 354.60/s**, p95 6.0 ms, p99 7.3 ms.
+
+--- SIGKILL core mid-flight ---
+`kill -9` the LIVE core 8 s into a C=4 load; the supervisor restarted it (one core process
+remained); after the stack restart a fresh stage ran **5,605 success / 0 failure at 373.67/s**
+(p99 8.3 ms). Post-crash invariants on 391,142 attempts / 1,955,265 journal lines:
+  unbalanced_entries=0
+  empty_entries=0
+  0 panics in the service logs
+
+--- Verdict ---
+Sustained 15-minute load is flat: p99 < 7 ms, zero failures, zero deadlocks/lock waits, bounded
+RSS (core plateau ~125 MB; the Fake Rails RSS is SQLite mmap/cache in the emulator). Chaos
+failures are clean; SIGKILL recovery preserves ledger invariants.

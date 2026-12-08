@@ -6,7 +6,7 @@ Generated from: `merchant-ui.portal`, `merchant-ui.guide`.
 
 ## Merchant Portal
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-08
 
 ## 1. Purpose and scope
 
@@ -226,6 +226,11 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 - 2026-11-27 — `@pg/ui` migration and sandbox routing fix.
 - 2026-11-13 — Sandbox Studio and mirror.
 - 2026-11-03 — Initial canonical merchant portal part.
+
+## Campaign v2 (2026-12-08)
+
+- The statement CSV export uses typed `try_get` decoding and the standard `500 DATABASE_ERROR`
+  envelope instead of panicking on a decode/type failure; valid CSV bytes are unchanged.
 
 ## Merchant Guide and Developer API
 

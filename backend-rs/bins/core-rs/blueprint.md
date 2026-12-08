@@ -345,7 +345,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 ## Core API Surface
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-07
 
 ## 1. Purpose and scope
 
@@ -412,6 +412,8 @@ The admin surface is grouped by URL prefix. Counts are route rows, including lis
 
 Admin list endpoints apply `settings:read`, `gateway:read`, etc., as declared per route; `GET /stats/overview` and `POST /search` require a session but no additional authority.
 
+Global search runs providers sequentially. The payment-attempt provider splits attempt-column matches from merchant-name matches so each can use its own index. A non-UUID term first reads the newest 20,000 attempts index-only through `payment_attempts_search_recency_cov_idx` (covering the five search columns and merchant id); if that window holds the candidate count the result is final. Otherwise the exact fallback runs: the attempt branch materialises the matching ids through the trigram GIN (`payment_attempts_trgm_search_idx`) in a `MATERIALIZED` CTE — forcing the index the planner otherwise skips in favour of an ordered 521k-row recency walk (697 ms measured; 4.9 ms via GIN) — and the merchant-name branch takes the newest `take` attempts per matching merchant through a covering-index `LATERAL` (a plain join flipped to a generic plan after five executions and walked all 521k rows for a term matching zero merchants; 0.33-0.47 ms after the rewrite). UUID terms go straight to the exact branch. Both branches apply the same Arabic-normalised predicate and the newest-`take` merge is exact.
+
 ### 3.3 Merchant namespace
 
 | Family | Routes | Representative routes |
@@ -477,8 +479,10 @@ Every action is scoped to the Sandbox database; the API is never allowed to touc
 - `page >= 1`, `pageSize` clamped to 1..200 (default 50), `sortDirection` `asc|desc`, `includeTotal` to skip the COUNT.
 - `search` ORs over mapped paths; `contains`, `equals`, `in`, `booleans`, date ranges (`from`/`to` and `<name>From`/`<name>To`) and numeric ranges (`amountMin`/`amountMax`, score ranges) are ANDed.
 - An unknown `sortKey` silently falls back to the default sort; `id DESC` is always appended as the tie-break.
-- Offset pagination is the default. When every ORDER BY term is a top-level NOT NULL column (`createdAt`, `updatedAt`, `id` plus spec `keysetFields`), the query is keyset-eligible and a full page returns an opaque base64url `nextCursor`; a valid `cursor` replaces OFFSET. An invalid cursor is ignored.
+- Offset pagination is the default. When every ORDER BY term is a top-level NOT NULL column (`createdAt`, `updatedAt`, `id` plus spec `keysetFields`), the query is keyset-eligible and a full page returns an opaque base64url `nextCursor`; a valid `cursor` replaces OFFSET. An invalid cursor is ignored. `total` is the filtered total; on a cursor page it follows the TypeScript legacy behaviour (the keyset predicate is part of the COUNT), with a dedicated cursor-total contract change tracked as a gap.
 - The response is `{ [key]: rows, total?, page, pageSize, nextCursor? }`; `includeTotal=false` omits the COUNT.
+- A filter mapped to a `uuid` column parses its value before binding; a malformed UUID is `400 INVALID_FILTER`, never a database `22P02`/500.
+- An enum filter binds `$n::"EnumType"` instead of casting the column (`status::text`), so the enum index stays usable; filter keys are separate from the textual sort keys, so ordering is unchanged. Enum values are validated against the route's closed catalogue before rendering.
 
 Keyset adoption (2026-12-02): merchant payments and links, AML cases/reports/rules, admin disputes, incidents, object-storage objects/access logs and report-engine merchant specs. Other lists remain offset-paged.
 
@@ -656,7 +660,7 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 
 ## Core Engine
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-08
 
 ## 1. Purpose and scope
 
@@ -1047,6 +1051,12 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.
 
+## Campaign v2 (2026-12-08)
+
+- Flow phases hold the provider's cached `Arc<Vec<FlowStep>>` (no deep clone per phase/step;
+  cancel/resend load once); `render_context_template` resolves from the root maps without cloning
+  them per placeholder; the AML window stats are shared by `Arc`.
+
 ## Double-Entry Ledger
 
 > Status: `implemented` · Last verified: 2026-12-02
@@ -1400,7 +1410,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 ## Governance and Compliance
 
-> Status: `implemented` · Last verified: 2026-12-03
+> Status: `implemented` · Last verified: 2026-12-08
 
 ## 1. Purpose and scope
 
@@ -1706,6 +1716,12 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
 
 - 2026-12-06: reduced AML window CPU. Inlined the fixed active-status set as enum literals (a bound `text[]` parameter made PostgreSQL choose a generic plan and ignore the status index), added covering AML indexes, and added the configurable 1 s per-merchant window cache. On the test server the window read dropped from ~323 calls/43 s to ~78 calls/8.3 s; the trade-off is at most one second of window lag and is configurable.
+
+## Campaign v2 (2026-12-08)
+
+- Velocity windows use one `UNION ALL` aggregate for all matching rules (4-7 scans/round trips per
+  initiate reduced to one; a single rule keeps the original query). Predicates and Decimal sums are
+  unchanged; `AmlEvaluationContext.window_stats` is an `Arc` (no per-initiate amount-vector copy).
 
 ## Background Workers and Outboxes
 
@@ -2288,7 +2304,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 ## Data Schema and Migrations
 
-> Status: `implemented` · Last verified: 2026-12-06
+> Status: `implemented` · Last verified: 2026-12-07
 
 ## 1. Purpose and scope
 
@@ -2297,7 +2313,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **73 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **526 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -2363,6 +2379,7 @@ The history is generated in the migration catalog; the phases are:
 | Evolution (schema 48) | `20261201090000_evolution_database_v2`, `20261201090100_evolution_v2_concurrent_indexes` | runtime roles/RLS, balanced-entry trigger + `payload_hash`, `payment_attempt_details`, partitioned v2 queues, archives, `rm_ledger_daily_balances`, concurrent indexes |
 | Checkout hot-path indexes (schema 48) | `20261206150000_ledger_projection_shards_and_hot_indexes` | shards `rm_ledger_daily_balances` by `shard_id` + summary view, `merchant_events` dedupe index, AML covering indexes |
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
+| Campaign v2 hot paths (schema 48) | `20261207010000_r1_ledger_shards_trigger_hot_indexes` … `20261207080000_r9_outbox_autovacuum_and_index`, `20261207120000_v2_r1_created_keyset_index`, `20261207121000_v2_r1_merchant_read_indexes`, `20261207122000_v2_r1_search_recency_indexes` | ledger/shard trigger + route/AML/reporting-rules indexes, outbox autovacuum; `payment_attempts (created_at DESC, id DESC)` for the admin list/search recency window, `payment_attempts (merchant_id, rail_id)` and `adjustments (source_attempt_id)`, ordered-scan indexes for the secondary search providers; index-only 20k search window (covering index, replaces the plain created/id index); grace-expiry partial index; unused `created_at_tz` index dropped |
 
 ### 3.4 Constraints and triggers
 
@@ -2388,7 +2405,7 @@ Four layers:
 
 1. baseline FK/uniques;
 2. worker-claim partial indexes (`outbox_events_unprocessed_idx`, `audit_outbox_unshipped_idx`, active attempt expiry/poll, inbound/background jobs/notifications);
-3. covering/BRIN/keyset indexes (`journal_lines_entry_id_created_at_idx` and `journal_lines_account_id_cov_idx` with INCLUDE payloads, `journal_lines_shard_seq_idx`, `payment_attempts_merchant_keyset_cov_idx`, `journal_entries_created_at_idx`, `journal_entries_trgm_search_idx`, gateway wire-log and dedupe indexes);
+3. covering/BRIN/keyset indexes (`journal_lines_entry_id_created_at_idx` and `journal_lines_account_id_cov_idx` with INCLUDE payloads, `journal_lines_shard_seq_idx`, `payment_attempts_merchant_keyset_cov_idx`, `payment_attempts_search_recency_cov_idx` `(created_at DESC, id DESC) INCLUDE (search columns, merchant_id)` for the admin transaction list and the index-only search recency window, `payment_attempts_merchant_rail_idx`, `journal_entries_created_at_idx`, `journal_entries_trgm_search_idx`, gateway wire-log and dedupe indexes);
 4. trigram GIN indexes for search candidates.
 
 `journal_lines` is monthly range-partitioned by `created_at`, with a default partition and the `ensure_journal_line_partitions(months_ahead)` function (security-definer, bounded) run by the partition worker and deploy. Every partition keeps `autovacuum_vacuum_insert_scale_factor = 0.01` and `autovacuum_vacuum_insert_threshold = 1000` so Index-Only Scans see the Visibility Map. A truncate guard is installed on the parent and every partition. Evolution adds concurrent indexes on the hot control-plane tables.
@@ -2475,7 +2492,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -2505,7 +2522,7 @@ Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 60 migrations and a boot gate.
+- Schema 48 with 73 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (526) and DDL snapshot/codegen gates.
@@ -2574,7 +2591,7 @@ Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base
 
 ## Global Search
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-08
 
 ## 1. Purpose and scope
 
@@ -2814,6 +2831,7 @@ Response:
 - Core OLTP tables: merchants, attempts, links, operator cases, gateway inquiry schedules, approvals, join requests, KYB documents, disputes, adjustments, cashouts, reconciliation runs, AML cases/screenings/rules/reports, gateways, credential sets, rails, routes, users.
 - Audit table: `audit_log` in the core database.
 - GIN trigram and Arabic-expression indexes support the `ILIKE` filters; they are not used for `ts_rank`.
+- The payment-attempt provider probes the newest 20,000 attempts (covering recency index) for every non-UUID term, then falls back to an exact trigram-GIN-driven `MATERIALIZED` id CTE (attempt columns) and a per-merchant covering-index `LATERAL` for merchant-name matches. The GIN path must be forced: under `ORDER BY created_at DESC LIMIT n` PostgreSQL otherwise walks the covering recency index and filters the whole table (697 ms measured vs 4.9 ms), and the parameterised merchant join flips to a generic plan that walks all attempts (293 ms) unless the per-merchant `LIMIT` bounds it.
 
 ### Configuration
 
@@ -2953,6 +2971,12 @@ The `pg-search` suite is pure. The core route suite needs PostgreSQL 18 and skip
 - 2026-11-03 — Initial canonical extraction. Records the 20 providers, registry, parser, ranking weights, authority predicates, BFF limiter, palette/targets/`useOpenQuery`, and the actual gaps: dormant `supportsTokenKind`, missing fields, no full-text search, per-process limiter and no deep-search scale benchmark.
 - 2026-11-06 — Credential-set provider added (21st group).
 - 2026-12-02 — Rewritten for the Rust implementation: `pg-search` + provider SQL, 21 groups, Arabic FTS flag, sequential/main-pool execution and the missing replica/merchant-scope work. Retired the `core-back`/Prisma paths.
+
+## Campaign v2 (2026-12-08)
+
+- The `arabic_fts_search` flag is read once per search request (was once per provider, up to 21
+  flag queries); the payment-attempt fallback uses a `MATERIALIZED` GIN CTE for rare terms and a
+  per-merchant covering-index `LATERAL` for merchant names (see the provider section).
 
 ## Backup Control
 
@@ -3785,7 +3809,7 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 The deploy/CI gate runs:
 
-- `core-rs migrate lint` (60 migrations, 0 failing);
+- `core-rs migrate lint` (71 migrations, 0 failing);
 - `core-rs routes check` (653 mounted routes against `routes-policy.json`);
 - `core-rs schema check-sql-objects --strict` (526 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;

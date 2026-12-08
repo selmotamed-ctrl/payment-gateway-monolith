@@ -713,6 +713,8 @@ pub fn put_notification_template<'a>(
             object.insert("active".to_owned(), Value::Bool(false));
         }
         tx.commit().await.map_err(database_error)?;
+        // A worker caches the resolved template for up to 60 s; burst it on publish/edit.
+        pg_workers::lifecycle_workers::notification::reset_notification_template_cache();
         Ok(json_ok(
             &json!({ "template": template, "previous": previous }),
         ))

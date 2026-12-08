@@ -580,7 +580,7 @@ pub async fn list_with(
         common::add_condition(
             &mut built,
             &format!(
-                "EXISTS (SELECT 1 FROM aml_cases ac WHERE ac.subject_type::text = 'MERCHANT' \
+                "EXISTS (SELECT 1 FROM aml_cases ac WHERE ac.subject_type = 'MERCHANT' \
                  AND ac.subject_id = m.id::text AND ac.status::text IN ({}))",
                 quoted(OPEN_AML_STATUSES)
             ),

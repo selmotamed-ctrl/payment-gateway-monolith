@@ -58,18 +58,6 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     .await
     .map_err(crate::routes::common::database_error)?;
 
-    let gross = sqlx::query(
-        "SELECT count(*)::bigint AS count,
-                COALESCE(sum(total_charged_amount), 0)::text AS charged
-           FROM payment_attempts
-          WHERE created_at >= $1 AND status = 'SUCCEEDED' AND currency = $2",
-    )
-    .bind(since_naive)
-    .bind(&requested_currency)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
     let unknown = sqlx::query(
         "SELECT count(*)::bigint AS count, min(created_at) AS oldest
            FROM payment_attempts
@@ -161,6 +149,8 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     let mut attempts_total: i64 = 0;
     let mut attempts_succeeded: i64 = 0;
     let mut attempts_counted: i64 = 0;
+    let mut gross_volume_attempts: i64 = 0;
+    let mut gross_charged: String = "0".to_owned();
     let mut per_currency: BTreeMap<String, CurrencyAggregate> = BTreeMap::new();
 
     for row in &attempt_rows {
@@ -204,6 +194,12 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         if currency != requested_currency {
             continue;
         }
+        // `grossVolume` is the SUCCEEDED slice of this same aggregate; deriving it here
+        // removes a second scan of `payment_attempts` over the same period (Campaign v2 R1).
+        if status == "SUCCEEDED" {
+            gross_volume_attempts = count;
+            gross_charged = charged.clone();
+        }
         attempts_by_state.insert(status.clone(), json!(count));
         attempts_total = attempts_total.saturating_add(count);
         volume_by_state.insert(status.clone(), Value::String(charged_text));
@@ -215,12 +211,6 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         }
     }
 
-    let gross_charged: String = gross
-        .try_get("charged")
-        .map_err(crate::routes::common::database_error)?;
-    let gross_volume_attempts: i64 = gross
-        .try_get("count")
-        .map_err(crate::routes::common::database_error)?;
     let unknown_count: i64 = unknown
         .try_get("count")
         .map_err(crate::routes::common::database_error)?;

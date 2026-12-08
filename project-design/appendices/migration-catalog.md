@@ -64,3 +64,16 @@
 | `20261203090000_system_finalization_runtime` | 46 | ============================================================================ |
 | `20261203100000_finalization_followups` | 53 | pgw:no-transaction |
 | `20261206150000_ledger_projection_shards_and_hot_indexes` | 94 | pgw:no-transaction |
+| `20261207010000_r1_ledger_shards_trigger_hot_indexes` | 74 | pgw:no-transaction |
+| `20261207020000_r2_route_daily_cov_idx` | 13 | pgw:no-transaction |
+| `20261207030000_r3_aml_cov_indexes` | 15 | pgw:no-transaction |
+| `20261207040000_r4_plane_fence_trigger_fastpath` | 40 | Round 4: Short-circuit enforce_execution_plane_env_fence() when env is unchanged |
+| `20261207050000_r5_reporting_rules_subject_idx` | 8 | pgw:no-transaction |
+| `20261207060000_r6_ledger_shard_widen_64_128` | 32 | Round 6: Widen GATEWAY_FEE_EXPENSE, GATEWAY_FEE_ACCRUAL, PROVIDER_FEE_EXPENSE, |
+| `20261207070000_r8_partition_prune_and_dedup_indexes` | 77 | pgw:no-transaction |
+| `20261207080000_r9_outbox_autovacuum_and_index` | 27 | pgw:no-transaction |
+| `20261207120000_v2_r1_created_keyset_index` | 36 | pgw:no-transaction |
+| `20261207121000_v2_r1_merchant_read_indexes` | 28 | pgw:no-transaction |
+| `20261207122000_v2_r1_search_recency_indexes` | 33 | pgw:no-transaction |
+| `20261207124000_v2_r2_grace_expiry_index` | 22 | pgw:no-transaction |
+| `20261207125000_v2_r4_drop_unused_tz_index` | 16 | pgw:no-transaction |

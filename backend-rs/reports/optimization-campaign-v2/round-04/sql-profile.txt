@@ -1,0 +1,61 @@
+=== ROUND 4 — SQL PROFILE (payment_attempts, guard/link, search tail) ===
+Scale DB: payment_gateway_monolith_scale, 521,406 attempts / 301 merchants / 62k journal lines.
+Durability: synchronous_commit=on, fsync=on.
+
+--- 1. payment_attempts index inventory ---
+BEFORE (R1 schema, 31 indexes / 958 MB):
+  payment_attempts_trgm_search_idx                  255 MB  idx_scan=0
+  payment_attempts_search_recency_cov_idx            96 MB  idx_scan=140
+  payment_attempts_merchant_keyset_cov_idx           87 MB  idx_scan=2690
+  payment_attempts_aml_merchant_cov_idx              57 MB  idx_scan=155
+  payment_attempts_aml_application_cov_idx           57 MB  idx_scan=126
+  payment_attempts_link_id_idempotency_key_key       43 MB  idx_scan=0
+  payment_attempts_merchant_id_status_created_at_idx 32 MB  idx_scan=12
+  payment_attempts_gateway_ref_idx / provider_ref_idx 31 MB each
+  payment_attempts_reference_key                     27 MB
+  payment_attempts_application_id_created_at_idx     26 MB
+  payment_attempts_rail_id_created_at_idx            26 MB
+  payment_attempts_created_at_tz_idx                 11 MB  idx_scan=0   <-- DROPPED (R4)
+
+AFTER migration 20261207125000 (30 indexes / 943 MB): created_at_tz_idx absent from pg_indexes;
+column + sync trigger remain (model/wire compatibility). One btree write removed from every
+payment insert. Other indexes kept: each has a live caller (covering recency = list + search
+window; merchant/AML covers = active filters; uniques = idempotency/reference; partials =
+expiry/poll; route-health/wallet = their pages). HOT stays 0.00% because the terminal UPDATE
+changes status/terminal_at (indexed by design), not because of index count.
+
+--- 2. Trigram GIN: from 697 ms recency walk to 2.75 ms bitmap ---
+Rare reference term (6 chars), old unbounded branch:
+  Limit -> Index Only Scan payment_attempts_search_recency_cov_idx
+           Filter: (reference ILIKE '%TX9Z7%' OR ...)  Rows Removed by Filter: 521,406
+           Execution Time: 696.705 ms
+Same OR with the GIN forced:
+  BitmapOr -> 5 x Bitmap Index Scan on payment_attempts_trgm_search_idx
+  Execution Time: 2.754 ms  (real reference 'MXBR3', 1 row)
+Post-fix provider (MATERIALIZED id CTE, no ORDER BY inside):
+  CTE matched -> Bitmap Heap Scan (actual time=4.846 ms, rows=1)
+  Execution Time: 4.9 ms
+
+--- 3. Merchant-name branch: generic-plan cliff removed ---
+After 5 executions of the parameterised query PostgreSQL chose a generic plan:
+  Nested Loop
+    -> Index Scan payment_attempts_search_recency_cov_idx  rows=521,406
+    -> Materialize -> Seq Scan merchants (0 rows)
+  Execution Time: 292.958 ms   (term matching zero merchants)
+Rewrite: per-merchant covering-index LATERAL `ORDER BY created_at DESC LIMIT take`, then rank.
+After 6 executions (generic plan):
+  rare term:    Execution Time 0.327 ms
+  matching term: Execution Time 0.467 ms (15 matching merchants, 55 candidate rows)
+
+--- 4. HTTP /admin/search (7 runs each, full 21-provider search) ---
+term            before R4      after R4
+PL (2 char)     92.22 ms       100.41 ms   (within run noise; recency window path)
+PA- (prefix)    122.72 ms      123.99 ms   (recency window path)
+MTUFTW (rare)   435.90 ms      175.28 ms   (2.5x; attempt branch now GIN, remaining tail is
+uuid (exact)    419.70 ms      178.44 ms    adjustments 49 / audit 27 / approvals 22 / cases 18 ms)
+The remaining tail is the other providers (schema-indexed per-type scans on the scale DB), tracked
+for R6/R8; the payment-attempt group itself is now ~5 ms of SQL.
+
+--- 5. Finite-link slot race (W8 single-use, 64-way) ---
+Before R4: {500: 39, 409: 24, 201: 1} + core log 23514 payment_links_slot_reservation_invariant.
+After the FOR UPDATE re-read: {409: 63, 201: 1}, 0 x 500, 0 core errors, 1 attempt, 1 slot.

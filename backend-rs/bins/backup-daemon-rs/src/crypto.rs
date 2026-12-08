@@ -129,6 +129,8 @@ pub struct SealOptions {
     /// `false` for `pg_dump --format=custom` output, which is already compressed.
     pub compress: bool,
     pub level: u8,
+    /// zstd worker threads (`-T1` for WAL-sized segments, `-T0` for full-cluster tars).
+    pub threads: &'static str,
 }
 
 impl SealOptions {
@@ -140,15 +142,21 @@ impl SealOptions {
             id: id.to_owned(),
             compress: true,
             level: 6,
+            threads: "-T0",
         }
     }
 }
 
-async fn zstd_compress(source: &Path, destination: &Path, level: u8) -> Result<(), CryptoError> {
+async fn zstd_compress(
+    source: &Path,
+    destination: &Path,
+    level: u8,
+    threads: &str,
+) -> Result<(), CryptoError> {
     let status = Command::new("zstd")
         .arg("-q")
         .arg(format!("-{level}"))
-        .arg("-T0")
+        .arg(threads)
         .arg("-f")
         .arg("-o")
         .arg(destination)
@@ -227,7 +235,7 @@ async fn seal_bytes(
         fs::write(&plain_path, plain)
             .await
             .map_err(|error| CryptoError::Io(error.to_string()))?;
-        let result = zstd_compress(&plain_path, &staging, options.level).await;
+        let result = zstd_compress(&plain_path, &staging, options.level, options.threads).await;
         let _ = fs::remove_file(&plain_path).await;
         if let Err(error) = result {
             let _ = fs::remove_file(&staging).await;

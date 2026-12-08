@@ -1590,14 +1590,22 @@ DECLARE
   v_plane VARCHAR(16);
   v_strict BOOLEAN;
 BEGIN
-  SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
-  IF v_plane IS NULL THEN
-    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
-      USING ERRCODE = 'P0001';
+  IF TG_OP = 'UPDATE' AND NEW."env" IS NOT DISTINCT FROM OLD."env" THEN
+    RETURN NEW;
   END IF;
 
-  -- A SANDBOX database always rejects LIVE rows. A LIVE database rejects
-  -- SANDBOX rows only in strict mode (the default for real deployments).
+  v_plane := current_setting('pgw.exec_plane', true);
+  IF v_plane IS NULL OR v_plane = '' THEN
+    SELECT "plane" INTO v_plane
+      FROM public."system_execution_plane"
+     WHERE "id" = 1;
+    IF v_plane IS NULL THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+        USING ERRCODE = 'P0001';
+    END IF;
+    PERFORM set_config('pgw.exec_plane', v_plane, true);
+  END IF;
+
   v_strict := v_plane = 'SANDBOX'
     OR LOWER(COALESCE(current_setting('app.plane_fence_strict', true), 'false')) IN ('1', 'true', 'yes', 'on');
 
@@ -1989,10 +1997,21 @@ CREATE FUNCTION public.pgw_check_journal_entry_balanced() RETURNS trigger
 DECLARE
   v_net numeric;
   v_line_count integer;
+  v_seen text;
+  v_entry_text text;
+  v_month_start timestamp;
 BEGIN
   IF COALESCE(current_setting('pgw.enforce_journal_balance', true), 'on') <> 'on' THEN
     RETURN NEW;
   END IF;
+
+  v_entry_text := NEW.entry_id::text;
+  v_seen := COALESCE(current_setting('pgw.balanced_entries', true), '');
+  IF v_seen <> '' AND position(',' || v_entry_text || ',' IN ',' || v_seen || ',') > 0 THEN
+    RETURN NEW;
+  END IF;
+
+  v_month_start := date_trunc('month', NEW.created_at);
 
   SELECT
     COUNT(*),
@@ -2004,12 +2023,22 @@ BEGIN
     ), 0)
   INTO v_line_count, v_net
   FROM "journal_lines"
-  WHERE entry_id = NEW.entry_id;
+  WHERE entry_id = NEW.entry_id
+    AND created_at >= v_month_start
+    AND created_at < v_month_start + interval '1 month';
 
   IF v_line_count < 2 OR v_net <> 0 THEN
     RAISE EXCEPTION 'JOURNAL_ENTRY_UNBALANCED: entry_id=% lines=% net=%',
       NEW.entry_id, v_line_count, v_net
       USING ERRCODE = '23514';
+  END IF;
+
+  IF length(v_seen) < 2048 THEN
+    PERFORM set_config(
+      'pgw.balanced_entries',
+      CASE WHEN v_seen = '' THEN v_entry_text ELSE v_seen || ',' || v_entry_text END,
+      true
+    );
   END IF;
 
   RETURN NEW;
@@ -5960,7 +5989,8 @@ CREATE TABLE public.outbox_events (
     attempts integer DEFAULT 0 NOT NULL,
     last_error character varying(1000),
     parked_at timestamp(3) with time zone
-);
+)
+WITH (fillfactor='80', autovacuum_vacuum_scale_factor='0.01', autovacuum_vacuum_threshold='200', autovacuum_vacuum_cost_delay='0');
 
 --
 -- Name: outbox_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
@@ -6117,7 +6147,8 @@ CREATE TABLE public.payment_attempts (
     updated_at_tz timestamp(3) with time zone,
     terminal_at_tz timestamp(3) with time zone,
     otp_resend_attempts integer DEFAULT 0 NOT NULL
-);
+)
+WITH (fillfactor='80', autovacuum_vacuum_scale_factor='0.01');
 
 --
 -- Name: payment_attempts_archive; Type: TABLE; Schema: public; Owner: -
@@ -7733,13 +7764,13 @@ ALTER TABLE ONLY public.journal_lines ATTACH PARTITION public.journal_lines_defa
 -- Name: journal_lines_v2_2026_12; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 02:00:00+02') TO ('2027-01-01 02:00:00+02');
 
 --
 -- Name: journal_lines_v2_2027_01; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2027-02-01 00:00:00+00');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 02:00:00+02') TO ('2027-02-01 02:00:00+02');
 
 --
 -- Name: journal_lines_v2_default; Type: TABLE ATTACH; Schema: public; Owner: -
@@ -9601,6 +9632,12 @@ CREATE UNIQUE INDEX access_tokens_public_id_uidx ON public.access_tokens USING b
 CREATE UNIQUE INDEX access_tokens_token_hash_key ON public.access_tokens USING btree (token_hash);
 
 --
+-- Name: adjustments_created_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX adjustments_created_id_idx ON public.adjustments USING btree (created_at DESC, id DESC);
+
+--
 -- Name: adjustments_dispute_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9611,6 +9648,12 @@ CREATE UNIQUE INDEX adjustments_dispute_id_key ON public.adjustments USING btree
 --
 
 CREATE UNIQUE INDEX adjustments_journal_entry_id_key ON public.adjustments USING btree (journal_entry_id);
+
+--
+-- Name: adjustments_source_attempt_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX adjustments_source_attempt_id_idx ON public.adjustments USING btree (source_attempt_id);
 
 --
 -- Name: adjustments_state_created_at_idx; Type: INDEX; Schema: public; Owner: -
@@ -9641,6 +9684,12 @@ CREATE INDEX adjustments_trgm_search_idx ON public.adjustments USING gin (reason
 --
 
 CREATE INDEX adjustments_type_created_at_idx ON public.adjustments USING btree (type, created_at);
+
+--
+-- Name: aml_cases_created_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX aml_cases_created_id_idx ON public.aml_cases USING btree (created_at DESC, id DESC);
 
 --
 -- Name: aml_cases_severity_status_idx; Type: INDEX; Schema: public; Owner: -
@@ -9767,6 +9816,12 @@ CREATE INDEX applications_merchant_id_status_idx ON public.applications USING bt
 --
 
 CREATE INDEX approval_requests_checker_user_id_idx ON public.approval_requests USING btree (checker_user_id);
+
+--
+-- Name: approval_requests_created_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX approval_requests_created_id_idx ON public.approval_requests USING btree (created_at DESC, id DESC);
 
 --
 -- Name: approval_requests_maker_user_id_idx; Type: INDEX; Schema: public; Owner: -
@@ -12913,6 +12968,12 @@ CREATE UNIQUE INDEX operator_cases_case_number_key ON public.operator_cases USIN
 CREATE INDEX operator_cases_case_type_state_idx ON public.operator_cases USING btree (case_type, state);
 
 --
+-- Name: operator_cases_created_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX operator_cases_created_id_idx ON public.operator_cases USING btree (created_at DESC, id DESC);
+
+--
 -- Name: operator_cases_domain_state_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12973,6 +13034,12 @@ CREATE INDEX operator_cases_subject_type_subject_id_idx ON public.operator_cases
 CREATE INDEX outbox_events_created_brin_idx ON public.outbox_events USING brin (created_at);
 
 --
+-- Name: outbox_events_pending_active_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX outbox_events_pending_active_idx ON public.outbox_events USING btree (id, topic) WHERE ((processed_at IS NULL) AND (parked_at IS NULL));
+
+--
 -- Name: outbox_events_unprocessed_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12985,6 +13052,12 @@ CREATE INDEX outbox_events_unprocessed_idx ON public.outbox_events USING btree (
 CREATE INDEX payment_attempts_active_expiry_partial_idx ON public.payment_attempts USING btree (expires_at, status) INCLUDE (id, substatus) WHERE (terminal_at IS NULL);
 
 --
+-- Name: payment_attempts_active_grace_expiry_partial_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_active_grace_expiry_partial_idx ON public.payment_attempts USING btree (grace_expires_at, status) INCLUDE (id, substatus) WHERE (terminal_at IS NULL);
+
+--
 -- Name: payment_attempts_active_poll_partial_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12994,25 +13067,19 @@ CREATE INDEX payment_attempts_active_poll_partial_idx ON public.payment_attempts
 -- Name: payment_attempts_aml_application_cov_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX payment_attempts_aml_application_cov_idx ON public.payment_attempts USING btree (application_id, created_at) INCLUDE (status, merchant_id, currency, total_charged_amount, requested_amount);
+CREATE INDEX payment_attempts_aml_application_cov_idx ON public.payment_attempts USING btree (application_id, currency, status, created_at) INCLUDE (merchant_id, total_charged_amount, requested_amount);
 
 --
 -- Name: payment_attempts_aml_merchant_cov_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX payment_attempts_aml_merchant_cov_idx ON public.payment_attempts USING btree (merchant_id, status, created_at) INCLUDE (application_id, currency, total_charged_amount, requested_amount);
+CREATE INDEX payment_attempts_aml_merchant_cov_idx ON public.payment_attempts USING btree (merchant_id, currency, status, created_at) INCLUDE (application_id, total_charged_amount, requested_amount);
 
 --
 -- Name: payment_attempts_application_id_created_at_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX payment_attempts_application_id_created_at_idx ON public.payment_attempts USING btree (application_id, created_at);
-
---
--- Name: payment_attempts_created_at_tz_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX payment_attempts_created_at_tz_idx ON public.payment_attempts USING btree (created_at_tz) WHERE (created_at_tz IS NOT NULL);
 
 --
 -- Name: payment_attempts_created_brin_idx; Type: INDEX; Schema: public; Owner: -
@@ -13063,12 +13130,6 @@ CREATE INDEX payment_attempts_link_id_created_at_idx ON public.payment_attempts 
 CREATE UNIQUE INDEX payment_attempts_link_id_idempotency_key_key ON public.payment_attempts USING btree (link_id, idempotency_key);
 
 --
--- Name: payment_attempts_merchant_id_created_at_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX payment_attempts_merchant_id_created_at_idx ON public.payment_attempts USING btree (merchant_id, created_at);
-
---
 -- Name: payment_attempts_merchant_id_status_created_at_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13079,6 +13140,12 @@ CREATE INDEX payment_attempts_merchant_id_status_created_at_idx ON public.paymen
 --
 
 CREATE INDEX payment_attempts_merchant_keyset_cov_idx ON public.payment_attempts USING btree (merchant_id, created_at DESC, id DESC) INCLUDE (reference, status, total_charged_amount, net_merchant_amount, currency, rail_id);
+
+--
+-- Name: payment_attempts_merchant_rail_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_merchant_rail_idx ON public.payment_attempts USING btree (merchant_id, rail_id);
 
 --
 -- Name: payment_attempts_network_ref_idx; Type: INDEX; Schema: public; Owner: -
@@ -13111,6 +13178,12 @@ CREATE UNIQUE INDEX payment_attempts_reference_key ON public.payment_attempts US
 CREATE INDEX payment_attempts_route_id_status_idx ON public.payment_attempts USING btree (route_id, status);
 
 --
+-- Name: payment_attempts_search_recency_cov_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX payment_attempts_search_recency_cov_idx ON public.payment_attempts USING btree (created_at DESC, id DESC) INCLUDE (reference, provider_reference, network_reference, gateway_reference, idempotency_key, merchant_id);
+
+--
 -- Name: payment_attempts_status_created_at_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13132,7 +13205,7 @@ CREATE INDEX payment_attempts_succeeded_settled_at_idx ON public.payment_attempt
 -- Name: payment_attempts_trgm_search_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX payment_attempts_trgm_search_idx ON public.payment_attempts USING gin (reference public.gin_trgm_ops, provider_reference public.gin_trgm_ops, gateway_reference public.gin_trgm_ops, network_reference public.gin_trgm_ops, idempotency_key public.gin_trgm_ops);
+CREATE INDEX payment_attempts_trgm_search_idx ON public.payment_attempts USING gin (reference public.gin_trgm_ops, provider_reference public.gin_trgm_ops, gateway_reference public.gin_trgm_ops, network_reference public.gin_trgm_ops, idempotency_key public.gin_trgm_ops) WITH (fastupdate='on', gin_pending_list_limit='16384');
 
 --
 -- Name: payment_attempts_wallet_id_idx; Type: INDEX; Schema: public; Owner: -
@@ -13445,6 +13518,12 @@ CREATE UNIQUE INDEX regulatory_report_schemas_seed_key_key ON public.regulatory_
 --
 
 CREATE INDEX regulatory_reports_aml_case_id_idx ON public.regulatory_reports USING btree (aml_case_id);
+
+--
+-- Name: regulatory_reports_attempt_subject_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX regulatory_reports_attempt_subject_idx ON public.regulatory_reports USING btree (subject_id, created_at) WHERE (subject_type = 'PAYMENT_ATTEMPT'::text);
 
 --
 -- Name: regulatory_reports_code_period_key; Type: INDEX; Schema: public; Owner: -

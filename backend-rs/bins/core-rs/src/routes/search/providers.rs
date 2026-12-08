@@ -210,6 +210,12 @@ pub fn scoped_status(provider: SearchType, status: Option<&str>) -> Option<Strin
 
 static ARABIC_FTS_ENABLED: AtomicBool = AtomicBool::new(true);
 
+/// Applies the `arabic_fts_search` flag once per search request (Campaign v2 R6): the previous
+/// per-provider lookup issued up to 21 extra `feature_flags` queries per full search.
+pub fn set_arabic_fts_enabled(enabled: bool) {
+    ARABIC_FTS_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
 fn or_like(builder: &mut QueryBuilder<Postgres>, first: &mut bool, column: &str, value: &str) {
     if *first {
         *first = false;
@@ -321,14 +327,7 @@ pub async fn run(
     parsed: &pg_search::ParsedSearchQuery,
     actor: Actor<'_>,
     take: i64,
-    plane: &str,
 ) -> Result<Vec<SearchCandidate>, sqlx::Error> {
-    if let Ok(enabled) =
-        crate::routes::admin_evolution::feature_flag_enabled(pool, "arabic_fts_search", plane, None)
-            .await
-    {
-        ARABIC_FTS_ENABLED.store(enabled, Ordering::Relaxed);
-    }
     match provider {
         SearchType::Merchant => merchants(pool, parsed, actor, take).await,
         SearchType::PaymentAttempt => payment_attempts(pool, parsed, take).await,
@@ -394,9 +393,16 @@ async fn merchants(
         or_like(&mut builder, &mut first, "m.registration_no", &parsed.term);
     }
     builder
-        .push(") ORDER BY m.updated_at DESC LIMIT ")
+        .push(") ORDER BY m.updated_at DESC, m.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
+    decode_merchant_candidates(&rows, sensitive)
+}
+
+fn decode_merchant_candidates(
+    rows: &[PgRow],
+    sensitive: bool,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
     rows.iter()
         .map(|row| {
             let id: Uuid = row.try_get("id")?;
@@ -453,28 +459,222 @@ async fn merchants(
         .collect()
 }
 
+/// Attempts scanned by the recency fast path. For a common term the trigram entries are
+/// low-selectivity and the cross-table OR (attempt columns + merchant names) stops PostgreSQL
+/// from choosing the GIN index, so the plain query is a 500k-row index/seq scan plus sort
+/// (473-697 ms measured). The newest 20,000 attempts are read index-only through the covering
+/// `(created_at DESC, id DESC)` index for every non-UUID term; when that window holds fewer than
+/// `take` matches the caller falls back to the exact unbounded queries (GIN-driven for the
+/// attempt branch), so the visible result is unchanged (the newest `take` matches are necessarily
+/// inside a window that has `take`).
+const RECENT_WINDOW_ATTEMPTS: i64 = 20_000;
+
 async fn payment_attempts(
     pool: &PgPool,
     parsed: &pg_search::ParsedSearchQuery,
     take: i64,
 ) -> Result<Vec<SearchCandidate>, sqlx::Error> {
-    let mut builder = QueryBuilder::new(
-        "SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
+    // A full UUID is an exact primary-key probe; the window scan cannot help and the GIN path is
+    // the right one. For every other term the window is tried first: it is the fast, early-stop
+    // path for common prefixes and costs ~10 ms when the term is rare and the fallback runs.
+    if parse_uuid(&parsed.term).is_none() {
+        let rows = payment_attempts_recent(pool, parsed, take, RECENT_WINDOW_ATTEMPTS).await?;
+        if rows.len() as i64 >= take {
+            return Ok(rows);
+        }
+    }
+    // Either a UUID term or a term whose window did not contain `take` matches; the unbounded
+    // branches are then the exact answer (the attempt branch forces the trigram GIN for rare
+    // terms, which the planner otherwise skips in favour of an ordered recency scan).
+    let (attempts, merchants) = tokio::try_join!(
+        payment_attempts_branch(pool, parsed, take, false),
+        payment_attempts_branch(pool, parsed, take, true),
+    )?;
+    Ok(merge_attempt_candidates(attempts, merchants, take))
+}
+
+/// Newest `take` distinct candidates across the attempt-column and merchant-name branches.
+/// SQL orders each branch by `created_at DESC, id DESC`; sorting the union the same way and
+/// de-duplicating before truncation returns exactly the newest `take` matches of the OR.
+fn merge_attempt_candidates(
+    attempts: Vec<SearchCandidate>,
+    merchants: Vec<SearchCandidate>,
+    take: i64,
+) -> Vec<SearchCandidate> {
+    let mut merged = attempts;
+    merged.extend(merchants);
+    merged.sort_by(|left, right| {
+        right
+            .signals
+            .timestamp_ms
+            .unwrap_or(0)
+            .cmp(&left.signals.timestamp_ms.unwrap_or(0))
+            .then_with(|| right.hit.id.cmp(&left.hit.id))
+    });
+    // Sorting puts duplicate ids (same timestamp) next to each other.
+    merged.dedup_by(|left, right| left.hit.id == right.hit.id);
+    merged.truncate(usize::try_from(take).unwrap_or(usize::MAX));
+    merged
+}
+
+/// Cheap exact-window query for 1-2 character terms: the newest `window` attempts are read
+/// through the covering `(created_at DESC, id DESC)` index (index-only), filtered on the attempt
+/// columns plus a merchant-name subquery, and only the matches are joined back to the heap for
+/// the full response projection. If this returns fewer than `take` rows the caller re-runs the
+/// unbounded branches, so the visible result is the exact newest-`take` set.
+async fn payment_attempts_recent(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+    window: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    if window <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut builder = QueryBuilder::new(format!(
+        "WITH recent AS MATERIALIZED ( \
+             SELECT w.id, w.reference, w.provider_reference, w.network_reference, \
+                    w.gateway_reference, w.idempotency_key, w.merchant_id, w.created_at \
+               FROM payment_attempts w \
+              ORDER BY w.created_at DESC, w.id DESC \
+              LIMIT {window}) \
+         SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
                 a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, \
                 a.status::text AS status, a.merchant_id, a.created_at, \
                 m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
                 r.code AS rail_code \
-           FROM payment_attempts a \
+           FROM recent rec \
+           JOIN payment_attempts a ON a.id = rec.id \
            LEFT JOIN merchants m ON m.id = a.merchant_id \
            LEFT JOIN rails r ON r.id = a.rail_id \
-          WHERE true",
+          WHERE true"
+    ));
+    if let Some(merchant) = parsed.scoped_merchant_id.as_deref().and_then(parse_uuid) {
+        builder.push(" AND rec.merchant_id = ").push_bind(merchant);
+    }
+    if let Some(status) = scoped_status(SearchType::PaymentAttempt, parsed.scoped_status.as_deref())
+    {
+        builder
+            .push(" AND a.status = ")
+            .push_bind(status)
+            .push("::\"AttemptStatus\"");
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    for column in [
+        "rec.reference",
+        "rec.provider_reference",
+        "rec.network_reference",
+        "rec.gateway_reference",
+        "rec.idempotency_key",
+    ] {
+        or_like(&mut builder, &mut first, column, &parsed.term);
+    }
+    // The five `or_like` calls always emit at least one predicate, so the merchant arm is
+    // always appended with an OR.
+    builder.push(" OR ");
+    // The merchant arm must use exactly the same predicate as `or_like` (including the
+    // Arabic-normalised branch) or the bounded window could return different rows than the
+    // unbounded fallback (RADV-01).
+    builder.push("rec.merchant_id IN (SELECT m2.id FROM merchants m2 WHERE (");
+    let mut sub_first = true;
+    or_like(&mut builder, &mut sub_first, "m2.trade_name", &parsed.term);
+    or_like(&mut builder, &mut sub_first, "m2.legal_name", &parsed.term);
+    builder.push("))");
+    builder
+        .push(") ORDER BY a.created_at DESC, a.id DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    decode_attempt_candidates(&rows)
+}
+
+async fn payment_attempts_branch(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+    merchant_names: bool,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    if merchant_names {
+        return payment_attempts_merchant_branch(pool, parsed, take).await;
+    }
+    payment_attempts_gin_branch(pool, parsed, take).await
+}
+
+/// The merchant-name branch: pick the newest `take` attempts per matching merchant with a
+/// covering-index LATERAL, then rank the union. A plain join flips to a full recency-index walk
+/// under the generic plan PostgreSQL chooses after five executions (293 ms for a term matching
+/// zero merchants); the per-merchant LIMIT makes the plan stable and bounded (0.3-0.5 ms measured
+/// for both rare and matching terms after six executions).
+async fn payment_attempts_merchant_branch(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "WITH mm AS MATERIALIZED ( \
+             SELECT m.id FROM merchants m WHERE (",
+    );
+    let mut first = true;
+    or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
+    or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
+    builder.push(
+        ")) \
+         SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
+                a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, \
+                a.status::text AS status, a.merchant_id, a.created_at, \
+                m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
+                r.code AS rail_code \
+           FROM mm \
+           JOIN LATERAL ( \
+                 SELECT t.id FROM payment_attempts t WHERE t.merchant_id = mm.id",
+    );
+    if let Some(merchant) = parsed.scoped_merchant_id.as_deref().and_then(parse_uuid) {
+        builder.push(" AND t.merchant_id = ").push_bind(merchant);
+    }
+    if let Some(status) = scoped_status(SearchType::PaymentAttempt, parsed.scoped_status.as_deref())
+    {
+        builder
+            .push(" AND t.status = ")
+            .push_bind(status)
+            .push("::\"AttemptStatus\"");
+    }
+    builder.push(" ORDER BY t.created_at DESC, t.id DESC LIMIT ");
+    builder.push_bind(take);
+    builder.push(
+        ") top ON true \
+           JOIN payment_attempts a ON a.id = top.id \
+           LEFT JOIN merchants m ON m.id = a.merchant_id \
+           LEFT JOIN rails r ON r.id = a.rail_id \
+          ORDER BY a.created_at DESC, a.id DESC LIMIT ",
+    );
+    builder.push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    decode_attempt_candidates(&rows)
+}
+
+/// The attempt-column search for a rare term: materialise the matching ids (no ORDER BY inside,
+/// so the planner can use `payment_attempts_trgm_search_idx` instead of walking the recency
+/// index and filtering 500k rows), then join for the response projection and order the (few)
+/// rows. Measured 2.75 ms for a real reference vs ~697 ms through the ordered recency scan; the
+/// common-term case never reaches here because the recency window already returned `take` rows.
+async fn payment_attempts_gin_branch(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "WITH matched AS MATERIALIZED ( \
+             SELECT a.id FROM payment_attempts a WHERE true",
     );
     if let Some(merchant) = parsed.scoped_merchant_id.as_deref().and_then(parse_uuid) {
         builder.push(" AND a.merchant_id = ").push_bind(merchant);
     }
     if let Some(status) = scoped_status(SearchType::PaymentAttempt, parsed.scoped_status.as_deref())
     {
-        builder.push(" AND a.status::text = ").push_bind(status);
+        builder
+            .push(" AND a.status = ")
+            .push_bind(status)
+            .push("::\"AttemptStatus\"");
     }
     builder.push(" AND (");
     let mut first = true;
@@ -488,12 +688,25 @@ async fn payment_attempts(
     ] {
         or_like(&mut builder, &mut first, column, &parsed.term);
     }
-    or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
-    or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
-    builder
-        .push(") ORDER BY a.created_at DESC LIMIT ")
-        .push_bind(take);
+    builder.push(
+        ")) \
+         SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
+                a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, \
+                a.status::text AS status, a.merchant_id, a.created_at, \
+                m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
+                r.code AS rail_code \
+           FROM matched mt \
+           JOIN payment_attempts a ON a.id = mt.id \
+           LEFT JOIN merchants m ON m.id = a.merchant_id \
+           LEFT JOIN rails r ON r.id = a.rail_id \
+          ORDER BY a.created_at DESC, a.id DESC LIMIT ",
+    );
+    builder.push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
+    decode_attempt_candidates(&rows)
+}
+
+fn decode_attempt_candidates(rows: &[PgRow]) -> Result<Vec<SearchCandidate>, sqlx::Error> {
     rows.iter()
         .map(|row| {
             let id: Uuid = row.try_get("id")?;
@@ -589,7 +802,7 @@ async fn cashouts(
     or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
     or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
     builder
-        .push(") ORDER BY c.created_at DESC LIMIT ")
+        .push(") ORDER BY c.created_at DESC, c.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -660,7 +873,7 @@ async fn disputes(
     or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
     or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
     builder
-        .push(") ORDER BY d.created_at DESC LIMIT ")
+        .push(") ORDER BY d.created_at DESC, d.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -760,7 +973,7 @@ async fn adjustments(
     );
     or_like(&mut builder, &mut first, "a.reference", &parsed.term);
     builder
-        .push(") ORDER BY j.created_at DESC LIMIT ")
+        .push(") ORDER BY j.created_at DESC, j.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -838,7 +1051,7 @@ async fn gateways(
     or_like(&mut builder, &mut first, "g.name", &parsed.term);
     or_like(&mut builder, &mut first, "g.operator", &parsed.term);
     builder
-        .push(") ORDER BY g.updated_at DESC LIMIT ")
+        .push(") ORDER BY g.updated_at DESC, g.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -893,7 +1106,7 @@ async fn rails(
     or_like(&mut builder, &mut first, "r.name_en", &parsed.term);
     or_like(&mut builder, &mut first, "r.name_ar", &parsed.term);
     builder
-        .push(") ORDER BY r.updated_at DESC LIMIT ")
+        .push(") ORDER BY r.updated_at DESC, r.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -968,7 +1181,7 @@ async fn routes(
         or_like(&mut builder, &mut first, column, &parsed.term);
     }
     builder
-        .push(") ORDER BY rt.updated_at DESC LIMIT ")
+        .push(") ORDER BY rt.updated_at DESC, rt.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1054,7 +1267,7 @@ async fn users(
     or_like(&mut builder, &mut first, "u.phone", &parsed.term);
     or_like_phone(&mut builder, &mut first, "u.phone", &parsed.phone_variants);
     builder
-        .push(") ORDER BY u.created_at DESC LIMIT ")
+        .push(") ORDER BY u.created_at DESC, u.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1134,7 +1347,7 @@ async fn operator_cases(
         or_like(&mut builder, &mut first, column, &parsed.term);
     }
     builder
-        .push(") ORDER BY oc.created_at DESC LIMIT ")
+        .push(") ORDER BY oc.created_at DESC, oc.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1245,7 +1458,7 @@ async fn gateway_inquiries(
         or_like(&mut builder, &mut first, column, &parsed.term);
     }
     builder
-        .push(") ORDER BY s.created_at DESC LIMIT ")
+        .push(") ORDER BY s.created_at DESC, s.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1354,7 +1567,7 @@ async fn approvals(
     or_like(&mut builder, &mut first, "maker.email", &parsed.term);
     or_like(&mut builder, &mut first, "checker.email", &parsed.term);
     builder
-        .push(") ORDER BY ar.created_at DESC LIMIT ")
+        .push(") ORDER BY ar.created_at DESC, ar.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1440,7 +1653,7 @@ async fn join_requests(
         &parsed.phone_variants,
     );
     builder
-        .push(") ORDER BY j.created_at DESC LIMIT ")
+        .push(") ORDER BY j.created_at DESC, j.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1516,7 +1729,7 @@ async fn kyb_documents(
     or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
     or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
     builder
-        .push(") ORDER BY d.created_at DESC LIMIT ")
+        .push(") ORDER BY d.created_at DESC, d.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1607,7 +1820,7 @@ async fn reconciliation_runs(
     or_like(&mut builder, &mut first, "g.name", &parsed.term);
     or_like(&mut builder, &mut first, "g.operator", &parsed.term);
     builder
-        .push(") ORDER BY rr.created_at DESC LIMIT ")
+        .push(") ORDER BY rr.created_at DESC, rr.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1706,7 +1919,7 @@ async fn aml_cases(
     or_like(&mut builder, &mut first, "r.name", &parsed.term);
     or_like(&mut builder, &mut first, "u.email", &parsed.term);
     builder
-        .push(") ORDER BY c.created_at DESC LIMIT ")
+        .push(") ORDER BY c.created_at DESC, c.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1787,7 +2000,7 @@ async fn aml_screenings(
         &parsed.term,
     );
     builder
-        .push(") ORDER BY s.requested_at DESC LIMIT ")
+        .push(") ORDER BY s.requested_at DESC, s.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1860,7 +2073,7 @@ async fn aml_rules(
     or_like(&mut builder, &mut first, "r.code", &parsed.term);
     or_like(&mut builder, &mut first, "r.name", &parsed.term);
     builder
-        .push(") ORDER BY r.updated_at DESC LIMIT ")
+        .push(") ORDER BY r.updated_at DESC, r.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1921,7 +2134,7 @@ async fn aml_reports(
     or_like(&mut builder, &mut first, "rr.submission_ref", &parsed.term);
     or_like(&mut builder, &mut first, "rr.authority", &parsed.term);
     builder
-        .push(") ORDER BY rr.created_at DESC LIMIT ")
+        .push(") ORDER BY rr.created_at DESC, rr.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -1992,7 +2205,7 @@ async fn credential_sets(
     or_like(&mut builder, &mut first, "g.code", &parsed.term);
     or_like(&mut builder, &mut first, "g.name", &parsed.term);
     builder
-        .push(") ORDER BY cs.updated_at DESC LIMIT ")
+        .push(") ORDER BY cs.updated_at DESC, cs.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()
@@ -2053,7 +2266,7 @@ async fn audit_logs(
     or_like(&mut builder, &mut first, "al.entity_id", &parsed.term);
     or_like(&mut builder, &mut first, "u.email", &parsed.term);
     builder
-        .push(") ORDER BY al.created_at DESC LIMIT ")
+        .push(") ORDER BY al.created_at DESC, al.id DESC LIMIT ")
         .push_bind(take);
     let rows = builder.build().fetch_all(pool).await?;
     rows.iter()

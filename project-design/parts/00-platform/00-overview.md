@@ -129,7 +129,7 @@ Current implementation facts:
 
 - The Rust workspace has **30 library crates and nine binaries** (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch`).
 - `core-rs` mounts **653 routes** from one policy table: admin 437, merchant 126, sandbox 67, checkout 21 and internal 2. `core-rs routes check` fails when a handler exists without a policy or a policy without a handler.
-- PostgreSQL 18 is the only database. The schema is **version 48** with **59 core migrations** under `backend-rs/db/migrations`; `core-rs migrate deploy|status|rehearse|lint` is the migration tool. A separate audit history and log history are applied by the same binary.
+- PostgreSQL 18 is the only database. The schema is **version 48** with **73 core migrations** under `backend-rs/db/migrations`; `core-rs migrate deploy|status|rehearse|lint` is the migration tool. A separate audit history and log history are applied by the same binary.
 - The product scope implemented in code includes:
   - Payment links with single-use and multi-use slots, link cancellation, visible rails and fee breakdowns.
   - A universal rail engine with the declarative phases, 39 transforms, crypto profiles, a scoped SSRF guard and spec importer.
@@ -219,7 +219,7 @@ cargo run -p core-rs -- schema check-sql-objects --strict
 ### Implemented
 
 - The Rust workspace, nine binaries, 30 crates and the four Vapor portals.
-- PostgreSQL 18 schema version 48 with 60 migrations and the full platform domain.
+- PostgreSQL 18 schema version 48 with 73 migrations and the full platform domain.
 - The 653-route core surface, the edge pools and the three mTLS channels plus the Sandbox channel.
 - The double-entry ledger, sharded checkpoints, repair and the shard scaler.
 - Onboarding, KYB, AML, disputes, adjustments, cash-outs, reconciliation and regulatory reporting.

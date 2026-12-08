@@ -485,7 +485,17 @@ impl CoreClient {
                                 let mut collected = Vec::new();
                                 while let Some(chunk) = stream.next().await {
                                     match chunk {
-                                        Ok(chunk) => collected.extend_from_slice(&chunk),
+                                        Ok(chunk) => {
+                                            // A retryable 5xx body is diagnostic only; cap it so a
+                                            // core node (or a broken upstream) cannot grow the
+                                            // edge without bound (Campaign v2 R8).
+                                            if collected.len() as u64 + chunk.len() as u64
+                                                > self.max_response_bytes
+                                            {
+                                                break;
+                                            }
+                                            collected.extend_from_slice(&chunk);
+                                        }
                                         Err(_) => break,
                                     }
                                 }

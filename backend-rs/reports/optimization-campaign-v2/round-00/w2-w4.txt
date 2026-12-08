@@ -1,0 +1,204 @@
+=== W2 Co-Located 8-Service Stack (pgctl-colocated.toml) ===
+--- Running Co-Located Daemons (RSS KB, CPU s) Before Load ---
+    111 postgres               0 502600
+     44 postgres               0 185952
+    132 postgres               0 93904
+    133 postgres               0 82856
+    147 fake-rails-rs          0 75476
+     51 postgres               0 72108
+    109 core-rs                0 67736
+    126 postgres               0 67348
+    130 core-rs                0 59212
+    112 postgres               0 57544
+    169 postgres               0 52832
+    196 postgres               0 41240
+     81 admin-edge             0 35408
+     45 postgres               0 34532
+    167 merchant-edge          0 32668
+     98 checkout-edge          0 30300
+     46 postgres               0 26464
+    134 postgres               0 25592
+    189 object-storage-        0 25028
+    113 postgres               0 24316
+     89 backup-daemon-r        0 23800
+     47 postgres               0 21092
+     49 postgres               0 16788
+     57 valkey-server          0 11468
+     52 postgres               0 10068
+     53 postgres               0  8724
+     48 postgres               0  6096
+warm-up 5s at concurrency 32
+stage concurrency 32 for 20s
+  achieved 1234.20/s success=24684 failure=0 dropped=0 p95=31.4ms p99=49.2ms
+# Payment Gateway stress benchmark — pg-local-bench
+
+- **Target:** `127.0.0.1` (development)
+- **Profile:** `as-deployed`
+- **Scenario:** `checkout-e2e`
+- **Run:** `pg-bench-20261207160236`
+- **Started:** 2026-12-07T16:02:37.603962502+00:00
+- **Finished:** 2026-12-07T16:03:02.608697596+00:00
+- **Env fingerprint:** `791eed816c9978e58610e872e525fa856054de939326729c6a5ba4d04867b95b`
+
+## Readiness
+
+- Merchant: `dev-merchant@payment-gateway.local`
+- API token id: `01a2513e-2615-7566-bf0f-b2ee01e6e9d7`
+- Link pool: 200 links
+- Route-health override: true
+- Velocity rules relaxed: false
+- Edge limits raised: false
+- Fake Rails clean profile: true
+
+Preflight passed.
+
+## Results
+
+| concurrency | achieved/s | success | failure | cutoff | p50 ms | p95 ms | p99 ms | p99.9 ms | max ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 1234.20 | 24684 | 0 | 32 | 24.9 | 31.4 | 49.2 | 194.6 | 331.7 |
+
+`cutoff` is the one request per worker that was still in flight at the window deadline; it is not an error or an admission drop.
+
+## Stress result
+
+- **Max measured throughput:** 1234.20 journeys/s at concurrency 32 (tested up to concurrency 32).
+- **Resource saturation:** reached at concurrency 32 (1234.20/s achieved).
+- **Limiting resource:** `CPU` — CPU busy 88% average, 90% peak.
+- **Throughput plateau:** not detected in the tested stages.
+- **Per-tier CPU at the reference stage:** `core` 331%, `edges` 78%, `fake-rails` 68%, `postgresql` 793%, `redis` 20% (percent of one core; the host has 16 cores).
+- **Hottest tier:** `postgresql`.
+- **Network floor:** ~0 ms RTT × 3 requests = 0 ms per journey. Raw p50 25 ms → **~25 ms server-side estimate** (network ≈ 0% of raw p50).
+- **Headroom at the reference stage:** CPU 12% free, memory 39% free, PostgreSQL connections 82% free.
+
+## Scaling projection
+
+| Scenario | Projected rate | Basis | Confidence |
+| :--- | ---: | :--- | :--- |
+| 2× CPU (same single-node shape) | 2468.4/s | CPU is the limiting resource at 88% average; the workload has roughly linear CPU cost per journey. The DB and lock path must stay below saturation. | medium |
+| 4× CPU (same single-node shape) | 4936.8/s | Same linear CPU assumption, but this is where PostgreSQL WAL, lock waits and the single-primary write path usually stop scaling. Treat it as an upper bound, not a promise. | low |
+| Move PostgreSQL to its own host | 1604.5/s | PostgreSQL is the hottest tier on the co-located box. Separating it removes CPU/disk contention with core and Fake Rails; the ledger remains single-primary, so this raises the ceiling only until DB CPU or WAL becomes limiting. | low |
+
+These are model-based projections from the measured resource point and per-tier CPU shares, not measurements on larger hardware. The ledger remains single-primary; PostgreSQL WAL and lock contention are the usual first limits after CPU.
+
+## Resource use per stage
+
+| concurrency | achieved/s | CPU avg/max | load/core | mem max | DB conn max | locks avg/max | commits/s | WAL MB/s | hottest tier |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 32 | 1234.20 | 88% / 90% | 0.80 | 61% | 18% | 0.8 / 2 | 14748.0 | 86.70 | postgresql 793% |
+
+CPU/load/DB are sample averages (CPU max is the peak 1 Hz interval); locks are waiting `pg_locks` rows. Per-service CPU is in `resources.csv` and `summary.json`.
+
+## Latency (secondary)
+
+Raw journey latency is payer-perspective and includes ~0 ms of network RTT per request. Use the stress result above for capacity decisions; use this section only for a payer-experience SLO.
+
+- **Latency-stable point:** concurrency 32 at 1234.20 journeys/s (p99 ≤ 2500 ms).
+- **First latency breach:** not reached in the tested stages.
+
+## Server during the run
+
+- Samples: 9
+- CPU cores: 16
+- Max 1-minute load: 15.59
+- Max CPU busy: 90%
+- Max iowait: 0%
+- Min available memory: 12551 MiB
+- Max memory used: 61%
+- Max DB backends: 45 (18% of the connection limit)
+- Max waiting locks: 2
+- Commits: 310967
+- Rollbacks: 0
+- WAL bytes: 1937254801
+- Deadlocks: 0
+
+## Notes
+
+- As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.
+- Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.
+- Edge-direct profile: Nginx and public TLS are bypassed; the edge limiter still applies.
+- A temporary HEALTHY route override was used; the cleanup command restores the previous state.
+
+## Reproduce
+
+```bash
+pg-bench run --env <deploy.env> --profile as-deployed --scenario checkout-e2e --closed-loop --stages ...
+```
+
+
+report: reports/bench/pg-bench-20261207160236/report.md
+--- Running Co-Located Daemons (RSS KB, CPU s) After Load ---
+   1341 postgres               4 1798060
+    111 postgres               5 1578840
+    278 postgres               4 1420600
+    112 postgres               5 1328588
+    169 postgres               5 1320116
+    230 postgres               4 1229152
+    126 postgres               5 1226204
+    365 postgres               5 1214416
+    291 postgres               4 1210968
+    276 postgres               5 1210592
+    231 postgres               4 1202756
+    228 postgres               4 1183272
+    301 postgres               4 1176964
+    273 postgres               4 1172700
+    280 postgres               4 1169008
+    275 postgres               4 1167528
+     48 postgres               0 1155204
+    226 postgres               4 1147936
+    300 postgres               4 1143052
+    271 postgres               4 1110984
+    332 postgres               4 1110140
+    224 postgres               4 1107028
+    287 postgres               4 1105552
+    285 postgres               4 1104348
+    289 postgres               4 1101248
+    270 postgres               4 1099552
+    274 postgres               4 1097096
+    282 postgres               4 1096120
+    227 postgres               4 1095052
+    292 postgres               4 1094344
+    225 postgres               4 1094268
+    229 postgres               4 1091404
+    288 postgres               4 1091088
+    286 postgres               3 1088088
+    366 postgres               4 1082684
+    279 postgres               4 1078448
+    281 postgres               4 1075300
+    284 postgres               4 1074652
+    290 postgres               3 1068744
+    346 postgres               3 1060920
+    272 postgres               3 1056632
+    283 postgres               3 1055560
+     45 postgres               0 200568
+    147 fake-rails-rs         15 197648
+     44 postgres               0 185952
+     46 postgres               0 185060
+     47 postgres               0 180556
+    109 core-rs               75 116696
+    132 postgres               0 97364
+    133 postgres               0 87492
+     51 postgres               0 72300
+    130 core-rs                3 64400
+    196 postgres               0 55516
+     98 checkout-edge         17 36096
+     81 admin-edge             0 35408
+    167 merchant-edge          0 33136
+     49 postgres               0 31836
+    134 postgres               0 31748
+    113 postgres               0 29796
+     89 backup-daemon-r        0 24056
+    189 object-storage-        0 23300
+     57 valkey-server          4 11384
+     52 postgres               0 10188
+     53 postgres               0  8724
+=== W4 pg-bench ledger (posters 1,8,16,32,64 @ 15s) ===
+pg-bench ledger: run=pg-bench-ledger-01a2513e-960e-7326-af6b-689f1222b5b5 shards=16 treasury=01a2513e-960e-7326-af6b-68a04448c5d0 wallet=01a2513e-960e-7326-af6b-68a167c27e30
+posters      post/s       ok     fail    p50ms    p95ms      p99ms  cpu_ms/op
+1            1828.9    27436        0     0.52     0.61       0.83      0.088 [D1-D5: OK (32 shards)]
+8            8818.6   132294        0     0.87     1.11       1.35      0.148 [D1-D5: OK (32 shards)]
+16          11174.1   167633        0     1.36     1.91       2.23      0.159 [D1-D5: OK (32 shards)]
+32          10744.1   161194        0     2.74     4.67       6.22      0.162 [D1-D5: OK (32 shards)]
+64           9951.0   149335        0     5.12    14.35      27.73      0.169 [D1-D5: OK (32 shards)]
+=== W2/W4 PANICS CHECK ===
+panics=0

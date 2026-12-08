@@ -1,0 +1,4 @@
+target_rate,achieved_rate,samples,cpu_busy_pct_avg,cpu_busy_pct_max,iowait_pct_avg,load_per_core_avg,mem_used_pct_max,db_backends_max,db_connections_pct_max,active_backends_max,locks_waiting_avg,locks_waiting_max,commits_per_s,wal_mb_per_s,net_rx_mb_per_s,net_tx_mb_per_s,core_cpu_pct,edges_cpu_pct,postgresql_cpu_pct,fake_rails_cpu_pct,redis_cpu_pct,server_p50_estimate_ms,server_p95_estimate_ms,server_p99_estimate_ms
+8.000,7445.600,4,47.911,48.372,0.023,0.968,71.453,42,16.800,9,0.000,0,22445.625,18.580,0.000,0.000,172.000,85.500,373.250,0.250,0.250,1.004,1.316,1.530
+16.000,142909.800,4,61.493,63.324,0.000,0.916,73.470,43,17.200,2,0.000,0,1141.625,1.302,0.000,0.000,0.625,341.375,4.375,0.375,0.125,0.058,0.124,0.258
+32.000,162929.700,4,62.559,64.908,0.008,0.884,75.320,43,17.200,2,0.000,0,30.250,6.899,0.000,0.000,0.750,354.750,0.875,0.125,0.125,0.148,0.287,0.428

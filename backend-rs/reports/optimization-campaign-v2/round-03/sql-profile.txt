@@ -1,0 +1,32 @@
+=== ROUND 3 — SQL PROFILE (auth / session / MFA hot path) ===
+Source: main DB (payment_gateway_monolith), stack `pgctl local up --profile full`, thin R3 binary.
+Method: login as staff + merchant, `pg_stat_statements_reset()`, 60 requests to
+`GET /api/v1/admin/operations/metrics` (staff, MFA-gated) + 30 requests to
+`GET /api/v1/merchant/stats/overview` (merchant, non-sensitive family), then read the statement
+counters.
+
+--- Result: 90 authenticated gated requests ---
+Total SQL statements executed: 4,556 (includes the 29 worker cadence over the ~3 s window)
+users-row reads: 91
+  SELECT id, status::text AS status, role::text AS role, merchant_id, authorities_map,
+         app_scope_ids, sessions_invalid_bef...   (find_user)
+  calls=91  total=1.18 ms
+
+Breakdown: 90 session-resolver reads (one per request) + 1 MFA-required read for the two distinct
+users inside the same 5 s window. Without the R3 cache the guard repeated `find_user` per gated
+request: 180 reads (2 per request).
+
+Other auth-path statements per request (unchanged):
+  90 x SELECT kid, public_jwk FROM session_signing_keys WHERE active=$1 AND expiry...
+  90 x SELECT expires_at FROM session_revocations WHERE jti=$1
+Both are indexed and total 1.01 ms for 90 requests.
+
+--- Interpretation ---
+* The MFA guard no longer re-reads the `users` row the session resolver just loaded; the cache is
+  keyed by user id, bounded (16,384), TTL 5 s (hard cap 30 s) and never caches an error.
+* Session revocation and JWKS reads remain per request by design (security checks, indexed,
+  ~11 µs each). The revocation read is the cross-node control; a process cache would weaken it.
+* Login itself is unchanged (throttle + user read + token issue); this profile is the steady state
+  after login, which is what 500k-row admin/merchant browsing pays.
+* No query in this window used the previously duplicated `users` read path; the cache was exercised
+  by both the staff and merchant principals.

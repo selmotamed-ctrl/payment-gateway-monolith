@@ -3,7 +3,7 @@ id: core.engine
 title: Core Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-domain-flow/src/**
@@ -427,3 +427,9 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.
+
+## Campaign v2 (2026-12-08)
+
+- Flow phases hold the provider's cached `Arc<Vec<FlowStep>>` (no deep clone per phase/step;
+  cancel/resend load once); `render_context_template` resolves from the root maps without cloning
+  them per placeholder; the AML window stats are shared by `Arc`.

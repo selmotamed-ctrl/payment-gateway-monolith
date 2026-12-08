@@ -41,6 +41,23 @@ const ORIGIN_PAYMENTS: &str = "core-back/api/internal/merchant.ts:2627";
 const ORIGIN_DISPUTES: &str = "core-back/api/internal/merchant.ts:2667";
 const ORIGIN_DISPUTE: &str = "core-back/api/internal/merchant.ts:2693";
 const ORIGIN_DISPUTE_ATTACHMENTS: &str = "core-back/api/internal/merchant.ts:2771";
+
+const ATTEMPT_STATUSES: &[&str] = &[
+    "CREATED",
+    "INITIATING",
+    "AWAITING_CUSTOMER",
+    "AUTHORIZING",
+    "VERIFYING",
+    "UNKNOWN",
+    "SUCCEEDED",
+    "FAILED",
+    "EXPIRED",
+    "CANCELLED",
+    "BLOCKED",
+    "PARTIALLY_REFUNDED",
+    "REFUNDED",
+    "DISPUTED",
+];
 const ORIGIN_ATTACHMENT_CONTENT: &str = "core-back/api/internal/merchant.ts:2852";
 const ORIGIN_EXTERNAL_LINK: &str = "core-back/api/internal/merchant.ts:4124";
 const ORIGIN_EXTERNAL_PAYMENT: &str = "core-back/api/internal/merchant.ts:4162";
@@ -504,15 +521,19 @@ pub fn options_kind<'a>(
                         .collect())
                 }
                 "rails" => {
+                    // Drive from the 13-row `rails` table and probe the merchant's attempts with
+                    // `(merchant_id, rail_id)`; the DISTINCT over the whole merchant history was
+                    // a full scan on every payments page load (Campaign v2 R1, R1-A3-05).
                     let mut sql = String::from(
-                        "SELECT DISTINCT pa.rail_id, r.code, r.name_en FROM payment_attempts pa \
-                         JOIN rails r ON r.id = pa.rail_id WHERE pa.merchant_id = $1",
+                        "SELECT r.id AS rail_id, r.code, r.name_en FROM rails r \
+                         WHERE EXISTS (SELECT 1 FROM payment_attempts pa \
+                                        WHERE pa.rail_id = r.id AND pa.merchant_id = $1",
                     );
                     let scoped = scope.as_deref().is_some_and(|entries| !entries.is_empty());
                     if scoped {
                         sql.push_str(" AND pa.application_id = ANY($2::uuid[])");
                     }
-                    sql.push_str(" LIMIT 200");
+                    sql.push_str(") ORDER BY r.code LIMIT 200");
                     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(merchant_id);
                     if let Some(scope) = scope.as_deref() {
                         if scoped {
@@ -700,8 +721,8 @@ pub fn list_applications<'a>(
                 ColumnKind::Text,
             )
             .with("createdAt", "a.created_at", ColumnKind::Timestamp)
-            .with("merchant", "a.merchant_id::text", ColumnKind::Text)
-            .with("applications", "a.id::text", ColumnKind::Text);
+            .with("merchant", "a.merchant_id", ColumnKind::Uuid)
+            .with("applications", "a.id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["name", "businessUseDescription"])
             .with_in("status", "status")
@@ -893,16 +914,16 @@ pub fn list_links<'a>(
             .with("id", "l.id", ColumnKind::Uuid)
             .with("key", "l.key", ColumnKind::Text)
             .with("linkKey", "l.key", ColumnKind::Text)
-            .with("applicationId", "l.application_id::text", ColumnKind::Text)
-            .with("walletId", "l.wallet_id::text", ColumnKind::Text)
+            .with("applicationId", "l.application_id", ColumnKind::Uuid)
+            .with("walletId", "l.wallet_id", ColumnKind::Uuid)
             .with("amount", "l.amount", ColumnKind::Decimal)
             .with("useCount", "l.use_count", ColumnKind::Integer)
             .with("state", "l.state::text", ColumnKind::Text)
             .with("status", "l.state::text", ColumnKind::Text)
             .with("expiresAt", "l.expires_at", ColumnKind::Timestamp)
             .with("createdAt", "l.created_at", ColumnKind::Timestamp)
-            .with("merchant", "ap.merchant_id::text", ColumnKind::Text)
-            .with("applications", "l.application_id::text", ColumnKind::Text);
+            .with("merchant", "ap.merchant_id", ColumnKind::Uuid)
+            .with("applications", "l.application_id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["key"])
             .with_equals("applicationId", "applicationId")
@@ -1230,8 +1251,16 @@ pub fn list_payments<'a>(
             .with("id", "pa.id", ColumnKind::Uuid)
             .with("reference", "pa.reference", ColumnKind::Text)
             .with("status", "pa.status::text", ColumnKind::Text)
-            .with("railId", "pa.rail_id::text", ColumnKind::Text)
-            .with("applicationId", "pa.application_id::text", ColumnKind::Text)
+            .with(
+                "statusFilter",
+                "pa.status",
+                ColumnKind::Enum {
+                    cast: "\"AttemptStatus\"",
+                    allowed: ATTEMPT_STATUSES,
+                },
+            )
+            .with("railId", "pa.rail_id", ColumnKind::Uuid)
+            .with("applicationId", "pa.application_id", ColumnKind::Uuid)
             .with(
                 "totalChargedAmount",
                 "pa.total_charged_amount",
@@ -1249,11 +1278,11 @@ pub fn list_payments<'a>(
             )
             .with("createdAt", "pa.created_at", ColumnKind::Timestamp)
             .with("terminalAt", "pa.terminal_at", ColumnKind::Timestamp)
-            .with("merchant", "pa.merchant_id::text", ColumnKind::Text)
-            .with("applications", "pa.application_id::text", ColumnKind::Text);
+            .with("merchant", "pa.merchant_id", ColumnKind::Uuid)
+            .with("applications", "pa.application_id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["reference"])
-            .with_in("status", "status")
+            .with_in("status", "statusFilter")
             .with_equals("railId", "railId")
             .with_equals("applicationId", "applicationId")
             .with_equals("__merchant", "merchant")
@@ -1367,7 +1396,7 @@ pub fn list_disputes<'a>(
             .with("amount", "d.amount", ColumnKind::Decimal)
             .with("openedAt", "d.opened_at", ColumnKind::Timestamp)
             .with("evidenceDueAt", "d.evidence_due_at", ColumnKind::Timestamp)
-            .with("merchant", "a.merchant_id::text", ColumnKind::Text)
+            .with("merchant", "a.merchant_id", ColumnKind::Uuid)
             .with("applications", "a.application_id::text", ColumnKind::Text);
         let spec = ListSpec::default()
             // TS passes the non-existent Prisma field `disputeRef` (the model is

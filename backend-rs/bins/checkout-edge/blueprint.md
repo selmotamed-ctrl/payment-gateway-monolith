@@ -322,7 +322,7 @@ Coverage:
 
 ## Checkout Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-08
 
 ## 1. Purpose and scope
 
@@ -556,3 +556,8 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 - 2026-11-03: initial canonical part (TypeScript `checkout-back`).
 - 2026-12-02: rewritten for `checkout-edge` (Rust/ntex): 20-entry route table including capture, client-event monetary exemption and Fake Rails aliases, `Last-Event-ID` forwarding, raw/inflated inbound handling, real Rust tests and current gaps.
+
+## Campaign v2 (2026-12-08)
+
+- A retryable 502-504 `Live` body is capped at `max_response_bytes`; a core node or upstream
+  returning an endless chunked body can no longer grow the edge without bound before failover.

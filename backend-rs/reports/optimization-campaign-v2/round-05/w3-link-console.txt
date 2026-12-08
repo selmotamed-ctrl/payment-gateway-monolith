@@ -1,0 +1,13 @@
+[ok] checkout health: HTTP 200 in 0 ms
+[ok] merchant health: HTTP 200 in 0 ms
+[ok] admin health: HTTP 200 in 0 ms
+[ok] fake-rails health: HTTP 200 in 0 ms
+[ok] network RTT: checkout /health median 0.0 ms over 5 probes
+[ok] route health: healthy=["edfali", "evo_pay", "lypay", "moamalat_card", "mobicash", "mpgs", "mypay", "neompay_wallet", "onepay", "sadad", "sahara", "tlync", "yussor"]; unhealthy=[]
+[warn] core Fake Rails egress: local command exited with exit status: 1: cat: /etc/pg/pg-core-back/config.env: No such file or directory
+[warn] checkout payer limit: local command exited with exit status: 1: cat: /etc/pg/pg-checkout-back/config.env: No such file or directory
+[ok] database: merchants=1 links=61159 attempts=212137 journal_lines=1059330 db_size=4258 MB
+[ok] postgresql tuning: shared_buffers=4GB effective_cache_size=16GB max_connections=250 work_mem=16MB
+[warn] sample link payer view: link=pl_eJ4Bn2O_SdSO7SKQ visibleRails=0 excludedRails=0
+preflight blockers:
+  - sample link payer view: link=pl_eJ4Bn2O_SdSO7SKQ visibleRails=0 excludedRails=0

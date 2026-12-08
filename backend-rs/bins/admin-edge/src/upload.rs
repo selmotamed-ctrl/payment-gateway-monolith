@@ -155,6 +155,16 @@ pub fn parse_multipart(
         if content_end >= 2 && body.get(content_end - 2..content_end) == Some(b"\r\n") {
             content_end -= 2;
         }
+        // A part whose delimiter immediately follows the header block has no content; without
+        // this guard `content_end` could fall below `content_start` and the slice below panics
+        // (Campaign v2 R7, admin multipart DoS).
+        if content_end < content_start {
+            return Err(ApiError::new(
+                400,
+                "UPLOAD_INVALID",
+                "The multipart payload could not be parsed",
+            ));
+        }
         let mut name = None;
         let mut filename = None;
         let mut part_type = "application/octet-stream".to_owned();

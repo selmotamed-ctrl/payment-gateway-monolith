@@ -27,7 +27,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart};
@@ -598,7 +599,63 @@ pub struct CommunicationConfiguration {
 /// `mergedEmail`/`mergedSms`: an explicit admin value wins, a blank one falls through, and the
 /// channel is `configured` only when it is enabled and has no missing field. A setting that is
 /// disabled by an administrator (`enabled=false`) wins over a later bootstrap.
+#[derive(Clone)]
+struct CachedCommunicationConfiguration {
+    at: Instant,
+    config: CommunicationConfiguration,
+}
+
+/// One-entry, 30 s TTL cache of the communication settings snapshot. Platform-setting writes
+/// happen in the core process; a worker accepts up to the TTL of staleness and never caches a
+/// failed load. `WORKER_COMMUNICATION_CONFIG_TTL_MS=0` disables it.
+static COMMUNICATION_CONFIG_CACHE: Mutex<Option<CachedCommunicationConfiguration>> =
+    Mutex::new(None);
+
+/// Clears the cached snapshot (tests and an explicit configuration bootstrap).
+pub fn reset_communication_config_cache() {
+    *COMMUNICATION_CONFIG_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+fn communication_config_ttl_ms() -> u64 {
+    std::env::var("WORKER_COMMUNICATION_CONFIG_TTL_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(30_000)
+        .min(300_000)
+}
+
 pub async fn load_communication_configuration(
+    pool: &PgPool,
+    vault: Option<&dyn NotificationAddressVault>,
+) -> Result<CommunicationConfiguration, WorkerError> {
+    let ttl = communication_config_ttl_ms();
+    if ttl > 0 {
+        let cached = COMMUNICATION_CONFIG_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|cached| cached.at.elapsed() < Duration::from_millis(ttl))
+            .map(|cached| cached.config.clone());
+        if let Some(config) = cached {
+            return Ok(config);
+        }
+    }
+    let config = load_communication_configuration_uncached(pool, vault).await?;
+    if ttl > 0 {
+        *COMMUNICATION_CONFIG_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(CachedCommunicationConfiguration {
+                at: Instant::now(),
+                config: config.clone(),
+            });
+    }
+    Ok(config)
+}
+
+async fn load_communication_configuration_uncached(
     pool: &PgPool,
     vault: Option<&dyn NotificationAddressVault>,
 ) -> Result<CommunicationConfiguration, WorkerError> {
@@ -665,7 +722,7 @@ async fn load_communication_secrets(
     .bind(&keys)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .map_err(|error| WorkerError::Failed(format!("communication secrets: {error}")))?;
     for row in &rows {
         let key: String = row.try_get("key").map_err(config_error)?;
         let version: i32 = row.try_get("version").map_err(config_error)?;
@@ -680,9 +737,14 @@ async fn load_communication_secrets(
         let Some(vault) = vault else {
             continue;
         };
-        let Some(plaintext) = vault.open(&ciphertext) else {
-            continue;
-        };
+        // A stored secret that cannot be decrypted is an error, not "unconfigured": caching the
+        // failed open for 30 s would make every delivery in the window fail as
+        // CHANNEL_NOT_CONFIGURED (Adversarial R2-ADV-05).
+        let plaintext = vault.open(&ciphertext).ok_or_else(|| {
+            WorkerError::Failed(format!(
+                "communication secret {key}:{field} could not be decrypted"
+            ))
+        })?;
         secrets.insert(format!("{key}:{field}"), plaintext);
     }
     Ok(secrets)
@@ -927,12 +989,55 @@ pub async fn record_communication_delivery(
 }
 
 /// The template lookup (`repositories.notifications.findTemplate`).
+#[derive(Clone)]
+struct CachedTemplate {
+    at: Instant,
+    row: NotificationTemplateRow,
+}
+
+const TEMPLATE_CACHE_MAX: usize = 256;
+type TemplateCache = Mutex<Vec<((String, String, String), CachedTemplate)>>;
+static TEMPLATE_CACHE: TemplateCache = Mutex::new(Vec::new());
+
+fn template_ttl_ms() -> u64 {
+    std::env::var("WORKER_NOTIFICATION_TEMPLATE_TTL_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(60_000)
+        .min(300_000)
+}
+
+/// Clears the template cache (tests and an explicit template publish).
+pub fn reset_notification_template_cache() {
+    TEMPLATE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 pub async fn find_notification_template(
     pool: &PgPool,
     code: &str,
     channel: NotificationChannelKind,
     lang: NotificationLanguage,
 ) -> Result<Option<NotificationTemplateRow>, WorkerError> {
+    let key = (
+        code.to_owned(),
+        channel.as_str().to_owned(),
+        lang.as_str().to_owned(),
+    );
+    let ttl = template_ttl_ms();
+    if ttl > 0 {
+        let mut cache = TEMPLATE_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, cached)) = cache.iter().find(|(seen, _)| *seen == key) {
+            if cached.at.elapsed() < Duration::from_millis(ttl) {
+                return Ok(Some(cached.row.clone()));
+            }
+        }
+        cache.retain(|(_, cached)| cached.at.elapsed() < Duration::from_millis(ttl));
+    }
     let row = sqlx::query(
         "SELECT code, channel::text AS channel, lang::text AS lang, subject_template, body_template,
                 confidentiality_class::text AS confidentiality_class
@@ -955,7 +1060,7 @@ pub async fn find_notification_template(
     let class_text: String = row
         .try_get("confidentiality_class")
         .map_err(template_error)?;
-    Ok(Some(NotificationTemplateRow {
+    let template = NotificationTemplateRow {
         code: row.try_get("code").map_err(template_error)?,
         channel: NotificationChannelKind::parse(&channel_text)
             .unwrap_or(NotificationChannelKind::InApp),
@@ -963,7 +1068,26 @@ pub async fn find_notification_template(
         subject_template: row.try_get("subject_template").map_err(template_error)?,
         body_template: row.try_get("body_template").map_err(template_error)?,
         confidentiality_class: parse_confidentiality(&class_text),
-    }))
+    };
+    if ttl > 0 {
+        let mut cache = TEMPLATE_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= TEMPLATE_CACHE_MAX {
+            cache.retain(|(_, cached)| cached.at.elapsed() < Duration::from_millis(ttl));
+            if cache.len() >= TEMPLATE_CACHE_MAX {
+                cache.clear();
+            }
+        }
+        cache.push((
+            key,
+            CachedTemplate {
+                at: Instant::now(),
+                row: template.clone(),
+            },
+        ));
+    }
+    Ok(Some(template))
 }
 
 fn template_error(error: sqlx::Error) -> WorkerError {

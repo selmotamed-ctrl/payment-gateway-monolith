@@ -1,0 +1,2 @@
+target_rate,achieved_rate,success,failure,dropped,duration_s,p50_ms,p90_ms,p95_ms,p99_ms,p999_ms,max_ms,started_at,finished_at
+4.000,1001.902,524392,377320,0,900.000,5.826,6.992,7.365,8.378,55.254,227.977,1796686284,1796687184

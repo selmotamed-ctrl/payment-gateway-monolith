@@ -86,7 +86,14 @@ fn transactions_columns() -> ColumnMap {
         .with("createdAt", "pa.created_at", ColumnKind::Timestamp)
         .with("updatedAt", "pa.updated_at", ColumnKind::Timestamp)
         .with("terminalAt", "pa.terminal_at", ColumnKind::Timestamp)
-        .with("statusFilter", "pa.status::text", ColumnKind::Text)
+        .with(
+            "statusFilter",
+            "pa.status",
+            ColumnKind::Enum {
+                cast: "\"AttemptStatus\"",
+                allowed: ATTEMPT_STATUSES,
+            },
+        )
         .with("status", "pa.status", ColumnKind::Text)
         .with("envFilter", "pa.env::text", ColumnKind::Text)
         .with("applicationId", "pa.application_id", ColumnKind::Uuid)
@@ -328,7 +335,10 @@ pub async fn transactions(
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, TRANSACTIONS_FROM).await?;
+    // `TRANSACTIONS_FROM` joins one-to-one on NOT NULL primary/unique keys and no filter
+    // references a joined alias, so the count can use the driving table alone
+    // (Campaign v2 R1; same pattern as admin transactions).
+    let total = support::count_rows(pool, &built, "payment_attempts pa").await?;
 
     let attempt_ids: Vec<String> = rows
         .iter()
@@ -526,6 +536,23 @@ pub async fn applications(
 // ------------------------------------------------------------------ wallets
 
 const WALLETS_FROM: &str = "wallets w";
+
+const ATTEMPT_STATUSES: &[&str] = &[
+    "CREATED",
+    "INITIATING",
+    "AWAITING_CUSTOMER",
+    "AUTHORIZING",
+    "VERIFYING",
+    "UNKNOWN",
+    "SUCCEEDED",
+    "FAILED",
+    "EXPIRED",
+    "CANCELLED",
+    "BLOCKED",
+    "PARTIALLY_REFUNDED",
+    "REFUNDED",
+    "DISPUTED",
+];
 
 const WALLETS_COLUMNS: &[&str] = &[
     "w.id AS id",

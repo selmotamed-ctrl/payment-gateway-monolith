@@ -3,7 +3,7 @@ id: deploy.backup
 title: Backup Daemon
 status: implemented
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 verified_against: rust-deploy-engine-pgctl+working-tree
 code:
   - backend-rs/bins/backup-daemon-rs/src/**
@@ -280,3 +280,6 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust `backup-daemon-rs`; the Bun daemon, `node:tls` bridge and `walFetchCli.ts` are retired.
 - 2026-12-03: fixed the ntex entry point and `/{tail}*` route (all `/v1/...` routes 404ed), redirected the local WAL spool/staging and set `WAL_FETCH_BIN`; verified a 42.7 MB full backup and a passing restore drill including object-storage parity.
+- 2026-12-08: WAL segment sealing uses `zstd -3 -T1` (full-cluster tars keep level 6/`-T0`); the
+  S3/SSH-primary WAL mirror deletes its download temp on success and failure; the drill decrypt
+  preallocation is capped at 8 MiB. Envelope/AAD/tag bytes are unchanged.

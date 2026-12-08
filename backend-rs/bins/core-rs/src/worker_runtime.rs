@@ -519,6 +519,8 @@ pub struct LifecycleSettings {
     pub merchant_webhook_disable_after_days: i64,
     pub outbox_max_attempts: i32,
     pub outbox_retention_ms: i64,
+    pub outbox_notification_interval_ms: i64,
+    pub outbox_notification_batch_size: i64,
 }
 
 impl LifecycleSettings {
@@ -575,6 +577,17 @@ impl LifecycleSettings {
             merchant_webhook_batch_size: count(env, "WORKER_MERCHANT_WEBHOOK_BATCH_SIZE", 50)?
                 .clamp(1, 1_000),
             merchant_webhook_timeout_ms: millis(env, "MERCHANT_WEBHOOK_TIMEOUT_MS", 10_000)?,
+            outbox_notification_interval_ms: count(
+                env,
+                "WORKER_OUTBOX_NOTIFICATION_INTERVAL_MS",
+                5_000,
+            )?,
+            outbox_notification_batch_size: count(
+                env,
+                "WORKER_OUTBOX_NOTIFICATION_BATCH_SIZE",
+                50,
+            )?
+            .clamp(1, 1_000),
             merchant_webhook_concurrency: usize::try_from(
                 count(env, "MERCHANT_WEBHOOK_CONCURRENCY", 8)?.clamp(1, 64),
             )
@@ -786,6 +799,12 @@ impl WorkerSettings {
             interval_ms: millis(env, "WORKER_POLL_INTERVAL_MS", 5_000)?,
             batch_size,
             claim_lease_seconds,
+            reconcile_every_ticks: u64::try_from(count(
+                env,
+                "WORKER_POLL_RECONCILE_EVERY_TICKS",
+                12,
+            )?)
+            .unwrap_or(12),
             ..PollConfig::default()
         };
         let inbox = InboxConfig {
@@ -1749,7 +1768,10 @@ async fn start_inner(
                     ..RegulatoryReportConfig::default()
                 });
         let config = ComplianceWorkersConfig {
-            periodic_screening: Some(PeriodicScreeningConfig::default()),
+            periodic_screening: Some(PeriodicScreeningConfig {
+                interval_ms: millis(env, "WORKER_PERIODIC_SCREENING_INTERVAL_MS", 60_000)?,
+                ..PeriodicScreeningConfig::default()
+            }),
             kyb_expiry: Some(KybExpiryConfig {
                 interval_ms: settings.compliance.kyb_expiry_interval_ms.max(1),
                 batch_size: settings.compliance.kyb_expiry_batch_size,
@@ -1844,6 +1866,8 @@ async fn start_inner(
             outbox_notification: Some({
                 let mut config = OutboxNotificationConfig::new(pool.clone());
                 config.claim_lease_seconds = settings.poll.claim_lease_seconds.max(1);
+                config.interval_ms = settings.lifecycle.outbox_notification_interval_ms.max(1);
+                config.batch_size = settings.lifecycle.outbox_notification_batch_size.max(1);
                 config
             }),
             // `WORKER_BACKGROUND_JOBS_ENABLED=false` with `..._DRAINED_EXTERNALLY=true` hands the

@@ -1,0 +1,1 @@
+pg-bench: request to http://127.0.0.1:14102/api/v1/merchant/auth/login failed: error sending request for url (http://127.0.0.1:14102/api/v1/merchant/auth/login): client error (Connect): tcp connect error: Connection refused (os error 111)

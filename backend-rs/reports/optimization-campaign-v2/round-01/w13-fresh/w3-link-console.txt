@@ -1,0 +1,4 @@
+warm-up 2s at concurrency 8
+stage concurrency 8 for 10s
+  achieved 233900.30/s success=1721 failure=2337282 dropped=0 p95=0.0ms p99=0.1ms
+stage concurrency 16 for 10s

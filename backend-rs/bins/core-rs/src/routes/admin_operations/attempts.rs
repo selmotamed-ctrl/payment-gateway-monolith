@@ -213,6 +213,14 @@ fn list_columns() -> ColumnMap {
         .with("id", "a.id", ColumnKind::Uuid)
         .with("createdAt", "a.created_at", ColumnKind::Timestamp)
         .with("status", "a.status::text", ColumnKind::Text)
+        .with(
+            "statusFilter",
+            "a.status",
+            ColumnKind::Enum {
+                cast: "\"AttemptStatus\"",
+                allowed: ATTEMPT_STATUSES,
+            },
+        )
         .with("requestedAmount", "a.requested_amount", ColumnKind::Decimal)
         .with("amount", "a.requested_amount", ColumnKind::Decimal)
         .with("currency", "a.currency", ColumnKind::Text)
@@ -224,7 +232,7 @@ fn list_columns() -> ColumnMap {
 
 fn list_spec(support: bool) -> ListSpec {
     let mut spec = ListSpec::default()
-        .with_in("status", "status")
+        .with_in("status", "statusFilter")
         .with_in("railId", "railId")
         .with_in("gatewayId", "gatewayId")
         .with_in("merchantId", "merchantId")
@@ -357,8 +365,19 @@ async fn list(
          EXISTS (SELECT 1 FROM operator_cases oc
                  WHERE oc.attempt_id = a.id AND oc.state <> 'RESOLVED') AS has_open_case"
     );
-    let rows = fetch_list(&state.pools.main, &built, &projection, from, Some(&extra)).await?;
-    let total = count_list(&state.pools.main, &built, from, Some(&extra)).await?;
+    // Every INNER join above is on a NOT NULL foreign key, so the COUNT cannot change the row
+    // count unless a filter references a joined alias. Only `gatewayId` reaches `rail_routes`;
+    // at 500k rows the five-join count cost 84 ms versus ~15 ms for the bare table
+    // (Campaign v2 R1). Both statements run concurrently so the endpoint is max(page, count).
+    let count_from = if query_string(request, "gatewayId").is_some() {
+        "payment_attempts a JOIN rail_routes rr ON rr.id = a.route_id"
+    } else {
+        "payment_attempts a"
+    };
+    let (rows, total) = tokio::try_join!(
+        fetch_list(&state.pools.main, &built, &projection, from, Some(&extra)),
+        count_list(&state.pools.main, &built, count_from, Some(&extra)),
+    )?;
     let items: Vec<Value> = rows
         .iter()
         .map(|row| {

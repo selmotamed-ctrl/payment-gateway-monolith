@@ -3,8 +3,8 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-06
-verified_against: checkout-optimization-audit-2026-12-06
+last_verified: 2026-12-07
+verified_against: campaign-v2-r1-2026-12-07
 code:
   - backend-rs/db/migrations/**
   - backend-rs/db/migrations.sha256
@@ -45,7 +45,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **60 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **73 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **526 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -111,6 +111,7 @@ The history is generated in the migration catalog; the phases are:
 | Evolution (schema 48) | `20261201090000_evolution_database_v2`, `20261201090100_evolution_v2_concurrent_indexes` | runtime roles/RLS, balanced-entry trigger + `payload_hash`, `payment_attempt_details`, partitioned v2 queues, archives, `rm_ledger_daily_balances`, concurrent indexes |
 | Checkout hot-path indexes (schema 48) | `20261206150000_ledger_projection_shards_and_hot_indexes` | shards `rm_ledger_daily_balances` by `shard_id` + summary view, `merchant_events` dedupe index, AML covering indexes |
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
+| Campaign v2 hot paths (schema 48) | `20261207010000_r1_ledger_shards_trigger_hot_indexes` … `20261207080000_r9_outbox_autovacuum_and_index`, `20261207120000_v2_r1_created_keyset_index`, `20261207121000_v2_r1_merchant_read_indexes`, `20261207122000_v2_r1_search_recency_indexes` | ledger/shard trigger + route/AML/reporting-rules indexes, outbox autovacuum; `payment_attempts (created_at DESC, id DESC)` for the admin list/search recency window, `payment_attempts (merchant_id, rail_id)` and `adjustments (source_attempt_id)`, ordered-scan indexes for the secondary search providers; index-only 20k search window (covering index, replaces the plain created/id index); grace-expiry partial index; unused `created_at_tz` index dropped |
 
 ### 3.4 Constraints and triggers
 
@@ -136,7 +137,7 @@ Four layers:
 
 1. baseline FK/uniques;
 2. worker-claim partial indexes (`outbox_events_unprocessed_idx`, `audit_outbox_unshipped_idx`, active attempt expiry/poll, inbound/background jobs/notifications);
-3. covering/BRIN/keyset indexes (`journal_lines_entry_id_created_at_idx` and `journal_lines_account_id_cov_idx` with INCLUDE payloads, `journal_lines_shard_seq_idx`, `payment_attempts_merchant_keyset_cov_idx`, `journal_entries_created_at_idx`, `journal_entries_trgm_search_idx`, gateway wire-log and dedupe indexes);
+3. covering/BRIN/keyset indexes (`journal_lines_entry_id_created_at_idx` and `journal_lines_account_id_cov_idx` with INCLUDE payloads, `journal_lines_shard_seq_idx`, `payment_attempts_merchant_keyset_cov_idx`, `payment_attempts_search_recency_cov_idx` `(created_at DESC, id DESC) INCLUDE (search columns, merchant_id)` for the admin transaction list and the index-only search recency window, `payment_attempts_merchant_rail_idx`, `journal_entries_created_at_idx`, `journal_entries_trgm_search_idx`, gateway wire-log and dedupe indexes);
 4. trigram GIN indexes for search candidates.
 
 `journal_lines` is monthly range-partitioned by `created_at`, with a default partition and the `ensure_journal_line_partitions(months_ahead)` function (security-definer, bounded) run by the partition worker and deploy. Every partition keeps `autovacuum_vacuum_insert_scale_factor = 0.01` and `autovacuum_vacuum_insert_threshold = 1000` so Index-Only Scans see the Visibility Map. A truncate guard is installed on the parent and every partition. Evolution adds concurrent indexes on the hot control-plane tables.
@@ -223,7 +224,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -253,7 +254,7 @@ Fresh install: `migrate deploy` runs the 60 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 60 migrations and a boot gate.
+- Schema 48 with 73 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (526) and DDL snapshot/codegen gates.

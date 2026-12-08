@@ -99,7 +99,7 @@ Current facts:
 
 - **30 library crates and 9 binaries.**
 - **653 mounted core routes** from one policy table: admin 437, merchant 126, sandbox 67, checkout 21, internal 2.
-- **Schema version 48 with 59 core migrations** under `backend-rs/db/migrations`, applied by `core-rs migrate`.
+- **Schema version 48 with 73 core migrations** under `backend-rs/db/migrations`, applied by `core-rs migrate`.
 - The finalization gate ran `cargo nextest run --workspace --no-fail-fast` against a fresh PostgreSQL 18 + Redis: **5,301 passed / 3 skipped / 0 failed**, plus doc tests, `cargo fmt`, `cargo clippy -D warnings`, `core-rs migrate lint` (59), `core-rs routes check` (653), the schema/sql-only gates, the golden-vector manifest and `git diff --check`.
 
 This part describes the Rust architecture: the crate map, the HTTP dispatcher and policy registry, the data/money model, the domain engines, the workers, the deploy tooling and the verification strategy. Detailed API contracts live in the Core Back parts; the topology, security, runtime and observability are in the sibling `00-platform` parts.
@@ -175,7 +175,7 @@ Core `/health` reports queue, leader, worker health, release and commit. The opt
 
 - `pg-db` parses the URL, opens bounded `sqlx` pools, opens read replicas with lag-aware routing, validates the schema gate `[N-1, N]`, checks the execution plane and provides the leader-election connection.
 - Migrations are `backend-rs/db/migrations/*/migration.sql`, checksummed in `migrations.sha256` and applied by the checksummed migration runner in `bins/core-rs/src/migrate` (compatible with the historical migration layout). `migrate status|rehearse|lint|deploy|resolve|reset` are the operator commands. The audit and log histories are separate.
-- Schema 48 has 60 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current.
+- Schema 48 has 73 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current.
 - `README.md`/`schema-snapshot.sql` are the introspection source for the generated schema catalogue used by the report engine.
 
 ### 4.2 Money

@@ -1,0 +1,54 @@
+=== ROUND 2 — SQL PROFILE (29 workers idle tax, scale DB 500k) ===
+Source: round-02/w6/w6-idle-and-scale.txt (60 s windows, pg_stat_statements, scale DB
+payment_gateway_monolith_scale, 500k attempts / 1,200 merchants / 62k journal lines).
+Durability: synchronous_commit=on, fsync=on.
+
+--- 60 s IDLE, FIRST WINDOW (stack just started; backlog drain) ---
+idle_sql_calls=8336  idle_sql_per_s=138.93  core_cpu=0.25 s (0.42%)  pg_exec=425.61 ms
+R1 same window: 168.00 SQL/s.  R0: 182.25 SQL/s.
+
+  calls | total_ms | rows | sql
+  1116  |     6.08 | 1116 | SELECT ... FROM payment_attempts WHERE id=$1 FOR KEY SHARE      (poll/expiry locks)
+   810  |     0.30 |    0 | BEGIN
+   810  |     0.20 |    0 | COMMIT
+   600  |   115.34 |  600 | UPDATE payment_attempts SET next_check_at=$2, updated_at=now()
+                          WHERE id=$1 AND next_check_at IS DISTINCT FROM $2          (R2 no-op guard)
+   600  |     2.31 |   42 | SELECT id FROM operator_cases WHERE kind=$1 AND attempt_id=$2 AND state<>...
+   600  |     2.25 |    0 | SELECT ... FROM gateway_inquiry_schedules WHERE attempt_id=$1 ...
+   558  |    38.21 |  558 | INSERT INTO operator_cases ...                (one-time case backlog drain,
+   558  |     9.62 |  558 | INSERT INTO operator_case_events ...          R2 ON CONFLICT dedupes repeats)
+   308  |    12.40 |  308 | UPDATE notifications SET status='SENT' ...
+   292  |    12.07 |  292 | UPDATE notifications SET status=$1, attempts=$2 ...
+   292  |     5.76 |  292 | INSERT INTO communication_channel_status ...
+   100  |    55.03 |  100 | WITH s AS ( ... shard checkpoints ... )       (ledger checkpoints, 0.55 ms)
+
+--- 60 s IDLE, STEADY STATE (after 300 s settle) ---
+idle_sql_calls=3315  idle_sql_per_s=55.25  core_cpu=0.24 s (0.40%)  pg_exec=107.31 ms
+R1 same measurement: 96.63 SQL/s.  R0: not measured (first window only).
+
+  calls | total_ms | rows | sql
+   600  |     4.06 |  600 | SELECT ... FROM payment_attempts ... (poll worker, 10/s)
+   301  |     1.45 |  301 | SELECT email, phone FROM users WHERE id=$1        (notification worker)
+   301  |     5.50 |  301 | INSERT INTO communication_channel_status ...
+   301  |    12.51 |  301 | UPDATE notifications SET status='SUPPRESSED' ...  (email channel: recipients
+   299  |    11.98 |  299 | UPDATE notifications SET status=$1, provider_message_id=$2 ...   without phone:
+   261  |     0.07 |    0 | COMMIT                                              notification worker runs at
+   261  |     0.15 |    0 | BEGIN                                               its documented cadence)
+   106  |     0.29 |  106 | SELECT ... FROM rail_routes WHERE id=$1 FOR KEY SHARE
+   102  |     0.40 |  102 | SELECT id FROM operator_cases WHERE kind=$1 AND subject_key=$2 AND state<>...
+    77  |     7.83 |   77 | SELECT pg_backend_pid(), EXISTS (SELECT 1 FROM pg_locks ...)  (leader re-proof, R2
+                                                                        keeps it every singleton tick)
+    50  |     0.76 |   50 | INSERT INTO operator_case_events ... 'SOURCE_CLEARED'
+    50  |     1.69 |   50 | INSERT INTO audit_log ...
+
+--- Interpretation ---
+* The 42.8% steady-state drop (96.63 -> 55.25 SQL/s) comes from: poll reconcile every 12 ticks
+  (~60 s instead of 5 s: the 600/min inquiry-schedule SELECT is unchanged but the reconcile
+  SELECT/UPDATE burst is gone), `next_check_at IS DISTINCT FROM` (600 UPDATEs still attempt but
+  only changed rows write), and the keyed-case ON CONFLICT insert (the 558 one-time case INSERTs
+  no longer repeat every tick; SOURCE_CLEARED auto-resolution now runs once per condition).
+* Remaining idle floor is well understood: 10/s poll attempt reads (SELECT ... FOR KEY SHARE),
+  10/s notification status updates (email channel has no phone on most seeded users -> SUPPRESSED),
+  leader re-proof, checkpoint/expiry ticks. R2 proved the worker cadence is now the dominant,
+  intended cost; R6 will cut the per-request CPU, not the cadence.
+* CPU is 0.40% of one core for the whole 29-worker set (was 0.70% at R0 first window).

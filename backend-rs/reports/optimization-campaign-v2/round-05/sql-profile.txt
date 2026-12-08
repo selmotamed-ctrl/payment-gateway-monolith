@@ -1,0 +1,61 @@
+=== ROUND 5 — SQL / BUILD PROFILE (fat LTO midpoint, fresh install, batteries) ===
+Host: i5-14400F (10C/16T), 31 GiB, Garuda Linux. PostgreSQL 18.6 on 55432
+(synchronous_commit=on, fsync=on, shared_buffers=4GB, effective_cache_size=16GB).
+All binaries rebuilt with lto=fat, codegen-units=1, -C target-cpu=native (9m05s, ten binaries).
+
+--- W9 fresh install (empty database payment_gateway_monolith_w9) ---
+migrations applied: 73   schema_version=48
+seed base: 20 settings, 33 GL accounts, 13 gateways/rails/routes, 26 credential sets, 13 help guides
+seed fake-rails: 26 environments, 2 widgets, 11 webhook channels, 22 credential sets
+dev users: 10 users total
+counts before smoke: attempts=0 links=0 journal=0
+pg-bench as-deployed closed-loop C=2, 15s: **283.80 journeys/s**, 0 failures, p50 7.9ms, p99 12.6ms
+after smoke: attempts=4,952, links=20, journal_entries=4,948
+R0 W9 was 295.40 j/s: -3.9% (single stage, fat-vs-fat, run noise; 0 errors)
+
+--- W1 checkout-e2e (main DB, fresh) ---
+concurrency 8/16/32/64/96/128 -> 976.3 / 1,279.0 / **1,360.4** / 1,291.9 / 1,251.7 / 1,242.4 j/s
+0 failures in every stage; p50 7.9/14.5/22.6/47.9/... ms
+R0 1,284.55 @ C=32; R1 1,247.85 @ C=32 => R5 **+5.9% vs R0, +9.0% vs R1**.
+
+--- W3 mixed / page / link-create ---
+mixed C=8/16/32/64: 1,589.3 / 1,977.0 / **2,112.8** / 2,088.1 j/s, 0 failures
+  (R1 1,984.9 @ C=32 => +6.4%)
+checkout-page C=8/16: 26,878 / 34,103, 0 failures; C=32 hit the external limiter
+  (79,794 achieved with 489k 429s; the safe stage is C<=16; R1 page 36,398 @ C=8 => +27% at C=16)
+link-create C=8: **9,006 j/s**, 82,613 x 201, 7,447 x 429 (rate-limited, 8%)
+  (R1 7,762 @ C=8 => +16%); C=16/32 are limiter-bound by design.
+
+--- Fake Rails benchmark acceleration (environment note) ---
+The R0/R1 benchmark config enabled Fake Rails fast-test flags; the copied config used for the
+first R5 attempts did not, which made every gateway call fsync SQLite (p50 25-42 ms) and capped the
+whole checkout path at ~340 j/s with a concurrency convoy. Setting the documented benchmark-only
+flags (FAKE_RAILS_FAST_TEST/NO_SYNC/SKIP_STEP_EVENTS/FAST_ACCOUNTS/IN_MEMORY_TX) restored gateway
+p50 to ~0-2 ms and the fat-build throughput above. These flags are local benchmark config only and
+are not deploy defaults.
+
+--- durability / floor checks ---
+SHOW synchronous_commit = on; SHOW fsync = on (benchmark cluster).
+--- W2 co-located (core+sandbox+edges+Fake Rails+object storage+backup, C=32, 20s) ---
+1,316.95 journeys/s, 26,339 ok, 0 failures, p50 23.5 ms, p99 36.1 ms, CPU avg/max 86/87%
+R0 1,234.20; R1 1,233.40 => R5 +6.7% / +6.8%
+
+--- W4 direct pg_ledger posters (app stack stopped, 15s each) ---
+posters 1/8/16/32/64 -> 1,853.8 / 8,972.2 / **11,670.1** / 11,550.4 / 10,371.4 posts/s
+0 failures; p50 0.51/0.86/1.31/2.58/4.92 ms; cpu_ms/op 0.086/0.146/0.156/0.156/0.167
+D1-D5 OK at every stage (32 shards).
+R0 11,174.1 @16; R1 11,318.9 => R5 +4.4% / +3.1%.
+
+--- W6 500k scale matrix (scale DB, 521k attempts; 60s idle windows) ---
+idle first 49.00 SQL/s (0.63% CPU); steady 51.52 SQL/s (0.70% CPU)  [R1 96.63; R2 55.25]
+admin.transactions p1 / p500 / listonly / cursor.p2: 12.41 / 58.82 / 7.90 / 8.01 ms
+admin.search.global: 91.34 ms; journal entries: 10.45 ms; dashboard: 30.98 ms
+merchant.payments: 2.47 ms; merchant.wallets: 22.91 ms; summary export: 4.63 ms
+(All HTTP 200; the 500k gains from R1 hold under the fat build.)
+
+--- W8 adversarial (fat build) ---
+double-confirm 64-way: 64 x 2xx / SUCCEEDED, 1 journal entry
+duplicate-idempotency initiate 64-way: 1 attempt, 64 ok, 0 x 5xx
+single-use link 64-way: {ok=1, 409=63}, 0 x 500, link slots used 1
+cross-tenant probe: link 404, wallet 404, 0 leaked payments
+service log panics: 0

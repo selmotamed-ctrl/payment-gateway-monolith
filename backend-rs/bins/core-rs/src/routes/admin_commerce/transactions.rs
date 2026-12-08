@@ -33,6 +33,14 @@ const LIST_FROM: &str = "payment_attempts pa \
      JOIN gateways g ON g.id = rt.gateway_id \
      LEFT JOIN gateway_settings gs ON gs.gateway_version_id = pa.gateway_version_id";
 
+/// The COUNT only needs the joins a filter actually references. Every foreign key on
+/// `payment_attempts` is NOT NULL, so the INNER joins above cannot change the row count;
+/// only the gateway filter reaches `rail_routes`. At 500k rows the five-join count cost
+/// 84 ms versus ~15 ms for the bare table (Campaign v2 R1).
+const LIST_COUNT_FROM: &str = "payment_attempts pa";
+const LIST_COUNT_FROM_GATEWAY: &str =
+    "payment_attempts pa JOIN rail_routes rt ON rt.id = pa.route_id";
+
 const LIST_COLUMNS: &[&str] = &[
     "pa.id AS id",
     "pa.created_at AS created_at",
@@ -203,8 +211,15 @@ fn list_columns() -> ColumnMap {
     ColumnMap::new()
         .with("createdAt", "pa.created_at", ColumnKind::Timestamp)
         .with("updatedAt", "pa.updated_at", ColumnKind::Timestamp)
-        .with("statusFilter", "pa.status::text", ColumnKind::Text)
         .with("status", "pa.status", ColumnKind::Text)
+        .with(
+            "statusFilter",
+            "pa.status",
+            ColumnKind::Enum {
+                cast: "\"AttemptStatus\"",
+                allowed: ATTEMPT_STATUSES,
+            },
+        )
         .with(
             "requestedAmount",
             "pa.requested_amount",
@@ -332,6 +347,7 @@ pub async fn list(
     if let Some(ids) = rail_ids {
         common::add_in(&mut built, "pa.rail_id", "uuid", &ids);
     }
+    let has_gateway_filter = gateway_ids.is_some();
     if let Some(ids) = gateway_ids {
         common::add_in(&mut built, "rt.gateway_id", "uuid", &ids);
     }
@@ -359,7 +375,12 @@ pub async fn list(
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, LIST_FROM, pool)
+    let count_from = if has_gateway_filter {
+        LIST_COUNT_FROM_GATEWAY
+    } else {
+        LIST_COUNT_FROM
+    };
+    let total = count_unless_skipped(&built, count_from, pool)
         .await
         .map_err(common::list_error)?;
 

@@ -312,6 +312,7 @@
 | `backend-rs/bins/core-rs/src/config.rs` | `SESSION_SIGNING_ED25519_SEED` |
 | `backend-rs/bins/core-rs/src/config.rs` | `SESSION_SIGNING_KEY_ID` |
 | `backend-rs/bins/core-rs/src/config.rs` | `SESSION_SIGNING_V2_ENABLED` |
+| `backend-rs/bins/core-rs/src/config.rs` | `SQLX_MAX_CONNECTIONS` |
 | `backend-rs/bins/core-rs/src/config.rs` | `STORAGE_LOG_BUFFER_MAX` |
 | `backend-rs/bins/core-rs/src/config.rs` | `STORAGE_LOG_FLUSH_INTERVAL_MS` |
 | `backend-rs/bins/core-rs/src/config.rs` | `VAULT_V2_ACTIVE_VERSIONS` |
@@ -335,6 +336,7 @@
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_DAEMON_CERT_PATH` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_DAEMON_KEY_PATH` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_DAEMON_PORT` |
+| `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_DAEMON_WORKERS` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_DELTA_CRON` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_DRILL_CRON` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BACKUP_ENCRYPTION_KEY_HEX` |
@@ -366,6 +368,7 @@
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BARMAN_CLOUD_BIN` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `BARMAN_SERVER` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `DOTENV_PATH` |
+| `backend-rs/bins/backup-daemon-rs/src/config.rs` | `HTTP_WORKERS` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `OBJECT_STORAGE_ACTIVE_KEK_VERSION` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `OBJECT_STORAGE_ALLOW_INSECURE_HTTP` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `OBJECT_STORAGE_DAEMON_URL` |
@@ -427,6 +430,8 @@
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_DB_PATH` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_DISABLED` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_ENABLED` |
+| `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_FAST_TEST` |
+| `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_IN_MEMORY_TX` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_JWT_SECRET` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_MAX_BODY_BYTES` |
 | `backend-rs/bins/fake-rails-rs/src/config.rs` | `FAKE_RAILS_PORTAL_ACCOUNT_LOCKOUT` |

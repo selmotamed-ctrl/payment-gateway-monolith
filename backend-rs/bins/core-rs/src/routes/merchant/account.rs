@@ -793,7 +793,7 @@ pub fn list_cashouts<'a>(
             .with("state", "c.state::text", ColumnKind::Text)
             .with("amount", "c.amount", ColumnKind::Decimal)
             .with("createdAt", "c.created_at", ColumnKind::Timestamp)
-            .with("merchant", "c.merchant_id::text", ColumnKind::Text);
+            .with("merchant", "c.merchant_id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["walletId"])
             .with_in("state", "state")
@@ -948,8 +948,8 @@ pub fn list_tokens<'a>(
             )
             .with("createdAt", "t.created_at", ColumnKind::Timestamp)
             .with("lastUsedAt", "t.last_used_at", ColumnKind::Timestamp)
-            .with("merchant", "t.merchant_id::text", ColumnKind::Text)
-            .with("applications", "t.application_id::text", ColumnKind::Text)
+            .with("merchant", "t.merchant_id", ColumnKind::Uuid)
+            .with("applications", "t.application_id", ColumnKind::Uuid)
             .with("revoked", "(t.revoked_at IS NOT NULL)", ColumnKind::Bool);
         let spec = ListSpec::default()
             .with_search(&["name", "lastFour"])
@@ -1134,7 +1134,7 @@ pub fn list_credential_sets<'a>(
                 ColumnKind::Text,
             )
             .with("createdAt", "c.created_at", ColumnKind::Timestamp)
-            .with("owner", "c.owner_merchant_id::text", ColumnKind::Text);
+            .with("owner", "c.owner_merchant_id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["externalMerchantId", "gateway.code"])
             .with_in("status", "status")
@@ -1402,7 +1402,7 @@ pub fn list_users<'a>(
             .with("role", "u.role::text", ColumnKind::Text)
             .with("status", "u.status::text", ColumnKind::Text)
             .with("createdAt", "u.created_at", ColumnKind::Timestamp)
-            .with("merchant", "u.merchant_id::text", ColumnKind::Text);
+            .with("merchant", "u.merchant_id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["email", "phone"])
             .with_in("status", "status")
@@ -1635,8 +1635,8 @@ pub fn list_pos_terminals<'a>(
             .with("location", "p.location", ColumnKind::Text)
             .with("status", "p.status::text", ColumnKind::Text)
             .with("createdAt", "p.created_at", ColumnKind::Timestamp)
-            .with("merchant", "a.merchant_id::text", ColumnKind::Text)
-            .with("applications", "p.application_id::text", ColumnKind::Text);
+            .with("merchant", "a.merchant_id", ColumnKind::Uuid)
+            .with("applications", "p.application_id", ColumnKind::Uuid);
         let spec = ListSpec::default()
             .with_search(&["name", "location"])
             .with_in("status", "status")

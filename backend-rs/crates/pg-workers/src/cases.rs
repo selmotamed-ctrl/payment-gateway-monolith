@@ -16,6 +16,7 @@
 
 use chrono::NaiveDateTime;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use pg_types::generated::enums::{OperatorCaseKind, OperatorCasePriority};
 use serde_json::{json, Value};
@@ -883,19 +884,6 @@ pub async fn raise_keyed_case(
     input: &KeyedCaseInput<'_>,
 ) -> Result<KeyedCaseResult, WorkerError> {
     let kind = input.kind.as_str();
-    if let Some(row) = sqlx::query(OPEN_CASE_LOOKUP_SQL)
-        .bind(kind)
-        .bind(input.subject_key)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(case_error)?
-    {
-        let id: Uuid = row.try_get("id").map_err(case_error)?;
-        return Ok(KeyedCaseResult {
-            id: Some(id),
-            created: false,
-        });
-    }
     if input.dedupe_on_attempt {
         if let Some(attempt_id) = input.attempt_id {
             if let Some(row) = sqlx::query(OPEN_CASE_BY_ATTEMPT_SQL)
@@ -914,10 +902,20 @@ pub async fn raise_keyed_case(
         }
     }
     match insert_case(conn, input).await {
-        Ok(id) => Ok(KeyedCaseResult {
+        Ok(Some(id)) => Ok(KeyedCaseResult {
             id: Some(id),
             created: true,
         }),
+        Ok(None) => {
+            // The partial unique index already has an unresolved case for this key.
+            let id = sqlx::query_scalar::<_, Uuid>(OPEN_CASE_LOOKUP_SQL)
+                .bind(kind)
+                .bind(input.subject_key)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(case_error)?;
+            Ok(KeyedCaseResult { id, created: false })
+        }
         Err(error) if is_unique_violation(&error) => Ok(KeyedCaseResult {
             id: None,
             created: false,
@@ -949,9 +947,13 @@ pub async fn raise_unkeyed_attempt_case(
         title: None,
     };
     match insert_case(conn, &input).await {
-        Ok(id) => Ok(KeyedCaseResult {
+        Ok(Some(id)) => Ok(KeyedCaseResult {
             id: Some(id),
             created: true,
+        }),
+        Ok(None) => Ok(KeyedCaseResult {
+            id: None,
+            created: false,
         }),
         Err(error) if is_unique_violation(&error) => Ok(KeyedCaseResult {
             id: None,
@@ -964,7 +966,7 @@ pub async fn raise_unkeyed_attempt_case(
 async fn insert_case(
     conn: &mut PgConnection,
     input: &KeyedCaseInput<'_>,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<Option<Uuid>, sqlx::Error> {
     let metadata = case_metadata(
         Some(input.subject_key),
         Some(input.kind),
@@ -976,7 +978,7 @@ async fn insert_case(
     let id = Uuid::now_v7();
     let sla_due_at = input.now + chrono::Duration::hours(input.sla_hours.max(1));
     let summary: String = input.notes.chars().take(1000).collect();
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO operator_cases (
             id, created_at, updated_at, kind, case_type, source, domain, confidentiality, title_key,
             title_text, summary, details_json, subject_type, subject_id, subject_label, subject_key,
@@ -985,7 +987,9 @@ async fn insert_case(
             $1, $2, $2, $3::\"OperatorCaseKind\", $4, $5, $6, $7, $8,
             $9, $10, $11::jsonb, $12, $13, $14, $15,
             $16, $17, $18::\"OperatorCasePriority\", $19, 'OPEN', $20
-         )",
+         )
+         ON CONFLICT (kind, subject_key) WHERE subject_key IS NOT NULL AND state <> 'RESOLVED' DO NOTHING
+         RETURNING id",
     )
     .bind(id)
     .bind(input.now)
@@ -1011,8 +1015,13 @@ async fn insert_case(
     .bind(input.priority.as_str())
     .bind(sla_due_at)
     .bind(&summary)
-    .execute(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
+
+    let Some(inserted) = inserted else {
+        return Ok(None);
+    };
+    let id: Uuid = inserted.try_get("id")?;
 
     sqlx::query(
         "INSERT INTO operator_case_events (id, case_id, created_at, event_type, actor_type, summary, details_json)
@@ -1025,7 +1034,7 @@ async fn insert_case(
     .bind(&metadata.details_json)
     .execute(&mut *conn)
     .await?;
-    Ok(id)
+    Ok(Some(id))
 }
 
 /// `caseService.ts:73-113` (`clearKeyedCase`).
@@ -1116,13 +1125,49 @@ pub async fn annotate_open_case(
 ///
 /// `ledgerAlerts.ts:71-104` (`ensureLedgerSystemActor`). The database assigns the UUID; the
 /// historical `"SYSTEM_AUTOMATION"` string is never written to a UUID column.
+/// One-entry cache of the canonical disabled system actor (insert-time immutable, never
+/// deleted). Poisons are recovered; the cache is cleared on an explicit reset or after an
+/// FK-violation retry (a reset database/sandbox).
+static SYSTEM_ACTOR_CACHE: Mutex<Option<Uuid>> = Mutex::new(None);
+
+/// Clears the cached system actor (boot-time bootstrap and tests/sandboxes).
+pub fn reset_system_actor_cache() {
+    *SYSTEM_ACTOR_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+fn cached_system_actor() -> Option<Uuid> {
+    *SYSTEM_ACTOR_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn cache_system_actor(id: Uuid) {
+    *SYSTEM_ACTOR_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+}
+
 pub async fn ensure_system_actor(conn: &mut PgConnection) -> Result<Uuid, WorkerError> {
+    if let Some(id) = cached_system_actor() {
+        return Ok(id);
+    }
+    ensure_system_actor_fresh(conn).await
+}
+
+/// Resolves the canonical system actor without trusting the process cache.
+///
+/// Callers whose insert has a foreign key to `users` and no retry path (for example the KYB
+/// revalidation request) use this so a stale id after a database reset cannot abort a tick.
+pub async fn ensure_system_actor_fresh(conn: &mut PgConnection) -> Result<Uuid, WorkerError> {
     if let Some(id) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
         .bind(SYSTEM_AUTOMATION_EMAIL)
         .fetch_optional(&mut *conn)
         .await
         .map_err(case_error)?
     {
+        cache_system_actor(id);
         return Ok(id);
     }
     let id = Uuid::now_v7();
@@ -1137,11 +1182,13 @@ pub async fn ensure_system_actor(conn: &mut PgConnection) -> Result<Uuid, Worker
     .execute(&mut *conn)
     .await
     .map_err(case_error)?;
-    sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
+    let id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
         .bind(SYSTEM_AUTOMATION_EMAIL)
         .fetch_one(&mut *conn)
         .await
-        .map_err(case_error)
+        .map_err(case_error)?;
+    cache_system_actor(id);
+    Ok(id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1196,23 +1243,66 @@ pub async fn write_system_audit(
     conn: &mut PgConnection,
     audit: &SystemAudit,
 ) -> Result<(), WorkerError> {
-    let actor_id = ensure_system_actor(conn).await?;
+    let mut actor_id = ensure_system_actor(conn).await?;
     let audit_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO audit_log (id, created_at, updated_at, actor_id, role, action, entity_type,
-                                entity_id, before_json, after_json)
-         VALUES ($1, now(), now(), $2, 'SYSTEM', $3, $4, $5, $6::jsonb, $7::jsonb)",
-    )
-    .bind(audit_id)
-    .bind(actor_id)
-    .bind(&audit.action)
-    .bind(&audit.entity_type)
-    .bind(&audit.entity_id)
-    .bind(&audit.before)
-    .bind(&audit.after)
-    .execute(&mut *conn)
-    .await
-    .map_err(case_error)?;
+    let mut retried_actor = false;
+    let mut attempt = 0u32;
+    loop {
+        // A caller may pass an open transaction. After a 23503 PostgreSQL rejects every statement
+        // until rollback, so the "resolve the actor again" retry needs a savepoint to be usable
+        // (Adversarial R2-ADV-02).
+        attempt += 1;
+        let savepoint = format!("system_audit_actor_{attempt}");
+        sqlx::query(sqlx::AssertSqlSafe(format!("SAVEPOINT {savepoint}")))
+            .execute(&mut *conn)
+            .await
+            .map_err(case_error)?;
+        let result = sqlx::query(
+            "INSERT INTO audit_log (id, created_at, updated_at, actor_id, role, action, entity_type,
+                                    entity_id, before_json, after_json)
+             VALUES ($1, now(), now(), $2, 'SYSTEM', $3, $4, $5, $6::jsonb, $7::jsonb)",
+        )
+        .bind(audit_id)
+        .bind(actor_id)
+        .bind(&audit.action)
+        .bind(&audit.entity_type)
+        .bind(&audit.entity_id)
+        .bind(&audit.before)
+        .bind(&audit.after)
+        .execute(&mut *conn)
+        .await;
+        match result {
+            Ok(_) => {
+                let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "RELEASE SAVEPOINT {savepoint}"
+                )))
+                .execute(&mut *conn)
+                .await;
+                break;
+            }
+            Err(error) if is_foreign_key_violation(&error) && !retried_actor => {
+                // A reset database/sandbox: roll back only our insert, drop the stale id and
+                // resolve once more; the caller's transaction stays usable.
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ROLLBACK TO SAVEPOINT {savepoint}"
+                )))
+                .execute(&mut *conn)
+                .await
+                .map_err(case_error)?;
+                reset_system_actor_cache();
+                actor_id = ensure_system_actor(conn).await?;
+                retried_actor = true;
+            }
+            Err(error) => {
+                let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ROLLBACK TO SAVEPOINT {savepoint}"
+                )))
+                .execute(&mut *conn)
+                .await;
+                return Err(case_error(error));
+            }
+        }
+    }
     if system_audit_outbox_enabled() {
         // Same row, same id: the dedicated audit database is the durable copy and the shipper's
         // idempotency key is the id (`AuditShipperWorker`).
@@ -1270,6 +1360,13 @@ pub async fn raise_ledger_case(
         },
     )
     .await
+}
+
+fn is_foreign_key_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == "23503")
 }
 
 fn case_error(error: sqlx::Error) -> WorkerError {

@@ -411,7 +411,7 @@ pub struct PeriodicScreeningConfig {
 impl Default for PeriodicScreeningConfig {
     fn default() -> Self {
         Self {
-            interval_ms: 5_000,
+            interval_ms: 60_000,
             screen_batch_size: 50,
             rescreen_interval_ms: DEFAULT_RESCREEN_INTERVAL_MS,
         }
@@ -1445,7 +1445,7 @@ mod tests {
     #[test]
     fn the_defaults_match_the_typescript_worker() {
         let config = PeriodicScreeningConfig::default();
-        assert_eq!(config.interval_ms, 5_000);
+        assert_eq!(config.interval_ms, 60_000, "Campaign v2 R2: 5 s -> 60 s");
         assert_eq!(config.screen_batch_size, 50);
         assert_eq!(config.rescreen_interval_ms, 24 * 60 * 60 * 1_000);
         assert_eq!(AML_LIST_FINGERPRINT_KEY, "aml.list_fingerprint");

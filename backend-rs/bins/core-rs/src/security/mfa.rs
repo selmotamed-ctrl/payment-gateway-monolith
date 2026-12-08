@@ -31,12 +31,96 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, Utc};
 use ntex::http::HeaderMap;
 use pg_domain_auth::{Principal, PrincipalKind};
 use pg_http::ApiError;
 
 use crate::auth::{bearer_token, AuthService};
+
+/// Five-second negative/positive cache of `users.mfa_required` (Campaign v2 R3).
+///
+/// The authenticated request already read the user row; the guard then read it again. The value
+/// changes only through a staff security edit, so a hard 5 s TTL bounds the staleness while a
+/// bounded 16k-`(user id)` map prevents unbounded growth. A failed lookup is never cached.
+struct CachedMfaRequired {
+    at: Instant,
+    required: bool,
+}
+
+const MFA_CACHE_MAX: usize = 16_384;
+static MFA_REQUIRED_CACHE: Mutex<Option<HashMap<uuid::Uuid, CachedMfaRequired>>> = Mutex::new(None);
+
+fn mfa_cache_ttl_ms() -> u64 {
+    std::env::var("AUTH_MFA_CACHE_TTL_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(5_000)
+        .min(30_000)
+}
+
+/// Clears the MFA-required cache (tests and an explicit security edit).
+pub fn reset_mfa_required_cache() {
+    MFA_REQUIRED_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+}
+
+async fn mfa_required_cached(auth: &AuthService, principal: &Principal) -> Result<bool, ApiError> {
+    let Some(user_id) = principal.user_id.as_deref() else {
+        return Err(ApiError::new(
+            401,
+            "SESSION_USER_MISSING",
+            "The session does not name a user",
+        ));
+    };
+    let Ok(id) = uuid::Uuid::parse_str(user_id.trim()) else {
+        return Err(ApiError::new(
+            401,
+            "SESSION_USER_MISSING",
+            "The session does not name a user",
+        ));
+    };
+    let ttl = mfa_cache_ttl_ms();
+    if ttl > 0 {
+        let mut guard = MFA_REQUIRED_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cache) = guard.as_ref() {
+            if let Some(entry) = cache.get(&id) {
+                if entry.at.elapsed() < Duration::from_millis(ttl) {
+                    return Ok(entry.required);
+                }
+            }
+        }
+        if let Some(cache) = guard.as_mut() {
+            cache.retain(|_, entry| entry.at.elapsed() < Duration::from_millis(ttl));
+        }
+    }
+    let required = auth.mfa_required_for(principal).await?;
+    if ttl > 0 {
+        let mut guard = MFA_REQUIRED_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cache = guard.get_or_insert_with(HashMap::new);
+        if cache.len() >= MFA_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(
+            id,
+            CachedMfaRequired {
+                at: Instant::now(),
+                required,
+            },
+        );
+    }
+    Ok(required)
+}
 
 /// Stable error code of a refused session.
 pub const MFA_REQUIRED: &str = "MFA_REQUIRED";
@@ -167,7 +251,7 @@ pub async fn require_mfa(
             "The session token is invalid or expired",
         ));
     }
-    let required = auth.mfa_required_for(principal).await?;
+    let required = mfa_required_cached(auth, principal).await?;
     match decide(principal.kind, session.claims.mfa, required) {
         MfaDecision::Required => Err(ApiError::new(
             403,

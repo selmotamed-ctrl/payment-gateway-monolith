@@ -3,7 +3,7 @@ id: merchant-ui.portal
 title: Merchant Portal
 status: partial
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 verified_against: system-finalization-f1-f5+working-tree
 code:
   - merchant-front/src/router/index.ts
@@ -262,3 +262,8 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 - 2026-11-27 — `@pg/ui` migration and sandbox routing fix.
 - 2026-11-13 — Sandbox Studio and mirror.
 - 2026-11-03 — Initial canonical merchant portal part.
+
+## Campaign v2 (2026-12-08)
+
+- The statement CSV export uses typed `try_get` decoding and the standard `500 DATABASE_ERROR`
+  envelope instead of panicking on a decode/type failure; valid CSV bytes are unchanged.

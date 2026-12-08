@@ -1,0 +1,81 @@
+=== ROUND 1 SQL PROFILE (500k-row scale DB) ===
+Database: payment_gateway_monolith_scale
+  payment_attempts   521,406
+  journal_lines    1,447,848
+  payment_links      150,000
+  merchants              301
+  operator_cases       1,350
+Durability (all measurements): synchronous_commit=on, fsync=on, shared_buffers=4GB, io_method=worker
+Build: R0 fat-LTO; "before" numbers are the R0 W6 measurement, "after" numbers below are from the
+same scale DB after the R1 indexes (R1 thin-LTO endpoint numbers are in round-report.md).
+
+--- 1. admin/transactions page 1: BEFORE (R0 W6) ---
+EXPLAIN (ANALYZE, BUFFERS) of the exact list projection:
+  Limit (actual time=922.813..922.828 rows=25)
+  -> Sort (top-N) (actual time=908.330 rows=25)
+     -> Hash Left Join gateway_settings ... rows=521,406
+        -> Nested Loop
+           -> rail_routes (13 rows) x gateways
+           -> Index Scan payment_attempts_first_unknown_at_route_id_idx rows=40,108 loops=13
+  Buffers: shared hit=289,347 read=72,544
+Measured endpoint p50 (R0): 1,863.14 ms (page query 984 ms + count 83.7 ms + response build)
+
+--- 2. After adding payment_attempts (created_at DESC, id DESC) ---
+Same query:
+  Limit (cost=1.58..72.36 rows=25) (actual time=1.413..1.633 rows=25)
+  -> Index Scan using payment_attempts_created_id_keyset_idx ... rows=25
+  Buffers: shared hit=245 read=411
+Deep page OFFSET 12475 (ordered scan only):
+  Limit ... Index Scan using payment_attempts_created_id_keyset_idx
+  Execution Time: 1.192 ms  (before: full fetch + sort, endpoint 298 ms)
+
+--- 3. Count strategies ---
+BEFORE: SELECT count(*) FROM payment_attempts a JOIN merchants m JOIN applications ap JOIN rails r
+        JOIN rail_routes rr JOIN gateways g ... (five INNER joins)
+  calls=24 total=2,009.02 ms mean=83.71 ms
+AFTER:  SELECT count(*) FROM payment_attempts pa
+  Execution Time: 15.654 ms (parallel index-only scan, 521k rows)
+Merchant-scoped count (merchant 0c92ff3e… with 35,884 attempts):
+  BEFORE pa.merchant_id::text = $1::text : 36.96 ms (parallel scan)
+  AFTER  pa.merchant_id = $1::uuid       : 3.49 ms (index-only)
+Merchant page list (same merchant):
+  BEFORE: 65.3 ms mean
+  AFTER : 0.041 ms (payment_attempts_merchant_keyset_cov_idx, 25 rows)
+
+--- 4. Global search, term "PL" (2 chars) ---
+BEFORE (full query): 473 ms endpoint; plan = Parallel Seq Scan payment_attempts + hash join merchants
+  + sort by created_at DESC LIMIT 5; 71,698 shared buffers read.
+  Why: the OR spans a.* and m.trade_name/m.legal_name, and pg_trgm returns every row for a 2-char
+  pattern (no extractable trigram). payment_attempts_trgm_search_idx idx_scan=0, 141 MB.
+AFTER (recent-5,000 fast path):
+  WITH recent AS MATERIALIZED (SELECT id, reference, provider_reference, network_reference,
+       gateway_reference, idempotency_key, merchant_id, created_at
+       FROM payment_attempts ORDER BY created_at DESC, id DESC LIMIT 5000)
+  SELECT ... FROM recent r JOIN payment_attempts a ON a.id=r.id
+    LEFT JOIN merchants m ... WHERE (a.reference ILIKE '%PL%' OR ... OR m.trade_name ILIKE '%PL%')
+  ORDER BY a.created_at DESC LIMIT 5;
+  Execution Time: 17.150 ms (planner reads the 5k index range, filters in memory).
+Semantics: if the window contains >= limit matches, the newest `limit` matches are a subset of it,
+so the fast path returns exactly the R0 rows; otherwise the route re-runs the full query.
+3+ char control: an attempt-columns-only version of the query with term "PAY" = 0.150 ms
+  (trigram GIN path). NOTE: the shipped pre-split query also OR-ed merchant names, so PostgreSQL
+  could not use the GIN index and stayed at the ~389 ms seq scan; R1 splits the branches so the
+  trigram path is actually reachable. The shipped query's post-build plan and timings are recorded
+  in the after-build W5/W6 sections, not inferred from this variant.
+
+--- 5. Admin dashboard aggregate ---
+SELECT status::text, currency, count(*), COALESCE(sum(total_charged_amount),0)::text
+  FROM payment_attempts WHERE created_at >= now()-30 days GROUP BY status, currency;
+  Execution Time: 40.446 ms (Index Only Scan payment_attempts_merchant_keyset_cov_idx, 122,843 rows,
+  220 index searches). R1 removes the second gross-volume scan over the same window and derives
+  grossVolume from this aggregate; further reduction needs a rollup/cover that does not block HOT.
+
+--- 6. Index footprint after R1 (payment_attempts) ---
+  payment_attempts_created_id_keyset_idx   new, ~? MB (see W5 after-build section)
+  payment_attempts_merchant_rail_idx       new
+  payment_attempts_trgm_search_idx         141 MB, idx_scan=0 (R4 target)
+  payment_attempts_merchant_keyset_cov_idx 96 MB, idx_scan=0 before the cast fix (now used by
+                                           /merchant/payments; INCLUDE blocks HOT -> R4 target)
+HOT: 3 / 437,696 updates (0.00%) in R0; unchanged by R1 (all new key columns are immutable).
+
+--- 7. R1 after-build W5 (filled by run_w1_w3.sh; see w5-profile.txt) ---

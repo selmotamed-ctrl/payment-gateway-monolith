@@ -270,7 +270,10 @@ impl BlobStore for FsBlobStore {
         let target = self.resolve(bucket, rel_path)?;
         match fs::metadata(&target).await {
             Ok(metadata) => Ok((metadata.is_file(), metadata.len())),
-            Err(_) => Ok((false, 0)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((false, 0)),
+            // A transient EACCES/EIO must not look like "absent": the WORM publisher would
+            // overwrite an existing anchor (Campaign v2 R8).
+            Err(error) => Err(error.into()),
         }
     }
 

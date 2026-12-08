@@ -322,7 +322,7 @@ Coverage:
 
 ## Admin Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-05
+> Status: `partial` · Last verified: 2026-12-08
 
 ## 1. Purpose and scope
 
@@ -583,3 +583,8 @@ There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the 
 - 2026-11-03: initial canonical part (TypeScript `admin-back`).
 - 2026-12-02: rewritten for `admin-edge` (Rust/ntex): 433-route table, strict Rust schemas/contract, shared `pg-upstream` client, sandbox/Evolution/report/storage forwards, real Rust tests, and the admin-channel settlement-fetch route.
 - 2026-12-05: fixed public admin access. The edge LAN guard defaulted to loopback/RFC1918 even when the public vhost had no allowlist, so a public login got `403 ADMIN_LAN_ONLY`. `pg-deploy-plan` now renders `ADMIN_LAN_CIDRS` from `LAN_ALLOWED_CIDRS`, and `0.0.0.0/0,::/0` for an explicitly acknowledged public admin deployment. Verified by a public `POST /api/v1/admin/auth/login` for `salem@pg.dev` returning 200.
+
+## Campaign v2 (2026-12-08)
+
+- The multipart parser rejects a crafted part whose delimiter immediately follows the header block
+  with `400 UPLOAD_INVALID` instead of slicing with `end < start` (authenticated panic/500 removed).

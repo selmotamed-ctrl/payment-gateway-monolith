@@ -110,7 +110,7 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 The deploy/CI gate runs:
 
-- `core-rs migrate lint` (60 migrations, 0 failing);
+- `core-rs migrate lint` (71 migrations, 0 failing);
 - `core-rs routes check` (653 mounted routes against `routes-policy.json`);
 - `core-rs schema check-sql-objects --strict` (526 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;

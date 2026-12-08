@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-07
+verified_against: campaign-v2-r1-2026-12-07
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -102,6 +102,8 @@ The admin surface is grouped by URL prefix. Counts are route rows, including lis
 
 Admin list endpoints apply `settings:read`, `gateway:read`, etc., as declared per route; `GET /stats/overview` and `POST /search` require a session but no additional authority.
 
+Global search runs providers sequentially. The payment-attempt provider splits attempt-column matches from merchant-name matches so each can use its own index. A non-UUID term first reads the newest 20,000 attempts index-only through `payment_attempts_search_recency_cov_idx` (covering the five search columns and merchant id); if that window holds the candidate count the result is final. Otherwise the exact fallback runs: the attempt branch materialises the matching ids through the trigram GIN (`payment_attempts_trgm_search_idx`) in a `MATERIALIZED` CTE — forcing the index the planner otherwise skips in favour of an ordered 521k-row recency walk (697 ms measured; 4.9 ms via GIN) — and the merchant-name branch takes the newest `take` attempts per matching merchant through a covering-index `LATERAL` (a plain join flipped to a generic plan after five executions and walked all 521k rows for a term matching zero merchants; 0.33-0.47 ms after the rewrite). UUID terms go straight to the exact branch. Both branches apply the same Arabic-normalised predicate and the newest-`take` merge is exact.
+
 ### 3.3 Merchant namespace
 
 | Family | Routes | Representative routes |
@@ -167,8 +169,10 @@ Every action is scoped to the Sandbox database; the API is never allowed to touc
 - `page >= 1`, `pageSize` clamped to 1..200 (default 50), `sortDirection` `asc|desc`, `includeTotal` to skip the COUNT.
 - `search` ORs over mapped paths; `contains`, `equals`, `in`, `booleans`, date ranges (`from`/`to` and `<name>From`/`<name>To`) and numeric ranges (`amountMin`/`amountMax`, score ranges) are ANDed.
 - An unknown `sortKey` silently falls back to the default sort; `id DESC` is always appended as the tie-break.
-- Offset pagination is the default. When every ORDER BY term is a top-level NOT NULL column (`createdAt`, `updatedAt`, `id` plus spec `keysetFields`), the query is keyset-eligible and a full page returns an opaque base64url `nextCursor`; a valid `cursor` replaces OFFSET. An invalid cursor is ignored.
+- Offset pagination is the default. When every ORDER BY term is a top-level NOT NULL column (`createdAt`, `updatedAt`, `id` plus spec `keysetFields`), the query is keyset-eligible and a full page returns an opaque base64url `nextCursor`; a valid `cursor` replaces OFFSET. An invalid cursor is ignored. `total` is the filtered total; on a cursor page it follows the TypeScript legacy behaviour (the keyset predicate is part of the COUNT), with a dedicated cursor-total contract change tracked as a gap.
 - The response is `{ [key]: rows, total?, page, pageSize, nextCursor? }`; `includeTotal=false` omits the COUNT.
+- A filter mapped to a `uuid` column parses its value before binding; a malformed UUID is `400 INVALID_FILTER`, never a database `22P02`/500.
+- An enum filter binds `$n::"EnumType"` instead of casting the column (`status::text`), so the enum index stays usable; filter keys are separate from the textual sort keys, so ordering is unchanged. Enum values are validated against the route's closed catalogue before rendering.
 
 Keyset adoption (2026-12-02): merchant payments and links, AML cases/reports/rules, admin disputes, incidents, object-storage objects/access logs and report-engine merchant specs. Other lists remain offset-paged.
 

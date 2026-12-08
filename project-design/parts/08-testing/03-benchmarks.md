@@ -3,7 +3,7 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-06
+last_verified: 2026-12-08
 verified_against: live-checkout-benchmark-2026-12-06
 code:
   - scripts/run-benchmarks.sh
@@ -356,3 +356,10 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - 2026-12-06: added `pg-bench`: the env-driven checkout journey harness with reversible fixtures, 1 Hz host/DB sampling and a scaling report; recorded the live single-host knee (6 journeys/s stable, first breach at 8/s, 210/210 journeys successful) and documented the as-deployed per-IP limits.
 - 2026-12-06: optimized the checkout path after the first stress result: direct core→PostgreSQL (PgBouncer removed on the co-located host), sharded daily-balance projection, 1 s visibility/AML caches, enum-typed AML predicates with covering indexes, a `merchant_events` dedupe index, and 1 GiB/3 GiB PostgreSQL sizing. Final clean peak 6.87 journeys/s (+43% over the 4.80/s baseline); 7.07/s at concurrency 48 with 11 failures. See `docs/reports/2026-12-06-checkout-path-optimization.md`.
 - 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48, clean peak 6.87/s at 32, CPU saturation at 16 (93%), PostgreSQL the hottest tier, and a confirmed throughput plateau. The full co-located pass gives 5.60/6.53/s.
+
+## Campaign v2 final numbers (2026-12-08)
+
+- W1 checkout-e2e 1,352.70 j/s @ C=32 (0 err, p50/p99 23.0/33.2 ms); W2 co-located 1,388.65;
+  W3 mixed 2,136.93; W4 ledger 11,404.3 @16 / 11,842.1 @32 (D1-D5); W6 idle 48.45/51.52 SQL/s,
+  transactions 12.61 ms, search 90.45 ms, merchant payments 2.60 ms; W8 0x500, 0 panics; W9
+  393.13 j/s with 73 migrations. See `backend-rs/reports/optimization-campaign-v2/round-10/`.

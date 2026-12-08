@@ -436,8 +436,15 @@ pub fn decrypt_object(
     let mut prefix_array = [0_u8; 7];
     prefix_array.copy_from_slice(&prefix);
     let mut offset = PGOS1_MAGIC.len();
-    let mut plaintext: Vec<u8> =
-        Vec::with_capacity(object.byte_size.parse::<usize>().unwrap_or_default());
+    // The stored size comes from a restored row; never preallocate more than the pgos1 reader's
+    // 8 MiB cap for a corrupt/malicious value (Campaign v2 R8).
+    let mut plaintext: Vec<u8> = Vec::with_capacity(
+        object
+            .byte_size
+            .parse::<usize>()
+            .unwrap_or_default()
+            .min(8 * 1024 * 1024),
+    );
     for index in 0..object.chunk_count {
         if offset + 4 > stream.len() {
             return Err("pgos1 stream is truncated".to_owned());

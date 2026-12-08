@@ -1,0 +1,250 @@
+=== W5 SQL/INDEX/BLOAT PROFILE (post-W1) ===
+ synchronous_commit 
+--------------------
+ on
+(1 row)
+
+ fsync 
+-------
+ on
+(1 row)
+
+ shared_buffers 
+----------------
+ 4GB
+(1 row)
+
+ io_method 
+-----------
+ worker
+(1 row)
+
+--- Top 30 pg_stat_statements by total_exec_time ---
+  calls  | total_ms | mean_ms |  rows   |                                                                          sql                                                                           
+---------+----------+---------+---------+--------------------------------------------------------------------------------------------------------------------------------------------------------
+  145035 | 90379.55 |    0.62 |  145035 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, application_id, merchant_id, rail_id, route_id, c
+  144850 | 75325.46 |    0.52 |  144850 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", terminal_at = now(), next_check_at = $9, first_terminal_at = COALE
+  144862 | 71750.06 |    0.50 |  144862 | UPDATE payment_attempts SET status = $1::"AttemptStatus", point_of_no_return = $2, customer_fields_masked = jsonb_set( customer_fields_masked, $3, to_
+  145035 | 64784.38 |    0.45 |  145035 | UPDATE payment_attempts SET updated_at = now(), status = $1::text::"AttemptStatus", context_ciphertext = $2, public_outputs = $3, last_otp_sent_at = C
+  144850 | 60235.76 |    0.42 |  724250 | INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq) SELECT t.id, now(), $1::uuid, t.account_id
+ 4493686 | 51759.12 |    0.01 | 4493686 | SELECT $2 FROM ONLY "public"."merchants" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+  144850 | 50489.54 |    0.35 |  724250 | UPDATE gl_account_shards AS s SET current_balance = s.current_balance + t.delta, line_seq = s.line_seq + t.n, updated_at = now() FROM unnest($1::uuid[
+    1900 | 39394.29 |   20.73 |  434848 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, redacted_request_json, redacted_response_te
+  145035 | 33573.96 |    0.23 |  145035 | UPDATE payment_links SET active_locked_count = GREATEST($2, active_locked_count + $3) WHERE id = $1
+  144850 | 21473.77 |    0.15 |  724250 | INSERT INTO rm_ledger_daily_balances (balance_date, gl_account_id, currency, shard_id, debit_total, credit_total, net_balance, line_count) SELECT $1::
+  144850 | 19268.09 |    0.13 |  144850 | INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description, payload_hash) VALUES ($1, now(), $2::"JournalRefType", $3, $4, $5) ON CONF
+  144850 | 15519.55 |    0.11 |  144850 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id::text AS merchant_id, pa.application_id
+  144850 | 14972.32 |    0.10 |  144850 | UPDATE payment_links SET state = CASE WHEN infinite_use = $2 AND confirmed_count + $3 >= use_count THEN $4 ELSE state END, confirmed_count = confirmed
+  144862 | 13596.55 |    0.09 |  144862 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id::text AS merchant_id, pa.application_id
+  145035 | 12619.60 |    0.09 |  145035 | INSERT INTO attempt_groups (id, link_id, customer_fingerprint, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (link_id, customer_fingerprint) DO U
+  145035 | 12320.06 |    0.08 |  145035 | INSERT INTO payment_attempt_details (attempt_id, client_action, public_outputs, rail_metadata) VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb) ON CONFLIC
+  145413 |  8825.17 |    0.06 |  145413 | SELECT pa.id::text AS id, pa.reference AS reference, pa.gateway_reference AS gateway_reference, pa.merchant_id::text AS merchant_id, pa.application_id
+  145035 |  8052.84 |    0.06 |  145035 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json, created_at) VALUES ($5, $6, $1, $2, $3::jsonb, $4)
+  144850 |  7875.76 |    0.05 |  144850 | INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json) VALUES ($4, $5, $1, $2, $3)
+    3041 |  5872.43 |    1.93 |  290085 | INSERT INTO merchant_events (merchant_id, application_id, event_type, schema_version, payload_json, created_at) SELECT DISTINCT ON (t.event_type, t.ev
+  145035 |  5823.52 |    0.04 |  145035 | SELECT pl.id, pl.key, pl.application_id, pl.title, pl.description, pl.redirect_url, pl.amount, pl.currency::text AS currency, pl.fee_bearer::text AS f
+  145035 |  4518.25 |    0.03 |  145035 | SELECT pl.id, pl.application_id, a.status::text AS application_status, pl.wallet_id, w.status::text AS wallet_status, w.gl_account_id AS wallet_gl_acc
+    1900 |  4495.28 |    2.37 |  289849 | INSERT INTO gateway_wire_logs (id, created_at, attempt_id, gateway_id, phase, method, url, request_headers_json, response_status, response_body_redact
+  144850 |  4469.64 |    0.03 |  144850 | SELECT COUNT(*), COALESCE(SUM( CASE WHEN direction::text = $20 THEN amount ELSE -amount END ), $21) FROM "journal_lines" WHERE entry_id = NEW.entry_id
+  145035 |  3042.52 |    0.02 |       0 | SELECT pa.id, pa.reference, pa.status::text AS status, pa.public_outputs, pad.client_action FROM payment_attempts pa LEFT JOIN payment_attempt_details
+    3041 |  2709.58 |    0.89 |  290085 | SELECT id, topic, aggregate_type, aggregate_id, merchant_id, payload_json, attempts FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NUL
+    3041 |  2371.48 |    0.78 |  290085 | UPDATE outbox_events SET processed_at = now() WHERE id = ANY($1::bigint[])
+  145035 |  1694.30 |    0.01 |  145035 | SELECT m.id, m.legal_name, m.trade_name, m.tax_id, m.registration_no, m.status::text AS status, m.risk_tier::text AS risk_tier, m.country::text AS cou
+  145035 |  1073.96 |    0.01 |  145035 | SELECT count(*)::bigint AS count FROM aml_cases WHERE subject_type = $1::"AmlSubjectType" AND subject_id = $2 AND status::text IN ($3 /*, ... */)
+  289885 |  1059.08 |    0.00 |  289885 | SELECT pg_current_wal_flush_lsn()::text
+(30 rows)
+
+--- Top 15 pg_stat_statements by mean_exec_time (calls>=5) ---
+ calls  | total_ms | mean_ms |  rows  |                                                                          sql                                                                           
+--------+----------+---------+--------+--------------------------------------------------------------------------------------------------------------------------------------------------------
+     13 |   624.67 |   48.05 |     13 | SELECT route_id, SUM(total_charged_amount) AS processed_amount FROM payment_attempts WHERE status = $3 AND route_id IS NOT NULL AND COALESCE(terminal_
+     25 |   947.78 |   37.91 |     25 | SELECT count(*)::bigint AS count, COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, $1)), $2)::text AS total FROM payment_attempts WHERE m
+      5 |   177.06 |   35.41 |      5 | SELECT EXISTS(SELECT $3 FROM payment_attempts WHERE application_id = $1 AND merchant_id IS DISTINCT FROM $2 LIMIT $4)
+   1901 | 39395.37 |   20.72 | 434920 | INSERT INTO attempt_step_logs (id, updated_at, attempt_id, gateway_version_id, phase, step_id, step_order, redacted_request_json, redacted_response_te
+     25 |   330.54 |   13.22 |      0 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, grace_expires_at, created_at, terminal_a
+     23 |   286.69 |   12.46 |    189 | WITH claimed AS ( SELECT id FROM payment_attempts WHERE next_check_at IS NOT NULL AND next_check_at <= $1 AND terminal_at IS NULL AND status IN ($2 /*
+     47 |   195.46 |    4.16 |     47 | SELECT json_build_object($1, (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()),$2, (SELECT count(*) FROM pg_stat_activity WHE
+   1901 |  4495.49 |    2.36 | 289885 | INSERT INTO gateway_wire_logs (id, created_at, attempt_id, gateway_id, phase, method, url, request_headers_json, response_status, response_body_redact
+   3041 |  5872.43 |    1.93 | 290085 | INSERT INTO merchant_events (merchant_id, application_id, event_type, schema_version, payload_json, created_at) SELECT DISTINCT ON (t.event_type, t.ev
+    250 |   379.37 |    1.52 |    250 | WITH s AS ( SELECT sh.current_balance AS balance, sh.line_seq AS line_seq, COALESCE(c.checkpoint_balance, $4) AS cp_balance, COALESCE(c.checkpoint_seq
+      5 |     5.18 |    1.04 |   2880 | SELECT s.gl_account_id::text AS id, g.account_type::text AS account_type, g.shard_count AS width, g.shard_scaled_at AS scaled_at, s.shard_id, s.line_s
+   3041 |  2709.58 |    0.89 | 290085 | SELECT id, topic, aggregate_type, aggregate_id, merchant_id, payload_json, attempts FROM outbox_events WHERE processed_at IS NULL AND parked_at IS NUL
+   3041 |  2371.48 |    0.78 | 290085 | UPDATE outbox_events SET processed_at = now() WHERE id = ANY($1::bigint[])
+      5 |     3.37 |    0.67 |    250 | SELECT s.gl_account_id AS id, s.shard_id, (s.line_seq - COALESCE(c.checkpoint_seq, $5))::bigint AS pending FROM gl_account_shards s LEFT JOIN gl_shard
+ 145035 | 90379.55 |    0.62 | 145035 | INSERT INTO payment_attempts (id, updated_at, reference, idempotency_key, link_id, attempt_group_id, application_id, merchant_id, rail_id, route_id, c
+(15 rows)
+
+--- pg_stat_user_tables (HOT %, seq_scan, n_dead_tup, size) ---
+         relname          | n_live_tup | n_dead_tup | seq_scan | idx_scan | n_tup_ins | n_tup_upd | n_tup_hot_upd | hot_pct |        last_autovacuum        | total_size 
+--------------------------+------------+------------+----------+----------+-----------+-----------+---------------+---------+-------------------------------+------------
+ gl_account_shards        |       2752 |       4796 |       50 |   734929 |      2752 |    728365 |        726295 |   99.72 | 2026-12-07 17:58:55.858956+02 | 1544 kB
+ journal_lines_2026_12    |     729160 |          0 |       18 |   146394 |    728365 |         0 |             0 |       0 | 2026-12-07 17:59:29.262792+02 | 370 MB
+ rm_ledger_daily_balances |        576 |       5201 |        3 |   728365 |       576 |    727789 |        723189 |   99.37 | 2026-12-07 17:59:32.625535+02 | 1584 kB
+ outbox_events            |     291875 |      51783 |       26 |     6622 |    291964 |    291800 |             0 |    0.00 | 2026-12-07 17:59:33.01432+02  | 235 MB
+ payment_attempts         |     145047 |     206252 |      113 |  1609223 |    145851 |    437696 |             3 |    0.00 | 2026-12-07 17:59:19.107795+02 | 1270 MB
+ attempt_step_logs        |     436997 |          0 |        6 |        0 |    437725 |         0 |             0 |       0 | 2026-12-07 17:59:25.920678+02 | 285 MB
+ payment_links            |        440 |       1924 |       23 |  1042726 |       440 |    291944 |        290314 |   99.44 | 2026-12-07 17:59:27.291778+02 | 1600 kB
+ merchant_events_default  |     292246 |          0 |       11 |   291143 |    291800 |         0 |             0 |       0 | 2026-12-07 17:59:32.214164+02 | 176 MB
+ gateway_wire_logs        |     291779 |          0 |        5 |        0 |    291773 |         0 |             0 |       0 | 2026-12-07 17:59:38.135934+02 | 249 MB
+ attempt_groups           |     146151 |          0 |        4 |   291702 |    145851 |         0 |             0 |       0 | 2026-12-07 17:59:27.13626+02  | 47 MB
+ payment_attempt_details  |     145437 |          0 |        1 |   146145 |    145814 |         0 |             0 |       0 | 2026-12-07 17:59:41.50909+02  | 120 MB
+ journal_entries          |     145956 |          0 |        4 |  1019718 |    145673 |         0 |             0 |       0 | 2026-12-07 17:59:28.334434+02 | 94 MB
+ rm_merchant_daily_stats  |          1 |         88 |        2 |     3062 |         1 |      3061 |          3061 |  100.00 | 2026-12-07 17:58:55.846634+02 | 72 kB
+ rm_route_daily_volumes   |          1 |         77 |        2 |     3062 |         1 |      3061 |          3061 |  100.00 | 2026-12-07 17:57:55.83393+02  | 72 kB
+ gateway_settings         |         13 |          0 |     1039 |   437611 |        13 |         0 |             0 |       0 |                               | 48 kB
+ gateways                 |         13 |         13 |      531 |   437737 |        13 |        13 |             0 |    0.00 |                               | 168 kB
+ rails                    |         13 |          8 |      527 |   146061 |        13 |        13 |             5 |   38.46 |                               | 160 kB
+ rail_fields              |         23 |          0 |      520 |       23 |        23 |         0 |             0 |       0 |                               | 48 kB
+ commission_profiles      |          1 |          0 |      524 |   145852 |         1 |         0 |             0 |       0 |                               | 80 kB
+ access_tokens            |          4 |          7 |      450 |       28 |         4 |         7 |             4 |   57.14 |                               | 120 kB
+ gl_shard_checkpoints     |        400 |          0 |       27 |     1103 |       400 |         0 |             0 |       0 |                               | 512 kB
+ gateway_versions         |         13 |          0 |      294 |  1288668 |        13 |         0 |             0 |       0 |                               | 128 kB
+ step_parameters          |        211 |          0 |        4 |       11 |       211 |         0 |             0 |       0 |                               | 112 kB
+ step_outputs             |        199 |          0 |        3 |       11 |       199 |         0 |             0 |       0 |                               | 112 kB
+ _prisma_migrations       |         68 |          2 |        2 |       68 |        68 |        68 |            68 |  100.00 |                               | 64 kB
+(25 rows)
+
+--- pg_stat_user_indexes (hot tables) ---
+     relname      |                    indexrelname                    | idx_scan | idx_tup_read |  idx_size  
+------------------+----------------------------------------------------+----------+--------------+------------
+ journal_entries  | journal_entries_pkey                               |   874038 |       874038 | 4536 kB
+ journal_entries  | journal_entries_ref_type_ref_id_key                |   145680 |            0 | 9808 kB
+ journal_entries  | journal_entries_trgm_search_idx                    |        0 |            0 | 35 MB
+ journal_entries  | journal_entries_created_at_idx                     |        0 |            0 | 13 MB
+ outbox_events    | outbox_events_unprocessed_idx                      |     3195 |      1036764 | 5184 kB
+ outbox_events    | outbox_events_pkey                                 |     3094 |       880791 | 13 MB
+ outbox_events    | outbox_events_pending_active_idx                   |      333 |        39513 | 13 MB
+ outbox_events    | outbox_events_created_brin_idx                     |        0 |            0 | 24 kB
+ payment_attempts | payment_attempts_pkey                              |  1461847 |      3278934 | 6960 kB
+ payment_attempts | payment_attempts_link_id_idempotency_key_key       |   144540 |            0 | 53 MB
+ payment_attempts | payment_attempts_link_id_created_at_idx            |     1781 |        67607 | 10 MB
+ payment_attempts | payment_attempts_active_expiry_partial_idx         |      800 |       153942 | 19 MB
+ payment_attempts | payment_attempts_status_created_at_idx             |      111 |       412806 | 17 MB
+ payment_attempts | payment_attempts_status_next_check_at_idx          |       88 |       379445 | 10 MB
+ payment_attempts | payment_attempts_succeeded_settled_at_idx          |       18 |       903868 | 7112 kB
+ payment_attempts | payment_attempts_aml_merchant_cov_idx              |       15 |      1417365 | 46 MB
+ payment_attempts | payment_attempts_first_terminal_at_route_id_idx    |        9 |        16458 | 9624 kB
+ payment_attempts | payment_attempts_aml_application_cov_idx           |        8 |       299556 | 47 MB
+ payment_attempts | payment_attempts_active_poll_partial_idx           |        5 |            0 | 20 MB
+ payment_attempts | payment_attempts_first_unknown_at_route_id_idx     |        1 |            1 | 3184 kB
+ payment_attempts | payment_attempts_trgm_search_idx                   |        0 |            0 | 141 MB
+ payment_attempts | payment_attempts_merchant_keyset_cov_idx           |        0 |            0 | 96 MB
+ payment_attempts | payment_attempts_merchant_id_status_created_at_idx |        0 |            0 | 17 MB
+ payment_attempts | payment_attempts_ledger_entry_id_key               |        0 |            0 | 10 MB
+ payment_attempts | payment_attempts_reference_key                     |        0 |            0 | 9384 kB
+ payment_attempts | payment_attempts_rail_id_created_at_idx            |        0 |            0 | 5672 kB
+ payment_attempts | payment_attempts_application_id_created_at_idx     |        0 |            0 | 5656 kB
+ payment_attempts | payment_attempts_provider_ref_idx                  |        0 |            0 | 4816 kB
+ payment_attempts | payment_attempts_created_at_tz_idx                 |        0 |            0 | 4288 kB
+ payment_attempts | payment_attempts_route_id_status_idx               |        0 |            0 | 4144 kB
+ payment_attempts | payment_attempts_gateway_version_id_idx            |        0 |            0 | 3168 kB
+ payment_attempts | payment_attempts_wallet_id_idx                     |        0 |            0 | 3152 kB
+ payment_attempts | payment_attempts_created_brin_idx                  |        0 |            0 | 32 kB
+ payment_attempts | payment_attempts_gateway_ref_idx                   |        0 |            0 | 8192 bytes
+ payment_attempts | payment_attempts_network_ref_idx                   |        0 |            0 | 8192 bytes
+ payment_links    | payment_links_pkey                                 |   583470 |       637532 | 56 kB
+ payment_links    | payment_links_key_key                              |   459246 |       496015 | 56 kB
+ payment_links    | payment_links_pending_expiry_idx                   |        7 |            0 | 8192 bytes
+ payment_links    | payment_links_state_created_at_idx                 |        2 |          296 | 64 kB
+ payment_links    | payment_links_state_idx                            |        1 |          323 | 32 kB
+ payment_links    | payment_links_application_id_created_at_idx        |        0 |            0 | 56 kB
+ payment_links    | idx_payment_links_env_created                      |        0 |            0 | 56 kB
+ payment_links    | payment_links_wallet_id_idx                        |        0 |            0 | 32 kB
+ payment_links    | payment_links_application_id_idx                   |        0 |            0 | 32 kB
+(44 rows)
+
+--- pg_stat_wal ---
+ wal_records | wal_fpi | wal_bytes  | wal_buffers_full |          stats_reset          
+-------------+---------+------------+------------------+-------------------------------
+    35763854 |  222749 | 8341186822 |                0 | 2026-12-07 17:57:49.539229+02
+(1 row)
+
+=== W6 60s IDLE WORKER TAX ===
+idle_window_s=60 core_pid=130 cpu_s_delta=0.42 idle_core_cpu_pct=0.70 rss_kb_start=70576 rss_kb_end=64448 idle_sql_calls=10935 idle_sql_per_s=182.25 idle_pg_exec_ms=502.41
+--- Top 15 Idle pg_stat_statements ---
+ calls | total_ms | mean_ms | rows |                                                                     sql                                                                      
+-------+----------+---------+------+----------------------------------------------------------------------------------------------------------------------------------------------
+  1292 |     6.41 |    0.00 | 1292 | SELECT 1 FROM ONLY "public"."payment_attempts" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+   898 |     0.32 |    0.00 |    0 | BEGIN
+   898 |     0.22 |    0.00 |    0 | COMMIT
+   695 |     3.74 |    0.01 |    0 | SELECT id FROM operator_cases WHERE kind = $1::"OperatorCaseKind" AND subject_key = $2 AND state <> 'RESOLVED' LIMIT 1
+   646 |    39.71 |    0.06 |  646 | INSERT INTO operator_cases ( id, created_at, updated_at, kind, case_type, source, domain, confidentiality, title_key, title_text, summary, d
+   646 |    13.30 |    0.02 |  646 | INSERT INTO operator_case_events (id, case_id, created_at, event_type, actor_type, summary, details_json) VALUES ($1, $2, $3, 'OPENED', 'SYS
+   600 |   101.65 |    0.17 |  600 | UPDATE payment_attempts SET next_check_at = $2, updated_at = now() WHERE id = $1
+   600 |     4.81 |    0.01 |    0 | SELECT key, version, value_json FROM platform_settings WHERE scope = $2 AND key = ANY($1::text[]) AND effective_from <= now() ORDER BY key A
+   600 |     4.14 |    0.01 |  600 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, grace_expires_at, created_at, 
+   600 |     3.18 |    0.01 |  600 | SELECT code, channel::text AS channel, lang::text AS lang, subject_template, body_template, confidentiality_class::text AS confidentiality_c
+   600 |     2.17 |    0.00 |    0 | SELECT id, created_at, window_started_at FROM gateway_inquiry_schedules WHERE attempt_id = $1::uuid AND status IN ('SCHEDULED', 'RUNNING', '
+   600 |     1.63 |    0.00 |   49 | SELECT id FROM operator_cases WHERE kind = $1::"OperatorCaseKind" AND attempt_id = $2::uuid AND state <> 'RESOLVED' LIMIT 1
+   300 |    13.57 |    0.05 |  300 | UPDATE notifications SET status = $4, attempts = $2, next_attempt_at = $5, last_error = $3, updated_at = now() WHERE id = $1
+   300 |    12.08 |    0.04 |  300 | UPDATE notifications SET status = $2::"NotificationStatus", provider_message_id = $3, attempts = $4, next_attempt_at = NULL, last_error = NU
+   300 |     4.87 |    0.02 |  300 | INSERT INTO communication_channel_status ( channel, created_at, updated_at, last_delivery_at, last_delivery_status, last_delivery_error, con
+(15 rows)
+
+
+=== W6 500k-ROW SCALE LATENCY MATRIX ===
+admin.operations.metrics                   | HTTP 200 | p50=   3.72ms | p95=   6.52ms | p99=   6.52ms | bytes=250
+admin.stats.overview                       | HTTP 200 | p50=  40.60ms | p95=  41.76ms | p99=  41.76ms | bytes=2249
+admin.merchants.list.p1                    | HTTP 200 | p50=   2.81ms | p95=   4.16ms | p99=   4.16ms | bytes=37628
+admin.merchants.search                     | HTTP 200 | p50=   3.38ms | p95=   4.07ms | p99=   4.07ms | bytes=49
+admin.merchant360.detail                   | HTTP 200 | p50=   3.42ms | p95=   5.86ms | p99=   5.86ms | bytes=3264
+admin.merchant360.txs                      | HTTP 200 | p50=   4.69ms | p95=   5.35ms | p99=   5.35ms | bytes=72
+admin.transactions.p1                      | HTTP 200 | p50=1863.14ms | p95=1933.56ms | p99=1933.56ms | bytes=27305
+admin.transactions.p500                    | HTTP 200 | p50= 298.29ms | p95= 301.26ms | p99= 301.26ms | bytes=27429
+admin.audit_logs.p1                        | HTTP 200 | p50=   2.51ms | p95=   3.10ms | p99=   3.10ms | bytes=11660
+admin.ledger.journal_entries.p1            | HTTP 200 | p50=  14.60ms | p95=  16.33ms | p99=  16.33ms | bytes=7651
+admin.search.global                        | HTTP 200 | p50= 472.95ms | p95= 493.81ms | p99= 493.81ms | bytes=11336
+admin.transactions.summary_export          | HTTP 200 | p50=   3.51ms | p95=   4.12ms | p99=   4.12ms | bytes=127
+admin.report_engine.catalog                | HTTP 200 | p50=   1.21ms | p95=   2.21ms | p99=   2.21ms | bytes=106
+merchant.stats.overview                    | HTTP 200 | p50=   6.99ms | p95=   7.56ms | p99=   7.56ms | bytes=5276
+merchant.payments.p1                       | HTTP 200 | p50= 103.73ms | p95= 106.87ms | p99= 106.87ms | bytes=26708
+merchant.links.p1                          | HTTP 200 | p50=   6.57ms | p95=   7.13ms | p99=   7.13ms | bytes=14273
+merchant.wallets.p1                        | HTTP 200 | p50=  23.21ms | p95=  24.14ms | p99=  24.14ms | bytes=883
+vault.mtls.put_4k                          | HTTP 201 | p50=   2.21ms | p95=   2.73ms | p99=   2.73ms | bytes=4096
+vault.mtls.get_4k                          | HTTP 200 | p50=   2.03ms | p95=   2.69ms | p99=   2.69ms | bytes=4096
+
+=== W6 TOP 20 SQL BY TOTAL_EXEC_TIME ON 500K SCALE DB ===
+ calls | total_ms | mean_ms | rows |                                                                               sql                                                                                
+-------+----------+---------+------+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+    24 | 23623.28 |  984.30 |  600 | SELECT a.id, a.created_at, a.status::text AS status, a.terminal_at, a.requested_amount, a.currency, a.reference, a.gateway_reference, a.provider_reference, a.ne
+    12 |  4667.74 |  388.98 |  180 | SELECT a.id, a.reference, a.provider_reference, a.network_reference, a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, a.status::text
+    24 |  2009.02 |   83.71 |   24 | SELECT count(*) FROM payment_attempts a JOIN merchants m ON m.id = a.merchant_id JOIN applications ap ON ap.id = a.application_id JOIN rails r ON r.id = a.rail_
+    12 |   783.84 |   65.32 |  300 | SELECT pa.id, pa.created_at, pa.updated_at, pa.reference, pa.link_id, pa.application_id, pa.merchant_id, pa.rail_id, pa.route_id, pa.env::text AS env, pa.mode, 
+    12 |   402.50 |   33.54 |   12 | SELECT count(*) FROM payment_attempts pa WHERE (pa.merchant_id::text = $1::text)
+    12 |   318.37 |   26.53 |  180 | SELECT j.id, j.type, j.amount, j.reason, j.external_dispute_ref, j.provider_refund_ref, j.state::text AS state, j.created_at, a.reference AS attempt_reference, 
+    12 |   289.57 |   24.13 |  168 | SELECT status::text AS status, currency, count(*)::bigint AS count, COALESCE(sum(total_charged_amount), $2)::text AS charged FROM payment_attempts WHERE created
+    12 |   262.63 |   21.89 |   12 | SELECT w.id, w.created_at, w.updated_at, w.merchant_id, w.gl_account_id, w.currency, w.name, w.status::text AS status, g.id AS g_id, g.created_at AS g_created_a
+    12 |   243.34 |   20.28 |  180 | SELECT ar.id, ar.subject_type, ar.subject_id, ar.mode::text AS mode, ar.state::text AS state, ar.created_at, maker.email AS maker_email, checker.email AS checke
+    12 |   158.06 |   13.17 |   12 | SELECT count(*) FROM journal_entries je
+    12 |   148.58 |   12.38 |   12 | SELECT count(*)::bigint AS count, COALESCE(sum(total_charged_amount), $3)::text AS charged FROM payment_attempts WHERE created_at >= $1 AND status = $4 AND curr
+    12 |   115.55 |    9.63 |  108 | SELECT oc.id, oc.kind::text AS kind, oc.priority::text AS priority, oc.state::text AS state, oc.created_at, oc.reconciliation_item_id, a.reference AS attempt_re
+    12 |    95.66 |    7.97 |  180 | SELECT c.id, c.subject_type::text AS subject_type, c.subject_id, c.trigger_reason, c.severity::text AS severity, c.status::text AS status, c.created_at, r.code 
+   350 |    66.10 |    0.19 |  350 | UPDATE payment_attempts SET next_check_at = $2, updated_at = now() WHERE id = $1
+     7 |    59.61 |    8.52 |  350 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, grace_expires_at, created_at, terminal_at, next_ch
+    12 |    55.28 |    4.61 |  300 | SELECT l.id, l.created_at, l.updated_at, l.key, l.title, l.description, l.application_id, l.wallet_id, l.amount, l.currency, l.fee_bearer::text AS fee_bearer, l
+    12 |    45.19 |    3.77 | 4308 | SELECT pa.created_at::date::text AS day, r.code AS rail_code, pa.currency, COUNT(*)::bigint AS count, SUM(pa.total_charged_amount) AS gross, SUM(pa.platform_com
+     7 |    40.43 |    5.78 |  350 | WITH claimed AS ( SELECT id FROM payment_attempts WHERE next_check_at IS NOT NULL AND next_check_at <= $1 AND terminal_at IS NULL AND status IN ('CREATED', 'INI
+    12 |    28.72 |    2.39 |  180 | SELECT d.id, d.external_dispute_ref, d.reason_code, d.amount, d.currency, d.status::text AS status, d.created_at, a.reference AS attempt_reference, a.merchant_i
+    12 |    28.12 |    2.34 |    0 | SELECT d.id, d.doc_type::text AS doc_type, d.original_file_name, d.sha256, d.status::text AS status, d.merchant_id, d.created_at, m.trade_name AS merchant_trade
+(20 rows)
+
+=== W6 TOP 15 SQL BY MEAN_EXEC_TIME ON 500K SCALE DB ===
+ calls | total_ms | mean_ms | rows |                                                                               sql                                                                                
+-------+----------+---------+------+------------------------------------------------------------------------------------------------------------------------------------------------------------------
+    24 | 23623.28 |  984.30 |  600 | SELECT a.id, a.created_at, a.status::text AS status, a.terminal_at, a.requested_amount, a.currency, a.reference, a.gateway_reference, a.provider_reference, a.ne
+    12 |  4667.74 |  388.98 |  180 | SELECT a.id, a.reference, a.provider_reference, a.network_reference, a.gateway_reference, a.requested_amount, a.total_charged_amount, a.currency, a.status::text
+    24 |  2009.02 |   83.71 |   24 | SELECT count(*) FROM payment_attempts a JOIN merchants m ON m.id = a.merchant_id JOIN applications ap ON ap.id = a.application_id JOIN rails r ON r.id = a.rail_
+    12 |   783.84 |   65.32 |  300 | SELECT pa.id, pa.created_at, pa.updated_at, pa.reference, pa.link_id, pa.application_id, pa.merchant_id, pa.rail_id, pa.route_id, pa.env::text AS env, pa.mode, 
+    12 |   402.50 |   33.54 |   12 | SELECT count(*) FROM payment_attempts pa WHERE (pa.merchant_id::text = $1::text)
+    12 |   318.37 |   26.53 |  180 | SELECT j.id, j.type, j.amount, j.reason, j.external_dispute_ref, j.provider_refund_ref, j.state::text AS state, j.created_at, a.reference AS attempt_reference, 
+    12 |   289.57 |   24.13 |  168 | SELECT status::text AS status, currency, count(*)::bigint AS count, COALESCE(sum(total_charged_amount), $2)::text AS charged FROM payment_attempts WHERE created
+    12 |   262.63 |   21.89 |   12 | SELECT w.id, w.created_at, w.updated_at, w.merchant_id, w.gl_account_id, w.currency, w.name, w.status::text AS status, g.id AS g_id, g.created_at AS g_created_a
+    12 |   243.34 |   20.28 |  180 | SELECT ar.id, ar.subject_type, ar.subject_id, ar.mode::text AS mode, ar.state::text AS state, ar.created_at, maker.email AS maker_email, checker.email AS checke
+    12 |   158.06 |   13.17 |   12 | SELECT count(*) FROM journal_entries je
+    12 |   148.58 |   12.38 |   12 | SELECT count(*)::bigint AS count, COALESCE(sum(total_charged_amount), $3)::text AS charged FROM payment_attempts WHERE created_at >= $1 AND status = $4 AND curr
+    12 |   115.55 |    9.63 |  108 | SELECT oc.id, oc.kind::text AS kind, oc.priority::text AS priority, oc.state::text AS state, oc.created_at, oc.reconciliation_item_id, a.reference AS attempt_re
+     1 |     9.08 |    9.08 | 5537 | SELECT a.route_id::text AS route_id, CASE WHEN a.first_terminal_at IS NULL AND a.first_unknown_at IS NOT NULL THEN 'UNKNOWN' ELSE a.status::text END AS status, 
+     7 |    59.61 |    8.52 |  350 | SELECT id, merchant_id, link_id, route_id, status::text AS status, substatus, point_of_no_return, expires_at, grace_expires_at, created_at, terminal_at, next_ch
+    12 |    95.66 |    7.97 |  180 | SELECT c.id, c.subject_type::text AS subject_type, c.subject_id, c.trigger_reason, c.severity::text AS severity, c.status::text AS status, c.created_at, r.code 
+(15 rows)
+

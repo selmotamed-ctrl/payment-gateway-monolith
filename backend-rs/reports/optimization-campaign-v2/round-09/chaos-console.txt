@@ -1,0 +1,1 @@
+pg-bench: request to http://127.0.0.1:15102/api/v1/merchant/tokens failed: error sending request for url (http://127.0.0.1:15102/api/v1/merchant/tokens): client error (SendRequest): connection closed before message completed

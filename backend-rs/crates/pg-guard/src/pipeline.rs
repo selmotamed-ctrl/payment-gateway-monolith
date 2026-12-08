@@ -986,7 +986,7 @@ async fn guard_in_tx(
         risk_tier,
         settlement_target,
         counterparty_country: merchant.country.clone(),
-        window_stats: (*window).clone(),
+        window_stats: std::sync::Arc::clone(&window),
         // The TS reads `merchant.expectedMonthlyVolume`, which is not a merchant column.
         expected_monthly_volume: None,
         open_case_count: open_cases,
@@ -1442,16 +1442,22 @@ async fn lock_link_by_key(
          WHERE pl.key = $1 LIMIT 1"
     );
     // audited: static fragments only (LINK_COLUMNS + the fixed join/where text).
-    let link = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(sql.as_str()))
+    let mut link = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(key)
         .fetch_optional(&mut *conn)
         .await
         .map_err(GuardError::from)?;
     if let Some(ref row) = link {
         if !row.infinite_use {
-            sqlx::query("SELECT 1 FROM payment_links WHERE id = $1 FOR UPDATE")
-                .bind(row.id)
-                .execute(&mut *conn)
+            // Take the row lock and RE-READ under it. The first select is intentionally
+            // lock-free (it decides whether this is a finite link); using its snapshot after
+            // waiting for the lock let 64 concurrent requests all see `active_locked_count = 0`
+            // and then exceed `use_count`, raising
+            // `payment_links_slot_reservation_invariant` (23514) as a 500 (Campaign v2 R4).
+            let locked_sql = format!("{sql} FOR UPDATE OF pl");
+            link = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(locked_sql.as_str()))
+                .bind(key)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(GuardError::from)?;
         }
@@ -2020,7 +2026,10 @@ async fn evaluate_velocity(
     now: NaiveDateTime,
 ) -> Result<Vec<VelocityEvaluation>, GuardError> {
     let mut evaluations = Vec::new();
-    for rule in rules {
+    // (rule index, scope type, window start) for every rule that needs the SQL window. One
+    // UNION ALL round trip replaces the previous 4-7 per-rule aggregate scans (Campaign v2 R6).
+    let mut pending: Vec<(usize, VelocityScopeType, NaiveDateTime)> = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
         if !rule.is_effective(now) {
             continue;
         }
@@ -2055,14 +2064,29 @@ async fn evaluate_velocity(
             }
         }
         let since = now - Duration::seconds(i64::from(rule.window_seconds.max(1)));
-        let (count, total_amount) =
-            scoped_window(conn, rule.scope_type, scope, rail_id, since).await?;
+        pending.push((index, rule.scope_type, since));
+    }
+    if pending.len() == 1 {
+        let (index, scope_type, since) = pending[0];
+        let (count, total_amount) = scoped_window(conn, scope_type, scope, rail_id, since).await?;
+        let rule = &rules[index];
         evaluations.push(VelocityEvaluation {
             rule: rule.clone(),
             count,
             total_amount,
             exceeded: window_exceeded(rule, count, total_amount, attempt_amount),
         });
+    } else if !pending.is_empty() {
+        let windows = scoped_windows_batch(conn, &pending, scope, rail_id).await?;
+        for ((index, _, _), (count, total_amount)) in pending.iter().zip(windows) {
+            let rule = &rules[*index];
+            evaluations.push(VelocityEvaluation {
+                rule: rule.clone(),
+                count,
+                total_amount,
+                exceeded: window_exceeded(rule, count, total_amount, attempt_amount),
+            });
+        }
     }
     Ok(evaluations)
 }
@@ -2085,6 +2109,70 @@ async fn scoped_window(
     builder
         .push(" AND currency = ")
         .push_bind(scope.currency.as_str());
+    push_scope_predicate(&mut builder, scope_type, scope, rail_id);
+    let row = builder
+        .build()
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(GuardError::from)?;
+    let count = row.try_get::<i64, _>("count").map_err(GuardError::from)?;
+    let total = parse_money_column(&row, "total")?;
+    Ok((count, total))
+}
+
+/// One UNION ALL aggregate over every rule that needs the SQL window. Each branch is byte-for-byte
+/// the same predicate as [`scoped_window`], so counts/totals are unchanged; the round trips drop
+/// from one per rule to one per initiate.
+async fn scoped_windows_batch(
+    conn: &mut PgConnection,
+    windows: &[(usize, VelocityScopeType, NaiveDateTime)],
+    scope: &VelocityScope,
+    rail_id: Uuid,
+) -> Result<Vec<(i64, Decimal)>, GuardError> {
+    let mut builder = QueryBuilder::<Postgres>::new("");
+    for (position, (_, scope_type, since)) in windows.iter().enumerate() {
+        if position > 0 {
+            builder.push(" UNION ALL ");
+        }
+        builder.push("SELECT ");
+        builder.push(position.to_string());
+        builder.push(
+            "::bigint AS rule_index, count(*)::bigint AS count, \
+             COALESCE(SUM(COALESCE(total_charged_amount, requested_amount, 0)), 0)::text AS total \
+             FROM payment_attempts WHERE created_at >= ",
+        );
+        builder.push_bind(*since);
+        push_active_status_predicate(&mut builder);
+        builder
+            .push(" AND currency = ")
+            .push_bind(scope.currency.as_str());
+        push_scope_predicate(&mut builder, *scope_type, scope, rail_id);
+    }
+    let rows = builder
+        .build()
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(GuardError::from)?;
+    let mut totals = vec![(0i64, Decimal::ZERO); windows.len()];
+    for row in &rows {
+        let index: i64 = row.try_get("rule_index").map_err(GuardError::from)?;
+        let count: i64 = row.try_get("count").map_err(GuardError::from)?;
+        let total = parse_money_column(row, "total")?;
+        if let Ok(index) = usize::try_from(index) {
+            if let Some(slot) = totals.get_mut(index) {
+                *slot = (count, total);
+            }
+        }
+    }
+    Ok(totals)
+}
+
+fn push_scope_predicate(
+    builder: &mut QueryBuilder<Postgres>,
+    scope_type: VelocityScopeType,
+    scope: &VelocityScope,
+    rail_id: Uuid,
+) {
     match scope_type {
         VelocityScopeType::Merchant => {
             builder
@@ -2122,14 +2210,6 @@ async fn scoped_window(
             }
         }
     }
-    let row = builder
-        .build()
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(GuardError::from)?;
-    let count = row.try_get::<i64, _>("count").map_err(GuardError::from)?;
-    let total = parse_money_column(&row, "total")?;
-    Ok((count, total))
 }
 
 /// `loadRules` of the AML repository (`where: { active: true }`, with TTL cache).

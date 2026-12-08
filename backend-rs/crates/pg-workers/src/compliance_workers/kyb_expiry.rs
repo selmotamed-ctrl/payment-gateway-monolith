@@ -661,7 +661,7 @@ impl KybExpiryWorker {
             self.pool.begin().await.map_err(|error| {
                 WorkerError::Failed(format!("kyb expiry revalidation: {error}"))
             })?;
-        let actor_id = crate::cases::ensure_system_actor(&mut tx).await?;
+        let actor_id = crate::cases::ensure_system_actor_fresh(&mut tx).await?;
         let due_at = now + chrono::Duration::days(policy.revalidation_due_days.max(0));
         let mut created: Vec<(Uuid, String)> = Vec::new();
         for doc_type in &required {

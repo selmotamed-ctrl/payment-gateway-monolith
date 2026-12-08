@@ -277,6 +277,38 @@ where
     output
 }
 
+/// `select` over a root map without materialising a `Value::Object` clone (Campaign v2 R6:
+/// the previous code cloned every root map for every placeholder).
+fn select_from_roots<'a>(
+    roots: &'a Map<String, Value>,
+    selector: &str,
+) -> Result<Option<&'a Value>, EngineError> {
+    let path = normalize_path(selector, "Selector")?;
+    let Some((first, rest)) = path.split_first() else {
+        return Ok(None);
+    };
+    let Some(mut current) = roots.get(first) else {
+        return Ok(None);
+    };
+    for segment in rest {
+        match current {
+            Value::Object(map) => match map.get(segment) {
+                Some(value) => current = value,
+                None => return Ok(None),
+            },
+            Value::Array(items) => match segment.parse::<usize>() {
+                Ok(index) => match items.get(index) {
+                    Some(value) => current = value,
+                    None => return Ok(None),
+                },
+                Err(_) => return Ok(None),
+            },
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(current))
+}
+
 /// Resolves a `{{path}}` template against the execution-context roots, with the TS
 /// composition-then-direct-root fallback (`resolveTemplatePath`).
 pub fn render_context_template(
@@ -285,14 +317,14 @@ pub fn render_context_template(
     direct_roots: &[&Map<String, Value>],
 ) -> String {
     render_template_with(template, |path| {
-        if let Ok(Some(value)) = select(&Value::Object(roots.clone()), path) {
+        if let Ok(Some(value)) = select_from_roots(roots, path) {
             return value.clone();
         }
         for root in direct_roots {
             if let Some(value) = root.get(path) {
                 return value.clone();
             }
-            if let Ok(Some(value)) = select(&Value::Object((*root).clone()), path) {
+            if let Ok(Some(value)) = select_from_roots(root, path) {
                 return value.clone();
             }
         }

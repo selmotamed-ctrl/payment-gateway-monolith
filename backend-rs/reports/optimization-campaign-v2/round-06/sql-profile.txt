@@ -1,0 +1,55 @@
+=== ROUND 6 — SQL / CPU PROFILE (thin LTO, core hot path) ===
+Host/DB as R5. Build: thin LTO, CGU=16, target-cpu=native, core-rs only (2m05s).
+
+--- Guard velocity: round trips per initiate ---
+Before: one `SELECT count(*), SUM(...) FROM payment_attempts ...` per effective+matching rule
+(seeded profile: 7 active rules; production has no counter store, so the SQL window is always used)
+=> 4-7 aggregate scans + round trips inside the guard transaction.
+After:  one `UNION ALL` statement with one branch per rule (same predicates/binds); a single
+pending rule keeps the original single query. 0 extra flag/settings queries.
+Validation: pg-guard 74 tests pass; W1 (seeded velocity rules active) has 0 failures.
+
+--- Flow phase steps ---
+Before: `get_steps` -> `Arc::unwrap_or_clone` deep-cloned the whole `Vec<FlowStep>` on every
+`run_phase` and every `advance_step`; `cancel_at_gateway`/`resend_otp` loaded twice.
+After:  the cached `Arc<Vec<FlowStep>>` is held through the phase; no clone, one load.
+
+--- Template rendering ---
+Before: `Value::Object(roots.clone())` for every `{{placeholder}}` (roots: attempt,state,customer,
+customerFields,previousResponse,gatewayMeta,routeMeta,credentials,urls,clientContext,constants).
+After:  `select_from_roots` walks the maps directly; only the matched value is cloned.
+
+--- AML window ---
+Before: `window_stats: (*window).clone()` per initiate (up to 1,000 Decimal amounts).
+After:  `Arc<AmlWindowStats>` clone.
+
+--- Search ---
+Before: `feature_flag_enabled("arabic_fts_search")` once per provider (21 uncached queries per
+full search).
+After:  one flag read per search request, applied via `set_arabic_fts_enabled`.
+
+--- W1 checkout-e2e (fresh main DB, velocity rules active) ---
+concurrency 8/16/32/64/96/128 -> 922.6 / 1,241.5 / **1,303.25** / 1,252.2 / 1,197.2 / 1,194.9 j/s
+0 failures; R5 was 1,344.2 @ C=32 => -3.0% (within run noise; the host is CPU-saturated at 85%+)
+
+--- W3 mixed / page / link ---
+mixed: 1,577.5 / 1,939.7 / 2,030.8 / **2,055.4** j/s (C=8/16/32/64), 0 failures
+page:  25,585 / **33,419.6** / 31,772 j/s (C=8/16/32), 0 failures
+link:  C=8 **7,798.5**, 0 failures; C=16/32 limiter-bound (1.64M/1.75M 429s)
+(R5: mixed 2,095.9, page 33,613.7 @16, link 9,006 @8 => flat within noise.)
+
+--- W6 500k scale (round-06/w6) ---
+idle first 49.00 SQL/s (0.52% CPU); steady 51.58 SQL/s (0.47% CPU)  [R5 49.00/51.52]
+admin.transactions p1 12.29 ms; listonly 7.54 ms; search 90.94 ms; merchant.payments 2.62 ms
+(all HTTP 200; flat vs R5)
+
+--- W8 adversarial ---
+double-confirm 64 x 2xx / SUCCEEDED / 1 journal entry
+duplicate-idempotency 64-way: 1 attempt, 0 x 5xx
+single-use 64-way: {ok=1, 409=63}, 0 x 500, one slot
+cross-tenant 404/404, 0 leaks; service log panics: 0
+
+--- Verification ---
+pg-guard 74 / pg-flow-engine 111 / core search 11 tests pass; clippy `-D warnings` clean on
+pg-guard, pg-flow-engine, pg-workers and core-rs after fixing two new lints (template cache type
+alias, `is_multiple_of`).

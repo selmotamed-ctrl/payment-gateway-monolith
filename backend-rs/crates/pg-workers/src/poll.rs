@@ -66,6 +66,8 @@ pub struct PollConfig {
     pub unknown_case_sla_hours: i64,
     pub unknown_case_priority: MonitorPriority,
     pub unknown_escalation_retry_seconds: i64,
+    /// Run the gateway-inquiry reconcile once every N ticks (default 12 = 60 s at 5 s).
+    pub reconcile_every_ticks: u64,
 }
 
 impl Default for PollConfig {
@@ -80,6 +82,7 @@ impl Default for PollConfig {
             unknown_case_sla_hours: DEFAULT_UNKNOWN_CASE_SLA_HOURS,
             unknown_case_priority: DEFAULT_UNKNOWN_CASE_PRIORITY,
             unknown_escalation_retry_seconds: 300,
+            reconcile_every_ticks: 12,
         }
     }
 }
@@ -194,6 +197,7 @@ pub struct PollWorker {
     config: PollConfig,
     inquiry: Option<Arc<dyn InquiryPort>>,
     policies: parking_lot::Mutex<BTreeMap<Uuid, PollPolicy>>,
+    reconcile_tick: parking_lot::Mutex<u64>,
 }
 
 impl PollWorker {
@@ -204,12 +208,20 @@ impl PollWorker {
             config,
             inquiry,
             policies: parking_lot::Mutex::new(BTreeMap::new()),
+            reconcile_tick: parking_lot::Mutex::new(0),
         }
     }
 
     pub async fn tick_once(&self) -> Result<u64, WorkerError> {
         let now = now_utc();
-        self.reconcile_gateway_inquiries(now).await?;
+        let reconcile_due = {
+            let mut tick = self.reconcile_tick.lock();
+            *tick = tick.wrapping_add(1);
+            (*tick).is_multiple_of(self.config.reconcile_every_ticks.max(1))
+        };
+        if reconcile_due {
+            self.reconcile_gateway_inquiries(now).await?;
+        }
         let attempts = self.lock_due_attempts(now).await?;
         if attempts.is_empty() {
             return Ok(0);
@@ -557,7 +569,8 @@ impl PollWorker {
         next_check_at: Option<NaiveDateTime>,
     ) -> Result<(), WorkerError> {
         sqlx::query(
-            "UPDATE payment_attempts SET next_check_at = $2, updated_at = now() WHERE id = $1",
+            "UPDATE payment_attempts SET next_check_at = $2, updated_at = now() \
+              WHERE id = $1 AND next_check_at IS DISTINCT FROM $2",
         )
         .bind(attempt_id)
         .bind(next_check_at)

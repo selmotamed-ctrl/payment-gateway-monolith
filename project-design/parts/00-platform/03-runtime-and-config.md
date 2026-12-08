@@ -3,8 +3,8 @@ id: platform.runtime
 title: Runtime and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-06
-verified_against: checkout-optimization-audit-2026-12-06
+last_verified: 2026-12-07
+verified_against: campaign-v2-r1-2026-12-07
 code:
   - backend-rs/bins/core-rs/src/main.rs
   - backend-rs/bins/core-rs/src/config.rs
@@ -318,7 +318,20 @@ cargo run -p core-rs -- seed base
 cargo run -p core-rs -- serve
 ```
 
-`migrate deploy` applies the 60 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
+### Worker tuning keys
+
+The production worker runtime reads these in addition to the `core/config.rs` keys (the generated env matrix scans `config.rs`, so these are documented here):
+
+| Key | Default | Effect |
+| :--- | :--- | :--- |
+| `WORKER_PERIODIC_SCREENING_INTERVAL_MS` | `60000` | Periodic screening tick (was 5 s; Campaign v2 R2); the watch-list fingerprint still updates on the tick. |
+| `WORKER_POLL_RECONCILE_EVERY_TICKS` | `12` | Gateway-inquiry reconcile cadence (12 x 5 s = 60 s). |
+| `WORKER_COMMUNICATION_CONFIG_TTL_MS` | `30000` | Per-process communication settings snapshot TTL; `0` disables the cache. |
+| `WORKER_NOTIFICATION_TEMPLATE_TTL_MS` | `60000` | Notification template cache TTL (bounded 256 entries, per `(code, channel, lang)`). |
+| `WORKER_OUTBOX_NOTIFICATION_INTERVAL_MS` / `_BATCH_SIZE` | `5000` / `50` | Outbox notification worker cadence/batch (Campaign v2 R2). |
+| `AUTH_MFA_CACHE_TTL_MS` | `5000` | Bounded (16k, ≤30 s) cache of `users.mfa_required` used by the staff/merchant MFA guard; `0` disables. |
+
+`migrate deploy` applies the 73 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
 
 ### 6.2 Configure storage
 

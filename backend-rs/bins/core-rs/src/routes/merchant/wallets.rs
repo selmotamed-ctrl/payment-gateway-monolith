@@ -345,7 +345,7 @@ pub fn list_wallets<'a>(
         set_filter(&mut map, "merchant", merchant_id.to_string());
         let columns = ColumnMap::new()
             .with("id", "w.id", ColumnKind::Uuid)
-            .with("merchant", "w.merchant_id::text", ColumnKind::Text)
+            .with("merchant", "w.merchant_id", ColumnKind::Uuid)
             .with("currency", "w.currency", ColumnKind::Text)
             .with("status", "w.status::text", ColumnKind::Text)
             .with("createdAt", "w.created_at", ColumnKind::Timestamp);
@@ -707,14 +707,22 @@ pub fn export_wallet_statement<'a>(
         let mut body = String::from(
             "reference,created_at,total_charged,commission,net_merchant,currency,status",
         );
+        macro_rules! cell {
+            ($row:expr, $name:literal, $ty:ty) => {
+                match $row.try_get::<$ty, _>($name) {
+                    Ok(value) => value,
+                    Err(error) => return error_response(request, database_error(error)),
+                }
+            };
+        }
         for row in &rows {
-            let reference: String = row.get("reference");
-            let created_at: NaiveDateTime = row.get("created_at");
-            let total: Decimal = row.get("total_charged_amount");
-            let commission: Decimal = row.get("platform_commission_amount");
-            let net: Decimal = row.get("net_merchant_amount");
-            let currency: String = row.get("currency");
-            let status: String = row.get("status");
+            let reference: String = cell!(row, "reference", String);
+            let created_at: NaiveDateTime = cell!(row, "created_at", NaiveDateTime);
+            let total: Decimal = cell!(row, "total_charged_amount", Decimal);
+            let commission: Decimal = cell!(row, "platform_commission_amount", Decimal);
+            let net: Decimal = cell!(row, "net_merchant_amount", Decimal);
+            let currency: String = cell!(row, "currency", String);
+            let status: String = cell!(row, "status", String);
             body.push('\n');
             body.push_str(
                 &[

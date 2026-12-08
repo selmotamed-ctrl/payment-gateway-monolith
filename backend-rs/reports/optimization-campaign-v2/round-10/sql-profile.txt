@@ -1,0 +1,48 @@
+=== ROUND 10 — FINAL PROFILE (fat LTO, CGU=1; fresh install + full battery) ===
+Build: lto=fat, codegen-units=1, target-cpu=native, workspace release **7m24s**, ten binaries:
+core 74.31 MB, admin 17.04, merchant 16.13, checkout 16.18, fake-rails 22.07, backup 16.94,
+object-storage 14.02, pgctl 27.80, wal-fetch 3.04, pg-bench 12.54.
+
+--- W9 fresh install (payment_gateway_monolith_w9) ---
+73 migrations, schema 48, base + Fake Rails + dev users (13 gateways/rails/routes, 10 users).
+Closed-loop C=2: **393.13 journeys/s**, p99 within the SLO, 0 errors. (Benchmark fast flags; the
+R5 W9 283.8 used slow flags, so the absolute rates are not comparable; fresh-install parity holds.)
+
+--- W1 checkout-e2e (fresh main DB) ---
+C=8/16/32/64/96/128 -> 1,002.3 / 1,283.5 / **1,352.70** / 1,303.35 / 1,261.7 / 1,236.95 j/s,
+0 failures. p50/p99 @ C=32 **23.0 / 33.2 ms**.
+R5 1,344.20 (+0.6%), R0 1,284.55 (+5.3%); R1 24.9/37.2 => p99 -4.0 ms.
+
+--- W3 mixed / page / link ---
+mixed C=8/16/32/64: 1,588.1 / 1,970.4 / **2,136.93** / 2,072.2 (0 failures; p99 33.5 ms @32)
+page C=8/16: 29,833 / **33,767.1** (0 failures; C=32 limiter-bound at 98,112 total with 704k 429)
+link-create C=8: **11,902.9 attempted/s**, 82,869 success (8,287 created/s), 36,160 clean 429
+  (30% limiter); C=16/32 limiter-bound (1.82M/2.03M 429). Created/s flat vs R5 (8,285/s).
+
+--- W2 co-located C=32 ---
+**1,388.65 j/s**, 27,773 ok, 0 failures, p50 22.7 / p99 31.0 ms, CPU 87–88%.
+R5 1,316.95 (+5.4%); R0 1,234.20 (+12.5%).
+
+--- W4 ledger ---
+1/8/16/32/64 posters: 1,917.2 / 9,217.4 / **11,404.3** / **11,842.1** / 10,581.0 posts/s, 0 failures,
+p50 0.50/0.84/1.33/2.52/4.89 ms, cpu_ms/op 0.084/0.146/0.156/0.150/0.164, D1–D5 OK at every
+stage (32 shards). R5 11,670.1 @16 (-2.3%); R0 11,174.1 (+2.1%). Peak is @32.
+
+--- W6 500k scale + idle ---
+60 s idle: **48.45 SQL/s first (0.55% CPU)**, **51.52 SQL/s steady (0.50%)**.
+admin.transactions p1/p500 12.61/58.8 ms; listonly 7.76; search 90.45; journal 10.x;
+dashboard ~31; merchant.payments 2.60; wallets ~22.9; vault PUT/GET 2.14/1.89 ms.
+R1 96.63 steady => **-46.7% idle SQL**; R0 first 182.25 => **-73.4%**.
+
+--- W8 adversarial ---
+double-confirm 64 x 2xx / SUCCEEDED / 1 journal entry; duplicate idempotency 1 attempt;
+single-use `{ok:1, 4xx:63}`, **0 x 500**, one slot; cross-tenant 404/404, 0 leaks; **0 panics**.
+
+--- Verification gate ---
+See `round-10/round-report.md` (fmt, clippy workspace, golden, migrate lint, routes, schema
+snapshot/codegen/check-sql, full test suite, project-design, diff check).
+--- Full workspace gate (single deterministic invocation) ---
+CARGO_TEST_EXIT=0; 0 `test result: FAILED`; 169 `test result: ok` summaries across 45 unit-test
+binaries, with test DB schema 48, audit/log DBs migrated, Redis, REQUIRE_DB_TESTS=1,
+RUST_TEST_THREADS=1 and PGCTL_SECRETS_FILE unset (benchmark secret store must not leak into the
+pgctl negative test). See round-10/round-report.md.

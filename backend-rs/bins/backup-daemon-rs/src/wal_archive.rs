@@ -271,7 +271,11 @@ impl WalArchive {
                 format!("{file} already archived with different content"),
             ));
         }
-        let options = SealOptions::new(&self.master, &seal_target(target), &seal_id(file));
+        let mut options = SealOptions::new(&self.master, &seal_target(target), &seal_id(file));
+        // WAL segments are 16 MiB; level 3 + one zstd worker keeps the co-located CPU burst small
+        // and the restore stream identical (Campaign v2 R7).
+        options.level = 3;
+        options.threads = "-T1";
         let sealed = self.temp_seal_path(file);
         seal_file(path, &sealed, &options)
             .await
@@ -461,6 +465,7 @@ impl WalMirror {
                 .map(|pending| pending.iter().cloned().collect())
                 .unwrap_or_default();
             for key in pending {
+                let mut temporary = false;
                 let source = if let Some(path) = primary.local_path(&key) {
                     path
                 } else {
@@ -469,10 +474,11 @@ impl WalMirror {
                         std::process::id(),
                         chrono::Utc::now().timestamp_millis()
                     ));
-                    primary
-                        .get_file(&key, &staging)
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    if let Err(error) = primary.get_file(&key, &staging).await {
+                        let _ = fs::remove_file(&staging).await;
+                        return Err(error.to_string());
+                    }
+                    temporary = true;
                     staging
                 };
                 let mut all_mirrored = true;
@@ -488,6 +494,9 @@ impl WalMirror {
                         }
                         tracing::warn!(store = store.id(), key = key.as_str(), "WAL mirror failed");
                     }
+                }
+                if temporary {
+                    let _ = fs::remove_file(&source).await;
                 }
                 if all_mirrored {
                     if let Ok(mut pending) = self.pending.lock() {

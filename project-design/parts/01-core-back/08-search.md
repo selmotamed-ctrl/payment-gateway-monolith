@@ -3,7 +3,7 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-search/src/**
@@ -270,6 +270,7 @@ Response:
 - Core OLTP tables: merchants, attempts, links, operator cases, gateway inquiry schedules, approvals, join requests, KYB documents, disputes, adjustments, cashouts, reconciliation runs, AML cases/screenings/rules/reports, gateways, credential sets, rails, routes, users.
 - Audit table: `audit_log` in the core database.
 - GIN trigram and Arabic-expression indexes support the `ILIKE` filters; they are not used for `ts_rank`.
+- The payment-attempt provider probes the newest 20,000 attempts (covering recency index) for every non-UUID term, then falls back to an exact trigram-GIN-driven `MATERIALIZED` id CTE (attempt columns) and a per-merchant covering-index `LATERAL` for merchant-name matches. The GIN path must be forced: under `ORDER BY created_at DESC LIMIT n` PostgreSQL otherwise walks the covering recency index and filters the whole table (697 ms measured vs 4.9 ms), and the parameterised merchant join flips to a generic plan that walks all attempts (293 ms) unless the per-merchant `LIMIT` bounds it.
 
 ### Configuration
 
@@ -409,3 +410,9 @@ The `pg-search` suite is pure. The core route suite needs PostgreSQL 18 and skip
 - 2026-11-03 — Initial canonical extraction. Records the 20 providers, registry, parser, ranking weights, authority predicates, BFF limiter, palette/targets/`useOpenQuery`, and the actual gaps: dormant `supportsTokenKind`, missing fields, no full-text search, per-process limiter and no deep-search scale benchmark.
 - 2026-11-06 — Credential-set provider added (21st group).
 - 2026-12-02 — Rewritten for the Rust implementation: `pg-search` + provider SQL, 21 groups, Arabic FTS flag, sequential/main-pool execution and the missing replica/merchant-scope work. Retired the `core-back`/Prisma paths.
+
+## Campaign v2 (2026-12-08)
+
+- The `arabic_fts_search` flag is read once per search request (was once per provider, up to 21
+  flag queries); the payment-attempt fallback uses a `MATERIALIZED` GIN CTE for rare terms and a
+  per-merchant covering-index `LATERAL` for merchant names (see the provider section).

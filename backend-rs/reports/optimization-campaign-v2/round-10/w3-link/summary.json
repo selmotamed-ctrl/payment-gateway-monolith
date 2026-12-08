@@ -1,0 +1,458 @@
+{
+  "meta": {
+    "run_id": "pg-bench-20261208005129",
+    "deployment": "pg-local-bench",
+    "environment": "development",
+    "target_host": "127.0.0.1",
+    "profile": "as-deployed",
+    "scenario": "link-create",
+    "closed_loop": true,
+    "checkout_base": "http://127.0.0.1:15103",
+    "merchant_base": "http://127.0.0.1:15102",
+    "source_sha256": "e918c98093a0671c9ec94ac1bccf05354c8dc5188fcc11c34cc88272e87d9e1d",
+    "started_at": "2026-12-08T00:51:30.142395031+00:00",
+    "finished_at": "2026-12-08T00:52:02.797980695+00:00"
+  },
+  "fixtures": {
+    "merchant_email": "dev-merchant@payment-gateway.local",
+    "token_id": "01a25322-59c3-7096-9902-1f953bf36c9b",
+    "link_count": 200,
+    "route_override": true,
+    "velocity_relaxed": false,
+    "limits_raised": false,
+    "fake_rails_clean": true
+  },
+  "preflight": {
+    "checks": [
+      {
+        "name": "checkout health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "merchant health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "admin health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "fake-rails health",
+        "ok": true,
+        "detail": "HTTP 200 in 0 ms"
+      },
+      {
+        "name": "network RTT",
+        "ok": true,
+        "detail": "checkout /health median 0.0 ms over 5 probes"
+      },
+      {
+        "name": "route health",
+        "ok": true,
+        "detail": "healthy=[\"edfali\", \"evo_pay\", \"lypay\", \"moamalat_card\", \"mobicash\", \"mpgs\", \"mypay\", \"neompay_wallet\", \"onepay\", \"sadad\", \"sahara\", \"tlync\", \"yussor\"]; unhealthy=[]"
+      },
+      {
+        "name": "core Fake Rails egress",
+        "ok": false,
+        "detail": "local command exited with exit status: 1: cat: /etc/pg/pg-core-back/config.env: No such file or directory"
+      },
+      {
+        "name": "checkout payer limit",
+        "ok": false,
+        "detail": "local command exited with exit status: 1: cat: /etc/pg/pg-checkout-back/config.env: No such file or directory"
+      },
+      {
+        "name": "database",
+        "ok": true,
+        "detail": "merchants=2 links=403 attempts=34361 journal_lines=1520694 db_size=1927 MB"
+      },
+      {
+        "name": "postgresql tuning",
+        "ok": true,
+        "detail": "shared_buffers=4GB effective_cache_size=16GB max_connections=250 work_mem=16MB"
+      },
+      {
+        "name": "sample link payer view",
+        "ok": true,
+        "detail": "link=pl_y7THZOd9SPSsF_TV visibleRails=1 excludedRails=12"
+      }
+    ],
+    "blockers": [],
+    "checkout_rtt_ms": 0.036585000000000006,
+    "details": {
+      "checkoutRttMs": 0.036585000000000006,
+      "routes": [
+        {
+          "rail": "edfali",
+          "effective": "HEALTHY",
+          "reason": "HEALTHY",
+          "overrideExpires": "2026-12-08T06:51:30"
+        },
+        {
+          "rail": "evo_pay",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "lypay",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "moamalat_card",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "mobicash",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "mpgs",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "mypay",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "neompay_wallet",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "onepay",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "sadad",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "sahara",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "tlync",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        },
+        {
+          "rail": "yussor",
+          "effective": "HEALTHY",
+          "reason": "",
+          "overrideExpires": ""
+        }
+      ],
+      "database": "merchants=2 links=403 attempts=34361 journal_lines=1520694 db_size=1927 MB",
+      "postgresql": "shared_buffers=4GB effective_cache_size=16GB max_connections=250 work_mem=16MB",
+      "sampleLink": {
+        "key": "pl_y7THZOd9SPSsF_TV",
+        "visibleRails": 1,
+        "excludedRails": 12,
+        "status": 200
+      }
+    }
+  },
+  "stages": [
+    {
+      "target_rate": 8.0,
+      "achieved_rate": 11902.9,
+      "success": 82869,
+      "failure": 36160,
+      "dropped": 0,
+      "cutoff": 0,
+      "duration_s": 10.0,
+      "closed_loop": true,
+      "target_concurrency": 8,
+      "started_at": 1796691092,
+      "finished_at": 1796691102,
+      "p50_ms": 0.851,
+      "p90_ms": 1.058,
+      "p95_ms": 1.127,
+      "p99_ms": 1.319,
+      "p999_ms": 1.854,
+      "max_ms": 5.73,
+      "statuses": {
+        "201": 82869,
+        "429": 36160
+      },
+      "errors": {
+        "RATE_LIMITED": 36160
+      },
+      "payment_statuses": {}
+    },
+    {
+      "target_rate": 16.0,
+      "achieved_rate": 182212.3,
+      "success": 0,
+      "failure": 1822123,
+      "dropped": 0,
+      "cutoff": 0,
+      "duration_s": 10.0,
+      "closed_loop": true,
+      "target_concurrency": 16,
+      "started_at": 1796691102,
+      "finished_at": 1796691112,
+      "p50_ms": 0.081,
+      "p90_ms": 0.128,
+      "p95_ms": 0.143,
+      "p99_ms": 0.182,
+      "p999_ms": 0.286,
+      "max_ms": 2.509,
+      "statuses": {
+        "429": 1822123
+      },
+      "errors": {
+        "RATE_LIMITED": 1822123
+      },
+      "payment_statuses": {}
+    },
+    {
+      "target_rate": 32.0,
+      "achieved_rate": 203121.4,
+      "success": 0,
+      "failure": 2031214,
+      "dropped": 0,
+      "cutoff": 0,
+      "duration_s": 10.0,
+      "closed_loop": true,
+      "target_concurrency": 32,
+      "started_at": 1796691112,
+      "finished_at": 1796691122,
+      "p50_ms": 0.148,
+      "p90_ms": 0.223,
+      "p95_ms": 0.259,
+      "p99_ms": 0.366,
+      "p999_ms": 0.622,
+      "max_ms": 11.933,
+      "statuses": {
+        "429": 2031214
+      },
+      "errors": {
+        "RATE_LIMITED": 2031214
+      },
+      "payment_statuses": {}
+    }
+  ],
+  "stage_resources": [
+    {
+      "target_rate": 8.0,
+      "achieved_rate": 11902.9,
+      "success": 82869,
+      "failure": 36160,
+      "dropped": 0,
+      "closed_loop": true,
+      "samples": 11,
+      "cpu_busy_pct_avg": 46.60405435991696,
+      "cpu_busy_pct_max": 47.94117647058823,
+      "iowait_pct_avg": 0.01763323831377516,
+      "load_per_core_avg": 0.05352272727272727,
+      "mem_used_pct_max": 43.291613568765925,
+      "db_backends_max": 42,
+      "db_connections_pct_max": 16.8,
+      "active_backends_max": 7,
+      "locks_waiting_avg": 0.0,
+      "locks_waiting_max": 0,
+      "commits_per_s": 24360.8,
+      "wal_mb_per_s": 21.331624031066895,
+      "net_rx_mb_per_s": 0.0029100418090820313,
+      "net_tx_mb_per_s": 0.0008693695068359375,
+      "service_cpu_pct": {
+        "pg-local-admin-front.service": 0.00009,
+        "pg-local-checkout-front.service": 0.00009,
+        "pg-local-fake-rails-front.service": 0.00009999999999999999,
+        "pg-local-mail-sink.service": 0.01141,
+        "pg-local-merchant-front.service": 0.00008,
+        "pg-local-stack.service": 1.7469999999999999,
+        "pg-local-uat-studio.service": 0.0,
+        "postgresql-local.service": 0.57926,
+        "valkey.service": 0.10997000000000001
+      },
+      "tier_cpu_pct": {
+        "other-pg": 1.75877,
+        "postgresql": 0.57926,
+        "redis": 0.10997000000000001
+      },
+      "requests_per_op": 1,
+      "network_floor_ms": 0.036585000000000006,
+      "server_p50_estimate_ms": 0.814415,
+      "server_p95_estimate_ms": 1.090415,
+      "server_p99_estimate_ms": 1.2824149999999999
+    },
+    {
+      "target_rate": 16.0,
+      "achieved_rate": 182212.3,
+      "success": 0,
+      "failure": 1822123,
+      "dropped": 0,
+      "closed_loop": true,
+      "samples": 10,
+      "cpu_busy_pct_avg": 58.91968079630668,
+      "cpu_busy_pct_max": 61.506524317912216,
+      "iowait_pct_avg": 0.05249603895638712,
+      "load_per_core_avg": 0.11331250000000001,
+      "mem_used_pct_max": 45.55821329296524,
+      "db_backends_max": 43,
+      "db_connections_pct_max": 17.2,
+      "active_backends_max": 2,
+      "locks_waiting_avg": 0.0,
+      "locks_waiting_max": 0,
+      "commits_per_s": 1300.1,
+      "wal_mb_per_s": 1.3977950096130372,
+      "net_rx_mb_per_s": 0.0,
+      "net_tx_mb_per_s": 0.0,
+      "service_cpu_pct": {
+        "pg-local-admin-front.service": 0.00033,
+        "pg-local-checkout-front.service": 0.00039,
+        "pg-local-fake-rails-front.service": 0.00044,
+        "pg-local-mail-sink.service": 0.01031,
+        "pg-local-merchant-front.service": 0.00046,
+        "pg-local-stack.service": 1.23632,
+        "pg-local-uat-studio.service": 0.0112,
+        "postgresql-local.service": 0.38258000000000003,
+        "valkey.service": 0.08351
+      },
+      "tier_cpu_pct": {
+        "other-pg": 1.2594500000000002,
+        "postgresql": 0.38258000000000003,
+        "redis": 0.08351
+      },
+      "requests_per_op": 1,
+      "network_floor_ms": 0.036585000000000006,
+      "server_p50_estimate_ms": 0.044414999999999996,
+      "server_p95_estimate_ms": 0.10641499999999998,
+      "server_p99_estimate_ms": 0.145415
+    },
+    {
+      "target_rate": 32.0,
+      "achieved_rate": 203121.4,
+      "success": 0,
+      "failure": 2031214,
+      "dropped": 0,
+      "closed_loop": true,
+      "samples": 10,
+      "cpu_busy_pct_avg": 63.24205185582491,
+      "cpu_busy_pct_max": 64.95877502944641,
+      "iowait_pct_avg": 0.026159278191449017,
+      "load_per_core_avg": 0.17112499999999997,
+      "mem_used_pct_max": 48.790237935374705,
+      "db_backends_max": 42,
+      "db_connections_pct_max": 16.8,
+      "active_backends_max": 1,
+      "locks_waiting_avg": 0.0,
+      "locks_waiting_max": 0,
+      "commits_per_s": 20.11111111111111,
+      "wal_mb_per_s": 0.028884993659125432,
+      "net_rx_mb_per_s": 0.0004927317301432291,
+      "net_tx_mb_per_s": 0.0003238254123263889,
+      "service_cpu_pct": {
+        "pg-local-admin-front.service": 0.0,
+        "pg-local-checkout-front.service": 0.0,
+        "pg-local-fake-rails-front.service": 0.0,
+        "pg-local-mail-sink.service": 0.010766666666666667,
+        "pg-local-merchant-front.service": 0.0,
+        "pg-local-stack.service": 1.5126444444444447,
+        "pg-local-uat-studio.service": 0.0036,
+        "postgresql-local.service": 0.5018111111111111,
+        "valkey.service": 0.09044444444444445
+      },
+      "tier_cpu_pct": {
+        "other-pg": 1.5270111111111113,
+        "postgresql": 0.5018111111111111,
+        "redis": 0.09044444444444445
+      },
+      "requests_per_op": 1,
+      "network_floor_ms": 0.036585000000000006,
+      "server_p50_estimate_ms": 0.11141499999999999,
+      "server_p95_estimate_ms": 0.222415,
+      "server_p99_estimate_ms": 0.329415
+    }
+  ],
+  "scaling": {
+    "latency_slo_ms": 2500.0,
+    "stable_rate": 0.0,
+    "stable_achieved_rate": 0.0,
+    "stable_concurrency": null,
+    "first_breach_rate": 8.0,
+    "breach_concurrency": 8,
+    "breach_achieved_rate": 11902.9,
+    "breach_reason": "concurrency 8: 36160 failures, first error Some(\"RATE_LIMITED\")"
+  },
+  "stress": {
+    "closed_loop": true,
+    "max_achieved_rate": 203121.4,
+    "max_achieved_concurrency": 32,
+    "max_offered_rate": 32.0,
+    "last_efficiency_pct": 634754.375,
+    "plateau_detected": false,
+    "saturation_offered_rate": 8.0,
+    "saturation_achieved_rate": 11902.9,
+    "limiting_resource": "ERRORS",
+    "limiting_detail": "36160 failed requests in this stage",
+    "cpu_headroom_pct": 53.39594564008304,
+    "mem_headroom_pct": 56.708386431234075,
+    "db_connection_headroom_pct": 83.2,
+    "per_tier_cpu_pct": {
+      "other-pg": 1.75877,
+      "postgresql": 0.57926,
+      "redis": 0.10997000000000001
+    },
+    "hottest_tier": "other-pg",
+    "network_rtt_ms": 0.036585000000000006,
+    "network_floor_ms": 0.036585000000000006,
+    "raw_p50_ms": 0.851,
+    "server_p50_estimate_ms": 0.814415,
+    "network_share_pct": 4.299059929494713,
+    "scale_expectations": [
+      {
+        "scenario": "Fix the failure before scaling",
+        "projected_rate": null,
+        "basis": "The run failed before the hardware maxed out: 36160 failed requests in this stage. More capacity would only produce more failures.",
+        "confidence": "high"
+      }
+    ]
+  },
+  "server": {
+    "samples": 31,
+    "cpu_count": 16,
+    "max_load_1m": 3.01,
+    "max_cpu_busy_pct": 64.95877502944641,
+    "max_iowait_pct": 0.6489675516224189,
+    "min_mem_available_kb": 16715360,
+    "max_mem_used_pct": 48.790237935374705,
+    "max_db_backends": 43,
+    "max_db_connections_pct": 17.2,
+    "max_locks_waiting": 0,
+    "xact_commit_delta": 301972,
+    "xact_rollback_delta": 0,
+    "wal_bytes_delta": 291796278,
+    "deadlocks_delta": 0
+  },
+  "notes": [
+    "As-deployed profile: the checkout edge accepts 1000000 pay requests per 60000 ms per source IP; a full journey is multiple requests.",
+    "Nginx is generated at 50 r/s per source IP; Fake Rails is generated at 20 r/s.",
+    "Edge-direct profile: Nginx and public TLS are bypassed; the edge limiter still applies.",
+    "A temporary HEALTHY route override was used; the cleanup command restores the previous state."
+  ]
+}

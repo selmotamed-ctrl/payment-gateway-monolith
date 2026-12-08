@@ -1,0 +1,43 @@
+{
+  "run_id": "pg-bench-20261208001553",
+  "created_at": "2026-12-08T00:16:04.412505823+00:00",
+  "merchant_email": "dev-merchant@payment-gateway.local",
+  "token_id": "01a25301-bfc0-77a7-b586-b061e02497e6",
+  "token": "",
+  "links": [
+    "pl_IEoD4A6GRBys0TC-",
+    "pl_uZvDDjoxRIiUif3K",
+    "pl_yJNZ8W5RRv6i5mNa",
+    "pl_QPj37tTvQHWsOTw5",
+    "pl_6K3BMCwMQcOWHuLx",
+    "pl_oni2auFMRvuQFHfa",
+    "pl_q3o9gk5QQqCMoRW_",
+    "pl_eaFA4053R6GDhz5B",
+    "pl_vYow5BqCTPmECUy-",
+    "pl_xNM7blq-Sk6_rW9E",
+    "pl_RtuZFIWYSomLA9I4",
+    "pl_1RjecZRgS7a3CSFQ",
+    "pl_nY2yuUxnRby08MTa",
+    "pl_zNemb3wTSIaKeoYS",
+    "pl_aChrZG87QfSRZe4j",
+    "pl_Ihp8HDB4Qj6cG3Mm",
+    "pl_PpPFk5gjS4m-nFrj",
+    "pl_S3SrT5KdRQmelscW",
+    "pl_-PXjNIlWTsmmbAJW",
+    "pl_RJJWPPiSSOiiDQ4U"
+  ],
+  "route_override": {
+    "route_id": "01a252f0-ec3f-7173-9d41-df4ca52bf381",
+    "previous_state": null,
+    "previous_reason": null,
+    "previous_set_at": null,
+    "previous_expires_at": null,
+    "previous_set_by": null,
+    "previous_daily_cap_amount": null
+  },
+  "velocity_rules": [],
+  "limit_override": null,
+  "fake_rails_scenario": null,
+  "fake_rails_rail": "edfali",
+  "cleaned": true
+}

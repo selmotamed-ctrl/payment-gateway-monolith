@@ -313,7 +313,7 @@ pub struct AmlEvaluationContext {
     pub risk_tier: RiskTier,
     pub settlement_target: SettlementTarget,
     pub counterparty_country: Option<String>,
-    pub window_stats: AmlWindowStats,
+    pub window_stats: std::sync::Arc<AmlWindowStats>,
     pub expected_monthly_volume: Option<Decimal>,
     pub open_case_count: i64,
     pub velocity_flagged: bool,
@@ -955,7 +955,7 @@ mod tests {
             risk_tier: RiskTier::Standard,
             settlement_target: target,
             counterparty_country: Some("LY".to_owned()),
-            window_stats: AmlWindowStats::empty(),
+            window_stats: std::sync::Arc::new(AmlWindowStats::empty()),
             expected_monthly_volume: None,
             open_case_count: 0,
             velocity_flagged: false,
@@ -1045,15 +1045,15 @@ mod tests {
             serde_json::json!({"max_count": 2, "window_seconds": 86_400}),
         );
         let mut ctx = context("10", SettlementTarget::PlatformClearing);
-        ctx.window_stats = AmlWindowStats {
+        ctx.window_stats = std::sync::Arc::new(AmlWindowStats {
             count: 2,
             total_amount: Decimal::from(20),
             amounts: Vec::new(),
-        };
+        });
         assert!(evaluate_aml_rules(std::slice::from_ref(&rule), &ctx)
             .hits
             .is_empty());
-        ctx.window_stats.count = 3;
+        std::sync::Arc::make_mut(&mut ctx.window_stats).count = 3;
         let result = evaluate_aml_rules(&[rule], &ctx);
         assert_eq!(result.hits.len(), 1);
         assert!(result.blocks);
@@ -1073,7 +1073,7 @@ mod tests {
         assert_eq!(money_text(&band.lower), "9000.0000");
         assert_eq!(money_text(&band.upper), "10000.0000");
         let mut ctx = context("10", SettlementTarget::PlatformClearing);
-        ctx.window_stats = AmlWindowStats {
+        ctx.window_stats = std::sync::Arc::new(AmlWindowStats {
             count: 3,
             total_amount: Decimal::ZERO,
             amounts: vec![
@@ -1081,7 +1081,7 @@ mod tests {
                 "9500.0000".parse().expect("amount"),
                 "10000.0000".parse().expect("amount"),
             ],
-        };
+        });
         let result = evaluate_aml_rules(&[rule], &ctx);
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].details["observed_count"], Value::from(2));

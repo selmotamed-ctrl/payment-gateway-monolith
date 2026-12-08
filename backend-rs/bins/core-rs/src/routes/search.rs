@@ -353,6 +353,16 @@ async fn search_inner(
     let started = Instant::now();
     let mut groups = Vec::new();
     let mut partial = false;
+    if let Ok(enabled) = crate::routes::admin_evolution::feature_flag_enabled(
+        &state.pools.main,
+        "arabic_fts_search",
+        state.config.execution_plane.as_str(),
+        None,
+    )
+    .await
+    {
+        providers::set_arabic_fts_enabled(enabled);
+    }
     for provider in pg_search::all_ordered() {
         if let Some(allowed) = &allowed {
             if !allowed.contains(provider) {
@@ -371,16 +381,7 @@ async fn search_inner(
             }
             continue;
         }
-        match providers::run(
-            &state.pools.main,
-            *provider,
-            &parsed,
-            actor,
-            take,
-            state.config.execution_plane.as_str(),
-        )
-        .await
-        {
+        match providers::run(&state.pools.main, *provider, &parsed, actor, take).await {
             Ok(found) => {
                 let (ranked, truncated) =
                     pg_search::rank_and_slice(&parsed, &found, parsed_body.limit as usize);

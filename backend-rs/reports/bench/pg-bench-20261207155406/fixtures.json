@@ -1,0 +1,79 @@
+{
+  "run_id": "pg-bench-20261207155406",
+  "created_at": "2026-12-07T15:54:06.507256566+00:00",
+  "merchant_email": "dev-merchant@payment-gateway.local",
+  "token_id": "01a25136-5afb-77ed-b853-f39c8f06f076",
+  "token": "",
+  "links": [
+    "pl_F1z3Ze85S3-ZRESO",
+    "pl_CInn525GQI-eAwLw",
+    "pl_Ed9U9pmNS2azInYu",
+    "pl_qgqx2BBRS1GysGyF",
+    "pl_NyIg7RidS1qKA0Iw",
+    "pl_pFzAs6YfRlSdmwXb",
+    "pl_2gKpWaweT8CTgJ3U",
+    "pl_LHNOMzARQx-8rtb6",
+    "pl_Der5L7fvQPun1GVz",
+    "pl_K_PnlABsS4CVSo63",
+    "pl_RcrblS5yR128AuKA",
+    "pl_FDaY1_51Q0Sq5vb6",
+    "pl_OeRFA57FQvCvGjzg",
+    "pl_SSSIipQEQ0-1UAXb",
+    "pl_Fgwc4jJqQpqyX6Vq",
+    "pl_0U2Z8Ze5R1uVVhB_",
+    "pl_h2wWLUqNS8u-M1Nd",
+    "pl_X2uZfquHQZCNLSmR",
+    "pl_WrjgjQAiQkaTABpg",
+    "pl_tqq8IxV0R-igHBKD"
+  ],
+  "route_override": {
+    "route_id": "01a25135-81e4-7217-9710-bde37789a22b",
+    "previous_state": null,
+    "previous_reason": null,
+    "previous_set_at": null,
+    "previous_expires_at": null,
+    "previous_set_by": null,
+    "previous_daily_cap_amount": "250000.0000"
+  },
+  "velocity_rules": [],
+  "limit_override": null,
+  "fake_rails_scenario": {
+    "railCode": "edfali",
+    "gatewayCode": "edfali",
+    "enabled": true,
+    "overallFailureChancePercent": 0.0,
+    "phaseBreakdown": {
+      "initiateFailWeight": 20.0,
+      "submitFailWeight": 40.0,
+      "verifyFailWeight": 15.0,
+      "webhookFailWeight": 15.0,
+      "refundFailWeight": 10.0
+    },
+    "failureModeWeights": {
+      "TERMINAL_DECLINE_INSUFFICIENT_FUNDS": 18.0,
+      "LIMIT_EXCEEDED_CUSTOMER_CEILING": 8.0,
+      "WRONG_OTP_RETRYABLE": 12.0,
+      "HTTP_500_GATEWAY_FAULT": 14.0,
+      "TIMEOUT_HANG_ABOVE_STEP_TTL": 14.0,
+      "SOCKET_RESET_MID_STREAM": 8.0,
+      "MALFORMED_OR_UNMAPPED_200_BODY": 8.0,
+      "RATE_LIMIT_HTTP_429": 6.0,
+      "AMOUNT_ROUNDING_MISMATCH": 6.0,
+      "CONFLICTING_WEBHOOK_VS_INQUIRY": 6.0
+    },
+    "latencyMs": {
+      "min": 40.0,
+      "max": 250.0
+    },
+    "autoApproveAsyncAfterSec": null,
+    "webhookBehavior": {
+      "delaySeconds": 0.0,
+      "duplicateCount": 1.0,
+      "outOfOrderPendingAfterPaid": false,
+      "corruptSignatureChancePercent": 0.0
+    },
+    "bypassMagicTriggers": false
+  },
+  "fake_rails_rail": "edfali",
+  "cleaned": true
+}

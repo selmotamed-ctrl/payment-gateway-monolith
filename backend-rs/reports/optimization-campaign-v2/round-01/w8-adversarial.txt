@@ -1,0 +1,7 @@
+=== W8 ADVERSARIAL SUITE ===
+1. Double-Confirm (64-way): http={2xx=64 succeeded=64 4xx=0 5xx=0} db_attempt_status=SUCCEEDED journal_entries=1
+2. Duplicate-Idempotency Initiate (64-way): http={5xx=0 distinct_attempts=1 ok=64} db_rows=1
+3. Single-Use Link Initiate (64-way): http={ok=1 4xx=40 5xx=23 sample=[((500, '{"code":"SERVER_ERROR","message":"Internal server error","reference":"e65fbc84-1573-45c6-bbb1-4ccf3f12db08"}'), 1), ((500, '{"code":"SERVER_ERROR","message":"Internal server error","reference":"afa85aad-3935-448f-a5c4-d91f04476f35"}'), 1), ((500, '{"code":"SERVER_ERROR","message":"Internal server error","reference":"8f8dbd49-945f-437c-8f0e-314b0d33c220"}'), 1)]} allowed_attempts=1 blocked_attempts=40 link_slots_used=1
+4. Cross-Tenant Probe (Merchant B -> A): link_http=404 wallet_http=404 leaked_payments=0
+5. Service Log Panics: 0
+[W8] ALL ADVERSARIAL INVARIANTS PASSED
