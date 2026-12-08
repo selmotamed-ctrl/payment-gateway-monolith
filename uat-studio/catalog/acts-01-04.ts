@@ -8,16 +8,17 @@ export const ACTS_01_04: StoryAct[] = [
     id: "act-01",
     number: 1,
     title: "Awakening the Cluster — Boot Gates, Auth & Shell Mastery",
-    subtitle: "Zero-trust topology, mTLS 1.3 CN binding, admin MFA authentication, shell telemetry, and maker-checker staff governance",
+    subtitle:
+      "Verifying startup safety gates, mutual TLS isolation, admin MFA sign-in, daily command shell controls, and four-eyes staff governance",
     chapterTag: "Act 1 · Foundation & Zero-Trust Entry",
     storyPrologue:
-      "Dawn breaks over Tripoli as Al-Noor Tech prepares to become the first flagship institutional merchant on Libya's National Payment Gateway. Before a single dirham moves or a merchant application is opened, Platform Lead Tariq Al-Mansouri and Security Admin Salma Ben-Ali must awaken the zero-trust Rust/ntex cluster, verify Schema v48 + Evolution v2 boot gates and mTLS boundaries, establish authenticated MFA sessions, master the Admin Portal shell telemetry, and govern staff access under strict four-eyes maker-checker controls.",
+      "Dawn breaks over Tripoli as Al-Noor Tech prepares to become the first flagship institutional merchant on Libya's National Payment Gateway. Before a single dirham moves or a merchant application is opened, Platform Lead Tariq Al-Mansouri and Security Admin Salma Ben-Ali verify that the payment gateway cluster booted safely, confirm that internal services refuse unauthenticated traffic, sign into the Admin Portal with two-factor authentication, learn the daily Admin workspace shortcuts, and prove that staff access changes require a second pair of eyes.",
     storyEpilogue:
-      "The cluster is awake and proven zero-trust: both Live and Sandbox execution planes enforce their PostgreSQL 18 Schema v48 fences, mTLS 1.3 edge CN bindings hold, staff authenticate through cookie-scoped MFA sessions with JTI revocation, global search and invariant telemetry are live, and staff access changes obey the asymmetric maker-checker governance model. Tariq and Salma are ready to lock in the house rules in Act 2.",
+      "The cluster is awake and proven secure: Live and Sandbox databases are strictly fenced apart, internal service calls require valid mutual TLS certificates with the right service identity, staff sign in with passwords plus 6-digit MFA codes and revocable sessions, daily dashboard and global search tools work in both English and Arabic, and staff permissions obey four-eyes approval. Tariq and Salma are ready to configure the platform's house rules in Act 2.",
     personas: [
-      "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform Maker)",
-      "Salma Ben-Ali (SECURITY_ADMIN / Security Checker)",
-      "Nadia Al-Werfalli (OPERATOR / Operations Lead)",
+      "Tariq Al-Mansouri (Gateway Admin — Maker)",
+      "Salma Ben-Ali (Security Admin — Checker)",
+      "Nadia Al-Werfalli (Operations Lead)",
     ],
     estimatedMinutes: 55,
     steps: [
@@ -25,96 +26,170 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act01-s01",
         actId: "act-01",
         sceneTitle: "Scene 1.1 · Zero-Trust Topology & Boot Gates",
-        title: "Zero-Trust Boot Gates, mTLS 1.3 CN Binding & Health Verification",
+        title: "Verify Startup Safety Gates, Mutual TLS & Service Health",
         narrative:
-          "Tariq starts the Live core (`core-rs :4000`), Sandbox core (`core-rs :4005`), and the three Rust edge BFFs (`admin-edge :4101`, `merchant-edge :4102`, `checkout-edge :4103`). Before opening any browser, he proves every boot invariant: PostgreSQL 18 Schema v48 verification, `EXECUTION_PLANE` fencing, drainable background job queues, and mTLS 1.3 client-certificate Common Name (CN) isolation so no edge ever sees `DATABASE_URL` or `KMS_MASTER_KEY`.",
+          "Before opening a browser, Tariq checks the running backend processes from the terminal. This payment gateway separates its core engines (Core Live on port 4000 and Core Sandbox on port 4005) behind three public-facing edge gateways (Admin Edge on 4101, Merchant Edge on 4102, and Checkout Edge on 4103). Tariq proves that every service is healthy, that the database migrations and Live/Sandbox safety fences passed at startup, and that Core refuses any caller without a trusted client certificate.",
         portal: "cli-backend",
         routePath: "/health",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform SRE)",
+        persona: "Tariq Al-Mansouri (Gateway Admin / Platform Engineer)",
         requiredAuthorities: [],
         estimatedMinutes: 12,
+        beforeYouStart: [
+          "Start the full local stack from the repository root with `./scripts/codespaces-start.sh start full` and wait until it prints that all services are ready.",
+          "Print your generated local logins and passwords by running `./scripts/codespaces-start.sh credentials` and keep that terminal handy.",
+          "Keep a terminal open in the repository root so relative paths like `.local/certs/` and `backend-rs/` work directly.",
+          "Optionally open the UAT Studio Dashboard in a browser tab so you can also use the one-click Probe Live Stack button.",
+        ],
+        glossary: [
+          {
+            term: "Core vs. Edge BFF",
+            meaning:
+              "Core (`core-rs`) holds the database connection, encryption keys, and business rules. Each Edge service (`admin-edge`, `merchant-edge`, `checkout-edge`) sits in front of one web portal and proxies browser traffic to Core without ever holding database passwords or master keys.",
+          },
+          {
+            term: "Mutual TLS (mTLS)",
+            meaning:
+              "Two-way encrypted HTTPS where both the server and the caller prove their identity with certificates. Core Live (`:4000`) and Core Sandbox (`:4005`) reject plain browser requests and plain `curl` calls that do not present a trusted client certificate.",
+          },
+          {
+            term: "Client Certificate Common Name (CN)",
+            meaning:
+              "The service identity embedded inside a client certificate (for example `admin-back`, `merchant-back`, or `checkout-back`). Core checks this identity so the Checkout Edge can never call Admin-only endpoints.",
+          },
+          {
+            term: "Execution Plane (Live vs. Sandbox)",
+            meaning:
+              "Live (`:4000`) and Sandbox (`:4005`) are completely separate running servers connected to separate PostgreSQL 18 databases. A startup fence prevents Live code from accidentally connecting to the Sandbox database or vice versa.",
+          },
+        ],
         learning: {
           whyItExists:
-            "A payment gateway cannot silently boot on a half-migrated database, a crossed Live/Sandbox connection string, or an unauthenticated internal link. Fail-closed boot gates stop catastrophic cross-plane contamination before the first HTTP socket accepts traffic.",
+            "A payment gateway must never silently start on an outdated database schema, a mixed-up Live/Sandbox database URL, or an unprotected internal port. Fail-closed startup checks stop configuration mistakes before any payment request can arrive.",
           underTheHood:
-            "On boot, `core-rs` verifies PostgreSQL 18 migration state up to Schema v48, validates that `EXECUTION_PLANE` (`LIVE` vs `SANDBOX`) matches the database's plane marker triggers, confirms required worker handlers exist for pending jobs, and binds its internal API to mTLS 1.3 where each edge BFF presents a distinct client certificate CN (`admin-edge`, `merchant-edge`, `checkout-edge` preserved on the wire). Edge BFFs maintain a least-in-flight `CORE_BACK_URLS` pool and hold zero direct database or KMS credentials.",
+            "When `core-rs` starts, it checks that PostgreSQL 18 has all required migrations applied, verifies that the `EXECUTION_PLANE` environment variable (`LIVE` or `SANDBOX`) matches the database's own plane guard, ensures every queued background job type has a registered worker handler, and binds HTTPS with mutual TLS enabled. The three Edge BFF servers connect to Core using per-portal client certificates stored in `.local/certs/`.",
           keyInvariants: [
-            "PostgreSQL 18 is the sole runtime database; booting against a schema below expected version or mismatched plane aborts immediately.",
-            "Edge BFFs (`admin-edge`, `merchant-edge`, `checkout-edge`) never receive `DATABASE_URL`, `KMS_MASTER_KEY`, or another host's mTLS client private key.",
-            "mTLS 1.3 CN binding enforces that `checkout-edge` cannot invoke `/internal/admin/*` endpoints even on the internal network.",
-            "`assertBackgroundJobQueueDrainable` prevents a node from starting if queued background jobs lack registered consumers.",
-            "Live (`:4000`) and Sandbox (`:4005`) Rust cores isolate planes cleanly behind edge routing on `:4101`, `:4102`, and `:4103`.",
+            "PostgreSQL 18 is the only runtime database; starting against an out-of-date schema or mismatched plane stops startup immediately.",
+            "Edge servers (`admin-edge`, `merchant-edge`, `checkout-edge`) never receive `DATABASE_URL`, `KMS_MASTER_KEY`, or another edge's private key.",
+            "Core rejects unauthenticated connections and rejects certificates whose service identity does not match the route family (for example, `checkout-back` calling an admin route).",
+            "Startup fails closed if the background job queue contains a job type that no worker knows how to process.",
+            "Live (`https://127.0.0.1:4000`) and Sandbox (`https://127.0.0.1:4005`) run as isolated processes against isolated databases.",
           ],
           guideRefs: ["book-1-chapter-1.1", "book-1-chapter-1.2"],
           academyRefs: ["FOUNDATION", "SECURITY_ADMIN"],
           watchOutFor: [
-            "In Rust (`core-rs`), `MTLS_REQUIRED=false` is a local dev/test knob only (`DEV-041`); production deployments always keep `MTLS_REQUIRED=true`.",
-            "Only the Rust/ntex stack runs: `core-rs` Live on `:4000` and Sandbox on `:4005`; edge ports remain `:4101`, `:4102`, `:4103` (the former `:4010/:4015` coexistence ports of `DEV-033` are retired).",
+            "Do not open `https://127.0.0.1:4000/health` in a normal web browser or with plain `curl` — it is supposed to fail because mutual TLS requires a client certificate from `.local/certs/`.",
+            "You can also click **Probe Live Stack** on the UAT Studio Dashboard at any time to check all 15 services at once (Edge BFFs over HTTP `/health`, and Core/daemons over TCP reachability).",
+            "Local dev logs live in `.local/codespaces/logs/` and `.local/pgctl/` if a service fails to start.",
           ],
         },
         checks: [
           {
             id: "act01-s01-c1",
             kind: "API",
-            label: "Core Live & Sandbox `/health` probes",
+            label: "Core Live & Core Sandbox health checks over mutual TLS",
             detail:
-              "Call `GET /health` against Core Live (`:4000`) and Core Sandbox (`:4005`).",
+              "Query `/health` on Core Live (`https://127.0.0.1:4000`) and Core Sandbox (`https://127.0.0.1:4005`) using the local Admin client certificate so both engines report healthy status and distinct execution planes.",
+            howTo: [
+              "Run the mutual TLS health command below against Core Live (`https://127.0.0.1:4000/health`) and Core Sandbox (`https://127.0.0.1:4005/health`). Notice the `--cacert`, `--cert`, and `--key` flags pointing into `.local/certs/`.",
+              "Inspect the JSON output from both calls and confirm one reports the Live plane and the other reports the Sandbox plane.",
+              "Optionally switch to the UAT Studio Dashboard and click **Probe Live Stack** to see the same Live and Sandbox checks turn green in the UI.",
+            ],
+            command:
+              "curl -sf --cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key https://127.0.0.1:4000/health && echo '' && curl -sf --cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key https://127.0.0.1:4005/health && echo ''",
             expectedOutcome:
-              "HTTP 200 on both nodes with `status: \"ok\"`, distinct `executionPlane` values (`LIVE` vs `SANDBOX`), and healthy DB/Redis connectivity indicators.",
+              "Both calls succeed with HTTP 200 JSON showing healthy database and Redis connectivity, with Live reporting `LIVE` and Sandbox reporting `SANDBOX`.",
           },
           {
             id: "act01-s01-c2",
             kind: "API",
-            label: "Three edge BFF `/health` probes",
+            label: "All three Edge gateway health checks (Admin, Merchant, Checkout)",
             detail:
-              "Call `GET /health` on `admin-edge` (`:4101`), `merchant-edge` (`:4102`), and `checkout-edge` (`:4103`).",
+              "Verify that the three public-facing Edge BFF servers (`:4101`, `:4102`, `:4103`) are up and connected to Core without holding database or encryption secrets.",
+            howTo: [
+              "Run the command below to call `/health` on Admin Edge (`http://127.0.0.1:4101`), Merchant Edge (`http://127.0.0.1:4102`), and Checkout Edge (`http://127.0.0.1:4103`).",
+              "Inspect each JSON response to confirm it reports healthy upstream status and contains no database URLs, secrets, or encryption keys.",
+              "Alternatively check the Edge cards after clicking **Probe Live Stack** on the UAT Studio Dashboard.",
+            ],
+            command:
+              "curl -sf http://127.0.0.1:4101/health && echo '' && curl -sf http://127.0.0.1:4102/health && echo '' && curl -sf http://127.0.0.1:4103/health && echo ''",
             expectedOutcome:
-              "All three return HTTP 200 reporting upstream core pool readiness without exposing `DATABASE_URL` or `KMS_MASTER_KEY` in environment or health payloads.",
+              "All three Edge servers return HTTP 200 JSON indicating they are healthy and connected to Core, with zero database credentials or master keys exposed.",
           },
           {
             id: "act01-s01-c3",
             kind: "INVARIANT",
-            label: "Schema v48 & Evolution v2 boot gate verification",
+            label: "Database migration status & schema boot check",
             detail:
-              "Inspect `core-rs` startup logs (and run schema verification / migration status) to confirm the Schema v48 + Evolution v2 migration gate executed and passed before HTTP listening began.",
+              "Confirm PostgreSQL 18 has all current migrations applied and that `core-rs` verified the database schema cleanly before opening its HTTP port.",
+            howTo: [
+              "Run the migration status command below from the repository root to check the applied PostgreSQL 18 migrations.",
+              "Open the Core Live startup log in `.local/codespaces/logs/` (or `.local/pgctl/`) and confirm there are no pending migration errors or schema mismatch warnings.",
+            ],
+            command: "cd backend-rs && cargo run -p core-rs -- migrate status",
             expectedOutcome:
-              "Startup logs confirm PostgreSQL 18 Schema v48 satisfied; no pending destructive migrations or bypass flags.",
+              "The migration tool exits cleanly showing all migrations applied up to the latest version with zero pending or failed migrations.",
           },
           {
             id: "act01-s01-c4",
             kind: "INVARIANT",
-            label: "`EXECUTION_PLANE` fence check",
+            label: "Live vs. Sandbox database plane fence verification",
             detail:
-              "Verify that Live core connects exclusively to the Live database (`EXECUTION_PLANE=LIVE`) and Sandbox core connects exclusively to the Sandbox database (`EXECUTION_PLANE=SANDBOX`), and confirm mismatched plane env vs DB fails closed at boot.",
+              "Confirm that Core Live is locked strictly to the Live database and Core Sandbox is locked strictly to the Sandbox database.",
+            howTo: [
+              "Inspect the startup logs for Core Live and Core Sandbox in `.local/codespaces/logs/` using the command below to confirm their configured execution planes.",
+              "Verify from your earlier `/health` JSON outputs that `:4000` reports `LIVE` and `:4005` reports `SANDBOX`.",
+              "Confirm the plane-isolation invariant: if `EXECUTION_PLANE=LIVE` were ever pointed at the Sandbox database, the database plane guard would cause startup to abort immediately.",
+            ],
+            command:
+              "grep -E 'EXECUTION_PLANE|execution_plane|plane' .local/codespaces/logs/*.log 2>/dev/null | head -n 30",
             expectedOutcome:
-              "Core refuses to boot if `EXECUTION_PLANE` disagrees with the database plane guard; Live and Sandbox remain strictly isolated.",
+              "Live (`:4000`) and Sandbox (`:4005`) clearly identify separate execution planes and separate databases with zero cross-plane bleed.",
           },
           {
             id: "act01-s01-c5",
             kind: "WORKER",
-            label: "`assertBackgroundJobQueueDrainable` boot assertion",
+            label: "Background job queue startup safety check",
             detail:
-              "Check startup logs for `assertBackgroundJobQueueDrainable` passing during worker bootstrap.",
+              "Confirm that Core's background worker bootstrap verified every queued job type has a registered handler before accepting traffic.",
+            howTo: [
+              "Inspect the Core startup log in `.local/codespaces/logs/` for background worker initialization lines using the command below.",
+              "Confirm there are no unhandled-job startup failures and that background workers started cleanly.",
+            ],
+            command:
+              "grep -Ei 'worker|background|job|drainable' .local/codespaces/logs/*.log 2>/dev/null | head -n 30",
             expectedOutcome:
-              "All registered background job types have active handlers; boot aborts if an orphaned unhandled job type is present in the queue.",
+              "Startup logs show the background job subsystem initialized cleanly without reporting any orphaned or unhandled job types.",
           },
           {
             id: "act01-s01-c6",
             kind: "INVARIANT",
-            label: "mTLS 1.3 CN binding & unauthorized caller rejection",
+            label: "Mutual TLS rejection of unauthenticated and wrong-service callers",
             detail:
-              "Attempt a direct request to an internal core endpoint without a valid mTLS client certificate (or with the wrong edge CN, e.g., `checkout-edge` hitting `/internal/admin/*`) while `MTLS_REQUIRED=true`.",
+              "Prove that Core rejects both (1) a caller with no client certificate and (2) a caller presenting the Checkout certificate on an Admin-only route.",
+            howTo: [
+              "Run the first `curl` command without any client certificate against `https://127.0.0.1:4000/health` — it must fail at the TLS handshake.",
+              "Run the second `curl` command presenting the Checkout Edge certificate (`checkout-back-client.crt`) against an Admin-only Core route (`/internal/admin/health`).",
+              "Observe the HTTP 403 status and `FORBIDDEN_SERVICE_IDENTITY` error code proving Core checks the certificate's service identity, not just whether it was signed by the internal CA.",
+            ],
+            command:
+              "curl -k --max-time 5 https://127.0.0.1:4000/health ; echo '--- testing wrong-edge cert ---' ; curl -i --cacert .local/certs/internal-ca.crt --cert .local/certs/checkout-back-client.crt --key .local/certs/checkout-back-client.key https://127.0.0.1:4000/internal/admin/health",
             expectedOutcome:
-              "TLS handshake or CN authorization rejects the call (403/TLS alert); only the matching edge CN is permitted per route family.",
+              "The no-certificate call fails during the TLS handshake, and the Checkout-cert-on-Admin-route call returns HTTP 403 with `FORBIDDEN_SERVICE_IDENTITY`.",
           },
           {
             id: "act01-s01-c7",
             kind: "PARITY",
-            label: "Rust core ports & route inventory gate",
+            label: "Route inventory, codegen & full stack smoke gate",
             detail:
-              "Verify `core-rs` listens on `:4000` (Live) and `:4005` (Sandbox) and run the CLI route-inventory & codegen checks (`cli-verify-route-inventory`, `cli-verify-codegen`).",
+              "Run the built-in CLI verification gates to confirm every route is registered consistently, generated schemas are in sync, and the full local smoke check passes.",
+            howTo: [
+              "Run the command below to execute the Core route-inventory check, the schema codegen freshness check, and the local stack smoke script.",
+              "Review the terminal output to ensure all three commands finish with exit code 0.",
+            ],
+            command:
+              "(cd backend-rs && cargo run -p core-rs -- routes check && cargo run -p core-rs -- schema codegen --check) && ./scripts/codespaces-start.sh smoke",
             expectedOutcome:
-              "Both `core-rs` planes serve `/health` on their ports, `MTLS_REQUIRED` behavior matches `DEV-041`, and route-inventory/codegen gates exit 0.",
+              "Route check, schema codegen check, and `./scripts/codespaces-start.sh smoke` all pass with exit code 0 and zero drift errors.",
           },
         ],
         apis: [
@@ -135,7 +210,7 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "`core-rs` binds `:4000` (Live) and `:4005` (Sandbox) — the `DEV-033` coexistence ports are retired with the TypeScript backend — and supports the dev-only `MTLS_REQUIRED=false` toggle (`DEV-041`); daemon/edge CN check happens in the HTTP handler after TLS peer extraction (`DEV-003`).",
+          note: "Core Live runs on `https://127.0.0.1:4000` and Core Sandbox runs on `https://127.0.0.1:4005` with mutual TLS enabled by default (a dev-only `MTLS_REQUIRED=false` toggle exists for isolated unit tests, and service-identity checks execute after TLS peer certificate extraction).",
           deviationIds: ["DEV-003", "DEV-033", "DEV-041"],
         },
       },
@@ -143,105 +218,179 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act01-s02",
         actId: "act-01",
         sceneTitle: "Scene 1.2 · Admin Public Auth & Session Lifecycle",
-        title: "Admin Public Auth Flows — Login, 6-Digit SMS MFA, Invite Acceptance, Forgot/Reset Password & 404",
+        title: "Admin Sign-In, 6-Digit MFA, Invitations, Password Reset & Logout Revocation",
         narrative:
-          "With the cluster green, Tariq opens the Admin Portal (`admin-front`) and exercises every public entry door before locking in his session: invalid-credential diagnostics, full email+password login followed by 6-digit SMS MFA with its 30-second resend cooldown, Maildev (`:1080`) invitation acceptance for a new operator, forgot/reset password recovery, CSRF-protected cookie mode, clean `jti` logout revocation, and the branded `/404` catch-all.",
+          "Now that the backend cluster is verified, Tariq opens the Admin Portal (`http://localhost:5101`) and walks through every public authentication screen before starting daily work: wrong-password diagnostics, email+password sign-in with 6-digit MFA and resend throttling, accepting a new staff invitation from Maildev, recovering a forgotten password, checking cookie CSRF protection, confirming logout truly invalidates the old session, and checking the 404 page.",
         portal: "admin-front",
         routePath: "/login",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform Maker)",
+        persona: "Tariq Al-Mansouri (Gateway Admin — Maker)",
         requiredAuthorities: [],
         estimatedMinutes: 15,
+        beforeYouStart: [
+          "Run `./scripts/codespaces-start.sh credentials` in your terminal to get the password for `dev-admin@payment-gateway.local`.",
+          "Open the Admin Portal at `http://localhost:5101/login` in a browser.",
+          "Open Maildev at `http://127.0.0.1:1080` in a second browser tab — this local inbox captures all dev emails, invitation links, password resets, and MFA codes.",
+        ],
+        glossary: [
+          {
+            term: "6-Digit SMS MFA (Multi-Factor Authentication)",
+            meaning:
+              "A one-time 6-digit verification code required after entering your password. In local dev, instead of texting a real phone, the code is logged in `.local/codespaces/logs/` and/or delivered to Maildev (`http://127.0.0.1:1080`).",
+          },
+          {
+            term: "Maildev",
+            meaning:
+              "A local fake email inbox running at `http://127.0.0.1:1080` that catches every outbound email sent by the gateway during development so you can click invite and password-reset links safely.",
+          },
+          {
+            term: "CSRF Header (`x-pg-csrf: 1`)",
+            meaning:
+              "A custom request header sent by the browser app on every state-changing request (POST/PUT/PATCH/DELETE) when cookie sessions are active, blocking cross-site request forgery attacks.",
+          },
+          {
+            term: "Server-Side Session Revocation (`jti`)",
+            meaning:
+              "Every signed session token carries a unique token ID (`jti`). When you click Sign Out, the server records that ID as revoked so even if someone copied your old cookie or token, it stops working immediately.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Admin staff hold keys to national payment routing, KYB approvals, and ledger adjustments. Every public auth surface must enforce phishing-resistant MFA, prevent account enumeration on password recovery, bind browser cookies with explicit CSRF headers, and guarantee instant server-side revocation on sign-out.",
+            "Admin staff control bank routing, merchant KYB approvals, and financial ledger operations. Requiring MFA on every login, preventing attackers from guessing valid emails during password reset, protecting browser cookies with CSRF checks, and revoking sessions immediately on sign-out keeps administrative access safe.",
           underTheHood:
-            "`POST /auth/login` verifies bcrypt credentials and issues a short-lived MFA challenge token rather than a full session. `POST /auth/mfa` validates the 6-digit OTP (with `POST /auth/mfa/resend` throttled by a 30-second cooldown) and mints a JWT containing a unique `jti`. Under `SESSION_COOKIE_MODE`, `admin-edge` sets an `HttpOnly; SameSite` cookie and requires `x-pg-csrf: 1` on mutating requests. `POST /auth/logout` records the token's `jti` in the revocation store so replaying the old cookie/JWT fails immediately.",
+            "Submitting `/login` checks the password and returns a short-lived MFA challenge rather than a logged-in session. Completing the 6-digit MFA code mints a signed session token with a unique ID (`jti`). Admin Edge stores the session in an `HttpOnly` browser cookie and requires `x-pg-csrf: 1` on mutating calls. Clicking Sign Out adds the token ID to the server's revocation list so replaying the old cookie returns HTTP 401.",
           keyInvariants: [
-            "A valid password alone never grants an Admin Portal session; 6-digit SMS MFA verification is mandatory.",
-            "Under `SESSION_COOKIE_MODE`, state-changing requests without `x-pg-csrf: 1` are rejected.",
-            "`POST /auth/logout` revokes the token `jti` server-side; replaying the captured JWT/cookie returns 401.",
-            "Invitation links and password reset tokens are single-use and time-bounded; they are inspected locally via Maildev (`:1080`).",
-            "`Copy sign-in diagnostics` never copies passwords, OTPs, cookies, or bearer tokens.",
+            "A valid password alone never unlocks the Admin Portal — the 6-digit MFA code is always required.",
+            "Mutating browser requests in cookie mode are rejected if the `x-pg-csrf: 1` header is missing.",
+            "Signing out revokes the session on the server immediately; replaying the old cookie or token returns HTTP 401.",
+            "Invitation links and password-reset links work only once and expire automatically.",
+            "The **Copy sign-in diagnostics** button never copies passwords, MFA codes, cookies, or bearer tokens.",
           ],
           guideRefs: ["book-1-chapter-1.2", "book-2-chapter-2.1"],
           academyRefs: ["FOUNDATION", "SECURITY_ADMIN"],
           watchOutFor: [
-            "Check `DEV-040` on Rust core: internal `admin/auth/me` probe behavior in pre-auth state is documented; end-to-end browser login through `admin-edge` follows the documented session contract.",
-            "Check `DEV-014`: under `pg-edge` cookie mode, explicit `Authorization` headers are forwarded verbatim.",
+            "If you do not see the 6-digit MFA code in Maildev (`http://127.0.0.1:1080`), check `.local/codespaces/logs/` — SMS OTP codes are printed to the Core Live log in local dev.",
+            "Do not reset the password of `dev-admin@payment-gateway.local` without noting the new password, or use a freshly invited test staff user for the password-reset check so your printed dev credentials stay accurate.",
           ],
         },
         checks: [
           {
             id: "act01-s02-c1",
             kind: "UI_BUTTON",
-            label: "Login failure & `Copy sign-in diagnostics` button",
+            label: "Wrong-password error & Copy sign-in diagnostics button",
             detail:
-              "Navigate to `/login`, submit a wrong password to trigger an auth error, then click `Copy sign-in diagnostics`.",
+              "Trigger a failed sign-in on `/login` and confirm the diagnostics helper copies troubleshooting metadata without leaking secrets.",
+            howTo: [
+              "Open `http://localhost:5101/login`.",
+              "Enter `dev-admin@payment-gateway.local` and an intentionally wrong password like `WrongPass123!`, then click **Sign in**.",
+              "When the error banner appears, click **Copy sign-in diagnostics**.",
+              "Paste the clipboard contents into a scratch editor or terminal and inspect every field.",
+            ],
             expectedOutcome:
-              "Inline error alert displays cleanly without leaking whether the email exists; clipboard payload contains correlation/request ID, timestamp, and portal version with zero secrets or password text.",
+              "A generic invalid-credentials alert appears (without revealing whether the email exists), and the copied diagnostics contain request/correlation metadata and portal info with zero password or token text.",
           },
           {
             id: "act01-s02-c2",
             kind: "API",
-            label: "Primary login + 6-digit SMS MFA challenge (`POST /auth/login`, `/auth/mfa`)",
+            label: "Email/password sign-in followed by 6-digit MFA challenge",
             detail:
-              "Submit valid seeded admin credentials on `/login`, inspect the MFA challenge screen, retrieve the 6-digit OTP from dev logs/Maildev (`:1080`), and submit `POST /auth/mfa`.",
+              "Complete the full two-step Admin Portal login flow using seeded credentials and the 6-digit verification code.",
+            howTo: [
+              "On `http://localhost:5101/login`, enter `dev-admin@payment-gateway.local` and the password printed by `./scripts/codespaces-start.sh credentials`, then click **Sign in**.",
+              "Verify the page advances to the 6-digit MFA verification step rather than opening the dashboard directly.",
+              "Find the 6-digit code in Maildev (`http://127.0.0.1:1080`) or by running the log command below.",
+              "Type the 6-digit code and submit to finish signing in.",
+            ],
+            command:
+              "grep -Ei 'otp|mfa|verification code|code=' .local/codespaces/logs/*.log 2>/dev/null | tail -n 15",
             expectedOutcome:
-              "Step 1 returns MFA challenge state (no full session yet); step 2 validates the 6-digit code and redirects to `/dashboard` with active admin session.",
+              "Step 1 displays the MFA challenge without granting dashboard access; step 2 accepts the 6-digit code and lands you on `http://localhost:5101/dashboard`.",
           },
           {
             id: "act01-s02-c3",
             kind: "UI_BUTTON",
-            label: "MFA resend 30-second cooldown (`POST /auth/mfa/resend`)",
+            label: "MFA resend button 30-second cooldown",
             detail:
-              "During the MFA step, click `Resend code` and immediately attempt a second click before 30 seconds elapse.",
+              "Confirm that clicking Resend code starts a 30-second cooldown timer so SMS/email codes cannot be spammed.",
+            howTo: [
+              "Sign out (or open a private browser window) and sign in with `dev-admin@payment-gateway.local` until you reach the 6-digit MFA screen.",
+              "Click **Resend code** once and watch the button label and disabled state.",
+              "Try clicking **Resend code** again before 30 seconds pass (and optionally inspect the Network tab in browser DevTools to see `POST /v1/admin/auth/mfa/resend`).",
+            ],
             expectedOutcome:
-              "First click dispatches `POST /auth/mfa/resend` and starts a 30s countdown disabling the button; server also rejects rapid direct replay within the 30s window.",
+              "The first click sends a new code and disables the button with a 30-second countdown; rapid repeat attempts within 30 seconds are blocked by both the UI and the backend.",
           },
           {
             id: "act01-s02-c4",
             kind: "ROUTE",
-            label: "Invitation acceptance flow (`/accept-invitation` + Maildev `:1080`)",
+            label: "Staff invitation acceptance via Maildev link",
             detail:
-              "Open an invitation email in Maildev (`http://localhost:1080`), follow the `/accept-invitation?token=...` link, set a strong password, and submit `POST /auth/accept-invitation`.",
+              "Accept a newly invited staff member's email link from Maildev and verify the invitation link can only be used once.",
+            howTo: [
+              "While signed in as `dev-admin@payment-gateway.local`, open **Users** (`http://localhost:5101/users`), click **Invite User** (or **New User**), enter a test email like `uat-invite-test@payment-gateway.local` with role `OPERATOR`, and submit.",
+              "Open Maildev (`http://127.0.0.1:1080`), open the newest invitation email, and click (or copy) the `/accept-invitation?token=...` link into a private/incognito browser window.",
+              "Set a strong password on `/accept-invitation` and submit the form.",
+              "Re-open the exact same `/accept-invitation?token=...` URL a second time to verify single-use enforcement.",
+            ],
             expectedOutcome:
-              "Account transitions from `INVITED` to `ACTIVE`, token becomes single-use (revisiting link fails cleanly), and user can now sign in via `/login`.",
+              "The invited user becomes active and can sign in on `/login`, and revisiting the same invitation link fails cleanly because the token was consumed.",
           },
           {
             id: "act01-s02-c5",
             kind: "ROUTE",
-            label: "Forgot & Reset Password journey (`/forgot-password`, `/reset-password`)",
+            label: "Forgot password & reset password flow via Maildev",
             detail:
-              "Visit `/forgot-password`, request reset via `POST /auth/password/forgot`, open the reset link in Maildev (`:1080`), navigate to `/reset-password`, and complete `POST /auth/password/reset`.",
+              "Exercise `/forgot-password` and `/reset-password` end-to-end using a test staff account so seeded credentials stay intact.",
+            howTo: [
+              "Open `http://localhost:5101/forgot-password` in a private browser window.",
+              "Enter the test staff email you activated in the previous check (`uat-invite-test@payment-gateway.local`) and click submit.",
+              "Open Maildev (`http://127.0.0.1:1080`), click the password-reset link to open `/reset-password`, enter a new strong password, and submit.",
+              "Return to `/login` and sign in with the new password (and verify revisiting the old reset link fails).",
+            ],
             expectedOutcome:
-              "`/forgot-password` returns a non-enumerating success message; `/reset-password` updates the password hash and invalidates the reset token upon use.",
+              "`/forgot-password` displays a non-enumerating confirmation message, Maildev delivers the reset link, `/reset-password` updates the password, and the reset token cannot be reused.",
           },
           {
             id: "act01-s02-c6",
             kind: "INVARIANT",
-            label: "`SESSION_COOKIE_MODE` + `x-pg-csrf: 1` enforcement",
+            label: "Browser cookie session & CSRF header enforcement",
             detail:
-              "Inspect browser DevTools Network tab on a mutating admin call to confirm cookie transport and `x-pg-csrf: 1` header; replay a POST without `x-pg-csrf: 1`.",
+              "Verify that Admin Portal sends the `x-pg-csrf: 1` header on state-changing requests and that Admin Edge rejects cookie-authenticated writes missing that header.",
+            howTo: [
+              "While signed into `http://localhost:5101`, open browser DevTools -> **Network** tab.",
+              "Trigger a harmless POST action (such as opening Global Search `Ctrl+K` and typing a query, which calls `POST /v1/admin/search`) and inspect its **Request Headers** to confirm `x-pg-csrf: 1` and the session cookie are present.",
+              "Right-click that request in DevTools -> **Copy as cURL**, paste it into your terminal, delete the `-H 'x-pg-csrf: 1'` flag, and run it.",
+            ],
             expectedOutcome:
-              "Authorized requests include `x-pg-csrf: 1` and succeed; omitting `x-pg-csrf: 1` under `SESSION_COOKIE_MODE` is rejected by `admin-edge`.",
+              "The browser request with `x-pg-csrf: 1` succeeds with HTTP 200; replaying the same cookie-authenticated POST without `x-pg-csrf: 1` is rejected with HTTP 403.",
           },
           {
             id: "act01-s02-c7",
             kind: "API",
-            label: "Sign-out & `jti` server-side revocation (`POST /auth/logout`)",
+            label: "Sign-out & immediate server-side session revocation",
             detail:
-              "Capture the active session token/cookie, click Sign Out (`POST /auth/logout`), then replay an authenticated GET with the captured token.",
+              "Prove that clicking Sign Out revokes the session token on the server so a copied cookie cannot be replayed afterward.",
+            howTo: [
+              "While signed into `http://localhost:5101`, open DevTools -> **Network**, find a `GET /v1/admin/auth/me` (or `/v1/admin/stats/overview`) request, and choose **Copy as cURL**.",
+              "Run that copied `curl` command once in your terminal to confirm it currently returns HTTP 200.",
+              "Click your user profile menu in the top-right of the Admin Portal and click **Sign out**.",
+              "Re-run the exact same `curl` command in your terminal with the old cookie/token.",
+            ],
             expectedOutcome:
-              "Logout clears the browser session and revokes the JWT `jti`; replaying the previously valid token returns HTTP 401.",
+              "Before sign-out the `curl` call returns HTTP 200; immediately after clicking Sign Out, replaying the captured cookie/token returns HTTP 401 Unauthorized.",
           },
           {
             id: "act01-s02-c8",
             kind: "ROUTE",
-            label: "Fallback `/404` route rendering",
+            label: "Branded 404 Not Found screen for unknown URLs",
             detail:
-              "Navigate to `/this-route-does-not-exist` and directly to `/404`.",
+              "Verify that visiting a non-existent Admin Portal route renders a clean 404 screen with navigation back to the app.",
+            howTo: [
+              "Sign back into `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+              "In the browser address bar, navigate to `http://localhost:5101/this-route-does-not-exist`.",
+              "Check browser DevTools -> **Console** for any uncaught errors, then click the button/link to return to the Dashboard.",
+            ],
             expectedOutcome:
-              "Admin Portal renders the branded `/404` page with clean navigation back to `/dashboard` or `/login` and zero uncaught Vue console errors.",
+              "The branded 404 page renders cleanly with a working link back to `/dashboard` (or `/login`) and zero uncaught console errors.",
           },
         ],
         apis: [
@@ -260,7 +409,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-dev-users"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Login, MFA, cookie mode, and logout conform to the documented contract; note `DEV-014` (`pg-edge` cookie forwarding), `DEV-015` (UUID v4 MFA/token entropy), and `DEV-040` (`admin/auth/me` authenticated probe in `core-rs`).",
+          note: "Admin login, 6-digit MFA, cookie CSRF protection, and logout revocation follow the documented contract; cookie forwarding preserves explicit Authorization headers when present, and MFA/token generation uses cryptographically random UUID v4 tokens.",
           deviationIds: ["DEV-014", "DEV-015", "DEV-040"],
         },
       },
@@ -268,104 +417,173 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act01-s03",
         actId: "act-01",
         sceneTitle: "Scene 1.3 · Admin Command Shell & Telemetry",
-        title: "Admin Shell Mastery — Dashboard, Live Invariant Pill, Global Search (`Ctrl+K`), Guide Search (`Ctrl+Shift+K`), Context Help (`?`), Theme & EN/AR RTL",
+        title: "Admin Dashboard, Ledger Solvency Pill, Global Search, Help & Arabic RTL",
         narrative:
-          "Signed into `/dashboard`, Tariq runs a top-to-bottom check of the Admin Portal shell: switching timeframe `SegmentedTabs` and currencies, exporting an audited snapshot through its 4-item checklist, watching the 60-second Live Invariant Pill confirm double-entry solvency, probing all 21 providers inside `Ctrl+K` Global Search (spotting known `BUG-10` on `payment_attempt` routing), opening `Ctrl+Shift+K` Guide Search and `?` Context Help, and flipping both ThemeMenu and Arabic RTL.",
+          "Signed into `/dashboard`, Tariq exercises the shared Admin Portal shell that operators rely on every shift: switching dashboard date periods and currencies, exporting audited KPI and Excel reports, watching the live ledger solvency indicator refresh every 60 seconds, using `Ctrl+K` Global Search and `Ctrl+Shift+K` Handbook Search, opening contextual screen help (`?`), and toggling Dark Mode and Arabic right-to-left layout.",
         portal: "admin-front",
         routePath: "/dashboard",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform Maker)",
+        persona: "Tariq Al-Mansouri (Gateway Admin — Maker)",
         requiredAuthorities: ["stats:read", "search:read"],
         estimatedMinutes: 14,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101/dashboard`) as `dev-admin@payment-gateway.local`.",
+          "If the dashboard looks empty, run the compact synthetic seeder from UAT Studio Data Lab (`cli-seed-synthetic-compact`) or verify you have seeded merchants and transactions so search and KPIs return real records.",
+          "Keep browser DevTools -> **Network** open on a side panel so you can verify API calls and the 60-second ledger health poll.",
+        ],
+        glossary: [
+          {
+            term: "Double-Entry Ledger Invariant",
+            meaning:
+              "The core accounting law of the gateway: across every posted ledger entry, total debits must always equal total credits (`SUM(debits) == SUM(credits)`). The top-bar Live Invariant Pill continuously shows whether this holds.",
+          },
+          {
+            term: "Global Search (`Ctrl+K`) vs. Handbook Search (`Ctrl+Shift+K`)",
+            meaning:
+              "`Ctrl+K` searches live database records (merchants, users, gateways, payment attempts, reports) filtered by your permissions. `Ctrl+Shift+K` searches the built-in operational handbook documentation.",
+          },
+          {
+            term: "RTL (Right-to-Left) Layout",
+            meaning:
+              "When switched to Arabic (`AR`), the entire interface mirrors horizontally (`dir=\"rtl\"`) — sidebar, tables, drawers, and buttons flip cleanly for Arabic-speaking operators.",
+          },
+          {
+            term: "Audited Export Checklist",
+            meaning:
+              "A mandatory 4-item confirmation checklist shown before exporting financial or operational snapshots so every download creates an immutable audit record.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Operators spend their shift inside the Admin shell. Fast keyboard-driven discovery (`Ctrl+K` for live records, `Ctrl+Shift+K` for handbook SOPs, `?` for screen-level guidance), audited exports, continuous ledger-invariant visibility, and true bilingual EN/AR RTL support turn a dense financial back-office into a safe cockpit.",
+            "Operations teams live inside the Admin Portal all day. Fast keyboard search, continuous proof that the double-entry ledger balances, audited spreadsheet exports, built-in screen help, and full English/Arabic RTL support keep daily operations fast and safe.",
           underTheHood:
-            "`/dashboard` hydrates from `GET /stats/overview` parameterized by period (`today`, `7d`, `30d`, etc.) and currency (`LYD`, `USD`, etc.). `Export snapshot` enforces a 4-item governance checklist and logs an audit entry via `POST /stats/export-audit` while `GET /stats/recent-activity/export` uses the shared XLSX pipeline. The top-bar Live Invariant Pill polls ledger solvency every 60 seconds. `Ctrl+K` dispatches `POST /search` which fans out across 21 backend entity providers (`DEV-021`) respecting the caller's authorities.",
+            "The Dashboard fetches summary KPIs from `GET /v1/admin/stats/overview` parameterized by time window and currency. Snapshot exports enforce a 4-item checklist and log an audit event (`POST /v1/admin/stats/export-audit`), while activity tables export valid `.xlsx` workbooks through the shared Excel pipeline. The top-bar solvency pill polls `GET /v1/admin/finance/invariant/status` every 60 seconds. `Ctrl+K` calls `POST /v1/admin/search`, which fans out across 21 backend entity providers while enforcing the caller's permissions.",
           keyInvariants: [
-            "Global Search (`POST /search`) filters results strictly by the caller's backend authorities — never leaks AML-confidential records to non-compliance staff.",
-            "Every snapshot export records an immutable audit event via `POST /stats/export-audit` after the 4-item checklist is confirmed.",
-            "All spreadsheet exports (`GET /stats/recent-activity/export`) emit valid `.xlsx` via the shared XLSX pipeline.",
-            "Switching language to Arabic (`ar`) flips document `dir=\"rtl\"` across navigation, tables, drawers, and modals without clipping floating overlays.",
+            "Global Search strictly filters hits by backend authorities — non-compliance staff never see confidential AML records.",
+            "Every snapshot export requires all 4 checklist boxes and records an immutable audit event.",
+            "Every spreadsheet download produces a valid `.xlsx` workbook via the shared Excel export pipeline.",
+            "Switching to Arabic sets `dir=\"rtl\"` across the entire shell without clipping menus, modals, or drawers.",
           ],
           guideRefs: ["book-1-chapter-1.1", "book-8-chapter-8.1"],
           academyRefs: ["FOUNDATION", "OPERATOR"],
           watchOutFor: [
-            "**Known Bug (`BUG-10`):** Clicking a `payment_attempt` hit in `Ctrl+K` Global Search routes to `MerchantDetail` (`?tab=transactions&reference=...`) via `targets.ts` and returns `null` (dead click) if `merchantId` is missing, rather than opening `/transactions` directly.",
-            "`DEV-021`: `core-rs` wires 21 search providers (including report definitions), not the older 20-provider count.",
+            "Known UI defect (`BUG-10`): clicking a payment-attempt search result inside `Ctrl+K` Global Search routes to the merchant's Transactions tab instead of `/transactions` directly — and if that payment attempt has no `merchantId` attached, clicking it does nothing. Observe and note this behavior during check 5.",
           ],
         },
         checks: [
           {
             id: "act01-s03-c1",
             kind: "UI_BUTTON",
-            label: "Dashboard Period `SegmentedTabs` & Currency selector (`GET /stats/overview`)",
+            label: "Dashboard time-period tabs & currency selector",
             detail:
-              "On `/dashboard`, toggle across each Period `SegmentedTabs` option and switch the Currency selector (`LYD`, `USD`, etc.).",
+              "Switch across the Dashboard timeframe buttons and currency dropdown to confirm KPIs and charts reload accurately.",
+            howTo: [
+              "On `http://localhost:5101/dashboard`, locate the timeframe toggle bar (e.g., Today, 7d, 30d) and click each period.",
+              "Open the currency selector (for example switching between `LYD` and `USD`) and watch the KPI cards and charts update.",
+              "Confirm in browser DevTools -> **Network** that each click fires `GET /v1/admin/stats/overview` with the updated query parameters.",
+            ],
             expectedOutcome:
-              "Each switch triggers `GET /stats/overview` with updated query params; KPI cards, charts, and recent activity refresh cleanly using Decimal-formatted currency amounts.",
+              "Every switch triggers a fresh `GET /v1/admin/stats/overview` call and updates KPI cards, charts, and activity tables with clean decimal-formatted amounts.",
           },
           {
             id: "act01-s03-c2",
             kind: "DIALOG",
-            label: "`Copy summary` & `Export snapshot` 4-item checklist (`POST /stats/export-audit`)",
+            label: "Copy summary & Export snapshot 4-item audit checklist",
             detail:
-              "Click `Copy summary`, then click `Export snapshot`, verify the confirm button stays disabled until all 4 checklist items are ticked, then confirm export.",
+              "Test the Copy summary clipboard action and confirm Export snapshot stays blocked until all 4 governance checkboxes are ticked.",
+            howTo: [
+              "On `http://localhost:5101/dashboard`, click **Copy summary** and paste into a scratch editor to confirm a readable KPI brief was copied.",
+              "Click **Export snapshot** to open the export confirmation dialog.",
+              "Verify the confirm/download button is disabled while fewer than 4 checkboxes are checked.",
+              "Tick all 4 checklist items and click confirm while watching DevTools -> **Network** for `POST /v1/admin/stats/export-audit`.",
+            ],
             expectedOutcome:
-              "`Copy summary` copies a structured KPI brief to clipboard; `Export snapshot` submits `POST /stats/export-audit` and downloads the snapshot file only after all 4 checklist boxes are checked.",
+              "Copy summary copies a structured KPI text summary; Export snapshot unlocks only after all 4 checkboxes are ticked, logs an audit entry via `POST /v1/admin/stats/export-audit`, and downloads the snapshot.",
           },
           {
             id: "act01-s03-c3",
             kind: "API",
-            label: "Recent activity XLSX export (`GET /stats/recent-activity/export`)",
+            label: "Recent activity Excel (.xlsx) export",
             detail:
-              "Trigger the Recent Activity export button on `/dashboard` and inspect the downloaded file.",
+              "Download the Recent Activity spreadsheet from the Dashboard and verify it is a valid `.xlsx` file.",
+            howTo: [
+              "Scroll to the Recent Activity section on `http://localhost:5101/dashboard`.",
+              "Click the **Export** (Excel/XLSX) button on the Recent Activity table.",
+              "Inspect the network call (`GET /v1/admin/stats/recent-activity/export`) and open the downloaded `.xlsx` file (or inspect its file type with `file` in a terminal).",
+            ],
             expectedOutcome:
-              "Endpoint returns HTTP 200 with XLSX MIME type generated by the shared XLSX pipeline; opens cleanly with headers and formatted timestamps.",
+              "The endpoint returns HTTP 200 with an Excel spreadsheet content type, and the downloaded `.xlsx` file opens cleanly with readable column headers and formatted timestamps.",
           },
           {
             id: "act01-s03-c4",
             kind: "INVARIANT",
-            label: "Live Invariant Pill 60-second poll",
+            label: "Top-bar Live Invariant Pill & 60-second auto-refresh",
             detail:
-              "Observe the top-bar Live Invariant Pill on `/dashboard`, inspect its tooltip/click target to `/finance/invariant`, and monitor Network traffic across 60 seconds.",
+              "Verify the top-bar ledger solvency pill stays green, polls every 60 seconds, and links straight to the Ledger Invariant page.",
+            howTo: [
+              "Locate the Live Invariant status pill in the top header bar of `http://localhost:5101/dashboard`.",
+              "Keep browser DevTools -> **Network** filtered by `invariant` for slightly over 60 seconds to watch the automatic poll to `GET /v1/admin/finance/invariant/status`.",
+              "Click the pill to navigate to `http://localhost:5101/finance/invariant`, then navigate back to `/dashboard`.",
+            ],
             expectedOutcome:
-              "Pill shows green healthy invariant status (`SUM(debits) == SUM(credits)`), refreshes automatically every 60s, and navigates cleanly to the ledger invariant page when clicked.",
+              "The pill shows healthy balanced status (`SUM(debits) == SUM(credits)`), refreshes automatically every 60 seconds, and opens `/finance/invariant` when clicked.",
           },
           {
             id: "act01-s03-c5",
             kind: "DIALOG",
-            label: "Global Search (`Ctrl+K`) across 21 providers + `BUG-10` verification",
+            label: "Global Search (`Ctrl+K`) across 21 entity types & payment-attempt click check",
             detail:
-              "Press `Ctrl+K` (or click the search trigger), search for merchants, users, gateways, and a payment attempt reference (`POST /search`), and click a `payment_attempt` result.",
+              "Search live gateway records with `Ctrl+K` and verify both multi-entity grouping and the known payment-attempt routing quirk (`BUG-10`).",
+            howTo: [
+              "Press `Ctrl+K` (or click the Search bar in the top header) to open Global Search.",
+              "Type a broad query (such as `dev` or a seeded merchant name, then a gateway name, then a payment reference) and observe the grouped result categories returned by `POST /v1/admin/search`.",
+              "Click a merchant or user hit to confirm navigation works.",
+              "Re-open `Ctrl+K`, search for a payment attempt reference, click the payment attempt hit, and note whether it navigates to the merchant's Transactions tab or ignores the click if `merchantId` is absent (`BUG-10`).",
+            ],
             expectedOutcome:
-              "Results group across authorized providers out of the 21 registered providers; record observed `BUG-10` behavior when selecting a `payment_attempt` hit (routes to `MerchantDetail?tab=transactions` when `merchantId` exists or ignores click when absent).",
+              "Search groups results cleanly across authorized providers out of all 21 backend search providers, merchant/user hits navigate cleanly, and the known `BUG-10` payment-attempt click behavior is observed and documented.",
           },
           {
             id: "act01-s03-c6",
             kind: "DIALOG",
-            label: "Guide Search (`Ctrl+Shift+K`) & Context Help (`?` / `ContextHelpDrawer`)",
+            label: "Handbook Search (`Ctrl+Shift+K`) & Context Help drawer (`?`)",
             detail:
-              "Press `Ctrl+Shift+K` to search the Admin Handbook (e.g., query `maker-checker`), then close and click the `?` button (or press `?`) to open `ContextHelpDrawer`.",
+              "Verify that operators can jump straight to operational handbook articles with `Ctrl+Shift+K` and open screen-specific help with `?`.",
+            howTo: [
+              "Press `Ctrl+Shift+K` on `/dashboard` to open the Admin Handbook search modal.",
+              "Type `maker-checker`, verify matching handbook sections appear, click one to confirm it opens, then return to `/dashboard`.",
+              "Click the `?` help icon in the top bar (or press `?` when not typing in an input) to slide open the contextual help drawer.",
+            ],
             expectedOutcome:
-              "Guide Search jumps directly to matching handbook chapters; `ContextHelpDrawer` opens with contextual guidance tailored to the active `/dashboard` route.",
+              "Handbook Search opens matching chapters directly, and the Context Help drawer displays guidance tailored specifically to the `/dashboard` screen.",
           },
           {
             id: "act01-s03-c7",
             kind: "UI_BUTTON",
-            label: "ThemeMenu (Light / Dark) & EN/AR RTL language toggle",
+            label: "Light/Dark theme toggle & English/Arabic RTL switch",
             detail:
-              "Toggle Light/Dark theme via `ThemeMenu` and switch locale between English (`EN`) and Arabic (`AR`).",
+              "Switch between Light and Dark themes and between English and Arabic layouts to verify contrast, translations, and right-to-left mirroring.",
+            howTo: [
+              "Open the theme switcher in the top bar and toggle between **Light** and **Dark** mode, checking readability of cards, charts, and pills in both.",
+              "Open the language toggle and switch from **EN** (English) to **AR** (Arabic).",
+              "Verify the sidebar moves to the right, text aligns right-to-left, and no raw translation keys (like `dashboard.kpi.title`) appear.",
+              "Switch back to **EN** (or keep your preferred locale) once verified.",
+            ],
             expectedOutcome:
-              "`--pg-*` design tokens switch cleanly with high contrast in both themes; Arabic sets `dir=\"rtl\"`, mirrors sidebar/drawers/tables, and leaves zero raw untranslated keys.",
+              "Both themes render with crisp contrast, Arabic flips the document to `dir=\"rtl\"` with mirrored sidebar/tables/drawers, and zero untranslated key strings appear.",
           },
           {
             id: "act01-s03-c8",
             kind: "PARITY",
-            label: "Rust `POST /search` provider contract conformance (`DEV-021`)",
+            label: "Global Search 21-provider API response verification",
             detail:
-              "Run a `POST /search` query against `core-rs` and compare provider groups and total count with the documented 21-provider registry.",
+              "Confirm directly in the network response that `POST /v1/admin/search` returns the full typed 21-provider registry structure.",
+            howTo: [
+              "Open browser DevTools -> **Network**, press `Ctrl+K`, and run a search query (for example `a` or `LYD`).",
+              "Click the `POST /v1/admin/search` request and open its **Response** JSON tab.",
+              "Inspect the returned result groups and verify typed hit objects (ID, type, title, subtitle/metadata) are returned cleanly across authorized providers (including report definitions).",
+            ],
             expectedOutcome:
-              "Both stacks query all 21 search providers and return structurally matching typed hit payloads.",
+              "`POST /v1/admin/search` returns HTTP 200 with structured, permission-filtered hit groups backed by all 21 search providers in `core-rs`.",
           },
         ],
         apis: [
@@ -381,7 +599,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Dashboard stats, export audit, and all 21 search providers (`DEV-021`) are ported in `core-rs`; `BUG-10` is a frontend `admin-front` `targets.ts` routing defect independent of the backend.",
+          note: "Dashboard statistics, export audit logging, Excel export, and all 21 search providers (including report definitions) are served natively by `core-rs`. Known defect `BUG-10` is a frontend routing bug in `admin-front` when clicking a payment-attempt search result.",
           deviationIds: ["DEV-021"],
         },
         knownBugIds: ["BUG-10"],
@@ -390,94 +608,161 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act01-s04",
         actId: "act-01",
         sceneTitle: "Scene 1.4 · Staff Access Governance & Four-Eyes Invitations",
-        title: "Staff Access Governance & Maker-Checker Invitations",
+        title: "Staff Directory, Invite-Only Onboarding, Escalation Guard & Maker-Checker Approval",
         narrative:
-          "Before configuring payment rails, Salma (`SECURITY_ADMIN`) and Tariq test the staff governance boundary on `/users` and `/users/:id`. They verify all 7 institutional staff roles, confirm invited staff never receive plaintext passwords, prove the server blocks self-escalation (`403 AUTHORITY_ESCALATION_FORBIDDEN`), test bulk status operations, and verify the signature maker-checker asymmetry: activating a user or editing roles/authorities queues a `202 USER` approval ticket, whereas suspending/disabling a compromised account executes immediately.",
+          "Before configuring payment rails, Salma (Security Admin) and Tariq (Gateway Admin) test the staff governance rules on `/users` and `/users/:id`. They verify all 7 staff roles, confirm invited staff never have a password chosen for them by an admin, prove the backend blocks privilege self-escalation, test immediate emergency suspension, and walk through four-eyes maker-checker approval using two separate admin accounts.",
         portal: "admin-front",
         routePath: "/users",
-        persona: "Salma Ben-Ali (SECURITY_ADMIN) & Tariq Al-Mansouri (GATEWAY_ADMIN)",
+        persona: "Tariq Al-Mansouri (Maker) & Salma Ben-Ali (Checker)",
         requiredAuthorities: ["user:write", "security:write", "approval:check"],
         estimatedMinutes: 14,
+        beforeYouStart: [
+          "Run `./scripts/codespaces-start.sh credentials` to have passwords ready for BOTH admin accounts: Maker (`dev-admin@payment-gateway.local`) and Checker (`dev-checker@payment-gateway.local`).",
+          "Sign into `http://localhost:5101/users` as Maker (`dev-admin@payment-gateway.local`) in your primary browser window.",
+          "Open a separate private/incognito window (or second browser profile) ready to sign in as Checker (`dev-checker@payment-gateway.local`) for four-eyes approval.",
+          "Keep Maildev (`http://127.0.0.1:1080`) open to verify invitation emails.",
+        ],
+        glossary: [
+          {
+            term: "Maker-Checker (Four-Eyes Approval)",
+            meaning:
+              "A security control where one staff member (the Maker) proposes a sensitive change and a different authorized staff member (the Checker) must review and approve it. The backend strictly enforces `maker != checker`.",
+          },
+          {
+            term: "Asymmetric Governance Rule",
+            meaning:
+              "Expanding privileges (activating a user, upgrading a role, or adding permissions) waits in a pending `HTTP 202` approval queue for a Checker, while revoking access (suspending or disabling a compromised account) executes immediately.",
+          },
+          {
+            term: "Invite-Without-Password",
+            meaning:
+              "Admins never type or email passwords for new staff. Creating a user sends a single-use invite link so only the staff member ever knows their password.",
+          },
+          {
+            term: "Self-Escalation Guard",
+            meaning:
+              "A backend rule returning HTTP 403 (`AUTHORITY_ESCALATION_FORBIDDEN`) whenever a user tries to grant a permission they do not hold themselves.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Privilege creep and insider collusion are existential threats in a payment processor. Enforcing invite-only onboarding, blocking self-escalation at `core-rs`, and requiring a second pair of eyes for privilege grants while allowing instant emergency lockouts balances security with incident response speed.",
+            "Inside a payment processor, a single compromised or rogue staff account must never be able to silently promote itself or grant high-risk permissions. Requiring a second admin for privilege upgrades while allowing instant emergency lockouts protects both security and incident response speed.",
           underTheHood:
-            "Staff accounts use one of 7 backend roles (`GATEWAY_ADMIN`, `SECURITY_ADMIN`, `FINANCE`, `OPERATOR`, `COMPLIANCE`, `MLRO`, `SUPPORT`) plus fine-grained `resource:action` authorities projected to the UI via `buildUiAuthoritiesMap`. `core-rs` enforces the asymmetry rule: `PATCH /users/:id` for role, authority, or activation upgrades returns `202 Accepted` creating an `ApprovalRequest` (`subjectType: USER`) where `makerId !== checkerId` is enforced server-side, while `SUSPEND`/`DISABLE` takes effect immediately with audit logging.",
+            "Staff accounts hold one of 7 institutional roles (`GATEWAY_ADMIN`, `SECURITY_ADMIN`, `FINANCE`, `OPERATOR`, `COMPLIANCE`, `MLRO`, `SUPPORT`) plus granular `resource:action` authorities. Although the UI hides buttons you lack permissions for, `core-rs` enforces every authority check server-side. Updating a user's role, authorities, or active status returns `HTTP 202 Accepted` and creates a `USER` approval ticket; suspending or disabling executes immediately with HTTP 200 and logs an audit event.",
           keyInvariants: [
-            "Invite-without-password invariant: `POST /users` and `POST /users/:id/invite` never accept or emit a staff password; staff set their own password via single-use invite token.",
-            "No self-escalation: `core-rs` throws `403 AUTHORITY_ESCALATION_FORBIDDEN` if a caller tries to grant an authority they do not hold.",
-            "Maker ≠ Checker: the staff member who proposes a `202 USER` role/authority/activation change can never approve their own request.",
-            "Asymmetry rule: privilege expansion/activation requires four-eyes approval (`202 USER`), while emergency suspend/disable acts immediately.",
+            "Creating or re-inviting a staff member never accepts or displays a plaintext password.",
+            "`core-rs` rejects any attempt to grant an authority the caller does not hold with HTTP 403 `AUTHORITY_ESCALATION_FORBIDDEN`.",
+            "The Maker who proposes a role, authority, or activation change can never approve their own ticket.",
+            "Privilege expansion queues a `202 USER` approval ticket, whereas emergency suspend/disable takes effect immediately.",
           ],
           guideRefs: ["book-2-chapter-2.1", "book-2-chapter-2.2", "book-2-chapter-2.3"],
           academyRefs: ["SECURITY_ADMIN", "FOUNDATION"],
           watchOutFor: [
-            "Remember that sidebar visibility uses `authoritiesMap` projection (`uiAuthorities.ts`), which is advisory only — always verify 403 rejection directly at the API boundary when testing least-privilege roles.",
+            "UI menu hiding is convenience only — always test least-privilege rules at the API or with a lower-privileged account so you know `core-rs` enforces them server-side.",
+            "Never suspend `dev-admin@payment-gateway.local` or `dev-checker@payment-gateway.local` — always create a disposable test staff user for suspend/disable tests!",
           ],
         },
         checks: [
           {
             id: "act01-s04-c1",
             kind: "ROUTE",
-            label: "Staff directory & all 7 institutional roles (`/users`, `GET /users`)",
+            label: "Staff directory & all 7 institutional roles",
             detail:
-              "Open `/users`, inspect the role filter and New User dialog role selector.",
+              "Confirm `/users` lists internal staff only and offers all 7 institutional roles in both the filter and creation dialog.",
+            howTo: [
+              "Navigate to **Users** (`http://localhost:5101/users`) while signed in as `dev-admin@payment-gateway.local`.",
+              "Open the Role filter dropdown and then click **New User** (or **Invite User**) to inspect the Role selector.",
+              "Verify all 7 staff roles appear: `GATEWAY_ADMIN`, `SECURITY_ADMIN`, `FINANCE`, `OPERATOR`, `COMPLIANCE`, `MLRO`, and `SUPPORT`, with no merchant-portal roles mixed in.",
+            ],
             expectedOutcome:
-              "All 7 staff roles (`GATEWAY_ADMIN`, `SECURITY_ADMIN`, `FINANCE`, `OPERATOR`, `COMPLIANCE`, `MLRO`, `SUPPORT`) are selectable and filterable cleanly without merchant roles leaking in.",
+              "All 7 institutional staff roles appear cleanly in both filters and the creation form, and filtering narrows the directory accurately.",
           },
           {
             id: "act01-s04-c2",
             kind: "API",
-            label: "Invite-without-password creation & resend (`POST /users`, `POST /users/:id/invite`)",
+            label: "Invite-without-password creation & Resend invite email",
             detail:
-              "Create a new `OPERATOR` user from `/users` (verifying there is no password field), then open `/users/:id` and click `Resend invite`.",
+              "Create a new `OPERATOR` staff member without any password field and confirm **Resend invite** delivers a fresh email to Maildev.",
+            howTo: [
+              "On `http://localhost:5101/users`, click **New User** / **Invite User**.",
+              "Verify there is no password input field anywhere in the form. Enter name `UAT Test Operator`, email `uat-op-test@payment-gateway.local`, role `OPERATOR`, and submit.",
+              "Click the newly created user row to open `/users/:id`, then click **Resend invite**.",
+              "Switch to Maildev (`http://127.0.0.1:1080`) and confirm the invitation emails arrived containing single-use `/accept-invitation` links.",
+            ],
             expectedOutcome:
-              "`POST /users` creates the user in `INVITED` status without any password field; `POST /users/:id/invite` dispatches a fresh invite email visible in Maildev (`:1080`).",
+              "The user is created in `INVITED` status without a password, and **Resend invite** sends a fresh invitation email visible in Maildev.",
           },
           {
             id: "act01-s04-c3",
             kind: "INVARIANT",
-            label: "No self-escalation guard (`403 AUTHORITY_ESCALATION_FORBIDDEN`)",
+            label: "Server-side self-escalation block (`403 AUTHORITY_ESCALATION_FORBIDDEN`)",
             detail:
-              "Sign in as a user lacking `security:write` or `mlro` authorities and attempt via API (`PATCH /users/:id`) to grant that missing authority to themselves or another user.",
+              "Prove that a lower-privileged user cannot call the API directly to grant themselves or someone else an authority they do not possess.",
+            howTo: [
+              "Activate the `OPERATOR` test user you invited (via Maildev) and sign in as that user in a private browser window.",
+              "Open browser DevTools -> **Console** or copy a session cookie from DevTools -> **Network** for that `OPERATOR` session.",
+              "Send a `PATCH /v1/admin/users/:id` request attempting to grant `security:write` or role `GATEWAY_ADMIN` (remembering to include `-H 'x-pg-csrf: 1'`).",
+              "Inspect the HTTP status code and JSON error body returned by `core-rs`.",
+            ],
             expectedOutcome:
-              "`core-rs` rejects the request with HTTP 403 `AUTHORITY_ESCALATION_FORBIDDEN` and leaves target authorities unchanged.",
+              "`core-rs` refuses the request with HTTP 403 (`AUTHORITY_ESCALATION_FORBIDDEN` or forbidden authority check) and leaves the target account unchanged.",
           },
           {
             id: "act01-s04-c4",
             kind: "API",
-            label: "Maker-checker `202 USER` approval for activation / role / authority edit",
+            label: "Maker-checker `HTTP 202` pending approval for role or authority edits",
             detail:
-              "On `/users/:id`, edit an active user's role or add a new authority (or activate an account) and submit `PATCH /users/:id`.",
+              "Edit a test user's role or permissions as Maker and verify the backend queues an approval ticket instead of applying it immediately.",
+            howTo: [
+              "In your Maker window (`dev-admin@payment-gateway.local`), open `/users/:id` for your disposable test user (`uat-op-test@payment-gateway.local`).",
+              "Change the user's role (for example from `OPERATOR` to `SUPPORT`) or add an extra authority, then click **Save**.",
+              "Watch DevTools -> **Network** for `PATCH /v1/admin/users/:id` returning HTTP `202 Accepted`.",
+              "Open **Approvals** (`http://localhost:5101/approvals`) as the same Maker (`dev-admin@payment-gateway.local`) and verify you cannot approve your own pending `USER` ticket.",
+            ],
             expectedOutcome:
-              "Backend responds with HTTP `202` creating a pending `USER` approval request; UI displays pending approval status and blocks the same maker from approving it.",
+              "The backend returns HTTP 202 and creates a pending `USER` approval request; the user's role does not change yet, and the Maker is blocked from self-approving.",
           },
           {
             id: "act01-s04-c5",
             kind: "UI_BUTTON",
-            label: "Direct emergency suspend/disable & bulk status change",
+            label: "Immediate emergency suspend/disable & bulk status update",
             detail:
-              "On `/users`, select a test staff user (or multiple users for bulk status change) and apply Suspend/Disable.",
+              "Confirm that suspending or disabling a test staff user executes immediately (without waiting for a Checker) and revokes active sessions.",
+            howTo: [
+              "On `http://localhost:5101/users` as `dev-admin@payment-gateway.local`, locate your disposable test user (`uat-op-test@payment-gateway.local`).",
+              "Use the row action (or select the checkbox and use the bulk status bar) to **Suspend** or **Disable** that test user (do NOT suspend `dev-admin` or `dev-checker`).",
+              "Watch DevTools -> **Network** to confirm the call completes with HTTP 200 immediately rather than HTTP 202.",
+            ],
             expectedOutcome:
-              "Suspend/Disable executes immediately (HTTP 200, no `202` delay) per the emergency asymmetry rule, revoking active sessions and logging an audit trail entry.",
+              "The test staff user transitions to Suspended/Disabled immediately with HTTP 200, any active session for that user stops working, and an audit entry is recorded.",
           },
           {
             id: "act01-s04-c6",
             kind: "UI_BUTTON",
-            label: "`Copy access summary` & `Export access record` (`/users/:id`, `/users/summary/export`, `/users/export`)",
+            label: "Copy access summary & Excel access/directory exports",
             detail:
-              "On `/users/:id`, click `Copy access summary` and `Export access record`; on `/users`, trigger the staff directory XLSX export (`GET /users/export`).",
+              "Verify both single-user access exports and full staff-directory Excel downloads.",
+            howTo: [
+              "Open `/users/:id` for any staff member and click **Copy access summary**, pasting into a scratch note to confirm clean role and authority metadata.",
+              "Click **Export access record** on `/users/:id` and confirm the downloaded `.xlsx` file (`GET /v1/admin/users/summary/export`).",
+              "Return to `/users` and click **Export** to download the full staff directory spreadsheet (`GET /v1/admin/users/export`).",
+            ],
             expectedOutcome:
-              "`Copy access summary` copies structured role/authority metadata; both `GET /users/export` and `GET /users/summary/export` return audited XLSX files after checklist confirmation.",
+              "Copy access summary puts structured role/permission details on the clipboard, and both spreadsheet exports return valid `.xlsx` files via the shared Excel pipeline.",
           },
           {
             id: "act01-s04-c7",
             kind: "PARITY",
-            label: "Rust `USER` maker-checker execution contract conformance",
+            label: "Four-eyes Checker approval execution for `USER` ticket",
             detail:
-              "Approve a pending `202 USER` request as a second checker (`Salma`) and verify the role/authority change commits cleanly on the Rust stack.",
+              "Sign in as the second admin account (`dev-checker@payment-gateway.local`), approve the pending `USER` ticket, and confirm the change commits cleanly.",
+            howTo: [
+              "In your private/incognito browser window, sign into `http://localhost:5101/login` as Checker (`dev-checker@payment-gateway.local`) using the password from `./scripts/codespaces-start.sh credentials` and the 6-digit MFA code.",
+              "Open **Approvals** (`http://localhost:5101/approvals`), locate the pending `USER` ticket created by Maker in check 4, and click **Approve** (entering an approval note if prompted).",
+              "Open `/users/:id` for that test user and confirm the approved role or authority change is now active.",
+            ],
             expectedOutcome:
-              "`pg-gov-exec` (`USER` subject family) applies the exact same role/authority mutation and audit record as `core-rs`.",
+              "Checker approves the `USER` ticket cleanly, the role/authority change commits atomically in PostgreSQL, and an audit log entry records both the Maker and Checker.",
           },
         ],
         apis: [
@@ -495,7 +780,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-dev-users", "cli-live-shadow-smoke"],
         rustParity: {
           status: "EXACT",
-          note: "Staff CRUD, authority escalation checks, invite dispatch, and `USER` maker-checker execution are fully ported in `core-rs` and `pg-gov-exec`.",
+          note: "Staff directory CRUD, self-escalation blocking, invite-only onboarding, immediate emergency suspend, and `USER` four-eyes approval execution are all natively enforced in `core-rs`.",
         },
       },
     ],
@@ -507,17 +792,19 @@ export const ACTS_01_04: StoryAct[] = [
   {
     id: "act-02",
     number: 2,
-    title: "Setting the House Rules — Platform Settings, Communications, Templates & Outbox",
-    subtitle: "Typed runtime configuration, backup/restore previews, SMTP/SMS/OAuth channels, bilingual templates, checkout help center, and outbox/job observability",
+    title:
+      "Setting the House Rules — Platform Settings, Communications, Templates & Outbox",
+    subtitle:
+      "Typed runtime settings with backup/restore previews, email/SMS/OAuth channels, bilingual notification templates, payer Checkout Help Center, and outbox/job observability",
     chapterTag: "Act 2 · Platform Configuration & Messaging Spine",
     storyPrologue:
-      "With cluster security verified, Tariq and Operations Lead Nadia Al-Werfalli configure the national gateway's operating rules before wiring any banks. They tune typed platform settings with full backup/restore safety, verify SMTP email, SMS webhook, and Google OAuth communication channels, edit bilingual Arabic/English notification templates, craft the payer-facing Checkout Help Center, and inspect the transactional outbox, audit outbox, and background job queues that keep asynchronous side-effects atomic.",
+      "With cluster security and staff governance verified, Tariq and Operations Lead Nadia Al-Werfalli set the gateway's operating rules before wiring any banks. They tune typed platform settings with safe JSON backup and dry-run restore previews, verify SMTP email, SMS webhook, and Google OAuth channels, edit paired Arabic/English notification templates, build the payer-facing Checkout Help Center, and inspect the transactional outbox and background job monitors.",
     storyEpilogue:
-      "Every operational lever is calibrated and backed up: platform settings have verified JSON restore previews, SMTP and SMS test probes have landed, bilingual templates validate placeholder integrity, checkout support FAQs are live with history diffing, and the outbox/audit/job workers are draining with zero dead-letter lag. The platform is ready to connect real Libyan payment rails in Act 3.",
+      "Every operational setting is calibrated and backed up: runtime settings have verified restore previews, test emails and SMS probes have fired cleanly, bilingual templates reject broken placeholders before saving, Checkout Help FAQs are published with revision history, and the outbox, audit shipper, and job queues are draining smoothly. The gateway is ready to build real payment rails in Act 3.",
     personas: [
-      "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform Maker)",
-      "Nadia Al-Werfalli (OPERATOR / Operations Lead)",
-      "Salma Ben-Ali (SECURITY_ADMIN / Security Checker)",
+      "Tariq Al-Mansouri (Gateway Admin — Maker)",
+      "Nadia Al-Werfalli (Operations Lead)",
+      "Salma Ben-Ali (Security Admin — Checker)",
     ],
     estimatedMinutes: 50,
     steps: [
@@ -525,94 +812,153 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act02-s01",
         actId: "act-02",
         sceneTitle: "Scene 2.1 · Typed Platform Settings & Backup/Restore",
-        title: "Platform Settings Workbench, Typed Editors & Backup/Restore",
+        title: "Platform Settings Workbench, Secret Masking & Two-Phase Backup/Restore",
         narrative:
-          "Tariq opens `/settings/platform` to inspect all 9 configuration sections via `SettingsHealthStrip`, filter by bilingual search and status pills, create a custom runtime setting in `NewSettingDrawer`, edit values with change-note and checklist guardrails inside `SettingDetailDrawer` (verifying secret masking and `Reset form to default`), export both a JSON backup and an XLSX summary, and safely dry-run a configuration restore via `Restore preview` before applying.",
+          "Tariq opens `/settings/platform` to explore all 9 runtime configuration sections, filter with English and Arabic search terms, create a custom setting, verify that secret values stay masked everywhere, save an edited setting with a mandatory change note and checklist, export both a JSON backup and an Excel summary, and safely dry-run a restore preview before applying.",
         portal: "admin-front",
         routePath: "/settings/platform",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN)",
+        persona: "Tariq Al-Mansouri (Gateway Admin)",
         requiredAuthorities: ["settings:read", "settings:write"],
         estimatedMinutes: 14,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Open **Settings -> Platform Settings** (`http://localhost:5101/settings/platform`) from the left navigation sidebar.",
+          "Keep browser DevTools -> **Network** handy so you can verify secret settings never return plaintext in API responses.",
+        ],
+        glossary: [
+          {
+            term: "Typed Runtime Setting",
+            meaning:
+              "A live configuration value stored in PostgreSQL with an enforced type (boolean, number, string, JSON, or secret) so operators can adjust gateway behavior without redeploying code.",
+          },
+          {
+            term: "Write-Only Secret Masking",
+            meaning:
+              "Settings flagged as secrets are encrypted at rest and displayed only as masked dots (`••••`). Re-saving other fields never overwrites or reveals the stored secret.",
+          },
+          {
+            term: "Two-Phase Restore (Preview then Apply)",
+            meaning:
+              "Uploading a JSON backup first runs a read-only **Restore preview** showing exactly which keys would change. Nothing is modified in PostgreSQL until you explicitly confirm **Restore apply**.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Hardcoding operational thresholds (session TTLs, fee defaults, maintenance banners, payout windows) forces risky redeployments. A strongly typed, version-audited settings workbench lets operators adjust behavior live while protecting secrets and providing deterministic backup/restore.",
+            "Hardcoding operational limits, maintenance toggles, or notification rules inside source code forces risky deployments for routine business changes. A typed, version-audited settings workbench lets admins change settings live while protecting secrets and providing rollback safety.",
           underTheHood:
-            "Settings are organized into 9 domain sections with typed schemas (boolean, number, string, JSON, secret). Secret settings are encrypted at rest and always returned masked (`••••`) to the UI; re-saving without editing preserves existing ciphertext. Every mutation requires an explicit change note and checklist confirmation, writes an immutable history version, and supports two-phase restore (`POST /settings/restore-preview` diffs proposed keys against live values before `POST /settings/restore-apply` commits).",
+            "Settings are grouped into 9 sections. Secret keys are encrypted at rest and masked in every GET response, history record, and export. Every save requires a change note plus checklist confirmation and appends a revision to the setting's history log. Restore runs `POST /v1/admin/settings/restore-preview` to compute a safe diff before `POST /v1/admin/settings/restore-apply` commits changes.",
           keyInvariants: [
-            "Secret settings are never returned in plaintext in GET responses, history diffs, JSON exports, or server logs.",
-            "Every setting update captures a mandatory change note and version history entry.",
-            "Restore is strictly two-phase: `restore-preview` never mutates state, and `restore-apply` validates types before committing.",
-            "XLSX summary export uses the shared XLSX pipeline and excludes secret plaintext.",
+            "Secret settings never return plaintext in API responses, history views, JSON backups, Excel summaries, or server logs.",
+            "Every setting edit records an actor, timestamp, and mandatory change note in its History tab.",
+            "Restore preview is strictly read-only; restore apply validates types before committing.",
+            "Summary exports use the shared `.xlsx` spreadsheet pipeline and exclude secret plaintext.",
           ],
           guideRefs: ["book-1-chapter-1.2", "book-2-chapter-2.2"],
           academyRefs: ["GATEWAY_ADMIN", "SECURITY_ADMIN"],
           watchOutFor: [
-            "Never paste production secrets into non-secret string settings; always mark sensitive keys as secret in `NewSettingDrawer`.",
+            "Always restore any test change back to its original value (using the Restore check in step 6!) so later acts run against clean defaults.",
+            "Never put sensitive keys or tokens into a plain string setting — always choose the Secret type when creating a sensitive key.",
           ],
         },
         checks: [
           {
             id: "act02-s01-c1",
             kind: "ROUTE",
-            label: "9 settings sections, `SettingsHealthStrip`, bilingual search & status filter pills",
+            label: "9 settings sections, health summary strip, bilingual search & status filters",
             detail:
-              "Open `/settings/platform`, inspect `SettingsHealthStrip` summary counters, switch across all 9 sections, search using both English and Arabic terms, and toggle status filter pills (e.g., Customized, Default, Secret).",
+              "Verify all 9 configuration sections, top health counters, English/Arabic search, and status filter pills on `/settings/platform`.",
+            howTo: [
+              "Open `http://localhost:5101/settings/platform` and check the top summary bar showing total, customized, default, and secret setting counts.",
+              "Click through each of the 9 section tabs/groups to confirm they render cleanly.",
+              "Type an English search term (such as `timeout` or `smtp`) and then an Arabic term into the search bar, and toggle status filter pills (e.g., Customized, Default, Secret).",
+            ],
             expectedOutcome:
-              "All 9 sections render without layout clipping; `SettingsHealthStrip` matches list counts; bilingual search and status pills filter instantaneously.",
+              "All 9 sections render without layout clipping, summary strip counts match the table, and bilingual search and status filter pills filter results instantaneously.",
           },
           {
             id: "act02-s01-c2",
             kind: "DIALOG",
-            label: "`NewSettingDrawer` creation flow",
+            label: "Create a new custom runtime setting",
             detail:
-              "Click `New setting` to open `NewSettingDrawer`, fill key, section, type, bilingual labels, and default value, then save.",
+              "Open the New Setting drawer, define a safe test key with bilingual labels and default value, and save it.",
+            howTo: [
+              "On `http://localhost:5101/settings/platform`, click **New setting** to open the creation drawer.",
+              "Fill in a test key such as `uat.demo.banner_text`, select a section and type (`string`), enter English and Arabic labels plus a default value like `Hello UAT`, and click **Save**.",
+              "Search for `uat.demo.banner_text` in the list to confirm it persisted.",
+            ],
             expectedOutcome:
-              "Drawer validates key naming and typed value, persists the new setting, and immediately displays it in the target section.",
+              "The drawer validates key format and value type, saves cleanly, and the new setting immediately appears in its section.",
           },
           {
             id: "act02-s01-c3",
             kind: "DIALOG",
-            label: "`SettingDetailDrawer` Overview / Value / History tabs & secret masks",
+            label: "Setting detail drawer (Overview, Value, History) & secret masking",
             detail:
-              "Click an existing secret setting and a typed non-secret setting to inspect all three tabs (`Overview`, `Value`, `History`) inside `SettingDetailDrawer`.",
+              "Inspect both a secret setting and a normal typed setting to confirm all three tabs work and secrets remain masked.",
+            howTo: [
+              "Filter by **Secret** (or locate an existing secret setting like an SMTP password or webhook secret) and click it to open the detail drawer.",
+              "Switch through its **Overview**, **Value**, and **History** tabs while checking browser DevTools -> **Network** for `GET /v1/admin/settings`.",
+              "Close it and open your non-secret test setting (`uat.demo.banner_text`) to compare its editable Value tab and History tab.",
+            ],
             expectedOutcome:
-              "Secret values display masked with zero plaintext in DOM or network payload; `History` tab lists prior versions with actor, timestamp, and change note.",
+              "Secret settings display masked placeholders only with zero plaintext in the page DOM or network JSON; the History tab lists version entries with actor, timestamp, and change notes.",
           },
           {
             id: "act02-s01-c4",
             kind: "UI_BUTTON",
-            label: "`Reset form to default`, change note & checklist immediate save",
+            label: "Reset form to default, change note & checklist save guard",
             detail:
-              "Modify a typed non-secret setting in `SettingDetailDrawer`, test `Reset form to default`, then enter a valid new value, supply a change note, complete the save checklist, and save.",
+              "Verify the reset button restores default editor values and that saving stays locked until a change note and checklist are completed.",
+            howTo: [
+              "Open the detail drawer for `uat.demo.banner_text` (or another safe non-secret setting) and go to the **Value** tab.",
+              "Type a temporary value, then click **Reset form to default** and confirm the field reverts to its default value.",
+              "Now enter a new test value (`Updated UAT Value`) and verify the Save button stays disabled until you type a change note and tick the confirmation checklist.",
+              "Complete the change note and checklist, click **Save**, then open the **History** tab.",
+            ],
             expectedOutcome:
-              "`Reset form to default` restores default editor state cleanly; save button remains gated until change note + checklist are complete, then commits immediately and appends a History row.",
+              "Reset form to default reverts the input cleanly; saving unlocks only after change note + checklist are complete, commits immediately, and adds a new row in the History tab.",
           },
           {
             id: "act02-s01-c5",
             kind: "UI_BUTTON",
-            label: "`Export backup` (JSON) & `Export summary` (XLSX)",
+            label: "Export JSON backup & Export Excel summary",
             detail:
-              "Click `Export backup` to download a JSON configuration snapshot and `Export summary` to download the XLSX report.",
+              "Download both the JSON backup snapshot (used for restore in the next check) and the `.xlsx` summary report.",
+            howTo: [
+              "On `http://localhost:5101/settings/platform`, click **Export backup** to download the JSON configuration snapshot and save it locally.",
+              "Open the downloaded JSON file briefly to confirm it contains setting keys and metadata with secret values redacted/excluded.",
+              "Click **Export summary** to download the Excel `.xlsx` summary spreadsheet.",
+            ],
             expectedOutcome:
-              "JSON backup contains schema metadata and non-secret values (secrets redacted/flagged); XLSX summary downloads cleanly via the shared XLSX pipeline.",
+              "The JSON backup downloads cleanly with zero plaintext secrets, and the Excel summary downloads as a valid `.xlsx` workbook.",
           },
           {
             id: "act02-s01-c6",
             kind: "DIALOG",
-            label: "`Restore preview` & `Restore apply` (`POST /settings/restore-preview`, `/restore-apply`)",
+            label: "Two-phase Restore preview & Restore apply",
             detail:
-              "Edit one test setting, upload the previously exported JSON backup into the Restore modal, run `Restore preview`, inspect the diff table, then execute `Restore apply`.",
+              "Modify a test setting, upload the JSON backup you just exported, preview the exact diff without mutating anything, and then apply the restore.",
+            howTo: [
+              "Edit `uat.demo.banner_text` to a different value (`Before Restore`) and save it.",
+              "Click **Restore** on `/settings/platform`, upload the JSON backup file downloaded in check 5, and click **Restore preview**.",
+              "Inspect the preview diff table — confirm it highlights only `uat.demo.banner_text` and that refreshing in another tab shows the DB has NOT changed yet.",
+              "Click **Restore apply**, confirm, and verify `uat.demo.banner_text` returns to `Updated UAT Value` with a new restore row in History.",
+            ],
             expectedOutcome:
-              "`POST /settings/restore-preview` highlights only the modified key as a diff without mutating DB; `POST /settings/restore-apply` restores the original value and records a restore history entry.",
+              "Restore preview computes an accurate read-only diff (`POST /v1/admin/settings/restore-preview`), and Restore apply (`POST /v1/admin/settings/restore-apply`) restores the prior value and writes a history audit entry.",
           },
           {
             id: "act02-s01-c7",
             kind: "PARITY",
-            label: "Rust settings workbench read/write & restore contract conformance",
+            label: "Verify settings API responses in DevTools",
             detail:
-              "Compare `GET /settings`, `POST /settings/restore-preview`, and `POST /settings/restore-apply` responses against the documented contract.",
+              "Inspect the network JSON for settings listing and restore preview to confirm clean section grouping, secret flags, and diff payload shapes.",
+            howTo: [
+              "In browser DevTools -> **Network**, click the most recent `GET /v1/admin/settings` and `POST /v1/admin/settings/restore-preview` responses.",
+              "Confirm each setting item carries its section, data type, masked flag for secrets, and value metadata, and that restore-preview returns structured `changes` diff entries.",
+            ],
             expectedOutcome:
-              "Section groupings, secret masking, and restore preview diff semantics match identically.",
+              "All settings and restore-preview endpoints return HTTP 200 with clean typed JSON and zero exposed secret plaintext.",
           },
         ],
         apis: [
@@ -631,101 +977,153 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-db-seed", "cli-live-shadow-smoke"],
         rustParity: {
           status: "EXACT",
-          note: "Platform settings CRUD, history, secret masking, backup export, and two-phase restore preview/apply are ported in `core-rs`.",
+          note: "Platform settings CRUD, revision history, secret masking, JSON backup, Excel summary export, and two-phase restore preview/apply are implemented natively in `core-rs`.",
         },
       },
       {
         id: "act02-s02",
         actId: "act-02",
         sceneTitle: "Scene 2.2 · Communication Channels & Bilingual Templates",
-        title: "Communication Channels & Notification Templates",
+        title: "Email, SMS & OAuth Channels + Bilingual Notification Templates",
         narrative:
-          "Next, Tariq switches to the Communication and Notification Templates tabs inside `/settings/platform`. He verifies live channel status cards for SMTP Email, SMS Webhook, and Google OAuth, fires live test probes (`Send test email` to Maildev `:1080` and `Send test SMS`), verifies the maintenance warning banner when a channel is degraded, and edits a bilingual notification template while proving placeholder validation rejects broken `{{variables}}` before `OutboxNotificationWorker` ever tries to render them.",
+          "Staying inside `/settings/platform`, Tariq switches to the Communication and Notification Templates tabs. He checks the live status of SMTP Email, SMS Webhook, and Google OAuth, fires test email and SMS probes (verifying delivery in Maildev), checks maintenance warning banners, and edits a paired Arabic/English template while proving that mistyped `{{placeholders}}` are rejected before saving.",
         portal: "admin-front",
         routePath: "/settings/platform",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN) & Nadia Al-Werfalli (OPERATOR)",
+        persona: "Tariq Al-Mansouri (Gateway Admin) & Nadia Al-Werfalli (Operations Lead)",
         requiredAuthorities: ["settings:read", "settings:write"],
         estimatedMinutes: 12,
+        beforeYouStart: [
+          "Keep `http://localhost:5101/settings/platform` open while signed in as `dev-admin@payment-gateway.local`.",
+          "Open Maildev (`http://127.0.0.1:1080`) in a side tab so you can watch test emails and rendered template messages arrive in real time.",
+        ],
+        glossary: [
+          {
+            term: "Notification Template Placeholder (`{{variable}}`)",
+            meaning:
+              "A named token inside an email or SMS template (such as `{{recipientName}}` or `{{otpCode}}`) that gets replaced with live data when the message is sent. Unknown placeholders are blocked at save time so customers never see broken raw braces.",
+          },
+          {
+            term: "Transactional Outbox Notification Worker",
+            meaning:
+              "A background worker (`OutboxNotificationWorker`) that picks up queued notification rows written inside database transactions, renders the English or Arabic template, and dispatches the email or SMS safely.",
+          },
+        ],
         learning: {
           whyItExists:
-            "OTP codes, merchant onboarding invites, settlement notices, and KYB status updates all flow through the notification subsystem. Catching misconfigured SMTP/SMS credentials or typo'd Arabic template placeholders at edit time prevents silent delivery outages during peak checkout.",
+            "OTP codes, merchant invitations, KYB approvals, and settlement notices all travel through these channels and templates. Validating SMTP/SMS transport live and rejecting bad template variables at edit time prevents silent customer communication outages.",
           underTheHood:
-            "`GET /settings/communication/status` probes configured providers (SMTP Email, SMS Webhook, Google OAuth) and exposes live health plus maintenance flags. Notification templates live in PostgreSQL with paired English and Arabic subjects/bodies and an explicit allowed-placeholder schema; `PUT /settings/notification-templates/:id` rejects unknown or malformed `{{placeholder}}` tokens synchronously. At runtime, domain events enqueue outbox rows that `OutboxNotificationWorker` renders and dispatches.",
+            "`GET /v1/admin/settings/communication/status` reports configured status for SMTP Email, SMS Webhook, and Google OAuth without revealing credentials. Notification templates store paired English and Arabic subjects/bodies in PostgreSQL along with an allow-list of valid placeholders; `PUT /v1/admin/settings/notification-templates/:id` validates both languages synchronously before saving.",
           keyInvariants: [
-            "English and Arabic template catalogs stay synchronized in structure and allowed placeholder sets.",
-            "Saving a template with an unknown or unclosed `{{placeholder}}` fails validation with HTTP 400 and never overwrites the live template.",
-            "Test email and test SMS actions never leak SMTP passwords or webhook signing secrets in response bodies.",
-            "Outbound notifications are driven through `OutboxNotificationWorker` for atomic transactional guarantees.",
+            "English and Arabic template versions stay synchronized with the same allowed placeholder contract.",
+            "Saving a template containing an unknown or unclosed `{{placeholder}}` fails immediately with HTTP 400 and never overwrites the live template.",
+            "Test email and test SMS responses never expose SMTP passwords or webhook signing secrets.",
+            "Real domain notifications render and deliver asynchronously via `OutboxNotificationWorker`.",
           ],
           guideRefs: ["book-1-chapter-1.2"],
           academyRefs: ["GATEWAY_ADMIN", "OPERATOR"],
           watchOutFor: [
-            "In local dev, SMTP emails arrive in Maildev (`http://localhost:1080`), while SMS test webhooks target the configured local stub/recorder.",
+            "In local dev, SMTP emails always land in Maildev (`http://127.0.0.1:1080`) — they never send to real external addresses.",
+            "If you toggle maintenance mode to inspect the warning banner in check 4, make sure to turn maintenance mode back OFF immediately afterward.",
           ],
         },
         checks: [
           {
             id: "act02-s02-c1",
             kind: "API",
-            label: "Communication channel status cards (`GET /settings/communication/status`)",
+            label: "SMTP Email, SMS Webhook & Google OAuth channel status cards",
             detail:
-              "Open the Communication tab on `/settings/platform` and inspect the SMTP Email, SMS Webhook, and Google OAuth cards.",
+              "Inspect the live health and configuration badges for all three communication channels on the Communication tab.",
+            howTo: [
+              "On `http://localhost:5101/settings/platform`, click the **Communication** tab.",
+              "Inspect the three status cards: **SMTP Email**, **SMS Webhook**, and **Google OAuth**.",
+              "Confirm in DevTools -> **Network** that `GET /v1/admin/settings/communication/status` returns HTTP 200 with masked/redacted credentials.",
+            ],
             expectedOutcome:
-              "`GET /settings/communication/status` returns live configuration state for all 3 channels with secrets masked and clear enabled/configured badges.",
+              "All three channel cards display clear enabled/configured status badges with zero plaintext passwords or OAuth client secrets in the UI or API payload.",
           },
           {
             id: "act02-s02-c2",
             kind: "UI_BUTTON",
-            label: "`Send test email` & Maildev `:1080` delivery verification",
+            label: "Send test email & verify delivery in Maildev",
             detail:
-              "Click `Send test email`, enter a test recipient address, submit, and inspect Maildev (`http://localhost:1080`).",
+              "Dispatch a live test email from the Communication tab and confirm it lands in Maildev.",
+            howTo: [
+              "On the **Communication** tab, click **Send test email**.",
+              "Enter a test recipient address like `uat-check@payment-gateway.local` and submit.",
+              "Switch to your Maildev tab (`http://127.0.0.1:1080`) and refresh if needed.",
+            ],
             expectedOutcome:
-              "UI confirms test dispatch with a toast; a formatted test email arrives in Maildev within seconds.",
+              "The Admin Portal shows a success toast, and a formatted test email arrives in Maildev within a few seconds.",
           },
           {
             id: "act02-s02-c3",
             kind: "UI_BUTTON",
-            label: "`Send test SMS` probe",
+            label: "Send test SMS probe",
             detail:
-              "Click `Send test SMS`, enter a Libyan test MSISDN (`+21891...`), and submit.",
+              "Fire a test SMS message to a Libyan test mobile number and observe the transport response.",
+            howTo: [
+              "On the **Communication** tab, click **Send test SMS**.",
+              "Enter a test Libyan phone number (`+218910000001`) and submit.",
+              "Observe the toast/status result and optionally check `.local/codespaces/logs/` to see the outbound SMS log entry.",
+            ],
             expectedOutcome:
-              "SMS webhook test endpoint fires cleanly and reports delivery status or clear transport diagnostic if webhook is pointed at a mock target.",
+              "The test SMS endpoint executes cleanly and returns either a confirmed delivery receipt or a clear transport diagnostic if pointing at a local mock endpoint, with no leaked secrets.",
           },
           {
             id: "act02-s02-c4",
             kind: "INVARIANT",
-            label: "Maintenance warning banner behavior",
+            label: "Maintenance / degraded channel warning banner",
             detail:
-              "Toggle maintenance mode or simulate a degraded/unconfigured communication channel and observe the warning banner on the Communication tab.",
+              "Confirm that degraded channel status or maintenance mode displays a clear warning alert in both English and Arabic.",
+            howTo: [
+              "Inspect the **Communication** tab for any degraded/unconfigured channel warning alert (or temporarily toggle a maintenance setting in the Platform Settings tab and return to Communication).",
+              "Switch the UI language briefly between **EN** and **AR** to confirm the warning banner reads cleanly in both directions.",
+              "If you enabled maintenance mode for this test, turn it back **OFF** right away.",
+            ],
             expectedOutcome:
-              "A prominent `PgAlert` maintenance/degraded warning banner renders clearly in both EN and AR without breaking page spacing.",
+              "A prominent alert banner warns operators clearly about degraded or maintenance state in both English and Arabic without breaking page layout.",
           },
           {
             id: "act02-s02-c5",
             kind: "API",
-            label: "Notification Templates list & bilingual edit (`GET/PUT /settings/notification-templates/:id`)",
+            label: "Edit & save a paired English/Arabic notification template",
             detail:
-              "Switch to the Notification Templates tab, open a template (e.g., staff invite or OTP), inspect both EN and AR editors, make a safe copy edit, and save.",
+              "Open an existing notification template, make a harmless wording tweak in both English and Arabic, and confirm it saves.",
+            howTo: [
+              "Click the **Notification Templates** tab inside `http://localhost:5101/settings/platform`.",
+              "Select a template you can trigger easily (such as Staff Invitation) to view its English and Arabic subject/body editors and allowed placeholder chips.",
+              "Add a harmless note like `[UAT]` to a non-placeholder part of both the English and Arabic bodies and click **Save**.",
+            ],
             expectedOutcome:
-              "`PUT /settings/notification-templates/:id` persists both English and Arabic fields and increments template audit/history.",
+              "`PUT /v1/admin/settings/notification-templates/:id` returns HTTP 200, persists both English and Arabic text, and records the edit in template history.",
           },
           {
             id: "act02-s02-c6",
             kind: "INVARIANT",
-            label: "Bilingual placeholder validation rejection",
+            label: "Reject invalid template placeholders before saving",
             detail:
-              "Insert an invalid placeholder (e.g., `{{nonExistentField}}`) into the Arabic body while leaving English valid, then click Save.",
+              "Insert a nonexistent `{{placeholder}}` into the Arabic body while keeping English valid, and verify the backend rejects the save.",
+            howTo: [
+              "Inside the same notification template editor, leave the English body valid.",
+              "Type `{{nonExistentField}}` inside the Arabic body and click **Save**.",
+              "Observe the error alert and check DevTools -> **Network** for the HTTP 400 response, then remove `{{nonExistentField}}`.",
+            ],
             expectedOutcome:
-              "Backend rejects the request (HTTP 400) naming the offending placeholder; existing valid template remains untouched.",
+              "The server rejects the request with HTTP 400 naming the invalid placeholder (`nonExistentField`), and the previously saved live template remains untouched.",
           },
           {
             id: "act02-s02-c7",
             kind: "WORKER",
-            label: "`OutboxNotificationWorker` template rendering check",
+            label: "Confirm background notification worker renders the updated template",
             detail:
-              "Trigger a real notification event (such as resending a staff invite) after editing the template and inspect the rendered message in Maildev.",
+              "Trigger a real notification event and confirm the delivered email in Maildev includes your updated template wording and substituted variables.",
+            howTo: [
+              "Open **Users** (`http://localhost:5101/users`), open your test invited user from Act 1, and click **Resend invite** (matching the template you edited in check 5).",
+              "Wait 3–5 seconds, then switch to Maildev (`http://127.0.0.1:1080`) and open the newly delivered email.",
+              "Verify your `[UAT]` copy edit appears and every `{{placeholder}}` was replaced with real values (zero raw `{{...}}` braces). Afterward, feel free to revert `[UAT]` in the template.",
+            ],
             expectedOutcome:
-              "`OutboxNotificationWorker` picks up the outbox row, renders the updated bilingual template with substituted placeholders, and delivers it once.",
+              "`OutboxNotificationWorker` picks up the queued outbox row, renders the updated template with real substituted values, and delivers it once to Maildev.",
           },
         ],
         apis: [
@@ -742,7 +1140,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["pg-reset-webhooks-notifs"],
         rustParity: {
           status: "EXACT",
-          note: "Communication channel status, `lettre` SMTP test dispatch (`DEV-082`), and notification template CRUD/placeholder validation are ported in `core-rs`.",
+          note: "Communication channel health checks, SMTP test dispatch, and bilingual notification template CRUD with placeholder validation are implemented natively in `core-rs`.",
           deviationIds: ["DEV-082"],
         },
       },
@@ -750,94 +1148,150 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act02-s03",
         actId: "act-02",
         sceneTitle: "Scene 2.3 · Payer-Facing Checkout Help Center",
-        title: "Checkout Help Center Configuration",
+        title: "Configure Checkout Help Contacts, Bilingual FAQs & Version Rollback",
         narrative:
-          "Before any Libyan consumer opens a hosted checkout page, Nadia crafts the Checkout Help Center on `/settings/checkout-help`. She configures platform vs. merchant contact visibility, WhatsApp/Phone/Email channels, bilingual Tripoli working hours, and a multi-item FAQ repeater, verifying the Live Preview Card in real time, testing the unsaved `beforeunload` guard, and exercising `Compare with current` diffing and `Load into editor` from version history.",
+          "Before any consumer opens a hosted checkout page, Nadia configures the Checkout Help Center on `/settings/checkout-help`. She sets platform vs. merchant contact visibility, WhatsApp/phone/email support details, Tripoli working hours in English and Arabic, and an ordered FAQ list — watching the Live Preview Card update on every keystroke, testing the unsaved-changes guard, and rolling back an older revision with side-by-side diffing.",
         portal: "admin-front",
         routePath: "/settings/checkout-help",
-        persona: "Nadia Al-Werfalli (OPERATOR / Operations Lead)",
+        persona: "Nadia Al-Werfalli (Operations Lead)",
         requiredAuthorities: ["settings:read", "settings:write"],
         estimatedMinutes: 12,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Open **Settings -> Checkout Help** (`http://localhost:5101/settings/checkout-help`) from the sidebar.",
+        ],
+        glossary: [
+          {
+            term: "Checkout Help Center",
+            meaning:
+              "The support drawer/panel shown to everyday payers on hosted checkout pages (`http://localhost:5103`) if their bank OTP is delayed or they need assistance.",
+          },
+          {
+            term: "Live Preview Card",
+            meaning:
+              "An on-page preview beside the editor that renders exactly what payers will see at checkout as you type or toggle switches, before you hit Save.",
+          },
+          {
+            term: "Unsaved Changes Guard",
+            meaning:
+              "A browser and router safety prompt that stops you from accidentally closing the tab or navigating away while you have unsaved edits.",
+          },
+        ],
         learning: {
           whyItExists:
-            "When a consumer's bank OTP lags at checkout, clear bilingual help (WhatsApp, hotline, FAQs, working hours) prevents duplicate payment attempts and panic chargebacks. Centralizing checkout support config lets Operations update guidance across every merchant checkout instantly.",
+            "When a consumer's bank OTP lags during checkout, visible bilingual help (WhatsApp, hotline, working hours, and clear FAQs) prevents panic retries and unnecessary disputes. Centralizing this configuration lets Operations update checkout guidance across all merchants instantly.",
           underTheHood:
-            "`GET/PUT /settings/checkout-support` manages the structured support payload (`enabled`, `show_platform_contact`, `show_merchant_contact`, WhatsApp/phone/email, bilingual working hours, and ordered FAQ items). Every save snapshots an immutable revision queryable via `/settings/checkout-support/history`, powers side-by-side `Compare with current` diffing and `Load into editor` rollback, and exposes an audited `/summary/export` XLSX report. Checkout Portal reads the published config at render time.",
+            "`GET/PUT /v1/admin/settings/checkout-support` stores the support configuration (`enabled`, `show_platform_contact`, `show_merchant_contact`, contact channels, bilingual working hours, and ordered FAQs). Every save writes an immutable revision queryable via `/history`, enabling side-by-side comparison (`Compare with current`), one-click rollback into the editor (`Load into editor`), and Excel summary export.",
           keyInvariants: [
-            "Dirty edits trigger a `beforeunload` / route-leave guard so half-edited bilingual FAQs are never silently lost.",
-            "Every save writes an immutable history snapshot that can be diffed (`Compare with current`) and restored (`Load into editor`).",
-            "Live Preview Card mirrors both `show_platform_contact` and `show_merchant_contact` toggles accurately before saving.",
-            "English and Arabic FAQ pairs remain structurally aligned when adding or removing repeater rows.",
+            "Unsaved form edits trigger a warning before leaving the page or closing the tab.",
+            "Every save writes an immutable history revision that can be compared side-by-side and loaded back into the editor.",
+            "The Live Preview Card accurately reflects contact visibility toggles and FAQ edits in real time before saving.",
+            "English and Arabic FAQ question/answer pairs stay aligned when adding or deleting rows.",
           ],
           guideRefs: ["book-4-chapter-4.1"],
           academyRefs: ["SUPPORT", "OPERATOR"],
           watchOutFor: [
-            "Ensure `enabled` is toggled back to `true` after testing the disabled state so Checkout Help tests in later acts see active contact channels.",
+            "Make sure the main **Enabled** toggle is switched back ON before finishing this scene so Checkout pages in later acts display the Help Center.",
           ],
         },
         checks: [
           {
             id: "act02-s03-c1",
             kind: "API",
-            label: "Load & edit core visibility switches (`GET/PUT /settings/checkout-support`)",
+            label: "Edit visibility toggles, contact details & working hours with Live Preview",
             detail:
-              "Open `/settings/checkout-help`, toggle `enabled`, `show_platform_contact`, and `show_merchant_contact`, and update WhatsApp, Phone, Email, and EN/AR working hours.",
+              "Update Checkout Help visibility switches and bilingual contact info while verifying the Live Preview Card reacts immediately.",
+            howTo: [
+              "Open `http://localhost:5101/settings/checkout-help`.",
+              "Toggle **Enabled**, **Show platform contact**, and **Show merchant contact** on and off while watching the Live Preview Card.",
+              "Update WhatsApp (`+218910000100`), Phone (`+218210000100`), Email (`support@payment-gateway.local`), and both English and Arabic Tripoli working hours.",
+              "Leave **Enabled** turned ON so payers can see the Help Center.",
+            ],
             expectedOutcome:
-              "All fields bind cleanly via `@pg/ui` controls with zero raw HTML inputs; Live Preview Card updates immediately on every keystroke and toggle.",
+              "Every toggle and keystroke updates the Live Preview Card immediately with clean formatting and no clipped inputs.",
           },
           {
             id: "act02-s03-c2",
             kind: "UI_BUTTON",
-            label: "FAQ repeater Add / Remove & bilingual entries",
+            label: "Add & remove bilingual FAQ items",
             detail:
-              "Click `Add FAQ` to append a new EN/AR question & answer pair, verify it appears in the Live Preview Card, then test removing a draft FAQ row.",
+              "Verify the FAQ repeater lets operators add paired English/Arabic Q&A rows, preview them live, and delete a draft row cleanly.",
+            howTo: [
+              "In the FAQ section on `/settings/checkout-help`, click **Add FAQ**.",
+              "Fill in an English question/answer (for example `Why didn't my OTP arrive?`) and its Arabic translation, and confirm it appears in the Live Preview Card.",
+              "Click **Add FAQ** a second time to add a temporary draft row, then click its **Remove/Delete** button to verify removal.",
+            ],
             expectedOutcome:
-              "Repeater adds/removes rows cleanly with instant preview synchronization and intact ordering.",
+              "Adding and removing FAQ rows updates the list and Live Preview Card instantaneously without scrambling row order.",
           },
           {
             id: "act02-s03-c3",
             kind: "INVARIANT",
-            label: "Unsaved changes `beforeunload` & navigation guard",
+            label: "Unsaved changes warning when navigating away",
             detail:
-              "Make an unsaved edit to working hours and attempt to navigate away (or reload the tab).",
+              "Prove the page warns the operator before discarding unsaved Checkout Help edits.",
+            howTo: [
+              "Make a small edit to working hours without clicking Save yet.",
+              "Click another sidebar link (such as **Dashboard**) or attempt to reload the browser tab.",
+              "Cancel/stay on the page when the unsaved-changes confirmation appears so your edits are preserved.",
+            ],
             expectedOutcome:
-              "Unsaved-changes guard intercepts navigation and warns the operator before discarding edits.",
+              "The app intercepts navigation and warns you about unsaved changes instead of silently losing your edits.",
           },
           {
             id: "act02-s03-c4",
             kind: "API",
-            label: "Save revision & inspect `/settings/checkout-support/history`",
+            label: "Save two revisions & verify History list",
             detail:
-              "Save two distinct revisions with change notes and open the History panel.",
+              "Save two distinct versions with change notes and inspect the immutable revision history.",
+            howTo: [
+              "Enter a change note such as `UAT revision 1 — initial Tripoli hours` and click **Save**.",
+              "Adjust the working hours slightly, enter a second change note (`UAT revision 2 — extended hours`), and click **Save** again.",
+              "Open the **History** panel on `/settings/checkout-help`.",
+            ],
             expectedOutcome:
-              "`GET /settings/checkout-support/history` lists both revisions in reverse chronological order with actor identity, timestamp, and change summary.",
+              "`GET /v1/admin/settings/checkout-support/history` displays both revisions newest-first with actor name, timestamp, and change note.",
           },
           {
             id: "act02-s03-c5",
             kind: "DIALOG",
-            label: "`Compare with current` diff & `Load into editor` rollback",
+            label: "Compare with current diff & Load into editor rollback",
             detail:
-              "On an older history entry, click `Compare with current` to inspect the field-level diff, then click `Load into editor` and re-save.",
+              "Inspect the field-by-field diff against an earlier revision, load that older revision into the editor, and re-save it.",
+            howTo: [
+              "In the **History** panel on `/settings/checkout-help`, find `UAT revision 1` and click **Compare with current**.",
+              "Confirm the comparison view highlights the exact difference in working hours (and any FAQ changes).",
+              "Click **Load into editor**, observe the form populate with Revision 1's values and mark itself dirty, then enter a rollback note and click **Save**.",
+            ],
             expectedOutcome:
-              "Diff clearly shows added/changed/removed values (including FAQ changes); `Load into editor` populates the form and marks it dirty for explicit re-save.",
+              "The diff highlights changed fields clearly, **Load into editor** restores Revision 1 into the form without silently committing, and clicking Save creates Revision 3.",
           },
           {
             id: "act02-s03-c6",
             kind: "UI_BUTTON",
-            label: "Summary XLSX export (`GET /settings/checkout-support/summary/export`)",
+            label: "Export Checkout Help summary spreadsheet (.xlsx)",
             detail:
-              "Click `Export summary` on `/settings/checkout-help` and verify the downloaded spreadsheet.",
+              "Download the Checkout Help summary report and confirm it opens cleanly as an Excel workbook.",
+            howTo: [
+              "Click **Export summary** on `http://localhost:5101/settings/checkout-help`.",
+              "Confirm DevTools -> **Network** shows `GET /v1/admin/settings/checkout-support/summary/export` returning HTTP 200.",
+              "Open the downloaded `.xlsx` file to check that active contact channels, working hours, and bilingual FAQs are listed.",
+            ],
             expectedOutcome:
-              "Returns HTTP 200 XLSX via the shared XLSX pipeline containing active support channels, hours, and bilingual FAQ entries.",
+              "A valid `.xlsx` workbook downloads via the shared Excel pipeline containing the current support contacts, working hours, and bilingual FAQ entries.",
           },
           {
             id: "act02-s03-c7",
             kind: "PARITY",
-            label: "Rust checkout support contract contract conformance",
+            label: "Verify Checkout Support JSON schema for Checkout Portal",
             detail:
-              "Compare `GET /settings/checkout-support` and `/history` payloads against the documented contract.",
+              "Inspect the `GET /v1/admin/settings/checkout-support` and `/history` JSON responses to confirm they match what Checkout Portal expects.",
+            howTo: [
+              "In browser DevTools -> **Network**, open the `GET /v1/admin/settings/checkout-support` response.",
+              "Verify `enabled`, `show_platform_contact`, `show_merchant_contact`, contact fields, bilingual working hours, and the `faqs` array are all populated cleanly.",
+            ],
             expectedOutcome:
-              "JSON payloads match the documented schema so `checkout-front` renders the Help Center correctly.",
+              "Both endpoints return clean HTTP 200 JSON matching the Checkout Help schema with `enabled: true`.",
           },
         ],
         apis: [
@@ -852,93 +1306,144 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-db-seed"],
         rustParity: {
           status: "EXACT",
-          note: "Checkout support configuration, revision history, and summary export are ported in `core-rs`.",
+          note: "Checkout Help configuration, immutable revision history, diff rollback, and Excel summary export are served natively by `core-rs`.",
         },
       },
       {
         id: "act02-s04",
         actId: "act-02",
         sceneTitle: "Scene 2.4 · Transactional Outbox, Audit Shipper & Job Ops",
-        title: "System Jobs, Outbox & Notification Operations",
+        title: "Monitor Outbox, Audit Stream & Recover Failed Jobs or Notifications",
         narrative:
-          "To prove the asynchronous backbone is observable and recoverable, Tariq opens `/system/jobs-outbox`. He reads the summary health strip (including ledger shard checkpoint lag and last scaling metrics), inspects the monitor-only Outbox and Audit-Outbox tabs, verifies `OutboxRelayWorker`, `AuditShipperWorker`, and `OutboxNotificationWorker` are advancing cleanly, and tests operator recovery buttons: requeuing a failed background job and retrying a failed notification.",
+          "To prove asynchronous side-effects are observable and recoverable, Tariq opens `/system/jobs-outbox`. He reads the top health metrics (including ledger shard checkpoint lag), checks that the Outbox and Audit-Outbox tabs are strictly read-only so immutable records cannot be altered, watches live events drain through the workers, and verifies the operator recovery buttons for requeuing jobs and retrying notifications.",
         portal: "admin-front",
         routePath: "/system/jobs-outbox",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform SRE)",
+        persona: "Tariq Al-Mansouri (Gateway Admin / Platform Engineer)",
         requiredAuthorities: ["system:read", "system:write"],
         estimatedMinutes: 12,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Open **System -> Jobs & Outbox** (`http://localhost:5101/system/jobs-outbox`) from the sidebar.",
+          "Have a second Admin Portal tab open on `/settings/platform` so you can make a small setting edit and watch fresh outbox/audit rows appear and drain.",
+        ],
+        glossary: [
+          {
+            term: "Transactional Outbox",
+            meaning:
+              "A database table where domain events and notifications are saved inside the exact same PostgreSQL transaction as the business change. A background worker then delivers them reliably so nothing is lost even if a server crashes.",
+          },
+          {
+            term: "Audit Outbox & Audit Shipper",
+            meaning:
+              "An append-only queue of tamper-evident audit records shipped by a single cluster-wide worker (`AuditShipperWorker`) so every administrative action has an unbroken audit trail.",
+          },
+          {
+            term: "Ledger Shard Checkpoint Lag",
+            meaning:
+              "How far behind the background checkpoint worker is in summarizing high-throughput ledger shards. Zero or near-zero lag means accounting rollups are keeping up cleanly.",
+          },
+        ],
         learning: {
           whyItExists:
-            "In double-entry payment systems, you can never send an email, ship an audit record, or relay a domain event inside an open DB transaction without risking dual-write inconsistency. The transactional outbox pattern commits ledger + outbox + audit atomically, and `/system/jobs-outbox` gives operators visibility and safe replay controls when downstream transports hiccup.",
+            "Financial systems can never send emails or webhooks directly inside an open database transaction without risking half-saved data if the network fails. The transactional outbox commits data, events, and audit records atomically, and this screen gives operators clear visibility and safe retry buttons when a downstream transport fails.",
           underTheHood:
-            "`GET /system/jobs-outbox/summary` aggregates queue depths, dead-letter counts, ledger shard checkpoint lag (fed by `LedgerCheckpointWorker`), and last shard scaling telemetry (`LedgerShardScalerWorker`). Four tabs query `/system/outbox`, `/system/audit-outbox`, `/system/jobs`, and `/system/notifications`. Outbox and Audit-Outbox are intentionally monitor-only (preventing manual tampering with immutable domain/audit streams), while Jobs and Notifications expose targeted recovery actions (`POST /system/jobs/:id/requeue` and `POST /system/notifications/:id/retry`).",
+            "`GET /v1/admin/system/jobs-outbox/summary` collects queue counts, dead-letter totals, ledger shard checkpoint lag, and shard scaling metrics. Four tabs query `/outbox`, `/audit-outbox`, `/jobs`, and `/notifications`. Outbox and Audit-Outbox are intentionally monitor-only so nobody can tamper with immutable logs, while Jobs and Notifications provide audited Requeue and Retry actions.",
           keyInvariants: [
             "Ledger, outbox, and audit writes on critical paths commit inside one PostgreSQL transaction.",
-            "Outbox and Audit-Outbox tabs are strictly monitor-only — operators cannot delete or mutate immutable audit/event payloads.",
-            "`AuditShipperWorker` runs as a cluster singleton (`DEV-092`) shipping tamper-evident audit batches without duplicate sequence gaps.",
-            "Requeuing a failed job or retrying a failed notification is idempotent and writes an operator audit event.",
+            "Outbox and Audit-Outbox tabs are read-only — operators cannot edit or delete immutable event or audit rows.",
+            "`AuditShipperWorker` holds a cluster singleton lease so audit batches ship in order without duplicates.",
+            "Requeuing a failed job or retrying a failed notification is idempotent and writes an operator audit entry.",
           ],
           guideRefs: ["book-1-chapter-1.2", "book-8-chapter-8.1"],
           academyRefs: ["GATEWAY_ADMIN", "OPERATOR"],
           watchOutFor: [
-            "Keep an eye on ledger shard checkpoint lag: sustained lag indicates `LedgerCheckpointWorker` backlog and should be resolved before running load tests.",
-            "In Rust, `AuditShipperWorker` is enforced as a cluster singleton via advisory lease (`DEV-092`).",
+            "If there are currently zero failed jobs or failed notifications (which is normal on a healthy stack!), inspect the Jobs and Notifications tables, check filters for `COMPLETED`/`SENT`, and note that Requeue/Retry buttons appear specifically on `FAILED` or dead-lettered rows.",
           ],
         },
         checks: [
           {
             id: "act02-s04-c1",
             kind: "API",
-            label: "Summary telemetry, ledger shard checkpoint lag & last scaling metrics",
+            label: "Summary strip, queue depths & ledger shard checkpoint lag",
             detail:
-              "Open `/system/jobs-outbox` and inspect the summary metric strip populated by `GET /system/jobs-outbox/summary`.",
+              "Verify the top health cards on `/system/jobs-outbox` report queue depths, checkpoint lag, and shard scaling telemetry.",
+            howTo: [
+              "Open `http://localhost:5101/system/jobs-outbox`.",
+              "Read the top metric strip populated by `GET /v1/admin/system/jobs-outbox/summary`: pending/failed counts for Outbox, Audit-Outbox, Jobs, and Notifications, plus Ledger Shard Checkpoint Lag and last scaling metrics.",
+            ],
             expectedOutcome:
-              "Displays pending/failed counts for outbox, audit-outbox, jobs, and notifications alongside ledger shard checkpoint lag and last shard scaling timestamp/metrics.",
+              "All summary metrics load with HTTP 200 and show healthy low/zero backlog and checkpoint lag.",
           },
           {
             id: "act02-s04-c2",
             kind: "INVARIANT",
-            label: "Monitor-only Outbox & Audit-Outbox tabs (`GET /system/outbox`, `/system/audit-outbox`)",
+            label: "Monitor-only Outbox & Audit-Outbox tabs (no edit or delete)",
             detail:
-              "Inspect the Outbox and Audit-Outbox tabs, filter by status/event type, and open a row detail view.",
+              "Confirm operators can inspect and filter Outbox and Audit-Outbox rows, but cannot modify or delete immutable records.",
+            howTo: [
+              "Click the **Outbox** tab, filter by status or event type, and click a row to inspect its detail panel.",
+              "Switch to the **Audit-Outbox** tab and inspect a recent row.",
+              "Verify neither tab shows any Edit, Delete, or Purge buttons.",
+            ],
             expectedOutcome:
-              "Rows show event type, aggregate ID, status, and timestamps; neither tab exposes destructive edit/delete buttons (strictly monitor-only).",
+              "Both tabs display event type, aggregate ID, status, and timestamps clearly, and strictly enforce monitor-only access with zero destructive buttons.",
           },
           {
             id: "act02-s04-c3",
             kind: "UI_BUTTON",
-            label: "Background Jobs tab & `Requeue` action (`GET /system/jobs`, `POST /system/jobs/:id/requeue`)",
+            label: "Background Jobs tab & Requeue failed job control",
             detail:
-              "Open the Jobs tab, locate or seed a failed/dead-lettered job, click `Requeue`, and observe status transition.",
+              "Inspect the Background Jobs table and verify that failed/dead-lettered jobs can be requeued safely.",
+            howTo: [
+              "Click the **Jobs** tab on `http://localhost:5101/system/jobs-outbox`.",
+              "Filter by status (`FAILED` or `DEAD_LETTER`). If a failed job exists, click **Requeue** and confirm it calls `POST /v1/admin/system/jobs/:id/requeue` and returns to a runnable state.",
+              "If no failed jobs exist on your clean stack, filter by **All** / **Completed** to verify recent background jobs ran cleanly and confirm the queue shows zero stuck jobs.",
+            ],
             expectedOutcome:
-              "`POST /system/jobs/:id/requeue` resets the job to runnable state (HTTP 200), increments retry metadata, and `BackgroundJobWorker` picks it up on the next poll.",
+              "The Jobs table loads via `GET /v1/admin/system/jobs`; any failed job requeues cleanly via HTTP 200 and gets picked up by `BackgroundJobWorker` on its next poll.",
           },
           {
             id: "act02-s04-c4",
             kind: "UI_BUTTON",
-            label: "Notifications tab & `Retry` action (`GET /system/notifications`, `POST /system/notifications/:id/retry`)",
+            label: "Notifications tab & Retry failed delivery control",
             detail:
-              "Open the Notifications tab, filter for a failed notification (or test a simulated failure), click `Retry`, and refresh.",
+              "Inspect outbound notification deliveries and confirm failed rows expose a Retry action.",
+            howTo: [
+              "Click the **Notifications** tab on `http://localhost:5101/system/jobs-outbox`.",
+              "Inspect recent delivered notifications (such as the invite and test emails you sent earlier).",
+              "Filter by `FAILED` — if a failed notification exists, click **Retry** (`POST /v1/admin/system/notifications/:id/retry`) and refresh to verify redelivery scheduling.",
+            ],
             expectedOutcome:
-              "`POST /system/notifications/:id/retry` schedules immediate redelivery via `OutboxNotificationWorker` and records the retry attempt.",
+              "The Notifications tab lists delivery status and timestamps accurately, and **Retry** schedules immediate redelivery through `OutboxNotificationWorker`.",
           },
           {
             id: "act02-s04-c5",
             kind: "WORKER",
-            label: "`OutboxRelayWorker`, `AuditShipperWorker` & `OutboxNotificationWorker` liveness",
+            label: "Live end-to-end draining of Outbox, Audit Shipper & Notification workers",
             detail:
-              "Perform a write action (e.g., update a setting) and observe the corresponding outbox, audit-outbox, and notification records transition from `PENDING` to `PROCESSED`/`SHIPPED`.",
+              "Trigger a real write in another tab and watch fresh outbox and audit rows advance from pending to processed/shipped automatically.",
+            howTo: [
+              "In your second browser tab on `/settings/platform`, save a harmless edit to your test setting (`uat.demo.banner_text`) or resend a test staff invite.",
+              "Return to `http://localhost:5101/system/jobs-outbox`, refresh the **Outbox**, **Audit-Outbox**, and **Notifications** tabs over the next 5–10 seconds.",
+              "Watch the freshly created rows transition cleanly from `PENDING` to `PROCESSED` / `SHIPPED` / `SENT`.",
+            ],
             expectedOutcome:
-              "All three workers drain fresh events within their cadence window with zero stuck rows or duplicate audit deliveries.",
+              "All three workers drain fresh records automatically within seconds with zero stuck pending rows.",
           },
           {
             id: "act02-s04-c6",
             kind: "PARITY",
-            label: "Rust outbox/job ops & singleton `AuditShipperWorker` contract conformance",
+            label: "Verify singleton Audit Shipper & worker health in Core logs",
             detail:
-              "Verify `/system/jobs-outbox/summary` and all four tab endpoints on `core-rs`, plus singleton lease behavior (`DEV-092`).",
+              "Confirm `core-rs` serves all `/system/jobs-outbox/*` tabs cleanly and that `AuditShipperWorker` acquired its cluster singleton lease.",
+            howTo: [
+              "Run the log check below from the repository root to verify `AuditShipperWorker` and outbox worker activity in `.local/codespaces/logs/`.",
+              "Confirm in browser DevTools -> **Network** that all 5 read endpoints (`/summary`, `/outbox`, `/audit-outbox`, `/jobs`, `/notifications`) returned HTTP 200.",
+            ],
+            command:
+              "grep -Ei 'AuditShipper|OutboxRelay|OutboxNotification|LedgerCheckpoint' .local/codespaces/logs/*.log 2>/dev/null | tail -n 20",
             expectedOutcome:
-              "JSON contracts conform to the documented contract; `AuditShipperWorker` acquires a cluster singleton lease cleanly on Rust.",
+              "All jobs-outbox endpoints return HTTP 200 and logs confirm healthy worker scheduling with singleton lease ownership for `AuditShipperWorker`.",
           },
         ],
         apis: [
@@ -963,7 +1468,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["pg-reset-jobs-inquiries", "pg-reset-webhooks-notifs"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "All `/system/jobs-outbox/*` read and recovery endpoints are ported; `AuditShipperWorker` is a cluster singleton (`DEV-092`) and workers use adaptive next-delay hooks (`DEV-036`).",
+          note: "All jobs, outbox, audit-outbox, and notification operational endpoints are served by `core-rs`; `AuditShipperWorker` runs as a cluster singleton via advisory lease, and workers use adaptive backoff delays when queues are idle.",
           deviationIds: ["DEV-036", "DEV-092"],
         },
       },
@@ -977,17 +1482,19 @@ export const ACTS_01_04: StoryAct[] = [
   {
     id: "act-03",
     number: 3,
-    title: "Building the Payment Rails — Gateways, AI Spec Importer, Wizard, Credentials, Rails & Circuit Breakers",
-    subtitle: "Four-layer catalog mastery: AI Spec Importer, 8-step Gateway Wizard, AES-256-GCM vault credentials, 9 collection modes, and outcome-based circuit breakers",
+    title:
+      "Building the Payment Rails — Gateways, AI Spec Importer, Wizard, Credentials, Rails & Circuit Breakers",
+    subtitle:
+      "Configuring the four-layer payment catalog: AI Spec Importer, 8-step Gateway Wizard, write-only encrypted credentials, payer collection modes, brand logos, and circuit breakers",
     chapterTag: "Act 3 · Payment Catalog & Resilience Engineering",
     storyPrologue:
-      "A national payment gateway lives or dies by how safely it integrates Libya's diverse banks and mobile wallets — Moamalat, Sadad, Edfali, MobiCash, Tadawul, LyPay, OnePay, and beyond — without deploying brittle bank-specific code. Gateway Architect Youssef El-Kikly joins Tariq to assemble the entire four-layer catalog (`Gateway -> Credential Set -> Rail -> Route`): importing a gateway spec via the AI Spec Importer, walking every step of the 8-step Gateway Version Wizard through its 15-scenario suite and 12 Go-Live Gates, locking secrets inside the write-only AES-256-GCM vault, uploading brand assets, and arming the outcome-based circuit breaker.",
+      "A national payment gateway succeeds by connecting Libya's diverse banks and mobile wallets — Moamalat, Sadad, Edfali, MobiCash, Tadawul, LyPay, OnePay, and more — through declarative configuration instead of fragile one-off code. Gateway Architect Youssef El-Kikly joins Tariq to walk through all four layers of the payment catalog (Gateway -> Credential Set -> Rail -> Route): importing a draft spec with the AI Spec Importer, taking it through the 8-step Gateway Wizard and 12 Go-Live Gates, locking secrets inside the write-only vault, mapping customer checkout fields and logos, and arming outcome-based circuit breakers.",
     storyEpilogue:
-      "The four-layer catalog is wired end-to-end: gateway specs pass 4-layer verification and deterministic dry-run suites, vault credentials are encrypted write-only with automated expiry monitoring, all 9 payer collection modes and custom field schemas are mapped, and routing rules feature live outcome-based circuit breakers with asymmetric maker-checker overrides. Now it's time to unleash the parallel Sandbox plane and 20-protocol Fake Payment Rails lab in Act 4.",
+      "All four catalog layers are verified end-to-end: gateway specs pass 4-layer static verification, the 15-scenario compliance test suite, and 12 Go-Live Gates; vault credentials stay strictly write-only with automated expiry notices; payment rails map customer fields and brand logos cleanly; and routing rules protect checkout with outcome-based circuit breakers and asymmetric maker-checker overrides. Next, Act 4 opens the parallel Sandbox plane and 20-protocol Fake Payment Rails lab.",
     personas: [
-      "Youssef El-Kikly (GATEWAY_ADMIN / Gateway Solutions Architect)",
-      "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform Maker)",
-      "Salma Ben-Ali (SECURITY_ADMIN / Governance Checker)",
+      "Youssef El-Kikly (Gateway Admin / Solutions Architect)",
+      "Tariq Al-Mansouri (Gateway Admin — Maker)",
+      "Salma Ben-Ali (Security Admin — Checker)",
     ],
     estimatedMinutes: 75,
     steps: [
@@ -995,94 +1502,157 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act03-s01",
         actId: "act-03",
         sceneTitle: "Scene 3.1 · Gateway Registry, Health Telemetry & Smart AI Spec Importer",
-        title: "Gateway Registry, Health Telemetry & Smart AI Spec Importer",
+        title: "Gateway Registry, Health Telemetry, Rollback & AI Spec Importer",
         narrative:
-          "Youssef opens `/gateways` to audit installed gateway versions, inspect live telemetry inside `GatewayHealthDrawer`, and confirm instant rollback readiness. Then he opens `/gateways/ai-import` — the Smart AI Integration Importer — pulling the official canonical AI transcript across all 8 rail kinds (`embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, `redirect`), validating a vendor JSON spec through all 4 verification layers (with automated repair prompt generation on defects), and importing a draft version guarded by safeguard card `sg-ai-import-draft`.",
+          "Youssef opens `/gateways` to inspect installed bank integrations, open live health telemetry, and verify safe version rollback. Then he opens `/gateways/ai-import` — the Smart AI Integration Importer — pulling the official AI prompt templates across all 8 rail kinds, testing the 4-layer spec verifier (including automatic repair prompts when a spec has mistakes), and importing a verified spec as a `DRAFT` version guarded by a confirmation card.",
         portal: "admin-front",
         routePath: "/gateways/ai-import",
-        persona: "Youssef El-Kikly (GATEWAY_ADMIN)",
+        persona: "Youssef El-Kikly (Gateway Admin)",
         requiredAuthorities: ["gateway:read", "gateway:write"],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Make sure fake rails and seeded gateways are present (if `/gateways` is empty, run the `cli-seed-fake-rails` action in UAT Studio Data Lab).",
+          "Start at **Catalog -> Gateways** (`http://localhost:5101/gateways`), then navigate to **AI Spec Import** (`http://localhost:5101/gateways/ai-import`).",
+        ],
+        glossary: [
+          {
+            term: "Four-Layer Payment Catalog",
+            meaning:
+              "The gateway separates (1) **Gateway** (how to talk to a bank's API), (2) **Credential Set** (encrypted API keys/certificates), (3) **Rail** (what payers see at checkout, logo + input fields), and (4) **Route** (rules deciding which Gateway + Credentials serve a Rail).",
+          },
+          {
+            term: "Gateway Version & Rollback",
+            meaning:
+              "Every payment attempt pins the exact gateway version that started it. Rolling back switches new traffic to the previous known-good version without breaking in-flight payments.",
+          },
+          {
+            term: "AI Spec Importer & 4-Layer Verifier",
+            meaning:
+              "A guided workflow that gives an LLM a strict integration handbook (for 8 rail kinds), validates the returned JSON spec across 4 deterministic checks (structure, safe transform pipes, flow/crypto completeness, security rules), and creates a `DRAFT` version only.",
+          },
+          {
+            term: "Safeguard Confirmation Card",
+            meaning:
+              "A high-friction confirmation prompt explaining the exact impact of a sensitive action before the UI enables the submit button.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Hand-authoring complex bank integration JSON for dozens of endpoints, transforms, and error maps is slow and error-prone. The Smart AI Spec Importer gives engineers a deterministic, version-pinned prompt transcript and a 4-layer static verifier so AI-assisted specs can be drafted in minutes without ever bypassing governance or Go-Live Gates.",
+            "Writing complex bank HTTP flows, signature formulas, and error tables by hand takes days and invites subtle bugs. The AI Spec Importer lets engineers draft specs in minutes using version-pinned prompts while enforcing strict deterministic verification and never letting a draft skip straight to Live.",
           underTheHood:
-            "`GET /gateways/ai-transcript?kind=...` builds a structured LLM integration guide from `TranscriptBuilder.ts` specialized for 8 rail kinds (`embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, `redirect`). Submitting a draft to `POST /gateways/spec-verify` runs 4 deterministic layers: (1) JSON/schema structure, (2) closed `TransformPipe[]` & dot-path syntax, (3) flow/crypto/status completeness, and (4) security & secret-handling invariants — emitting a targeted repair prompt if any layer fails. `POST /gateways/spec-import` (protected by `sg-ai-import-draft`) materializes a `DRAFT` `GatewayVersion` only; it never publishes directly to Live.",
+            "`GET /v1/admin/gateways/ai-transcript?kind=...` serves canonical prompt transcripts for 8 rail kinds (`embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, `redirect`). `POST /v1/admin/gateways/spec-verify` checks JSON schema, safe built-in transform pipes (no arbitrary JavaScript/eval), flow/crypto/status completeness, and secret hygiene — returning a copyable repair prompt if anything fails. `POST /v1/admin/gateways/spec-import` creates a `DRAFT` version that must still complete the Wizard and four-eyes approval.",
           keyInvariants: [
-            "Every `payment_attempts` row pins `gateway_version_id` at creation; rolling back a gateway (`POST /gateways/:id/rollback`) never disrupts in-flight attempts.",
-            "AI Spec Importer only creates `DRAFT` versions — drafts must still pass the 15-scenario simulator suite and four-eyes approval before going active.",
-            "The closed `TransformPipe[]` library forbids arbitrary JS/eval expressions inside imported specs.",
-            "The AI Spec Importer is implemented natively in `core-rs` (`pg-spec-importer`); it only creates DRAFT versions and never publishes directly to Live.",
+            "Every payment attempt pins its `gateway_version_id`; rolling back never disrupts in-flight payments.",
+            "The AI Spec Importer only creates `DRAFT` versions — drafts cannot accept traffic until they pass the simulator suite and four-eyes approval.",
+            "Specs may only use the closed allow-list of built-in data transforms; arbitrary scripts or `eval` are strictly rejected.",
+            "The entire AI Spec Importer runs natively inside `core-rs`.",
           ],
           guideRefs: ["book-3-chapter-3.1", "book-5-chapter-5.1", "book-6-chapter-6.2"],
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
-            "**Native Rust implementation:** `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, and `POST /gateways/spec-import` are served by `core-rs` (`routes/admin_writes/spec_importer.rs`); a verified spec still has to pass the simulator suite and four-eyes approval before activation.",
+            "Save or keep the newly imported `DRAFT` gateway version open — you will walk it through the 8-step Wizard in Scene 3.2!",
+            "If you test rollback on a seeded gateway, roll it forward/back cleanly or use a test gateway with two versions so you don't disable a rail you need later.",
           ],
         },
         checks: [
           {
             id: "act03-s01-c1",
             kind: "ROUTE",
-            label: "Gateway Registry listing & creation (`/gateways`, `GET/POST /gateways`)",
+            label: "Gateway Registry list & create new draft gateway",
             detail:
-              "Open `/gateways`, review active/draft versions, and create a new sandbox/test gateway shell via `POST /gateways`.",
+              "Open `/gateways`, inspect active seeded gateways, and create a new test gateway shell.",
+            howTo: [
+              "Navigate to **Catalog -> Gateways** (`http://localhost:5101/gateways`).",
+              "Review the list of seeded gateways, checking each row's active version badge, rail kind, and health status.",
+              "Click **New Gateway** (or **Create Gateway**), enter a test code like `uat_demo_bank`, bilingual names, and rail kind, then save.",
+            ],
             expectedOutcome:
-              "Registry lists gateways with active version badge, rail kind, and health status; new gateway creates cleanly in draft state.",
+              "The registry lists seeded gateways clearly, and your new test gateway is created cleanly in draft state.",
           },
           {
             id: "act03-s01-c2",
             kind: "DIALOG",
-            label: "`GatewayHealthDrawer` telemetry (`GET /gateways/:id/health`)",
+            label: "Gateway Health telemetry drawer",
             detail:
-              "Click the Health telemetry action on an active gateway row to open `GatewayHealthDrawer`.",
+              "Open the Health telemetry drawer on an active gateway to inspect success rates, latency percentiles, and failure breakdowns.",
+            howTo: [
+              "On `http://localhost:5101/gateways`, find an active seeded gateway (such as Sadad or Moamalat).",
+              "Click its **Health** icon/action to slide open the Gateway Health drawer.",
+              "Inspect the displayed success/error rate, latency metrics, open-breaker routes, and recent failures populated by `GET /v1/admin/gateways/:id/health`.",
+            ],
             expectedOutcome:
-              "Drawer displays recent success/error rates, p50/p95 latency, open-breaker routes, and recent failure breakdown from `GET /gateways/:id/health`.",
+              "The drawer opens cleanly and displays live telemetry from `GET /v1/admin/gateways/:id/health` without errors.",
           },
           {
             id: "act03-s01-c3",
             kind: "API",
-            label: "Gateway version rollback (`POST /gateways/:id/rollback`)",
+            label: "Gateway version rollback to prior known-good version",
             detail:
-              "On a gateway with at least two published versions, test rollback to the previous known-good version via `POST /gateways/:id/rollback`.",
+              "Verify that a gateway with multiple published versions can roll back cleanly to its previous version without mutating historical versions.",
+            howTo: [
+              "On `http://localhost:5101/gateways`, open a gateway that has at least two published versions (or create and publish a second version on a test gateway).",
+              "Click **Rollback** to trigger `POST /v1/admin/gateways/:id/rollback` and confirm.",
+              "Inspect the active version badge and version history list to confirm the active pointer moved to the previous version while both versions remain preserved.",
+            ],
             expectedOutcome:
-              "Active version pointer switches cleanly to the prior version while preserving historical version immutability and audit logging.",
+              "Rollback switches the active version pointer cleanly, preserves immutable version history, and writes an audit log entry.",
           },
           {
             id: "act03-s01-c4",
             kind: "TRANSCRIPT",
-            label: "AI Transcript generator across all 8 rail kinds (`GET /gateways/ai-transcript`)",
+            label: "Fetch AI integration transcripts for all 8 rail kinds",
             detail:
-              "On `/gateways/ai-import`, select and fetch the AI transcript for each of the 8 rail kinds: `embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, and `redirect`.",
+              "Verify `/gateways/ai-import` generates complete canonical markdown transcripts for every one of the 8 supported rail kinds.",
+            howTo: [
+              "Navigate to `http://localhost:5101/gateways/ai-import`.",
+              "Select each of the 8 rail kinds one by one (`embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, `redirect`) and fetch/preview its AI transcript.",
+              "Optionally run the automated transcript verification command below in your terminal.",
+            ],
+            command: "bun scripts/project-design/check.ts",
             expectedOutcome:
-              "All 8 kinds return complete, non-empty canonical markdown transcripts containing valid schema rules and `TransformPipe[]` examples from the native `core-rs` importer.",
+              "All 8 rail kinds return complete, non-empty markdown handbooks describing schema rules and allowed transform pipes.",
           },
           {
             id: "act03-s01-c5",
             kind: "API",
-            label: "4-layer spec verification & repair prompt (`POST /gateways/spec-verify`)",
+            label: "4-layer spec verification & automatic repair prompt on errors",
             detail:
-              "Paste a deliberately flawed spec (e.g., invalid transform pipe + missing inquiry status rule) and click `Verify spec`; then fix the errors using the generated repair prompt and re-verify.",
+              "Submit a deliberately broken spec to see the verifier catch mistakes and generate a repair prompt, then fix it and re-verify green.",
+            howTo: [
+              "On `http://localhost:5101/gateways/ai-import`, paste a broken JSON spec (for example an empty object `{}` or a spec using a nonexistent transform like `eval_js` and missing status/inquiry rules) and click **Verify spec**.",
+              "Observe the exact verification layer failures and confirm a copyable **Repair prompt** is generated.",
+              "Now paste a valid draft spec (you can export or copy a seeded gateway's spec structure with a fresh code) and click **Verify spec** again.",
+            ],
             expectedOutcome:
-              "First verification flags exact layer failures and renders a copyable repair prompt; corrected spec passes all 4 verification layers green.",
+              "The flawed spec fails with clear per-layer error messages and a generated repair prompt; the corrected spec passes all 4 verification layers green.",
           },
           {
             id: "act03-s01-c6",
             kind: "DIALOG",
-            label: "Safeguard card `sg-ai-import-draft` & draft import (`POST /gateways/spec-import`)",
+            label: "Import verified spec as Draft through Safeguard confirmation card",
             detail:
-              "Click `Import as Draft` on a verified spec, complete the `sg-ai-import-draft` safeguard confirmation card, and submit.",
+              "Confirm that importing a verified spec requires acknowledging the Safeguard confirmation card and creates a `DRAFT` version only.",
+            howTo: [
+              "With your green verified spec on `http://localhost:5101/gateways/ai-import`, click **Import as Draft**.",
+              "Read the Safeguard confirmation card (`sg-ai-import-draft`), confirm the required acknowledgements, and submit.",
+              "Verify the new version is created with status `DRAFT` (never directly Active) and note its link to `/gateways/wizard/:id`.",
+            ],
             expectedOutcome:
-              "`sg-ai-import-draft` gates execution until acknowledged; `POST /gateways/spec-import` creates a new `DRAFT` `GatewayVersion` and offers direct navigation into `/gateways/wizard/:id`.",
+              "The safeguard card blocks submission until acknowledged; `POST /v1/admin/gateways/spec-import` creates a `DRAFT` version and links directly into the 8-step Wizard.",
           },
           {
             id: "act03-s01-c7",
             kind: "PARITY",
-            label: "Native Rust AI Spec Importer contract check",
+            label: "Verify native Core AI Spec Importer API envelopes",
             detail:
-              "When running against Rust (`core-rs`), invoke `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, and `POST /gateways/spec-import`.",
+              "Check browser DevTools responses for the transcript, verify, and import calls to confirm `core-rs` handles all three natively.",
+            howTo: [
+              "Open browser DevTools -> **Network** on `/gateways/ai-import`.",
+              "Inspect the HTTP status codes and JSON envelopes of `GET /v1/admin/gateways/ai-transcript`, `POST /v1/admin/gateways/spec-verify`, and `POST /v1/admin/gateways/spec-import`.",
+            ],
             expectedOutcome:
-              "Rust core serves the transcript, verification report, and DRAFT materialization natively (HTTP 200/4xx with the documented envelopes); no 501 fallback is expected.",
+              "All three endpoints respond natively from `core-rs` with HTTP 200 (or HTTP 4xx validation envelopes on bad specs) and zero 501 Not Implemented errors.",
           },
         ],
         apis: [
@@ -1109,31 +1679,53 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-seed-fake-rails", "cli-verify-transcripts"],
         rustParity: {
           status: "EXACT",
-          note: "Gateway registry, health drawer, rollback, and the AI Spec Importer (`GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`) are served natively by `core-rs` (`routes/admin_writes/spec_importer.rs` on `pg-spec-importer`).",
+          note: "Gateway registry, health drawer, version rollback, and the entire AI Spec Importer (`ai-transcript`, `spec-verify`, `spec-import`) run natively inside `core-rs`.",
         },
       },
       {
         id: "act03-s02",
         actId: "act-03",
         sceneTitle: "Scene 3.2 · The 8-Step Gateway Version Wizard & 12 Go-Live Gates",
-        title: "The 8-Step Gateway Version Wizard, Dry-Run & 12 Go-Live Gates",
+        title: "Walk the 8-Step Gateway Wizard, Run the 15-Scenario Suite & Pass 12 Go-Live Gates",
         narrative:
-          "Opening `/gateways/wizard/:id` on the newly drafted gateway version, Youssef walks through all 8 wizard tabs in order: Identity, Environments (running live `Credential check`), Customer Catalog, Crypto Profile (testing HMAC/RSA vectors with `Test Signature`), Flow Builder (`Preview` rendered HTTP requests), Client Action (verifying the mandatory `Must Inquire` trust rule), Status Rules + Error Maps, and finally the Simulator — executing a live `Dry Run`, passing the 15-scenario `Run Suite`, verifying all 12 Go-Live Gates, and submitting for four-eyes approval via `sg-submit-gateway-version`.",
+          "Opening `/gateways/wizard/:id` on the draft gateway version, Youssef walks through all 8 configuration tabs in order: Identity, Environments (with live credential verification), Customer Catalog, Crypto Profile (testing HMAC/RSA signatures), Flow Builder (previewing rendered HTTP requests), Client Action (confirming browser redirects can never self-confirm a payment), Status Rules & Error Maps, and the Simulator — running a live Dry Run, passing the 15-scenario compliance suite, checking all 12 Go-Live Gates, and submitting for Checker approval.",
         portal: "admin-front",
         routePath: "/gateways/wizard/:id",
-        persona: "Youssef El-Kikly (GATEWAY_ADMIN) & Salma Ben-Ali (SECURITY_ADMIN)",
+        persona: "Youssef El-Kikly (Maker) & Salma Ben-Ali (Checker)",
         requiredAuthorities: ["gateway:write", "gateway:test", "approval:check"],
         estimatedMinutes: 22,
+        beforeYouStart: [
+          "Sign into `http://localhost:5101` as Maker (`dev-admin@payment-gateway.local`) and keep Checker (`dev-checker@payment-gateway.local`) ready in a private window for check 8.",
+          "Open your draft version from Scene 3.1 (or open **Catalog -> Gateways**, pick a gateway, and click **Edit / Wizard** to open `/gateways/wizard/:id`).",
+          "Make sure Fake Rails (`http://127.0.0.1:4104`) is running so Dry Run and the Simulator test suite can call real mock endpoints.",
+        ],
+        glossary: [
+          {
+            term: "Must Inquire Rule",
+            meaning:
+              "A non-negotiable payment security rule: a customer's browser returning to a success URL is NEVER trusted as proof of payment. The backend must verify the final status directly with the bank via server-to-server inquiry or a cryptographically signed webhook.",
+          },
+          {
+            term: "Crypto Profile & Canonicalization",
+            meaning:
+              "The exact recipe for signing outbound bank requests and verifying inbound bank webhooks (key encoding such as UTF-8 vs. Hex, field sorting/canonical string layout, and HMAC/RSA digest algorithm).",
+          },
+          {
+            term: "15-Scenario Compliance Suite & 12 Go-Live Gates",
+            meaning:
+              "An automated simulator test suite that runs 15 realistic scenarios (success, decline, timeout/unknown, bad signature, replay, duplicate, etc.) and checks 12 readiness gates before allowing a draft to be submitted for approval.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Shipping a misconfigured bank flow to live checkout can charge consumers without crediting merchants or silently drop webhook signatures. The 8-step wizard and 12 Go-Live Gates force every integration through cryptographic signature tests, `Must Inquire` browser-distrust verification, and a 15-scenario automated test suite before any checker can approve it.",
+            "Pushing a broken bank integration to live checkout can debit a payer's wallet without crediting the merchant, or accept forged webhooks. The 8-step wizard forces every integration through signature tests, browser-distrust verification, and a 15-scenario automated suite before a Checker can activate it.",
           underTheHood:
-            "Each wizard step persists its domain slice via `PUT /gateway-versions/:vid/*`. The Universal Flow Engine executes declarative HTTP steps with dot-path selectors and `TransformPipe[]` transforms, while `CryptoProfile` supports 6 canonicalization modes (`SORTED_KEY_VALUE_AMP`, `TIMESTAMP_DOT_RAW_BODY`, `SORTED_VALUES_HASH`, `RAW_BODY`, `TEMPLATE_STRING`, `JSON_CANONICAL`). `POST /gateway-versions/:vid/dry-run` renders and traces a single payment flow, `POST .../run-suite` executes the 15-scenario compliance matrix (happy path, decline, timeout/UNKNOWN, invalid signature, replay, duplicate, etc.), and `POST .../submit-approval` (gated by `sg-submit-gateway-version`) verifies all 12 Go-Live Gates before queueing a `GATEWAY_VERSION` approval ticket.",
+            "Each wizard tab saves its section to `PUT /v1/admin/gateway-versions/:vid/*`. The Simulator runs `POST .../dry-run` to trace one full payment flow and `POST .../run-suite` against a real mock-gateway listener to score all 15 compliance scenarios. Once all 12 Go-Live Gates turn green, `POST .../submit-approval` (guarded by `sg-submit-gateway-version`) creates a `GATEWAY_VERSION` approval ticket.",
           keyInvariants: [
-            "Axis B rule (`Must Inquire`): browser return URLs are untrusted hints — the engine must confirm final payment status via server-to-server inquiry or verified signed webhook.",
-            "Moamalat-style hex keys require `secret_key_encoding = HEX` in `CryptoProfile`; `Test Signature` proves canonicalization before runtime.",
-            "`Submit For Approval` stays blocked until all 12 Go-Live Gates and the 15-scenario `Run Suite` pass.",
-            "On Rust (`core-rs`), `GATEWAY_VERSION` approval execution and `run-suite` (against the real mock-gateway listener) are native and fully wired.",
+            "Browser return URLs are untrusted hints — final status always requires server-to-server inquiry or a verified signed webhook (`Must Inquire`).",
+            "Ambiguous HTTP 5xx or timeout responses map conservatively to `UNKNOWN` (for inquiry/reconciliation), never prematurely to `FAILED`.",
+            "Submit For Approval stays blocked until all 12 Go-Live Gates and the 15-scenario test suite pass.",
+            "Approving a `GATEWAY_VERSION` ticket enforces `maker != checker` server-side and activates the version atomically.",
           ],
           guideRefs: [
             "book-4-chapter-4.2",
@@ -1144,81 +1736,121 @@ export const ACTS_01_04: StoryAct[] = [
           ],
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
-            "**Native Rust execution:** Submitting a `GATEWAY_VERSION` approval and clicking Approve as the Checker on `core-rs` executes in `pg-gov-exec`; maker ≠ checker and all 12 Go-Live Gates are still enforced server-side.",
+            "For Moamalat-style gateways that issue hex-encoded HMAC keys, remember to set key encoding to `HEX` in Step 4 so **Test Signature** matches the bank's reference vector.",
           ],
         },
         checks: [
           {
             id: "act03-s02-c1",
             kind: "ROUTE",
-            label: "Steps 1 & 2 — Identity & Environments + `Credential check`",
+            label: "Wizard Steps 1 & 2 — Identity, Environments & Credential check",
             detail:
-              "On `/gateways/wizard/:id`, configure Step 1 (Identity: code, bilingual names, rail kind, timeout budgets) and Step 2 (Environments: Sandbox/Live base URLs, credential binding) and click `Credential check`.",
+              "Configure gateway identity and Sandbox/Live endpoints, then run the built-in Credential check.",
+            howTo: [
+              "Open `/gateways/wizard/:id` on your draft gateway version.",
+              "On **Step 1 (Identity)**, verify code, English/Arabic names, rail kind, and timeout budgets, then save.",
+              "On **Step 2 (Environments)**, verify the Sandbox/Live base URLs and bound credential set, then click **Credential check**.",
+            ],
             expectedOutcome:
-              "Both steps persist cleanly via `PUT /gateway-versions/:vid/*`; `Credential check` verifies vault reference validity without exposing secret values.",
+              "Both tabs save cleanly, and **Credential check** confirms the vault reference is valid without displaying any secret values.",
           },
           {
             id: "act03-s02-c2",
             kind: "UI_BUTTON",
-            label: "Steps 3 & 4 — Customer Catalog & Crypto Profile + `Test Signature`",
+            label: "Wizard Steps 3 & 4 — Customer Catalog, Crypto Profile & Test Signature",
             detail:
-              "Configure Step 3 (Customer Catalog payer fields) and Step 4 (`CryptoProfile` canonicalization mode, key encoding `UTF8`/`HEX`, digest), then click `Test Signature` with sample payload.",
+              "Configure payer input fields and cryptographic signing rules, then verify a live signature vector with Test Signature.",
+            howTo: [
+              "On **Step 3 (Customer Catalog)**, review or add required payer fields (such as phone number or wallet ID) with validation rules and save.",
+              "On **Step 4 (Crypto Profile)**, review the canonicalization mode, key encoding (`UTF8` or `HEX`), and digest algorithm.",
+              "Enter a sample payload in the **Test Signature** panel and click **Test Signature**.",
+            ],
             expectedOutcome:
-              "`Test Signature` displays the exact canonical pre-image string and computed HMAC/RSA signature matching the reference vector.",
+              "**Test Signature** prints the exact canonical string and computed HMAC/RSA signature matching the configured signing profile.",
           },
           {
             id: "act03-s02-c3",
             kind: "UI_BUTTON",
-            label: "Steps 5 & 6 — Flow Builder (`Preview`) & Client Action (`Must Inquire`)",
+            label: "Wizard Steps 5 & 6 — Flow Builder Preview & Must Inquire rule",
             detail:
-              "Edit initiate/confirm/inquiry steps in Step 5 (`Flow Builder`), click `Preview` to inspect resolved request templates, then configure Step 6 (`Client Action`) and verify the `Must Inquire` enforcement toggle.",
+              "Preview fully rendered outbound bank requests (with masked secrets) and verify the mandatory Must Inquire trust setting.",
+            howTo: [
+              "On **Step 5 (Flow Builder)**, inspect the initiate, confirm, and inquiry HTTP steps and click **Preview**.",
+              "Confirm the rendered preview shows the resolved URL, headers, and JSON body while masking any secret variables.",
+              "Advance to **Step 6 (Client Action)** and confirm the **Must Inquire** rule is enforced so browser-only return parameters cannot mark a payment as succeeded.",
+            ],
             expectedOutcome:
-              "`Preview` shows fully resolved URL, headers, and body with masked secrets; `Must Inquire` rule prevents browser-only confirmation from finalizing a payment.",
+              "Flow Preview renders clean requests with masked secrets, and Step 6 enforces server-side inquiry/webhook verification.",
           },
           {
             id: "act03-s02-c4",
             kind: "API",
-            label: "Step 7 — Status Rules & Error Maps",
+            label: "Wizard Step 7 — Status Rules & bilingual Error Maps",
             detail:
-              "Configure provider status-to-`AttemptStatus` mapping rules (`SUCCEEDED`, `FAILED`, `PENDING`, `UNKNOWN`) and localized EN/AR payer error maps in Step 7, then save.",
+              "Verify provider status mapping rules map timeouts/5xx conservatively to `UNKNOWN` and provide both English and Arabic payer messages.",
+            howTo: [
+              "Open **Step 7 (Status Rules & Error Maps)** in `/gateways/wizard/:id`.",
+              "Check how provider codes map to `SUCCEEDED`, `FAILED`, `PENDING`, and `UNKNOWN` — specifically confirming ambiguous HTTP 5xx and timeout responses map to `UNKNOWN`.",
+              "Verify payer-facing error maps include both English and Arabic text, then click **Save**.",
+            ],
             expectedOutcome:
-              "Unknown/ambiguous HTTP 5xx or timeout responses map conservatively to `UNKNOWN` (never `FAILED` prematurely), and error maps include both English and Arabic text.",
+              "Status rules save cleanly via `PUT /v1/admin/gateway-versions/:vid/status-rules` with conservative `UNKNOWN` handling and complete EN/AR error copy.",
           },
           {
             id: "act03-s02-c5",
             kind: "API",
-            label: "Step 8 Simulator — `Dry Run` (`POST /gateway-versions/:vid/dry-run`)",
+            label: "Wizard Step 8 Simulator — Execute a single Dry Run",
             detail:
-              "Open Step 8 (`Simulator`), enter test checkout parameters, and click `Dry Run`.",
+              "Run an interactive Dry Run from Step 8 and inspect the sanitized step-by-step HTTP trace.",
+            howTo: [
+              "Open **Step 8 (Simulator)** in `/gateways/wizard/:id`.",
+              "Enter sample checkout inputs (for example amount `50.000`, currency `LYD`, payer phone `0910000001`) and click **Dry Run**.",
+              "Inspect the returned trace showing each executed flow step, sanitized headers/body, and final mapped status.",
+            ],
             expectedOutcome:
-              "`POST .../dry-run` executes the flow step-by-step against the target/sandbox endpoint and returns sanitized request/response traces with computed status.",
+              "`POST /v1/admin/gateway-versions/:vid/dry-run` returns HTTP 200 with a full sanitized request/response trace and mapped payment status.",
           },
           {
             id: "act03-s02-c6",
             kind: "API",
-            label: "Step 8 Simulator — 15-Scenario `Run Suite` & 12 Go-Live Gates (`POST .../run-suite`)",
+            label: "Wizard Step 8 Simulator — 15-Scenario Run Suite & 12 Go-Live Gates",
             detail:
-              "Click `Run Suite` to execute all 15 compliance scenarios and inspect the 12 Go-Live Gates readiness checklist.",
+              "Run the automated 15-scenario compliance test suite and verify all 12 Go-Live Gates turn green.",
+            howTo: [
+              "On **Step 8 (Simulator)**, click **Run Suite** (`POST /v1/admin/gateway-versions/:vid/run-suite`).",
+              "Review the pass/fail breakdown across all 15 scenarios (happy path, decline, timeout/UNKNOWN, invalid signature, replay, duplicate, etc.).",
+              "Inspect the **12 Go-Live Gates** readiness checklist below/beside the suite results.",
+            ],
             expectedOutcome:
-              "All 15 scenarios report pass/fail breakdown clearly; all 12 Go-Live Gates turn green once suite, inquiry, crypto, and error-map prerequisites are met.",
+              "All 15 compliance scenarios execute against the mock listener and report clearly, and all 12 Go-Live Gates show green once prerequisites are satisfied.",
           },
           {
             id: "act03-s02-c7",
             kind: "DIALOG",
-            label: "`Submit For Approval` + safeguard card `sg-submit-gateway-version`",
+            label: "Submit For Approval with Safeguard confirmation card",
             detail:
-              "Click `Submit For Approval`, complete safeguard card `sg-submit-gateway-version`, and submit `POST /gateway-versions/:vid/submit-approval`.",
+              "Submit the verified draft version for four-eyes approval after acknowledging the Safeguard confirmation card.",
+            howTo: [
+              "On **Step 8 (Simulator)** with all 12 Go-Live Gates green, click **Submit For Approval**.",
+              "Complete the Safeguard confirmation card (`sg-submit-gateway-version`) and submit `POST /v1/admin/gateway-versions/:vid/submit-approval`.",
+              "Confirm the version status changes to `PENDING_APPROVAL` and a new `GATEWAY_VERSION` ticket appears in `/approvals`.",
+            ],
             expectedOutcome:
-              "Draft transitions to `PENDING_APPROVAL` and creates a `GATEWAY_VERSION` approval ticket visible in `/approvals` for Checker Salma.",
+              "The draft moves to `PENDING_APPROVAL` and creates a `GATEWAY_VERSION` approval ticket awaiting a second admin.",
           },
           {
             id: "act03-s02-c8",
             kind: "PARITY",
-            label: "Native Rust run-suite and GATEWAY_VERSION approval execution",
+            label: "Approve `GATEWAY_VERSION` ticket as Checker & verify activation",
             detail:
-              "On Rust (`core-rs`), run `POST .../run-suite` and execute approval on the queued `GATEWAY_VERSION` request as Checker Salma.",
+              "Sign in as Checker (`dev-checker@payment-gateway.local`), approve the submitted gateway version, and verify atomic activation.",
+            howTo: [
+              "In your private browser window signed in as `dev-checker@payment-gateway.local`, open **Approvals** (`http://localhost:5101/approvals`).",
+              "Locate the pending `GATEWAY_VERSION` ticket submitted in check 7, inspect its diff/summary, and click **Approve**.",
+              "Navigate to `/gateways` and verify the newly approved version is now active with an audit entry recording both Maker and Checker.",
+            ],
             expectedOutcome:
-              "Rust `run-suite` exercises the mock-gateway listener and returns the 15-scenario verdicts; the `GATEWAY_VERSION` approval activates the version atomically with audit rows and no partial state.",
+              "Checker approval succeeds natively in `core-rs`, activating the gateway version atomically with complete audit logs and zero partial state.",
           },
         ],
         apis: [
@@ -1240,102 +1872,167 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-seed-fake-rails"],
         rustParity: {
           status: "EXACT",
-          note: "Wizard editing, the 15-scenario `run-suite` (real mock-gateway listener) and `GATEWAY_VERSION` approval execution are native in `core-rs`.",
+          note: "All 8 wizard tabs, the live mock-listener 15-scenario compliance suite, the 12 Go-Live Gates, and four-eyes `GATEWAY_VERSION` approval execution are natively implemented in `core-rs`.",
         },
       },
       {
         id: "act03-s03",
         actId: "act-03",
         sceneTitle: "Scene 3.3 · Vault Credentials, Payment Rails & Brand Assets",
-        title: "Write-Only Vault Credential Sets, Rails, Customer Catalog & Brand Assets",
+        title: "Write-Only Encrypted Credentials, Payment Rails & Brand Logo Assets",
         narrative:
-          "With the gateway blueprint verified, Youssef populates layers 2 and 3 of the payment catalog: creating AES-256-GCM write-only credential sets on `/credential-sets` (testing `EntriesEditor`, `Verify`, `Revoke`, and `ExpiryNoticeWorker` 30d/7d/1d alerts), configuring Payment Rails on `/rails` across all 9 collection modes and custom payer fields (`PUT /rails/:id/fields`), and uploading crisp bank logos through `/assets` and `LogoAssetPicker`.",
+          "With a gateway blueprint verified, Youssef builds layers 2 and 3 of the payment catalog: creating AES-256-GCM write-only credential sets on `/credential-sets` (testing partial secret rotation, verification, revocation, and expiry alerts), configuring Payment Rails on `/rails` across all 9 payer collection modes and custom checkout fields, and uploading bank logos on `/assets`.",
         portal: "admin-front",
         routePath: "/credential-sets",
-        persona: "Youssef El-Kikly (GATEWAY_ADMIN)",
+        persona: "Youssef El-Kikly (Gateway Admin)",
         requiredAuthorities: ["credential:write", "gateway:write"],
         estimatedMinutes: 17,
+        beforeYouStart: [
+          "Sign into `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+          "Open **Catalog -> Credential Sets** (`http://localhost:5101/credential-sets`).",
+          "Have a small test PNG or SVG image file ready on your machine (or create a tiny valid SVG file in `/tmp/uat-bank-logo.svg`) to test brand logo upload in check 6.",
+        ],
+        glossary: [
+          {
+            term: "Write-Only Credential Vault (AES-256-GCM)",
+            meaning:
+              "Encrypted storage for bank API keys, HMAC secrets, and client certificates. Once saved, secrets are encrypted with `KMS_MASTER_KEY` and can only be overwritten or revoked — never read back in plaintext.",
+          },
+          {
+            term: "Partial Secret Rotation",
+            meaning:
+              "Updating one secret inside a credential set (for example rotating `api_key`) while leaving sibling secrets (like `hmac_secret`) untouched — the masked placeholder never overwrites the existing ciphertext.",
+          },
+          {
+            term: "9 Payer Collection Modes",
+            meaning:
+              "The different checkout experiences payers use across Libyan and international rails: bank redirect, SMS OTP, OTP pull, mobile push approval, QR code display, embedded widget, hosted card, USSD code, and bank transfer.",
+          },
+          {
+            term: "Credential Expiry Notice Worker",
+            meaning:
+              "A background worker (`ExpiryNoticeWorker`) that watches credential and certificate expiration dates and raises deduplicated alerts at 30 days, 7 days, and 1 day before expiry.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Separating Credential Sets from Gateways lets the gateway share one protocol definition across multiple bank MIDs, rotate secrets with zero downtime, and guarantee that once a bank API key or mTLS certificate is entered, no human or API call can ever read it back in plaintext.",
+            "Keeping credentials separate from gateway code lets one protocol integration serve multiple bank merchant IDs, lets operators rotate expiring keys without downtime, and guarantees no admin or API bug can ever dump plaintext bank secrets.",
           underTheHood:
-            "`EntriesEditor` sends secret key/value pairs over TLS to `core-rs`, which encrypts them with AES-256-GCM using `KMS_MASTER_KEY` and stores only ciphertext + key metadata. `GET /credential-sets` returns entry names and masked placeholders only. `POST /credential-sets/:id/verify` executes an outbound probe (or dry-run when `CREDENTIAL_REVERIFY_DRY_RUN=true`). `ExpiryNoticeWorker` scans `expires_at` on credentials and certificates, emitting escalating notices at 30d, 7d, and 1d thresholds. On `/rails`, each rail defines one of the 9 Axis A collection modes and binds its brand logo via `POST /assets/upload` -> `GET /assets/:id/content`.",
+            "Secret key/value entries are encrypted with AES-256-GCM in `core-rs` using `KMS_MASTER_KEY`. Listing or opening a credential set returns entry names and masks only. `POST /v1/admin/credential-sets/:id/verify` validates decryptability and connectivity (respecting `CREDENTIAL_REVERIFY_DRY_RUN` in local dev). On `/rails`, each rail binds its collection mode, localized checkout input fields (`PUT /v1/admin/rails/:id/fields`), and uploaded logo asset (`POST /v1/admin/assets/upload`).",
           keyInvariants: [
-            "Write-only vault invariant: once saved, secret entries in `credential_sets` can only be overwritten or revoked — never read back in plaintext via UI, API, or logs.",
-            "Revoked credential sets (`POST /credential-sets/:id/revoke`) are immediately rejected by the egress flow engine.",
-            "Uploaded brand assets validate MIME type and size limits via `/assets/upload` before serving through `/assets/:id/content`.",
-            "All 9 Axis A collection modes (`REDIRECT`, `OTP`, `OTP_PULL`, `PUSH_APPROVAL`, `QR_DISPLAY`, `EMBEDDED_WIDGET`, `CARD_HOSTED`, `USSD_CODE`, `BANK_TRANSFER` / configured rail modes) enforce matching customer field schemas.",
+            "Write-only vault law: once saved, secret values can never be retrieved in plaintext through the UI, API, or logs.",
+            "Revoking a credential set immediately blocks future verification calls and outbound payment routing.",
+            "Brand logo uploads validate allowed image MIME types and size limits before serving via `/assets/:id/content`.",
+            "All 9 payer collection modes enforce matching localized customer input schemas on checkout.",
           ],
           guideRefs: ["book-3-chapter-3.1", "book-4-chapter-4.1", "book-12-chapter-12.2"],
           academyRefs: ["GATEWAY_ADMIN", "SECURITY_ADMIN"],
           watchOutFor: [
-            "Check `CREDENTIAL_REVERIFY_DRY_RUN` in local environments: when enabled, `Verify` validates structure and decryptability without calling live external bank hosts.",
-            "In Rust (`DEV-055`), per-credential mTLS CAs augment the trust store rather than replacing system roots.",
+            "In local dev, `CREDENTIAL_REVERIFY_DRY_RUN` may be enabled so clicking **Verify** proves decryption and schema validity without trying to contact real external bank servers.",
+            "Always revoke only a disposable test credential set you created — never revoke a seeded Fake Rails credential set needed by Act 4 and later checkout tests!",
           ],
         },
         checks: [
           {
             id: "act03-s03-c1",
             kind: "DIALOG",
-            label: "Create write-only Credential Set via `EntriesEditor` (`POST /credential-sets`)",
+            label: "Create write-only encrypted Credential Set & prove zero plaintext readback",
             detail:
-              "Open `/credential-sets`, click `New Credential Set`, add secret entries (API key, HMAC secret, expiration date) in `EntriesEditor`, save, then reopen the record (`GET /credential-sets`).",
+              "Create a disposable credential set with secret entries, save it, reopen it, and confirm plaintext never comes back over the wire.",
+            howTo: [
+              "On `http://localhost:5101/credential-sets`, click **New Credential Set**.",
+              "Give it a disposable name like `UAT Disposable Bank Creds`, add two secret entries (`api_key = uat-secret-1`, `hmac_secret = uat-secret-2`) plus an expiry date 20 days from today, and click **Save**.",
+              "Close and reopen the credential set while watching browser DevTools -> **Network** for `GET /v1/admin/credential-sets`.",
+            ],
             expectedOutcome:
-              "Credential Set saves with AES-256-GCM encryption; reopening displays entry keys with masked write-only inputs and zero plaintext in network responses.",
+              "The credential set saves cleanly; reopening displays only entry names with masked write-only inputs, and neither `uat-secret-1` nor `uat-secret-2` appears anywhere in the network JSON.",
           },
           {
             id: "act03-s03-c2",
             kind: "UI_BUTTON",
-            label: "Credential partial rotation (`PUT /credential-sets/:id`) & `Verify` (`POST /:id/verify`)",
+            label: "Rotate one secret without wiping siblings & click Verify",
             detail:
-              "Rotate a single secret entry without touching sibling entries, save, then click `Verify`.",
+              "Update only `api_key`, confirm `hmac_secret` stays intact, and run the Verify action.",
+            howTo: [
+              "Edit `UAT Disposable Bank Creds`, enter a new value for `api_key` (`uat-secret-1-rotated`), leave `hmac_secret` untouched (masked), and click **Save**.",
+              "Click **Verify** on that credential set and inspect the response from `POST /v1/admin/credential-sets/:id/verify`.",
+            ],
             expectedOutcome:
-              "Unedited sibling secrets remain intact (not wiped by mask placeholders); `POST /credential-sets/:id/verify` returns verification telemetry respecting `CREDENTIAL_REVERIFY_DRY_RUN`.",
+              "Sibling entry `hmac_secret` remains preserved (not overwritten with blank or mask characters), and **Verify** returns healthy decryption/verification telemetry.",
           },
           {
             id: "act03-s03-c3",
             kind: "UI_BUTTON",
-            label: "Credential revocation (`POST /credential-sets/:id/revoke`)",
+            label: "Revoke disposable Credential Set & confirm block",
             detail:
-              "Click `Revoke` on a disposable test Credential Set and confirm the dialog.",
+              "Revoke your disposable test credential set and prove it can no longer be verified or bound to routes.",
+            howTo: [
+              "On `UAT Disposable Bank Creds` (never on a seeded credential set!), click **Revoke** and confirm the dialog.",
+              "Confirm its status badge changes to `REVOKED`.",
+              "Try clicking **Verify** again (or opening `/routes` to bind it) to confirm revoked credentials are blocked.",
+            ],
             expectedOutcome:
-              "Status transitions to `REVOKED` with audit log entry; subsequent verify or route binding against the revoked credential set is blocked.",
+              "Status transitions to `REVOKED` with an audit entry, and subsequent verification or route binding is rejected.",
           },
           {
             id: "act03-s03-c4",
             kind: "WORKER",
-            label: "`ExpiryNoticeWorker` 30d / 7d / 1d notice threshold verification",
+            label: "Credential expiry alerts (30-day / 7-day / 1-day thresholds)",
             detail:
-              "Inspect a credential set configured with an approaching expiry date (within 30d, 7d, or 1d) and confirm `ExpiryNoticeWorker` emits expiry notices without duplicating alerts per threshold.",
+              "Confirm that credentials approaching expiration show upcoming expiry indicators and trigger threshold-deduplicated notices from `ExpiryNoticeWorker`.",
+            howTo: [
+              "Create a second disposable test credential set with an expiry date 5 days from now (inside the 7-day threshold).",
+              "Observe the upcoming-expiry warning badge on `/credential-sets`.",
+              "Check `.local/codespaces/logs/` using the command below (or check Maildev `http://127.0.0.1:1080`) for `ExpiryNoticeWorker` activity.",
+            ],
+            command:
+              "grep -Ei 'ExpiryNotice|expiry_notice|credential.*expir' .local/codespaces/logs/*.log 2>/dev/null | tail -n 15",
             expectedOutcome:
-              "Worker records threshold-deduplicated expiry notices (30d/7d/1d) and surfaces upcoming expiry badges in `/credential-sets`.",
+              "Expiring credentials surface clear expiry warning badges and `ExpiryNoticeWorker` emits deduplicated notices at 30d/7d/1d thresholds.",
           },
           {
             id: "act03-s03-c5",
             kind: "ROUTE",
-            label: "Payment Rails & 9 Collection Modes (`/rails`)",
+            label: "Payment Rails directory, 9 collection modes & custom payer fields",
             detail:
-              "Open `/rails`, inspect seeded Libyan rails across all 9 collection modes, and open a rail's Customer Catalog tab to edit and save payer input fields (`PUT /rails/:id/fields`).",
+              "Inspect seeded Libyan rails on `/rails` and update a rail's customer input fields.",
+            howTo: [
+              "Navigate to **Catalog -> Rails** (`http://localhost:5101/rails`).",
+              "Review the seeded rails and confirm their collection modes and bilingual English/Arabic names display clearly.",
+              "Open a rail's **Customer Catalog / Payer Fields** tab, inspect its validation regex, mask, and EN/AR labels, make a harmless label adjustment, and save (`PUT /v1/admin/rails/:id/fields`).",
+            ],
             expectedOutcome:
-              "All 9 collection modes render with bilingual labels; `PUT /rails/:id/fields` persists validation regexes, masks, and EN/AR labels that drive `checkout-front` inputs.",
+              "Rails and collection modes render cleanly with bilingual labels, and saving payer fields returns HTTP 200 and updates the schema used by Checkout Portal.",
           },
           {
             id: "act03-s03-c6",
             kind: "UI_BUTTON",
-            label: "Brand Asset upload & `LogoAssetPicker` (`/assets`, `POST /assets/upload`, `GET /assets/:id/content`)",
+            label: "Upload a brand logo asset & attach it to a Rail",
             detail:
-              "Open `/assets` (or `LogoAssetPicker` inside `/rails`), upload a PNG/SVG logo via `POST /assets/upload`, attach it to a rail, and verify image rendering via `GET /assets/:id/content`.",
+              "Upload a valid PNG/SVG logo via `/assets` (or the Rail logo picker), confirm disallowed file types are rejected, and verify the logo renders.",
+            howTo: [
+              "Generate a tiny test SVG file with the command below (if you don't already have an image file).",
+              "Open **Catalog -> Assets** (`http://localhost:5101/assets`) — or open the logo picker inside `/rails` — and upload `/tmp/uat-bank-logo.svg`.",
+              "Optionally try uploading a `.sh` or `.txt` file to confirm disallowed MIME types are rejected.",
+              "Attach the uploaded logo to a test rail and verify it renders cleanly via `GET /v1/admin/assets/:id/content`.",
+            ],
+            command:
+              "printf '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" rx=\"12\" fill=\"#0f766e\"/><text x=\"32\" y=\"38\" font-size=\"20\" fill=\"white\" text-anchor=\"middle\">LY</text></svg>' > /tmp/uat-bank-logo.svg && ls -lh /tmp/uat-bank-logo.svg",
             expectedOutcome:
-              "Asset uploads cleanly, rejects disallowed executable MIME types, renders crisp thumbnails in both `/assets` and `/rails`, and binds to the rail record.",
+              "The SVG/PNG uploads cleanly, executable/disallowed files are rejected, and the crisp logo thumbnail renders in both `/assets` and `/rails`.",
           },
           {
             id: "act03-s03-c7",
             kind: "PARITY",
-            label: "Rust vault decryption, mTLS trust & asset serving contract conformance",
+            label: "Verify vault decryption & binary asset serving headers",
             detail:
-              "Verify existing (including legacy-encrypted) credential sets can be listed/verified by `core-rs` and `/assets/:id/content` streams the stored bytes with the recorded content-type headers.",
+              "Confirm existing seeded credential sets decrypt and verify cleanly in `core-rs` and uploaded assets stream with the right `Content-Type` header.",
+            howTo: [
+              "Click **Verify** on a seeded Fake Rails credential set on `http://localhost:5101/credential-sets` to confirm decryption succeeds.",
+              "In browser DevTools -> **Network**, inspect the `GET /v1/admin/assets/:id/content` request for your uploaded logo and check its `Content-Type` response header.",
+            ],
             expectedOutcome:
-              "Cross-stack AES-256-GCM interoperability holds cleanly (`DEV-055`, `DEV-078`).",
+              "Seeded credential sets decrypt and verify cleanly under `core-rs` AES-256-GCM, and `/assets/:id/content` streams the exact image bytes with a valid image `Content-Type`.",
           },
         ],
         apis: [
@@ -1355,7 +2052,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-seed-fake-rails", "cli-db-seed"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Vault credentials, rails, customer fields, and assets are ported in `core-rs`; note `DEV-055` (per-credential mTLS CA augmentation) and the IANA timezone-aware `ExpiryNoticeWorker` (DEV-078).",
+          note: "Write-only AES-256-GCM vault credentials, rails, customer fields, and brand assets are served by `core-rs`; per-credential custom CA certificates augment the default trust store, and `ExpiryNoticeWorker` evaluates expiry thresholds using IANA timezones.",
           deviationIds: ["DEV-055", "DEV-078"],
         },
       },
@@ -1363,104 +2060,171 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act03-s04",
         actId: "act-03",
         sceneTitle: "Scene 3.4 · Routing Rules & Outcome-Based Circuit Breaker",
-        title: "Routing Rules & Outcome-Based Circuit Breaker (`RouteHealthDrawer`)",
+        title: "Payment Routes, Live Probes & Asymmetric Circuit-Breaker Overrides",
         narrative:
-          "Completing layer 4 of the catalog on `/routes`, Youssef configures a payment route using `CostModelBuilder`, `RouteScopeBuilder`, and `MaintenanceWindowsBuilder` (gated by `sg-edit-route`). Then he opens the 760px `RouteHealthDrawer` to inspect 5-minute `GatewayHealthWorker` outcome buckets and canary percentages, fires a live `Run probe now`, and tests the asymmetric circuit-breaker override governance: forcing `DEGRADED` or `OPEN_BREAKER` takes effect immediately to protect payers, whereas forcing `HEALTHY` or clearing an override queues a `202 ROUTE_HEALTH_OVERRIDE` maker-checker approval.",
+          "Completing layer 4 of the catalog on `/routes`, Youssef configures a payment route's provider cost model, scope filters, and scheduled maintenance windows behind a safeguard confirmation card. Then he opens the Route Health drawer to inspect 5-minute outcome buckets and canary percentages, triggers an on-demand health probe, and proves the asymmetric circuit-breaker rule: pulling the emergency brake (`DEGRADED` / `OPEN_BREAKER`) acts immediately, while reopening a tripped route (`HEALTHY`) requires four-eyes Checker approval.",
         portal: "admin-front",
         routePath: "/routes",
-        persona: "Youssef El-Kikly (GATEWAY_ADMIN) & Salma Ben-Ali (SECURITY_ADMIN)",
+        persona: "Youssef El-Kikly (Maker) & Salma Ben-Ali (Checker)",
         requiredAuthorities: ["gateway:write", "approval:check"],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Sign into `http://localhost:5101/routes` as Maker (`dev-admin@payment-gateway.local`).",
+          "Keep Checker (`dev-checker@payment-gateway.local`) signed in inside a separate private browser window for approving the circuit-breaker recovery in check 6.",
+          "Pick one seeded Fake Rails route to test carefully — and make sure you restore it to `ENABLED` and `HEALTHY` at the end of this scene!",
+        ],
+        glossary: [
+          {
+            term: "Payment Route",
+            meaning:
+              "A rule connecting a Gateway Version, a Credential Set, and a Rail together with routing weight, currency/amount scope, provider fee costs, and scheduled maintenance windows.",
+          },
+          {
+            term: "Outcome-Based Circuit Breaker",
+            meaning:
+              "An automatic safety switch driven by real payment outcomes in rolling 5-minute windows. If a bank starts timing out, the route degrades or opens its breaker (`OPEN_BREAKER`) to protect payers from failed checkouts.",
+          },
+          {
+            term: "Canary Percentage",
+            meaning:
+              "A small fraction of checkout traffic cautiously sent to a recovering route so the gateway can verify the bank is healthy again before sending 100% of traffic back.",
+          },
+          {
+            term: "Circuit-Breaker Asymmetry Rule",
+            meaning:
+              "Tightening protection (forcing a route `DEGRADED` or `OPEN_BREAKER`) takes effect immediately with HTTP 200. Relaxing protection (forcing `HEALTHY` or clearing an override) queues a `202 ROUTE_HEALTH_OVERRIDE` ticket for a Checker.",
+          },
+        ],
         learning: {
           whyItExists:
-            "When an upstream bank switch starts timing out, continuing to send 100% of checkout traffic into a black hole ruins conversion and creates waves of `UNKNOWN` operator cases. Outcome-based circuit breakers automatically trip unhealthy routes, shift traffic to healthy backups or canary slices, and enforce four-eyes discipline before reopening a broken rail.",
+            "When an upstream bank switch starts failing, blindly sending 100% of shoppers into timeouts destroys checkout conversion and floods Operations with stuck payments. Outcome-based circuit breakers shift traffic away automatically, and four-eyes ratification stops anyone from prematurely reopening a broken bank rail.",
           underTheHood:
-            "Routes bind `GatewayVersion + CredentialSet + Rail` with weight, currency/merchant/amount scope (`RouteScopeBuilder`), provider cost model (`CostModelBuilder`), and scheduled maintenance windows (`MaintenanceWindowsBuilder`). `GatewayHealthWorker` aggregates payment outcomes into rolling 5-minute buckets (`route_health_buckets`), computing health state (`HEALTHY`, `DEGRADED`, `OPEN_BREAKER`) and canary traffic percentages. In `RouteHealthDrawer`, `POST /routes/:id/health/probe` triggers an active probe; forcing `DEGRADED`/`OPEN_BREAKER` executes immediately (fail-safe emergency brake), while forcing `HEALTHY` or clearing an override returns `202 ROUTE_HEALTH_OVERRIDE` requiring Checker ratification.",
+            "`GatewayHealthWorker` aggregates payment outcomes into 5-minute rolling buckets to compute route health (`HEALTHY`, `DEGRADED`, `OPEN_BREAKER`) and canary traffic percentages. Inside the Route Health drawer, `POST /v1/admin/routes/:id/health/probe` runs an active check, tightening overrides commit immediately, and relaxing overrides return `HTTP 202` with a `ROUTE_HEALTH_OVERRIDE` approval ticket.",
           keyInvariants: [
-            "Visible Rails Formula: a rail only appears at checkout if its GatewayVersion is active, CredentialSet is active, Route is enabled & in scope, and Circuit Breaker is not `OPEN_BREAKER` (unless in canary window).",
-            "Asymmetry rule on circuit-breaker overrides: tightening (`DEGRADED` / `OPEN_BREAKER`) is immediate; relaxing (`HEALTHY` / clear override) requires `202 ROUTE_HEALTH_OVERRIDE` maker-checker approval.",
-            "Provider cost edits (`CostModelBuilder`) use Decimal arithmetic — never floating point.",
-            "Editing a live route triggers safeguard card `sg-edit-route` before submitting.",
+            "Visible Rails Formula: a rail only appears on Checkout if its Gateway Version is active, Credential Set is active, Route is enabled and in scope, and its circuit breaker is not open (outside canary probes).",
+            "Asymmetry rule: forcing `DEGRADED` or `OPEN_BREAKER` applies immediately; forcing `HEALTHY` or clearing an override requires four-eyes `ROUTE_HEALTH_OVERRIDE` approval.",
+            "Provider cost rates use exact Decimal math — never floating point.",
+            "Editing a route requires completing the `sg-edit-route` safeguard confirmation card.",
           ],
           guideRefs: ["book-3-chapter-3.2", "book-2-chapter-2.3"],
           academyRefs: ["GATEWAY_ADMIN", "OPERATOR"],
           watchOutFor: [
-            "Remember to clear or restore any forced `OPEN_BREAKER` override on your primary test route after verifying `RouteHealthDrawer`, otherwise later checkout acts will skip that rail!",
-            "Check `DEV-019` on Rust: visible-rails ordering uses `weight + route_id` deterministically.",
+            "Always finish check 6 (approving the return to `HEALTHY`) and re-enable your route if you toggled it off in check 2, otherwise Checkout tests in later acts won't see that payment rail!",
           ],
         },
         checks: [
           {
             id: "act03-s04-c1",
             kind: "DIALOG",
-            label: "Route authoring — `CostModelBuilder`, `RouteScopeBuilder`, `MaintenanceWindowsBuilder` & `sg-edit-route`",
+            label: "Edit route cost model, scope & maintenance windows with Safeguard card",
             detail:
-              "On `/routes`, create or edit a route configuring fixed+percent provider cost (`CostModelBuilder`), currency/amount/merchant scope (`RouteScopeBuilder`), and a scheduled window (`MaintenanceWindowsBuilder`), then complete `sg-edit-route`.",
+              "Configure fixed + percentage provider costs, amount/currency scope, and a maintenance window on a route and confirm via the Safeguard card.",
+            howTo: [
+              "On `http://localhost:5101/routes`, click **Edit** on a test route (or create a new route).",
+              "In the **Cost Model** section, set a clean decimal fixed fee (e.g. `0.2500`) and percentage rate (e.g. `1.25`).",
+              "In the **Scope** section, verify currency (`LYD`) and min/max amount bounds; in **Maintenance Windows**, add a future maintenance window.",
+              "Click **Save**, complete the `sg-edit-route` safeguard confirmation card, and verify the changes persist.",
+            ],
             expectedOutcome:
-              "`sg-edit-route` safeguard card confirms impact before `POST/PATCH /routes` commits; Decimal cost rates and maintenance windows persist cleanly.",
+              "The safeguard confirmation card gates submission until acknowledged, and the decimal cost rates, scope rules, and maintenance window save cleanly.",
           },
           {
             id: "act03-s04-c2",
             kind: "UI_BUTTON",
-            label: "Route state toggle (`POST /routes/:id/state`)",
+            label: "Toggle route ENABLED / DISABLED state",
             detail:
-              "Toggle a test route between `ENABLED` and `DISABLED` via `POST /routes/:id/state` and observe status chips.",
+              "Disable a route and then re-enable it to confirm immediate state switching and audit logging.",
+            howTo: [
+              "On `http://localhost:5101/routes`, click the state toggle button on your test route to set it to `DISABLED` (`POST /v1/admin/routes/:id/state`).",
+              "Verify the status badge updates immediately to `DISABLED`.",
+              "Toggle the route back to `ENABLED` so it stays active for subsequent checks.",
+            ],
             expectedOutcome:
-              "Route state updates immediately with audit trail and updates checkout rail visibility accordingly.",
+              "Both toggles return HTTP 200 immediately, update the status chip cleanly, and record audit entries.",
           },
           {
             id: "act03-s04-c3",
             kind: "DIALOG",
-            label: "760px `RouteHealthDrawer` — Health & Evidence tabs",
+            label: "Inspect Route Health drawer (Health & Evidence tabs)",
             detail:
-              "Click the health badge on a route row to open the 760px `RouteHealthDrawer`, and inspect both the `Health` and `Evidence` tabs.",
+              "Open the side health drawer on a route to verify live health state, canary percentage, 5-minute buckets, and evidence history.",
+            howTo: [
+              "On `http://localhost:5101/routes`, click the health status badge on a route row to slide open the Route Health drawer.",
+              "On the **Health** tab, inspect the current health badge (`HEALTHY`/`DEGRADED`/`OPEN_BREAKER`), canary percentage, and 5-minute rolling bucket stats.",
+              "Switch to the **Evidence** tab to inspect recent probe results and failure samples.",
+            ],
             expectedOutcome:
-              "Drawer renders cleanly at 760px width; `Health` tab shows live state, canary %, and 5-minute bucket metrics from `GatewayHealthWorker`; `Evidence` tab shows recent failure/probe samples.",
+              "The drawer opens cleanly without layout clipping and populates both **Health** and **Evidence** tabs from `GET /v1/admin/routes/:id/health`.",
           },
           {
             id: "act03-s04-c4",
             kind: "UI_BUTTON",
-            label: "On-demand probe (`Run probe now` -> `POST /routes/:id/health/probe`)",
+            label: "Run on-demand health probe (`Run probe now`)",
             detail:
-              "Inside `RouteHealthDrawer`, click `Run probe now` and observe the probe result and updated evidence log.",
+              "Fire a live active health probe from inside the Route Health drawer and verify the evidence log appends a fresh entry.",
+            howTo: [
+              "Inside the open Route Health drawer, click **Run probe now**.",
+              "Wait for `POST /v1/admin/routes/:id/health/probe` to finish, then check the **Evidence** tab.",
+            ],
             expectedOutcome:
-              "`POST /routes/:id/health/probe` executes a live probe, returns latency and verdict, and appends a fresh evidence entry.",
+              "The probe completes with HTTP 200 showing measured latency and verdict, and a new timestamped probe entry appears in the Evidence tab.",
           },
           {
             id: "act03-s04-c5",
             kind: "INVARIANT",
-            label: "Immediate force `DEGRADED` / `OPEN_BREAKER` override (Asymmetry Rule)",
+            label: "Immediate emergency override to DEGRADED and OPEN_BREAKER",
             detail:
-              "Inside `RouteHealthDrawer`, force the test route into `DEGRADED` and then `OPEN_BREAKER` with an incident reason.",
+              "Prove that tightening a route's circuit breaker takes effect immediately without waiting for a second admin.",
+            howTo: [
+              "Inside the Route Health drawer, select **Force DEGRADED**, type a reason (`UAT breaker drill`), and submit.",
+              "Confirm it applies immediately with HTTP 200 and updates the badge to `DEGRADED`.",
+              "Now select **Force OPEN_BREAKER**, enter a reason, and submit.",
+            ],
             expectedOutcome:
-              "Both tightening overrides apply immediately (HTTP 200) without waiting for a second checker, updating the route badge to `OPEN_BREAKER`.",
+              "Both tightening actions execute immediately (HTTP 200, no 202 approval delay), and the route badge immediately switches to `OPEN_BREAKER`.",
           },
           {
             id: "act03-s04-c6",
             kind: "API",
-            label: "Maker-checker `202 ROUTE_HEALTH_OVERRIDE` to force `HEALTHY` or clear override",
+            label: "Maker-checker `HTTP 202` approval to force HEALTHY or clear override",
             detail:
-              "Attempt to force the `OPEN_BREAKER` route back to `HEALTHY` (or clear the override), then approve the pending ticket as Checker Salma in `/approvals`.",
+              "Request a return to `HEALTHY` as Maker and approve the queued `ROUTE_HEALTH_OVERRIDE` ticket as Checker.",
+            howTo: [
+              "Inside the Route Health drawer as Maker (`dev-admin@payment-gateway.local`), click **Force HEALTHY** (or **Clear override**), type a reason, and submit.",
+              "Confirm in DevTools -> **Network** that `POST /v1/admin/routes/:id/health/override` returns HTTP `202` and the route remains `OPEN_BREAKER` while pending approval.",
+              "Switch to your Checker window (`dev-checker@payment-gateway.local`), open **Approvals** (`http://localhost:5101/approvals`), and click **Approve** on the pending `ROUTE_HEALTH_OVERRIDE` ticket.",
+              "Return to `/routes` and confirm the route is back to `HEALTHY`.",
+            ],
             expectedOutcome:
-              "Initial request returns HTTP `202` creating a `ROUTE_HEALTH_OVERRIDE` approval ticket; route stays protected until Checker Salma approves, at which point health returns to `HEALTHY`.",
+              "Maker's relaxing request queues a `202 ROUTE_HEALTH_OVERRIDE` ticket without reopening the route early; Checker's approval commits cleanly and restores `HEALTHY` state.",
           },
           {
             id: "act03-s04-c7",
             kind: "WORKER",
-            label: "`GatewayHealthWorker` 5-minute bucket aggregation & canary %",
+            label: "Verify GatewayHealthWorker 5-minute outcome buckets & canary display",
             detail:
-              "Verify `GatewayHealthWorker` refreshes 5-minute rolling buckets and exposes canary percentage when a route enters half-open recovery.",
+              "Confirm `GatewayHealthWorker` updates rolling 5-minute buckets and displays canary recovery percentage accurately.",
+            howTo: [
+              "Check `.local/codespaces/logs/` with the command below to verify `GatewayHealthWorker` is running cleanly on schedule.",
+              "Inspect the 5-minute bucket metrics and canary percentage indicator inside the Route Health drawer on `/routes`.",
+            ],
+            command:
+              "grep -Ei 'GatewayHealth|route_health|circuit_breaker' .local/codespaces/logs/*.log 2>/dev/null | tail -n 15",
             expectedOutcome:
-              "Bucket counts reflect recent attempts and canary percentage displays cleanly inside `RouteHealthDrawer`.",
+              "`GatewayHealthWorker` runs without errors, rolling 5-minute buckets populate cleanly, and canary recovery percentages display accurately in the drawer.",
           },
           {
             id: "act03-s04-c8",
             kind: "PARITY",
-            label: "Rust route health & `ROUTE_HEALTH_OVERRIDE` approval contract conformance",
+            label: "Verify deterministic route ordering & health API contract",
             detail:
-              "Compare `RouteHealthDrawer` endpoints, probe output, and `ROUTE_HEALTH_OVERRIDE` approval execution against the documented contract.",
+              "Confirm `/v1/admin/routes` and `/v1/admin/routes/:id/health` return consistent deterministic ordering and health metadata.",
+            howTo: [
+              "In browser DevTools -> **Network** on `http://localhost:5101/routes`, inspect the JSON response of `GET /v1/admin/routes` and `GET /v1/admin/routes/:id/health`.",
+              "Verify each route includes its weight/priority strategy, health state, override status, and deterministic ordering.",
+            ],
             expectedOutcome:
-              "Both stacks enforce identical asymmetry rules and deterministic visible-rail ordering (`DEV-019`).",
+              "Route listing, health metrics, probe responses, and four-eyes override tickets all match the documented API contract in `core-rs`.",
           },
         ],
         apis: [
@@ -1478,7 +2242,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-seed-fake-rails", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Routes, `RouteHealthDrawer`, active probes, and `ROUTE_HEALTH_OVERRIDE` governance execution are ported in `core-rs`; the mounted visible-rails resolver supports EFFECTIVE_COST, STRICT_PRIORITY and WEIGHTED ordering (DEV-019).",
+          note: "Routes, the Route Health drawer, active probes, and four-eyes `ROUTE_HEALTH_OVERRIDE` execution are served natively by `core-rs`; visible-rails resolution supports `EFFECTIVE_COST`, `STRICT_PRIORITY`, and `WEIGHTED` ordering deterministically.",
           deviationIds: ["DEV-019"],
         },
       },
@@ -1492,16 +2256,17 @@ export const ACTS_01_04: StoryAct[] = [
     id: "act-04",
     number: 4,
     title: "Entering the Parallel Sandbox Plane & Fake Payment Rails Lab",
-    subtitle: "Physical Live/Sandbox isolation, Admin Sandbox Control, 20-protocol Fake Payment Rails simulator, 5 seeded personas, chaos injection, and the 34-route Admin Sandbox Mirror",
+    subtitle:
+      "Physically isolated Sandbox plane, Admin Sandbox Control, embedded Fake Rails Control Center, standalone 20-protocol Tester Portal, and the 34-route Admin Sandbox Mirror",
     chapterTag: "Act 4 · Parallel Sandbox & Bank Emulation Lab",
     storyPrologue:
-      "Before letting Al-Noor Tech touch real Libyan Dinars, Tariq and Youssef stress-test the gateway's crown jewel for developer and QA safety: the physically isolated Sandbox Execution Plane (`EXECUTION_PLANE=SANDBOX` on `:4005`) paired with the 20-protocol Fake Payment Rails emulator (`fake-rails-rs :4104` & `fake-rails-front :5104`). They seed synthetic sandbox history, manipulate payer wallets, clearing pools, chaos matrices, and webhooks from both Admin Control and the standalone Tester Portal, and finally step through the amber-bannered 34-route Admin Sandbox Live Mirror.",
+      "Before letting Al-Noor Tech touch real Libyan Dinars, Tariq and Youssef test the gateway's safest engineering superpower: the physically isolated Sandbox Execution Plane (`https://127.0.0.1:4005`) paired with the 20-protocol Fake Payment Rails simulator (`http://localhost:5104` / API `http://127.0.0.1:4104`). They seed and reset sandbox merchant data without touching Live Postgres, control simulated bank wallets, clearing pools, chaos faults, and webhooks, and step inside the amber-bannered 34-route Admin Sandbox Mirror.",
     storyEpilogue:
-      "The parallel universe is battle-tested: Sandbox operations are hermetically sealed from Live Postgres by database plane triggers, all 20 Libyan and card protocols respond realistically across 5 payer personas and chaos presets, and every admin screen is mirrored safely inside `/sandbox/mirror/*` with one-click return to Live. Al-Noor Tech is ready to apply for merchant onboarding in Act 5.",
+      "The parallel Sandbox universe is proven airtight: Sandbox resets never touch Live PostgreSQL, Admin Edge fails closed with `503 SANDBOX_NODE_UNAVAILABLE` if Sandbox goes offline, all 20 emulated Libyan and card protocols behave realistically across 5 payer personas and chaos presets, and all 34 mirrored admin routes operate inside Sandbox with a one-click return to Live. Al-Noor Tech is ready to apply for merchant onboarding in Act 5.",
     personas: [
-      "Tariq Al-Mansouri (GATEWAY_ADMIN / Sandbox Controller)",
-      "Youssef El-Kikly (GATEWAY_ADMIN / Rails & Chaos Engineer)",
-      "Nadia Al-Werfalli (OPERATOR / QA Verifier)",
+      "Tariq Al-Mansouri (Gateway Admin — Sandbox Controller)",
+      "Youssef El-Kikly (Gateway Admin — Rails & Chaos Engineer)",
+      "Nadia Al-Werfalli (Operations Lead)",
     ],
     estimatedMinutes: 65,
     steps: [
@@ -1509,94 +2274,151 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act04-s01",
         actId: "act-04",
         sceneTitle: "Scene 4.1 · Parallel Sandbox Execution Plane & Control Center",
-        title: "Parallel Sandbox Execution Plane & Admin Sandbox Control",
+        title: "Admin Sandbox Control, Demo Seeding, Reset Guards & Fail-Closed Isolation",
         narrative:
-          "Tariq opens `/sandbox/overview` and `/sandbox/merchants` to prove the Sandbox plane is not a flimsy `is_test=true` boolean column — it is a separate PostgreSQL 18 database and core runtime (`EXECUTION_PLANE=SANDBOX`) protected by database triggers and clean `503 SANDBOX_NODE_UNAVAILABLE` failover. He seeds a sandbox merchant with demo fixtures and historical activity, performs a merchant-scoped reset (`\"RESET\"`), and verifies the confirmation-phrase gate (`\"RESET SANDBOX\"`) on global reset.",
+          "Tariq opens `/sandbox/overview` and `/sandbox/merchants` to prove Sandbox is not a simple `is_test` flag — it is a completely separate Core process (`:4005`) connected to a separate PostgreSQL 18 database. He seeds demo fixtures and transaction history for a sandbox merchant, verifies strict typed confirmation phrases on single-merchant reset (`RESET`) and global reset (`RESET SANDBOX`), and confirms that Live data remains 100% untouched.",
         portal: "admin-front",
         routePath: "/sandbox/overview",
-        persona: "Tariq Al-Mansouri (GATEWAY_ADMIN)",
+        persona: "Tariq Al-Mansouri (Gateway Admin)",
         requiredAuthorities: ["sandbox:read", "sandbox:write"],
         estimatedMinutes: 15,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Open **Sandbox -> Overview** (`http://localhost:5101/sandbox/overview`).",
+          "Open Live Dashboard (`http://localhost:5101/dashboard`) in a second tab and note its current KPI totals so you can prove Sandbox seeding/resetting never changes Live numbers.",
+        ],
+        glossary: [
+          {
+            term: "Physical Sandbox Plane",
+            meaning:
+              "A dedicated Sandbox Core server (`https://127.0.0.1:4005`) running against its own PostgreSQL 18 database with `EXECUTION_PLANE=SANDBOX`. Live and Sandbox share zero database tables.",
+          },
+          {
+            term: "Fail-Closed Sandbox Routing (`503 SANDBOX_NODE_UNAVAILABLE`)",
+            meaning:
+              "If the Sandbox server goes offline, Admin Edge returns HTTP 503 `SANDBOX_NODE_UNAVAILABLE` — it NEVER silently falls back to the Live server.",
+          },
+          {
+            term: "Confirmation Phrase Guard",
+            meaning:
+              "Destructive resets require typing an exact uppercase phrase (`RESET` for one merchant, `RESET SANDBOX` for the whole sandbox) to prevent accidental clicks.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Mixing sandbox test payments with live money inside one database invites accidental ledger corruption, polluted AML screenings, and leaked test settlements. Running an isolated `EXECUTION_PLANE=SANDBOX` database lets merchants and QA reset data freely while Live accounting remains mathematically untouchable.",
+            "Storing test payments inside the same database as live customer money risks corrupted accounting ledgers, polluted AML screening logs, and accidental test payouts. A physically isolated Sandbox database lets engineers seed and wipe test data freely while Live stays mathematically untouched.",
           underTheHood:
-            "`admin-edge` routes `/v1/admin/sandbox/*` calls to the Sandbox `core-rs` (`:4005`). If the Sandbox core is down, `admin-edge` fails closed with HTTP `503 SANDBOX_NODE_UNAVAILABLE` rather than falling back to Live. Inside Postgres, plane-guard triggers enforce that rows written to the Sandbox DB match `EXECUTION_PLANE=SANDBOX`. Destructive controls require explicit confirmation phrases: `\"RESET\"` for single-merchant reset (`POST /sandbox/reset`) and `\"RESET SANDBOX\"` for global reset (`POST /sandbox/global-reset`).",
+            "Admin Edge proxies `/v1/admin/sandbox/*` exclusively to Core Sandbox (`https://127.0.0.1:4005`) over mutual TLS. PostgreSQL plane-guard triggers ensure every table rejects mismatched execution-plane writes. Single-merchant reset requires exact phrase `RESET`, and global reset requires exact phrase `RESET SANDBOX`.",
           keyInvariants: [
-            "Zero cross-plane leakage: seeding or resetting Sandbox never alters a single row in Live PostgreSQL.",
-            "Fail-closed routing: if Sandbox core (`:4005`) is unreachable, requests return `503 SANDBOX_NODE_UNAVAILABLE` — never rerouted to Live.",
-            "Merchant reset requires exact phrase `\"RESET\"`; global sandbox reset requires exact phrase `\"RESET SANDBOX\"`.",
-            "Database `EXECUTION_PLANE=SANDBOX` triggers reject misaligned writes at the SQL layer.",
+            "Seeding or wiping Sandbox never alters a single row in Live PostgreSQL.",
+            "If Core Sandbox (`:4005`) is unreachable, Admin Edge fails closed with HTTP `503 SANDBOX_NODE_UNAVAILABLE` and never falls back to Live (`:4000`).",
+            "Merchant reset strictly requires `RESET`; global reset strictly requires `RESET SANDBOX`.",
+            "Database plane triggers enforce `EXECUTION_PLANE=SANDBOX` at the SQL layer.",
           ],
           guideRefs: ["book-1-chapter-1.2", "book-3-chapter-3.1"],
           academyRefs: ["GATEWAY_ADMIN", "OPERATOR"],
           watchOutFor: [
-            "Only execute `POST /sandbox/global-reset` when you intend to wipe all sandbox merchant data and re-seed; confirm you have re-seeded (`sbx-seed-demo`) before moving to Scene 4.4.",
+            "After testing **Global Sandbox Reset** in check 5, remember to click **Seed demo** again (or run `sbx-seed-demo` in Data Lab) so Scene 4.4's Sandbox Mirror has rich data to display!",
           ],
         },
         checks: [
           {
             id: "act04-s01-c1",
             kind: "API",
-            label: "Sandbox overview telemetry (`GET /sandbox/overview`)",
+            label: "Sandbox Overview node health & plane telemetry",
             detail:
-              "Navigate to `/sandbox/overview` and inspect sandbox node health, merchant counts, wallet balances, and recent synthetic activity.",
+              "Verify `/sandbox/overview` loads Sandbox node health, merchant counts, wallet balances, and navigation shortcuts.",
+            howTo: [
+              "Open `http://localhost:5101/sandbox/overview`.",
+              "Inspect the Sandbox status cards and confirm in DevTools -> **Network** that `GET /v1/admin/sandbox/overview` returns HTTP 200 with `SANDBOX` plane telemetry.",
+            ],
             expectedOutcome:
-              "`GET /sandbox/overview` returns HTTP 200 with `executionPlane: \"SANDBOX\"` metrics and quick links into Sandbox Merchants, Fake Rails, and Mirror routes.",
+              "Sandbox Overview renders healthy `SANDBOX` plane metrics and working shortcuts to Sandbox Merchants, Fake Rails, and Sandbox Mirror.",
           },
           {
             id: "act04-s01-c2",
             kind: "ROUTE",
-            label: "Sandbox Merchants directory & detail (`/sandbox/merchants`, `/sandbox/merchants/:id`)",
+            label: "Sandbox Merchants list & merchant detail page",
             detail:
-              "Open `/sandbox/merchants`, verify listing via `GET /sandbox/merchants`, and drill into a merchant detail page `/sandbox/merchants/:id`.",
+              "Browse Sandbox-only merchants on `/sandbox/merchants` and drill into one merchant's detail screen.",
+            howTo: [
+              "Click **Sandbox Merchants** (or navigate to `http://localhost:5101/sandbox/merchants`).",
+              "Click any seeded sandbox merchant row to open `/sandbox/merchants/:id`.",
+              "Verify its sandbox API keys, applications, wallets, and Seed/Reset action buttons display cleanly.",
+            ],
             expectedOutcome:
-              "Displays sandbox-scoped merchants with API keys, applications, wallets, and dedicated seed/reset controls.",
+              "`GET /v1/admin/sandbox/merchants` and `/merchants/:id` load Sandbox-scoped merchant records with dedicated seeding and reset controls.",
           },
           {
             id: "act04-s01-c3",
             kind: "UI_BUTTON",
-            label: "Seed demo & Seed history (`POST /sandbox/merchants/:id/seed`, `/seed-history`)",
+            label: "Seed demo & Seed history without changing Live Dashboard",
             detail:
-              "On `/sandbox/merchants/:id`, click `Seed demo` and then `Seed history`, verifying generated links, transactions, and wallet movements in Sandbox.",
+              "Generate synthetic demo records and historical transactions in Sandbox and prove Live Dashboard totals stay identical.",
+            howTo: [
+              "On `/sandbox/merchants/:id`, click **Seed demo** and wait for confirmation.",
+              "Next, click **Seed history** and watch Sandbox transactions, links, and wallet balances populate.",
+              "Switch to your Live Dashboard tab (`http://localhost:5101/dashboard`), refresh it, and compare its totals against the numbers you noted before starting.",
+            ],
             expectedOutcome:
-              "Both endpoints commit realistic demo records inside the Sandbox DB while Live `/dashboard` counters remain completely unchanged.",
+              "Sandbox populates realistic demo transactions and wallet activity while Live Dashboard counters remain 100% unchanged.",
           },
           {
             id: "act04-s01-c4",
             kind: "DIALOG",
-            label: "Merchant-scoped reset confirmation phrase `\"RESET\"` (`POST /sandbox/reset`)",
+            label: "Single-merchant reset confirmation phrase (`RESET`)",
             detail:
-              "Click `Reset merchant` on `/sandbox/merchants/:id`, first type a wrong phrase (`\"reset\"` or `\"CLEAR\"`), then type exact `\"RESET\"` and confirm.",
+              "Verify the merchant reset dialog blocks wrong text and resets only that single merchant once exact `RESET` is typed.",
+            howTo: [
+              "On `/sandbox/merchants/:id`, click **Reset merchant**.",
+              "Type lowercase `reset` or `CLEAR` first — verify the confirm button stays disabled.",
+              "Now type exact uppercase `RESET`, click confirm, and verify that merchant's sandbox transactions reset cleanly.",
+            ],
             expectedOutcome:
-              "Confirm button stays disabled (and server rejects wrong phrase) until exact `\"RESET\"` is supplied; upon confirmation, only that merchant's sandbox transactions/links reset cleanly.",
+              "Wrong phrases are blocked; typing exact `RESET` runs `POST /v1/admin/sandbox/reset` and wipes only that merchant's sandbox activity.",
           },
           {
             id: "act04-s01-c5",
             kind: "DIALOG",
-            label: "Global Sandbox Reset confirmation phrase `\"RESET SANDBOX\"` (`POST /sandbox/global-reset`)",
+            label: "Global Sandbox Reset confirmation phrase (`RESET SANDBOX`) & re-seed",
             detail:
-              "On `/sandbox/overview`, open Global Reset dialog, verify wrong confirmation text is blocked, then confirm with `\"RESET SANDBOX\"` (and re-seed demo data afterward via `sbx-seed-demo`).",
+              "Verify Global Reset requires exact `RESET SANDBOX`, wipes Sandbox cleanly without touching Live, and then re-seed demo data.",
+            howTo: [
+              "Return to `http://localhost:5101/sandbox/overview` and click **Global Reset**.",
+              "Verify typing `RESET` alone leaves confirmation blocked; then type exact `RESET SANDBOX` and confirm.",
+              "Refresh your Live Dashboard tab to confirm Live data is untouched.",
+              "Open `/sandbox/merchants` and click **Seed demo** (or run `sbx-seed-demo` in Data Lab) so Sandbox is populated again for upcoming scenes.",
+            ],
             expectedOutcome:
-              "`POST /sandbox/global-reset` wipes and re-initializes the Sandbox plane cleanly while Live data remains 100% untouched.",
+              "Global Reset clears and re-initializes the Sandbox database only after exact `RESET SANDBOX`, Live remains untouched, and re-seeding restores fresh demo fixtures.",
           },
           {
             id: "act04-s01-c6",
             kind: "INVARIANT",
-            label: "`EXECUTION_PLANE=SANDBOX` DB trigger & `503 SANDBOX_NODE_UNAVAILABLE` isolation",
+            label: "Core Sandbox mutual TLS health & fail-closed isolation check",
             detail:
-              "Verify Sandbox DB plane marker/triggers and (in a controlled stop test) stop the Sandbox core briefly while requesting `/sandbox/overview`.",
+              "Confirm Core Sandbox (`:4005`) reports `SANDBOX` independently from Core Live (`:4000`), and verify the fail-closed `503 SANDBOX_NODE_UNAVAILABLE` contract.",
+            howTo: [
+              "Run the mutual TLS command below to confirm Core Sandbox (`:4005`) explicitly identifies itself as `SANDBOX`.",
+              "Inspect the Admin Edge log or config in `.local/codespaces/logs/` to confirm Sandbox routes target `:4005` exclusively (optional advanced test: if you temporarily stop only Core Sandbox and call `/sandbox/overview`, Admin Edge returns HTTP 503 `SANDBOX_NODE_UNAVAILABLE` — remember to restart it immediately via `./scripts/codespaces-start.sh start full`).",
+            ],
+            command:
+              "curl -sf --cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key https://127.0.0.1:4005/health && echo ''",
             expectedOutcome:
-              "When Sandbox core is offline, `admin-edge` returns HTTP `503` with `code: \"SANDBOX_NODE_UNAVAILABLE\"` and never falls back to Live core (`:4000`).",
+              "Core Sandbox reports `SANDBOX` on `:4005`, and Admin Edge never routes Sandbox requests to Live (`:4000`), failing closed with `503 SANDBOX_NODE_UNAVAILABLE` if Sandbox is offline.",
           },
           {
             id: "act04-s01-c7",
             kind: "PARITY",
-            label: "Rust Sandbox Control endpoints contract conformance",
+            label: "Verify Sandbox Control API contracts against Core Sandbox (`:4005`)",
             detail:
-              "Verify `/sandbox/overview`, `/sandbox/merchants`, and seed/reset actions against Sandbox `core-rs` (`:4005`).",
+              "Inspect network responses for Sandbox overview, merchant listing, seeding, and reset to confirm clean JSON contracts.",
+            howTo: [
+              "In browser DevTools -> **Network**, review your recent `/v1/admin/sandbox/overview`, `/v1/admin/sandbox/merchants`, `/seed`, and `/reset` responses.",
+              "Confirm every response returned clean JSON from Core Sandbox (`:4005`) with zero unexpected 500s.",
+            ],
             expectedOutcome:
-              "Same plane isolation, confirm-phrase enforcement, and response envelopes on the Rust stack.",
+              "All Sandbox Control endpoints return documented HTTP 200 JSON responses served by Core Sandbox (`:4005`).",
           },
         ],
         apis: [
@@ -1620,92 +2442,147 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Sandbox plane control, isolation, seeding, and confirmation-guarded resets are served by `core-rs` (`:4005`).",
+          note: "Sandbox overview, merchant seeding, confirmation-phrase reset guards, and physical execution-plane isolation are served natively by Core Sandbox (`core-rs` on `:4005`).",
         },
       },
       {
         id: "act04-s02",
         actId: "act-04",
         sceneTitle: "Scene 4.2 · Admin Fake Rails Control Center (5 Tabs)",
-        title: "Admin Fake Rails Control Center — Accounts, Clearing, Chaos, Txns & Webhooks",
+        title: "Control Fake Bank Wallets, Clearing Pools, Chaos Faults, Txns & Webhooks",
         narrative:
-          "Still inside the Admin Portal, Youssef opens `/sandbox/fake-rails` — the embedded control center for Libya's 20 simulated bank & wallet rails. He exercises every single button across all 5 tabs: topping up (`+1,000 LYD`), draining, restoring, creating, resetting, and inspecting simulated payer Accounts; generating bank statements and settling Clearing pools; configuring failure %, latency, auto-approve, and Chaos presets; inspecting and approving/rejecting simulated Transactions; and firing, replaying, or disputing outbound Webhooks.",
+          "Still inside the Admin Portal, Youssef opens `/sandbox/fake-rails` — the embedded control deck for Libya's 20 simulated bank and mobile-wallet rails. Across all 5 tabs, he tops up and drains test payer accounts, generates bank statements and settles clearing pools, injects latency and failure chaos rules (then resets them cleanly), manually approves/rejects pending bank transactions, and fires or replays signed webhooks.",
         portal: "admin-front",
         routePath: "/sandbox/fake-rails",
-        persona: "Youssef El-Kikly (GATEWAY_ADMIN)",
+        persona: "Youssef El-Kikly (Gateway Admin)",
         requiredAuthorities: ["sandbox:read", "sandbox:write"],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Open **Sandbox -> Fake Rails** (`http://localhost:5101/sandbox/fake-rails`).",
+          "Confirm Fake Rails API (`http://127.0.0.1:4104`) is running (you can verify with **Probe Live Stack** on the UAT Studio Dashboard).",
+        ],
+        glossary: [
+          {
+            term: "Fake Payment Rails (`fake-rails-rs`)",
+            meaning:
+              "A realistic local simulator emulating 20 Libyan and card payment rails (Moamalat, Sadad, Edfali, MobiCash, Tadawul, LyPay, etc.) with virtual payer wallets, statements, chaos toggles, and webhooks.",
+          },
+          {
+            term: "Clearing Pool & Settlement Statement",
+            meaning:
+              "Money collected by a simulated bank on behalf of the gateway before the bank generates a periodic statement (CSV/JSON/XLSX) and settles the funds.",
+          },
+          {
+            term: "Chaos Injection",
+            meaning:
+              "Deliberately configuring a simulated bank rail to add latency, fail a percentage of calls, or reset TCP sockets so engineers can test circuit breakers and retry handling on demand.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Waiting for real Libyan banks to trigger rare failure modes — insufficient funds, 8-second timeouts, settlement statement mismatches, or duplicate webhooks — would make thorough QA impossible. Embedding the Fake Rails Control Center right inside Admin Portal gives operators deterministic, repeatable control over every simulated bank rail.",
+            "Waiting for real Libyan banks to trigger edge cases like insufficient funds, 8-second timeouts, or duplicate webhooks would make reliable QA impossible. Embedding the Fake Rails Control Center directly inside the Admin Portal lets engineers reproduce any bank behavior on demand.",
           underTheHood:
-            "`admin-edge` proxies `/v1/admin/sandbox/fake-rails/*` to `fake-rails-rs` (`:4104`, `DEV-045`). Each simulated rail maintains virtual customer accounts, per-rail clearing pools, programmable chaos rules (failure probability, fixed/jitter latency, HTTP 5xx/timeout/socket-reset faults, auto-approval toggles), transaction state machines, and a persistent `fake_webhook_deliveries` queue.",
+            "Admin Edge proxies `/v1/admin/sandbox/fake-rails/*` to `fake-rails-rs` on `http://127.0.0.1:4104`. Each emulated rail maintains decimal payer balances, per-rail clearing pools, programmable chaos rules, transaction state machines, and a webhook delivery log.",
           keyInvariants: [
-            "Every simulated payer balance and clearing pool uses exact Decimal arithmetic (no JS float drift).",
-            "Chaos rules apply per rail/phase so injecting faults on `sadad` never breaks unrelated `moamalat` tests unless a global preset is selected.",
-            "Resetting accounts restores the exact 5 deterministic personas per rail cleanly.",
-            "Dispute and webhook replay actions record full delivery attempts in the Webhooks tab.",
+            "All simulated payer balances and clearing totals use exact Decimal math.",
+            "Chaos settings apply per rail so faulting `sadad` never breaks unrelated `moamalat` tests unless a global preset is selected.",
+            "Resetting accounts restores the exact 5 standard test personas per rail cleanly.",
+            "Firing, replaying, or disputing a webhook records full HTTP status, latency, and signature headers in the Webhooks tab.",
           ],
           guideRefs: ["book-5-chapter-5.1", "book-7-chapter-7.1"],
           academyRefs: ["GATEWAY_ADMIN", "OPERATOR"],
           watchOutFor: [
-            "Always reset Chaos presets back to `Healthy / Normal` at the end of this scene so subsequent Checkout & Reconciliation acts don't hit leftover fault injection!",
+            "IMPORTANT: Reset Chaos presets back to **Healthy / Normal** at the end of check 3! Leaving fault injection turned on will cause random failures in later Checkout and Reconciliation acts.",
           ],
         },
         checks: [
           {
             id: "act04-s02-c1",
             kind: "UI_BUTTON",
-            label: "Accounts tab — `+1,000 LYD`, `Drain`, `Restore`, `Create`, `Reset` & `Inspect` drawer",
+            label: "Accounts tab — Top up, Drain, Restore, Create, Inspect & Reset",
             detail:
-              "On `/sandbox/fake-rails` -> Accounts tab, click `+1,000 LYD`, `Drain`, and `Restore` on a persona account, open its `Inspect` drawer, create a custom payer account via `Create`, and test `Reset`.",
+              "Exercise every account management button on the Fake Rails Accounts tab using seeded test payer `0910000001`.",
+            howTo: [
+              "On `http://localhost:5101/sandbox/fake-rails`, open the **Accounts** tab and locate a seeded payer account (such as funded wallet `0910000001`).",
+              "Click **+1,000 LYD** and verify the balance increases cleanly; click **Drain** to zero it out; click **Restore** to bring the balance back.",
+              "Click **Inspect** on that account to view its drawer (status, daily limit usage, and recent hits).",
+              "Click **Create** to add a custom test payer (for example `0910099999`), then click **Reset** to verify default seeded accounts restore cleanly.",
+            ],
             expectedOutcome:
-              "Balances update accurately in Decimal LYD; `Inspect` drawer displays account status, daily limit usage, and recent ledger hits; `Create` adds a new test payer; `Reset` restores default seeded balances.",
+              "Every balance mutation updates accurately in Decimal LYD, Inspect opens cleanly, custom creation works, and Reset restores the seeded test accounts.",
           },
           {
             id: "act04-s02-c2",
             kind: "UI_BUTTON",
-            label: "Clearing tab — Pools, `Generate Statement` & `Settle`",
+            label: "Clearing tab — Pools, Generate Statement & Settle",
             detail:
-              "Switch to the Clearing tab, inspect per-rail clearing pool totals, click `Generate Statement` for a rail, then click `Settle`.",
+              "Inspect per-rail clearing pools, generate a bank settlement statement, and settle unsettled funds.",
+            howTo: [
+              "Switch to the **Clearing** tab on `http://localhost:5101/sandbox/fake-rails`.",
+              "Inspect the per-rail clearing pool balances.",
+              "Click **Generate Statement** on a rail and confirm downloadable CSV/XLSX/JSON statement output.",
+              "Click **Settle** on a rail with unsettled funds (or test the Settle control) and verify the pool status/balance updates.",
+            ],
             expectedOutcome:
-              "Statement generates with downloadable CSV/XLSX/JSON artifacts; `Settle` transitions unsettled pool funds cleanly and updates pool balance.",
+              "Statements generate cleanly with downloadable artifacts, and **Settle** updates clearing pool balances accurately.",
           },
           {
             id: "act04-s02-c3",
             kind: "DIALOG",
-            label: "Chaos tab — Scenario Modal, failure %, latency, auto-approve & presets",
+            label: "Chaos tab — Failure %, latency, auto-approve & presets (then reset Healthy)",
             detail:
-              "Switch to the Chaos tab, open the Scenario Modal for a rail, adjust failure %, latency ms, and auto-approve toggle, apply a Chaos preset (e.g., Timeout Storm / Partial Degradation), then reset back to Healthy.",
+              "Configure per-rail chaos rules and apply a chaos preset, then cleanly reset back to Healthy.",
+            howTo: [
+              "Switch to the **Chaos** tab on `http://localhost:5101/sandbox/fake-rails`.",
+              "Open the scenario editor for one rail (such as `sadad`), adjust failure % (e.g. `25`), latency ms (e.g. `500`), and toggle auto-approve, then save.",
+              "Apply a named Chaos preset (such as Partial Degradation or Timeout Storm) and verify the matrix updates.",
+              "Click the **Healthy / Reset** preset right afterward so zero leftover faults remain active.",
+            ],
             expectedOutcome:
-              "Chaos parameters persist and visibly reflect in the Chaos matrix; applying a preset updates rail rules atomically and resets cleanly afterward.",
+              "Per-rail chaos settings and presets persist immediately in the Chaos matrix and reset cleanly back to Healthy.",
           },
           {
             id: "act04-s02-c4",
             kind: "UI_BUTTON",
-            label: "Transactions tab — `Inspect`, `Approve` & `Reject`",
+            label: "Transactions tab — Inspect, Approve & Reject",
             detail:
-              "Switch to the Transactions tab, open `Inspect` on a pending/push-approval transaction, and test manual `Approve` on one pending txn and `Reject` on another.",
+              "Inspect simulated bank transactions and test manual Approve and Reject controls on pending transactions.",
+            howTo: [
+              "Switch to the **Transactions** tab on `http://localhost:5101/sandbox/fake-rails`.",
+              "Click **Inspect** on a transaction to view its full protocol payload and state timeline.",
+              "If a pending transaction is listed (or after initiating a push/pending test payment), test **Approve** on one pending transaction and **Reject** on another.",
+            ],
             expectedOutcome:
-              "`Inspect` shows full protocol payload & state history; `Approve`/`Reject` transitions the simulated transaction and enqueues the matching webhook notification.",
+              "Inspect displays full protocol details, and Approve/Reject transitions the simulated transaction state and enqueues its outbound webhook.",
           },
           {
             id: "act04-s02-c5",
             kind: "UI_BUTTON",
-            label: "Webhooks tab — `Fire`, `Replay` & `Dispute`",
+            label: "Webhooks tab — Fire, Replay & Dispute callbacks",
             detail:
-              "Switch to the Webhooks tab, manually `Fire` a callback for a transaction, `Replay` an existing delivery row, and trigger a simulated `Dispute` webhook.",
+              "Trigger manual webhook delivery, replay an existing callback, and fire a simulated dispute webhook.",
+            howTo: [
+              "Switch to the **Webhooks** tab on `http://localhost:5101/sandbox/fake-rails`.",
+              "Click **Fire** to send a callback for a transaction, then click **Replay** on an existing delivery row.",
+              "Trigger a simulated **Dispute** webhook and inspect the newly appended rows in the delivery log.",
+            ],
             expectedOutcome:
-              "Each action appends a delivery row showing target URL, HTTP response code, latency, and signature headers.",
+              "Each action appends a delivery attempt showing destination URL, HTTP status code, latency, and signature headers.",
           },
           {
             id: "act04-s02-c6",
             kind: "PARITY",
-            label: "Rust `fake-rails-rs` port & control API contract conformance (`DEV-045`)",
+            label: "Verify Fake Rails API health on port 4104",
             detail:
-              "Verify `/sandbox/fake-rails` operates against `fake-rails-rs` on default port `:4104`.",
+              "Confirm `fake-rails-rs` responds directly on `http://127.0.0.1:4104` and powers all 5 Admin Fake Rails tabs cleanly.",
+            howTo: [
+              "Run the command below to check the direct health endpoint on `http://127.0.0.1:4104/health`.",
+              "Confirm in browser DevTools -> **Network** that all 5 tabs on `/sandbox/fake-rails` loaded with HTTP 200.",
+            ],
+            command: "curl -sf http://127.0.0.1:4104/health && echo ''",
             expectedOutcome:
-              "All 5 tabs load and execute actions cleanly on port `:4104`; transport, RSA_SHA256 and XLSX contracts are checked in Scene 4.3.",
+              "`fake-rails-rs` responds with HTTP 200 on port `4104`, and all 5 Admin Fake Rails tabs work cleanly without errors.",
           },
         ],
         apis: [
@@ -1740,101 +2617,159 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "`fake-rails-rs` runs on port `:4104` with the full Admin Control surface; RSA_SHA256 signing, real TCP reset, optional TLS/mTLS and numeric XLSX amount/fee cells are implemented.",
+          note: "`fake-rails-rs` runs on `http://127.0.0.1:4104` serving all 5 Admin Control tabs with native RSA-SHA256 signing, real TCP socket resets, optional TLS/mTLS, and numeric Excel statement cells.",
         },
       },
       {
         id: "act04-s03",
         actId: "act-04",
         sceneTitle: "Scene 4.3 · Standalone Fake Rails Tester Portal, 20 Protocols & Personas",
-        title: "Standalone Fake Rails Tester Portal, 20 Protocols & 5 Customer Personas",
+        title: "Tour the Standalone Fake Rails Tester Portal (`:5104`), 20 Rails & 5 Payer Personas",
         narrative:
-          "Youssef now opens the standalone Fake Rails Tester Portal (`fake-rails-front` on `:5104`), signing into `/login` and touring `/dashboard`, `/transactions`, `/chaos-matrix`, `/statements`, and the simulated payer screens (`/hosted/redirect/:sessionId` and `/hosted/widget-frame`). He audits all 20 emulated protocols and their 5 seeded customer personas per rail (High-Balance 50k, Standard 1.5k, Low Balance 5 LYD, Near Daily Limit 45/50 LYD, Frozen), verifies the 3 hidden background loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`), documents `BUG-09` nuances (`ly_pay`/`cbl_lypay`, `evopay`/`evo_pay`, and default webhook `/webhook/` path segment), and confirms the native Rust transport, signing and XLSX contracts.",
+          "Youssef now opens the standalone Fake Rails Tester Portal at `http://localhost:5104` — a completely separate bank-side simulator web app. He signs in as `tester_admin`, tours the Dashboard, Transactions, Chaos Matrix, Statements, and hosted bank redirect/widget screens, audits all 20 emulated rails and their 5 built-in payer personas, checks the 3 background loops, and documents the known aliasing/webhook-path quirk (`BUG-09`).",
         portal: "fake-rails-front",
         routePath: "/dashboard",
-        persona: "Youssef El-Kikly (GATEWAY_ADMIN / Rails Engineer)",
+        persona: "Youssef El-Kikly (Gateway Admin / Rails Engineer)",
         requiredAuthorities: [],
         estimatedMinutes: 18,
+        beforeYouStart: [
+          "Run `./scripts/codespaces-start.sh credentials` to get the password for the Fake Rails Tester Portal user `tester_admin`.",
+          "Open `http://localhost:5104/login` in your browser.",
+          "Remember the quick test payer phones: `0910000001` (funded wallet) and `0919999999` (unknown payer).",
+        ],
+        glossary: [
+          {
+            term: "5 Seeded Payer Personas",
+            meaning:
+              "Every simulated rail automatically includes 5 test customers so you can reproduce every outcome on demand: High-Balance (50,000 LYD), Standard (1,500 LYD), Low Balance (5 LYD), Near Daily Limit (45/50 LYD), and Frozen.",
+          },
+          {
+            term: "Hosted Redirect & Widget Frame Emulators",
+            meaning:
+              "Fake bank web pages (`/hosted/redirect/:sessionId` and `/hosted/widget-frame`) that mimic a bank's 3DS/OTP redirect screen or embedded card iframe during checkout.",
+          },
+          {
+            term: "Fake Rails Background Loops",
+            meaning:
+              "Three automatic timers inside `fake-rails-rs`: `AutoApprovalScheduler` (auto-approves push/QR payments after a delay), `holdSweeper` (expires stale holds), and `WebhookDispatcher` (delivers signed webhooks with retries).",
+          },
+        ],
         learning: {
           whyItExists:
-            "Engineers debugging protocol-level flows (bank redirect pages, embedded widget iframes, 3DS/OTP handshakes, async push-approval timers, and bank statement formats) need a dedicated bank-side simulator UI completely separate from the gateway Admin Portal.",
+            "When debugging low-level bank handshakes — redirect callbacks, embedded iframes, auto-approval delays, or CSV/XLSX bank statement formats — engineers need a bank-side cockpit separate from the payment gateway's own Admin Portal.",
           underTheHood:
-            "`fake-rails-front` (`:5104`) talks directly to `fake-rails-rs` (`:4104`). It emulates 20 realistic payment protocols (including `moamalat`, `sadad`, `edfali`, `mobicash`, `tadawul`, `ly_pay`/`cbl_lypay`, `onepay`, `tlync`, `mypay`, `dpay`, `mpgs`, `evopay`/`evo_pay`, `neompay`, etc.), seeding 5 deterministic customer personas per rail: (1) High-Balance 50,000 LYD, (2) Standard 1,500 LYD, (3) Low Balance 5 LYD, (4) Near Daily Limit 45/50 LYD, and (5) Frozen. Three internal loops keep async rails alive: `AutoApprovalScheduler` auto-approves push/QR txns after configured delay, `holdSweeper` expires stale authorizations/holds, and `WebhookDispatcher` delivers signed callbacks with retries.",
+            "`fake-rails-front` (`http://localhost:5104`) communicates directly with `fake-rails-rs` (`http://127.0.0.1:4104`). It emulates 20 realistic protocols (including `moamalat`, `sadad`, `edfali`, `mobicash`, `tadawul`, `ly_pay`/`cbl_lypay`, `onepay`, `tlync`, `mypay`, `dpay`, `mpgs`, `evopay`/`evo_pay`, `neompay`, and more) with 5 customer personas per rail and 3 internal background timers.",
           keyInvariants: [
-            "Every rail ships with all 5 canonical payer personas so happy-path, insufficient-funds, daily-limit-exceeded, and frozen-account declines are reproducible in one click.",
-            "`/hosted/redirect/:sessionId` and `/hosted/widget-frame` accurately simulate bank-hosted redirect and embedded widget payer journeys.",
-            "All 3 hidden loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`) run deterministically without leaking handles.",
+            "Every rail exposes all 5 canonical payer personas so success, insufficient funds, daily-limit exceeded, and frozen-account declines are repeatable anytime.",
+            "Hosted bank redirect and embedded widget routes simulate realistic Approve/Decline/Cancel payer interactions.",
+            "All three internal loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`) run on schedule and record delivery outcomes.",
           ],
           guideRefs: ["book-4-chapter-4.1", "book-5-chapter-5.1"],
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
-            "**Known Bug (`BUG-09`):** Watch for gateway code aliasing & webhook URL traps: `ly_pay` vs `cbl_lypay` and `evopay` vs `evo_pay` descriptor/router alignment, plus `WebhookDispatcher.defaultUrlFor()` inserting an extra `/webhook/` segment compared to checkout's `/api/v1/inbound/:gateway/:env/:pathToken` route.",
-            "**Native Rust implementation:** `fake-rails-rs` supports real TCP reset, optional TLS/mTLS, `RSA_SHA256` signing (requires the openssl CLI) and numeric XLSX amount/fee cells.",
+            "Known quirk (`BUG-09`): watch for gateway code alias differences (`ly_pay` vs `cbl_lypay`, `evopay` vs `evo_pay`) and notice that the simulator's default webhook URL generator can include an extra `/webhook/` path segment compared to Checkout's `/api/v1/inbound/:gateway/:env/:pathToken` route — set the explicit target URL when firing manual webhooks.",
+            "Make sure `openssl` is installed if testing RSA-SHA256 webhook signing in check 7.",
           ],
         },
         checks: [
           {
             id: "act04-s03-c1",
             kind: "ROUTE",
-            label: "Standalone Tester Portal login & dashboard (`/login`, `/dashboard` on `:5104`)",
+            label: "Sign into Standalone Fake Rails Tester Portal (`:5104`)",
             detail:
-              "Open `http://localhost:5104/login`, authenticate with the fake-rails portal credentials, and inspect `/dashboard`.",
+              "Authenticate on `http://localhost:5104/login` with `tester_admin` and inspect the simulator Dashboard.",
+            howTo: [
+              "Open `http://localhost:5104/login`.",
+              "Sign in with username `tester_admin` and the password printed by `./scripts/codespaces-start.sh credentials`.",
+              "Inspect `/dashboard` to verify protocol summary cards and background loop indicators load cleanly.",
+            ],
             expectedOutcome:
-              "Portal authenticates cleanly and renders KPI summary cards across all 20 emulated protocols with active loop telemetry.",
+              "Login succeeds cleanly and `/dashboard` displays KPI cards across all 20 emulated rails with zero browser console errors.",
           },
           {
             id: "act04-s03-c2",
             kind: "INVARIANT",
-            label: "20 protocols & 5 seeded customer personas per rail",
+            label: "Verify all 20 emulated protocols & 5 seeded payer personas per rail",
             detail:
-              "Verify the 20 protocol descriptors and confirm each rail seeds all 5 personas: High-Balance (50,000 LYD), Standard (1,500 LYD), Low Balance (5 LYD), Near Daily Limit (45/50 LYD), and Frozen.",
+              "Confirm all 20 protocol descriptors are listed and that each rail ships with the 5 deterministic payer personas.",
+            howTo: [
+              "On `http://localhost:5104/dashboard`, count or browse the 20 emulated rails (including Moamalat, Sadad, Edfali, MobiCash, Tadawul, LyPay, OnePay, etc.).",
+              "Inspect a rail's accounts (such as `sadad` or `edfali`) and verify all 5 personas exist: High-Balance (50,000 LYD), Standard (1,500 LYD), Low Balance (5 LYD), Near Daily Limit (45/50 LYD), and Frozen.",
+            ],
             expectedOutcome:
-              "All 20 rails appear with exact 5-persona balance/limit/status presets ready for deterministic decline & approval testing.",
+              "All 20 rails appear with the exact 5 payer personas (including funded test phone `0910000001`), ready for deterministic approval and decline testing.",
           },
           {
             id: "act04-s03-c3",
             kind: "ROUTE",
-            label: "Transactions, Chaos Matrix & Statements screens (`/transactions`, `/chaos-matrix`, `/statements`)",
+            label: "Transactions, Chaos Matrix & Statements screens on `:5104`",
             detail:
-              "Navigate through `/transactions`, `/chaos-matrix`, and `/statements` on `:5104`; filter transactions, toggle a chaos rule, and download a statement in CSV, JSON, and XLSX.",
+              "Walk through `/transactions`, `/chaos-matrix`, and `/statements`, and download statements in CSV, JSON, and Excel formats.",
+            howTo: [
+              "Click **Transactions** (`http://localhost:5104/transactions`) and filter by rail or status.",
+              "Click **Chaos Matrix** (`http://localhost:5104/chaos-matrix`), toggle a rule briefly, and turn it back off.",
+              "Click **Statements** (`http://localhost:5104/statements`), generate/download a statement in CSV, JSON, and XLSX formats, and confirm their totals match.",
+            ],
             expectedOutcome:
-              "All 3 operational screens load cleanly with zero console errors; CSV/JSON/XLSX statements download with matching totals.",
+              "All three screens load cleanly with zero console errors, and CSV, JSON, and XLSX statement downloads contain matching totals.",
           },
           {
             id: "act04-s03-c4",
             kind: "ROUTE",
-            label: "Hosted payer emulator routes (`/hosted/redirect/:sessionId`, `/hosted/widget-frame`)",
+            label: "Hosted bank redirect & embedded widget emulator screens",
             detail:
-              "Initiate a simulated redirect session and embedded widget session and load `/hosted/redirect/:sessionId` and `/hosted/widget-frame`.",
+              "Verify the bank-hosted redirect page (`/hosted/redirect/:sessionId`) and embedded widget iframe (`/hosted/widget-frame`) render interactive payer controls.",
+            howTo: [
+              "From the Fake Rails Tester Portal (or by starting a sandbox redirect/widget test session), open a simulated redirect URL `http://localhost:5104/hosted/redirect/:sessionId`.",
+              "Verify the simulated bank screen offers **Approve**, **Decline**, and **Cancel** buttons.",
+              "Open `http://localhost:5104/hosted/widget-frame` (or trigger a widget session) and verify the card/OTP prompt renders cleanly.",
+            ],
             expectedOutcome:
-              "Simulated bank redirect page allows Approve/Decline/Cancel with browser return callback; widget frame renders interactive card/OTP prompt cleanly inside iframe.",
+              "Both hosted payer emulator screens render cleanly and simulate Approve/Decline/Cancel flows accurately.",
           },
           {
             id: "act04-s03-c5",
             kind: "WORKER",
-            label: "3 hidden background loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`)",
+            label: "Verify 3 background loops (AutoApproval, Hold Sweeper, Webhook Dispatcher)",
             detail:
-              "Enable auto-approve on a push/QR rail and create a pending txn (testing `AutoApprovalScheduler`), create an expiring hold (testing `holdSweeper`), and confirm `WebhookDispatcher` dispatches and logs retries.",
+              "Confirm the three automatic background timers inside `fake-rails-rs` run on schedule and update transaction and webhook states.",
+            howTo: [
+              "On `/chaos-matrix`, enable auto-approve (with a short delay) on a push/QR rail, initiate a pending test transaction, and watch `AutoApprovalScheduler` approve it automatically.",
+              "Inspect the Webhooks log to confirm `WebhookDispatcher` recorded delivery and retry attempts.",
+              "Check `.local/codespaces/logs/` using the command below to verify background loop activity (and turn auto-approve back to its default afterward if needed).",
+            ],
+            command:
+              "grep -Ei 'AutoApproval|holdSweeper|WebhookDispatcher|fake-rails' .local/codespaces/logs/*.log 2>/dev/null | tail -n 20",
             expectedOutcome:
-              "All three loops fire on schedule, transitioning transaction states and persisting delivery outcomes in `fake_webhook_deliveries`.",
+              "All three background loops fire cleanly on schedule, transitioning pending/hold states and logging webhook deliveries.",
           },
           {
             id: "act04-s03-c6",
             kind: "INVARIANT",
-            label: "`BUG-09` audit — `ly_pay`/`cbl_lypay`, `evopay`/`evo_pay` & `/webhook/` path segment",
+            label: "Audit known aliasing & default webhook path quirk (`BUG-09`)",
             detail:
-              "Test routing and statement lookup for `ly_pay`/`cbl_lypay` and `evopay`/`evo_pay`, and inspect the default webhook target URL generated by `WebhookDispatcher.defaultUrlFor()` vs `/api/v1/inbound/:gateway/:env/:pathToken`.",
+              "Check rail code aliases (`ly_pay`/`cbl_lypay`, `evopay`/`evo_pay`) and inspect the default webhook destination URL format.",
+            howTo: [
+              "In `/transactions` and `/statements` on `http://localhost:5104`, look up rails `ly_pay`/`cbl_lypay` and `evopay`/`evo_pay` to check whether aliased lookups resolve cleanly.",
+              "Open the Webhook firing form and inspect the pre-filled default webhook URL — compare it against Checkout Edge's inbound route `/api/v1/inbound/:gateway/:env/:pathToken`.",
+              "Record whether the pre-filled URL contains an extra `/webhook/` segment (`BUG-09`) that requires overriding manually.",
+            ],
             expectedOutcome:
-              "Confirm whether aliased routes (`cbl_lypay`, `evo_pay`) resolve properly and record `BUG-09` if default webhook URL includes the extra `/webhook/` segment requiring explicit target override.",
+              "Aliased rails are audited and any extra `/webhook/` path segment in the default webhook URL is clearly noted per `BUG-09`.",
           },
           {
             id: "act04-s03-c7",
             kind: "PARITY",
-            label: "Native `fake-rails-rs` transport, signing & XLSX contract",
+            label: "Verify real TCP reset, RSA-SHA256 signing & numeric XLSX cells",
             detail:
-              "When running `fake-rails-rs`, test `SOCKET_RESET` chaos mode, RSA_SHA256 webhook signing, optional TLS/mTLS, and inspect generated XLSX statement cells.",
+              "Confirm `fake-rails-rs` performs genuine TCP socket resets under `SOCKET_RESET` chaos, signs RSA-SHA256 webhooks, and writes numeric Excel amount/fee cells.",
+            howTo: [
+              "Inspect the downloaded `.xlsx` statement from check 3 in a spreadsheet viewer (or quick script) to verify amount and fee cells are stored as numbers rather than text strings.",
+              "Verify `openssl version` is available in your environment (used for RSA-SHA256 signing) and optionally test a rail set briefly to `SOCKET_RESET` chaos mode with `curl` to see the TCP connection reset without an HTTP response (then clear `SOCKET_RESET` immediately).",
+            ],
+            command: "openssl version",
             expectedOutcome:
-              "`SOCKET_RESET` terminates the TCP connection without an HTTP response, `RSA_SHA256` signs and verifies with the openssl CLI, XLSX writes numeric amount/fee cells, and CSV/JSON remain byte-exact.",
+              "`SOCKET_RESET` drops the TCP connection cleanly, RSA-SHA256 signing succeeds with `openssl`, XLSX amount/fee cells are numeric, and CSV/JSON totals match.",
           },
         ],
         apis: [
@@ -1857,7 +2792,7 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "`fake-rails-rs` implements all 20 protocols and 5 personas with native transport, RSA_SHA256 signing, real TCP reset and numeric XLSX amount/fee cells.",
+          note: "`fake-rails-rs` implements all 20 emulated protocols, 5 customer personas per rail, real TCP socket reset chaos, RSA-SHA256 webhook signing, and numeric Excel statement cells.",
         },
         knownBugIds: ["BUG-09"],
       },
@@ -1865,94 +2800,148 @@ export const ACTS_01_04: StoryAct[] = [
         id: "act04-s04",
         actId: "act-04",
         sceneTitle: "Scene 4.4 · Admin Sandbox Live Mirror (34 Mirrored Routes)",
-        title: "Admin Sandbox Live Mirror (34 Mirrored Routes)",
+        title: "Navigate the Amber-Bannered Admin Sandbox Mirror & Return Cleanly to Live",
         narrative:
-          "To wrap up Act 4, Nadia steps into the Admin Sandbox Live Mirror — opening `/sandbox/mirror/dashboard`, `/sandbox/mirror/merchants`, `/sandbox/mirror/transactions`, and representative routes across all 34 mirrored admin screens. She verifies the unmistakable amber `SandboxBanner` pinned at the top of the viewport, watches Axios automatically rewrite `v1/admin/*` API requests into `v1/admin/sandbox/mirror/*` so every screen operates live against the Sandbox core, and clicks `Exit sandbox` to prove a crisp return to `/dashboard?live=1` with zero stale Sandbox state.",
+          "To wrap up Act 4, Nadia steps inside the Admin Sandbox Live Mirror (`/sandbox/mirror/dashboard` and its 33 sibling screens). Instead of maintaining a second admin app, every operational screen is mirrored safely against Sandbox Core (`:4005`) beneath an unmistakable amber warning banner at the top of the viewport. She confirms that every API call automatically routes through `/v1/admin/sandbox/mirror/*`, proves writes stay isolated to Sandbox, and clicks **Exit sandbox** to return cleanly to Live.",
         portal: "admin-front",
         routePath: "/sandbox/mirror/dashboard",
-        persona: "Nadia Al-Werfalli (OPERATOR) & Tariq Al-Mansouri (GATEWAY_ADMIN)",
+        persona: "Nadia Al-Werfalli (Operations Lead) & Tariq Al-Mansouri (Gateway Admin)",
         requiredAuthorities: ["sandbox:read", "stats:read"],
         estimatedMinutes: 14,
+        beforeYouStart: [
+          "Sign into the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Make sure Sandbox has seeded demo data (if you ran Global Reset in Scene 4.1, verify you re-seeded via **Seed demo**).",
+          "Open browser DevTools -> **Network** so you can watch API URLs automatically switch between `/v1/admin/sandbox/mirror/...` and `/v1/admin/...`.",
+        ],
+        glossary: [
+          {
+            term: "Admin Sandbox Mirror (34 Routes)",
+            meaning:
+              "A full mirrored version of 34 Admin Portal screens under `/sandbox/mirror/*` that lets operators inspect sandbox merchants, wallets, transactions, approvals, ledgers, gateways, and reports using the exact same UI.",
+          },
+          {
+            term: "Amber Sandbox Banner",
+            meaning:
+              "A persistent amber bar pinned across the top of the screen whenever you are inside `/sandbox/mirror/*` so you can never confuse test Sandbox data with Live production data.",
+          },
+          {
+            term: "Automatic Mirror API Prefixing",
+            meaning:
+              "While in Mirror mode, the Admin Portal's HTTP client automatically rewrites every `/v1/admin/...` API call into `/v1/admin/sandbox/mirror/...`, which Admin Edge forwards exclusively to Core Sandbox (`:4005`).",
+          },
+        ],
         learning: {
           whyItExists:
-            "Operators should never have to learn a separate second admin portal just to inspect sandbox merchants, sandbox wallets, sandbox journal entries, or sandbox operator cases. The 34-route Live Mirror reuses the exact same Vue 3.6 screens while visually telegraphing Sandbox mode with an amber banner and automatically prefixing every API call to the isolated Sandbox plane.",
+            "Operators should never have to learn a separate second admin tool just to debug sandbox wallets, sandbox ledger entries, or sandbox operator cases. Mirroring the same 34 Admin screens beneath an unmistakable amber banner with automatic API prefixing makes Sandbox inspection effortless and safe.",
           underTheHood:
-            "`admin-front/src/router/index.ts` mounts 34 `/sandbox/mirror/*` routes (`dashboard`, `merchants`, `merchants/:id`, `wallets`, `wallets/:id`, `applications`, `transactions`, `approvals`, `audit-logs`, `operator-cases`, `operator-cases/:id`, `disputes`, `adjustments`, `cashouts`, `reconciliation`, `finance/{pricing,profitability,liquidity,journal-entries,invariant}`, `credential-sets`, `gateways`, `gateways/wizard/:id`, `rails`, `routes`, `reports/{catalog,studio,chrome,needs-migration,chrome/needs-migration,merchant-reports}`, `settings/platform`, `system/{jobs-outbox,object-storage}`). While active, the Axios interceptor (`admin-front/src/state/sandbox/index.ts`) rewrites `v1/admin/*` URLs to `v1/admin/sandbox/mirror/*`, which `admin-edge` forwards to Sandbox `core-rs` (`:4005`). Clicking `Exit sandbox` clears sandbox mode and navigates to `/dashboard?live=1`.",
+            "The Admin Portal mounts 34 `/sandbox/mirror/*` routes spanning core ops (dashboard, merchants, wallets, applications, transactions, approvals, audit logs, operator cases, disputes, adjustments, cashouts, reconciliation), finance, catalog (gateways, wizard, credentials, rails, routes), reports, and system ops. An HTTP interceptor automatically rewrites `v1/admin/*` requests to `v1/admin/sandbox/mirror/*` while inside mirror mode. Clicking **Exit sandbox** clears mirror mode and routes to `/dashboard?live=1`.",
           keyInvariants: [
-            "Every `/sandbox/mirror/*` route renders the unmistakable amber `SandboxBanner` so an operator can never mistake Sandbox data for Live production.",
-            "Axios interceptor rewrites all `v1/admin/*` calls to `v1/admin/sandbox/mirror/*` (never leaking a mutating request into Live core while inside mirror mode).",
-            "Clicking `Exit sandbox` routes to `/dashboard?live=1` and immediately restores plain `v1/admin/*` Live routing without requiring a full browser reload.",
-            "All 34 mirrored routes mount cleanly without broken sidebar links or cross-plane cache bleed.",
+            "Every `/sandbox/mirror/*` screen displays the persistent amber Sandbox banner so operators never confuse Sandbox with Live.",
+            "Every domain API call inside Mirror mode carries the `/v1/admin/sandbox/mirror/` prefix — zero unprefixed Live domain calls leak out.",
+            "Clicking **Exit sandbox** navigates to `/dashboard?live=1` and immediately restores plain `/v1/admin/*` Live routing without needing a hard browser refresh.",
+            "All 34 mirrored routes mount cleanly without broken links or cross-plane cache bleed.",
           ],
           guideRefs: ["book-1-chapter-1.2"],
           academyRefs: ["OPERATOR", "GATEWAY_ADMIN"],
           watchOutFor: [
-            "Verify in browser DevTools Network tab that `GET /v1/admin/sandbox/mirror/stats/overview` is called inside mirror mode, and `GET /v1/admin/stats/overview` is called immediately after clicking `Exit sandbox`.",
+            "Always click **Exit sandbox** at the end of check 6 so you return cleanly to Live mode before starting Act 5!",
           ],
         },
         checks: [
           {
             id: "act04-s04-c1",
             kind: "ROUTE",
-            label: "Amber `SandboxBanner` & Mirror entry (`/sandbox/mirror/dashboard`)",
+            label: "Enter Sandbox Mirror & verify persistent amber banner",
             detail:
-              "Enter Mirror mode from `/sandbox/overview` (or navigate directly to `/sandbox/mirror/dashboard`) and inspect the shell chrome.",
+              "Open `/sandbox/mirror/dashboard` and confirm the unmistakable amber Sandbox warning bar and Sandbox-scoped KPIs appear.",
+            howTo: [
+              "From `http://localhost:5101/sandbox/overview`, click the button to enter **Sandbox Mirror** (or navigate directly to `http://localhost:5101/sandbox/mirror/dashboard`).",
+              "Verify the bright amber Sandbox banner sits persistently at the top of the screen with an **Exit sandbox** button.",
+              "Check that dashboard metrics reflect your Sandbox data rather than Live production totals.",
+            ],
             expectedOutcome:
-              "High-visibility amber `SandboxBanner` renders persistently at the top of the Admin shell with `Exit sandbox` CTA, and dashboard KPIs reflect Sandbox-only figures.",
+              "The amber Sandbox banner renders clearly across the top of the shell with an **Exit sandbox** button, and Dashboard KPIs show Sandbox-only figures.",
           },
           {
             id: "act04-s04-c2",
             kind: "API",
-            label: "Axios `v1/admin/*` -> `v1/admin/sandbox/mirror/*` auto-prefixing",
+            label: "Verify automatic `/v1/admin/sandbox/mirror/*` API URL rewriting",
             detail:
-              "Open browser DevTools Network tab while navigating `/sandbox/mirror/dashboard`, `/sandbox/mirror/merchants`, and `/sandbox/mirror/transactions`.",
+              "Confirm in browser DevTools that every API call inside Mirror mode automatically includes the `/v1/admin/sandbox/mirror/` prefix.",
+            howTo: [
+              "Keep browser DevTools -> **Network** open and clear the request log.",
+              "Navigate across `/sandbox/mirror/dashboard`, `/sandbox/mirror/merchants`, and `/sandbox/mirror/transactions`.",
+              "Inspect the URL of every domain API call — verify you see `/v1/admin/sandbox/mirror/stats/overview`, `/v1/admin/sandbox/mirror/merchants`, and `/v1/admin/sandbox/mirror/transactions`.",
+            ],
             expectedOutcome:
-              "Every admin API call is automatically rewritten to `/v1/admin/sandbox/mirror/...`; zero unprefixed `/v1/admin/...` domain requests fire while in mirror mode.",
+              "Every domain API request automatically carries the `/v1/admin/sandbox/mirror/` prefix; zero unprefixed `/v1/admin/*` domain calls fire while in Mirror mode.",
           },
           {
             id: "act04-s04-c3",
             kind: "ROUTE",
-            label: "Core operations mirror routes (`merchants`, `wallets`, `transactions`, `operator-cases`, `approvals`, `audit-logs`)",
+            label: "Core operations mirror routes (merchants, wallets, transactions, cases, approvals, audit)",
             detail:
-              "Visit `/sandbox/mirror/merchants`, `/sandbox/mirror/wallets`, `/sandbox/mirror/transactions`, `/sandbox/mirror/operator-cases`, `/sandbox/mirror/approvals`, and `/sandbox/mirror/audit-logs`.",
+              "Spot-check the 6 primary operational screens inside Mirror mode and confirm sidebar links stay scoped inside `/sandbox/mirror/*`.",
+            howTo: [
+              "Using the sidebar (or URL bar), visit `/sandbox/mirror/merchants`, `/sandbox/mirror/wallets`, `/sandbox/mirror/transactions`, `/sandbox/mirror/operator-cases`, `/sandbox/mirror/approvals`, and `/sandbox/mirror/audit-logs`.",
+              "Verify the amber Sandbox banner remains visible on every screen and clicking sidebar links never accidentally drops you back onto a Live URL.",
+            ],
             expectedOutcome:
-              "All 6 screens load Sandbox data cleanly, keep links scoped inside `/sandbox/mirror/*`, and maintain the amber `SandboxBanner`.",
+              "All 6 operational screens load Sandbox records cleanly with persistent amber banner and Sandbox-scoped navigation.",
           },
           {
             id: "act04-s04-c4",
             kind: "ROUTE",
-            label: "Finance, Catalog, Reports & System mirror routes (coverage across all 34 routes)",
+            label: "Finance, Catalog, Reports & System mirror routes (34-route coverage)",
             detail:
-              "Spot-check Finance (`/sandbox/mirror/finance/invariant`, `/journal-entries`), Catalog (`/sandbox/mirror/gateways`, `/routes`), Reports (`/sandbox/mirror/reports/catalog`), and System (`/sandbox/mirror/settings/platform`, `/system/jobs-outbox`, `/system/object-storage`).",
+              "Spot-check representative routes across Finance, Catalog, Reports, and System inside Mirror mode.",
+            howTo: [
+              "Visit Finance mirror routes: `/sandbox/mirror/finance/invariant` and `/sandbox/mirror/finance/journal-entries`.",
+              "Visit Catalog mirror routes: `/sandbox/mirror/gateways` and `/sandbox/mirror/routes`.",
+              "Visit Reports and System mirror routes: `/sandbox/mirror/reports/catalog`, `/sandbox/mirror/settings/platform`, `/sandbox/mirror/system/jobs-outbox`, and `/sandbox/mirror/system/object-storage`.",
+            ],
             expectedOutcome:
-              "All sampled route groups out of the 34 registered mirror routes render Sandbox-scoped state cleanly with zero 404s or Live plane leakage.",
+              "Every sampled route group out of the 34 registered mirror routes renders Sandbox-scoped state cleanly with zero 404 errors.",
           },
           {
             id: "act04-s04-c5",
             kind: "INVARIANT",
-            label: "Cross-plane write isolation inside Mirror mode",
+            label: "Prove writes inside Sandbox Mirror never affect Live",
             detail:
-              "Trigger a safe read/write action inside `/sandbox/mirror/settings/platform` or `/sandbox/mirror/merchants/:id`, then verify Live `/settings/platform` or `/merchants` is unaffected.",
+              "Save a harmless setting edit inside `/sandbox/mirror/settings/platform` and prove Live `/settings/platform` stays completely unchanged.",
+            howTo: [
+              "Inside Mirror mode, open `http://localhost:5101/sandbox/mirror/settings/platform` and create or edit a harmless test setting (for example `uat.mirror.only = sandbox-value`).",
+              "Open Live `http://localhost:5101/settings/platform` in a separate tab (or after exiting Mirror mode) and search for `uat.mirror.only`.",
+            ],
             expectedOutcome:
-              "Mutation commits strictly to the Sandbox database (`EXECUTION_PLANE=SANDBOX`) and never appears on Live.",
+              "The edit commits cleanly inside the Sandbox database and does NOT exist on Live.",
           },
           {
             id: "act04-s04-c6",
             kind: "UI_BUTTON",
-            label: "`Exit sandbox` -> `/dashboard?live=1` plane switch verification",
+            label: "Click Exit sandbox -> return to `/dashboard?live=1` with Live API routing",
             detail:
-              "Click `Exit sandbox` on the amber `SandboxBanner` and inspect both the URL bar and DevTools Network tab.",
+              "Confirm that clicking Exit sandbox immediately drops the amber banner and restores plain Live `/v1/admin/*` API requests.",
+            howTo: [
+              "Clear browser DevTools -> **Network**, then click **Exit sandbox** on the amber Sandbox banner.",
+              "Check the browser address bar to confirm it navigates to `http://localhost:5101/dashboard?live=1` and the amber banner disappears immediately.",
+              "Inspect DevTools -> **Network** to confirm the freshly fired overview request goes to `/v1/admin/stats/overview` (no `/sandbox/mirror/` prefix).",
+            ],
             expectedOutcome:
-              "Router navigates to `/dashboard?live=1`, amber `SandboxBanner` disappears immediately, and subsequent API calls target Live `/v1/admin/*` endpoints with refreshed Live data.",
+              "The app returns cleanly to `/dashboard?live=1`, the amber banner disappears immediately, and subsequent API calls target Live `/v1/admin/*` endpoints with fresh Live data.",
           },
           {
             id: "act04-s04-c7",
             kind: "PARITY",
-            label: "Rust Sandbox Mirror proxy contract conformance",
+            label: "Verify Admin Edge mirror proxy against Core Sandbox (`:4005`)",
             detail:
-              "Test `/sandbox/mirror/dashboard`, `/sandbox/mirror/merchants`, and `/sandbox/mirror/transactions` when `admin-edge` targets Sandbox `core-rs` (`:4005`).",
+              "Confirm mirrored dashboard, merchants, and transactions responses match their Live API schemas while serving Sandbox data from `:4005`.",
+            howTo: [
+              "Compare the JSON shape of `GET /v1/admin/sandbox/mirror/stats/overview` (captured during check 2) with `GET /v1/admin/stats/overview` (captured after exiting in check 6).",
+              "Confirm both return identical response structures backed by their respective Core engines (`:4005` vs `:4000`).",
+            ],
             expectedOutcome:
-              "Mirrored routes return the same screens as their live counterparts, backed by Sandbox `core-rs` (`:4005`) data.",
+              "Mirrored routes return the exact same schema as their Live counterparts while staying strictly backed by Core Sandbox (`:4005`).",
           },
         ],
         apis: [
@@ -1971,7 +2960,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "sbx-seed-history"],
         rustParity: {
           status: "EXACT",
-          note: "All 34 mirrored routes proxy cleanly through `admin-edge` to Sandbox `core-rs` (`:4005`).",
+          note: "All 34 mirrored Admin routes proxy cleanly through `admin-edge` to Core Sandbox (`core-rs` on `:4005`).",
         },
       },
     ],

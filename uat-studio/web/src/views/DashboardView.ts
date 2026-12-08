@@ -2,6 +2,7 @@ import {
   DEFAULT_SERVICE_URLS,
   computeRunStats,
   esc,
+  formatRichText,
   type ProbeReport,
   type RunProgress,
   type UatCatalog,
@@ -175,7 +176,7 @@ export function renderDashboardView(params: DashboardViewParams): string {
                       <span class="pill pill-info">${esc(b.affectsStacks)}</span>
                       <span style="font-size: 11.5px; color: var(--text-muted);">${esc(b.area)}</span>
                     </div>
-                    <div style="font-size: 12.5px; color: var(--text-secondary);">${esc(b.summary)}</div>
+                    <div style="font-size: 12.5px; color: var(--text-secondary);">${formatRichText(b.summary)}</div>
                     ${
                       b.stepIds.length > 0
                         ? `<div class="chip-row" style="margin-top: 6px;">
@@ -303,6 +304,85 @@ export function renderDashboardView(params: DashboardViewParams): string {
             ${stats.passed} Passed · ${progress.defects.filter((d) => d.status === "OPEN").length} Open Defects
           </div>
         </div>
+      </section>
+
+      <!-- Newcomer 5-Minute Orientation -->
+      <section class="card orientation-card">
+        <details open>
+          <summary class="orientation-summary">
+            <div>
+              <h2 class="section-title">🧭 New to This System? Start Here (5-Minute Orientation)</h2>
+              <p class="section-sub">Never touched this codebase before? Read this once before opening Act 1 — everything you need to boot the stack, find passwords, and understand how the services talk.</p>
+            </div>
+            <span class="pill pill-accent">Quick Start</span>
+          </summary>
+
+          <div class="orientation-body">
+            <div class="orientation-grid">
+              <div class="card-subtle">
+                <div class="orientation-heading">1. How the System Is Laid Out</div>
+                <p class="brief-prose" style="margin-bottom: 8px;">
+                  You never talk to the database or Core directly from a browser. Traffic always flows through three layers:
+                </p>
+                <div class="arch-flow mono">
+                  Browser Portals (:5101–:5104)<br/>
+                  &nbsp;&nbsp;↓ HTTP (/api)<br/>
+                  Edge BFFs (:4101–:4103) — public/LAN front doors<br/>
+                  &nbsp;&nbsp;↓ mTLS 1.3 (requires a trusted client certificate!)<br/>
+                  Core Live (:4000) &amp; Core Sandbox (:4005) — sole DB owner<br/>
+                  &nbsp;&nbsp;↓<br/>
+                  PostgreSQL 18 (:5432) · Redis (:6379) · Fake Rails (:4104) · Maildev (:1080)
+                </div>
+                <p class="brief-prose" style="margin-top: 8px;">
+                  <strong>Why you cannot open <code class="inline-code">https://127.0.0.1:4000/health</code> in a browser:</strong> Core enforces mutual TLS (mTLS) so only trusted Edge BFFs with a signed client certificate from <code class="inline-code">.local/certs/</code> can connect. Every CLI step in this guide gives you the exact copy-pasteable command with certificate flags.
+                </p>
+              </div>
+
+              <div class="card-subtle">
+                <div class="orientation-heading">2. Start the Stack &amp; Get Your Passwords</div>
+                <p class="brief-prose" style="margin-bottom: 8px;">
+                  Run these two commands from the repository root before starting Act 1:
+                </p>
+                <div class="cmd-block" style="margin-bottom: 8px;">
+                  <div class="cmd-head">
+                    <span>Start all services, databases, certs &amp; portals</span>
+                    <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="./scripts/codespaces-start.sh start full">Copy</button>
+                  </div>
+                  <pre class="cmd-pre">./scripts/codespaces-start.sh start full</pre>
+                </div>
+                <div class="cmd-block" style="margin-bottom: 8px;">
+                  <div class="cmd-head">
+                    <span>Print your generated dev logins &amp; passwords</span>
+                    <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="./scripts/codespaces-start.sh credentials">Copy</button>
+                  </div>
+                  <pre class="cmd-pre">./scripts/codespaces-start.sh credentials</pre>
+                </div>
+                <ul class="brief-list" style="font-size: 12.5px;">
+                  <li><strong>Admin (Maker):</strong> <code class="inline-code">dev-admin@payment-gateway.local</code> (proposes sensitive changes)</li>
+                  <li><strong>Admin (Checker):</strong> <code class="inline-code">dev-checker@payment-gateway.local</code> (second pair of eyes to approve)</li>
+                  <li><strong>Merchant:</strong> <code class="inline-code">dev-merchant@payment-gateway.local</code></li>
+                  <li><strong>Fake Rails UI:</strong> <code class="inline-code">tester_admin</code> (use <code class="inline-code">http://localhost:5104</code>)</li>
+                  <li><strong>Emails &amp; OTP Codes:</strong> Open <strong>Maildev Inbox</strong> (<code class="inline-code">http://127.0.0.1:1080</code>) to read invite links, reset emails, and MFA codes.</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="orientation-concepts">
+              <div class="concept-chip">
+                <strong>Maker-Checker (Four-Eyes):</strong> One admin proposes a risky change (like approving a merchant or fee change), and a <em>different</em> admin must approve it. The server blocks you from approving your own request.
+              </div>
+              <div class="concept-chip">
+                <strong>Live vs. Sandbox Planes:</strong> Sandbox (<code class="inline-code">:4005</code>) is a separate process and database so test payments (<code class="inline-code">sbx_*</code> links) can never contaminate real money on Live (<code class="inline-code">:4000</code>).
+              </div>
+              <div class="concept-chip">
+                <strong>Fake Rails (<code class="inline-code">:4104</code> / <code class="inline-code">:5104</code>):</strong> A built-in simulator for 20 Libyan &amp; card payment rails. Use test phone <code class="inline-code">0910000001</code> for a funded payer wallet, or <code class="inline-code">0919999999</code> for an unknown payer.
+              </div>
+              <div class="concept-chip">
+                <strong>Libyan Dinar (LYD) Precision:</strong> 1 LYD = 1,000 dirhams (3 decimal places, e.g. <code class="inline-code">125.750 LYD</code>). All money math uses exact decimals, never floating-point numbers.
+              </div>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- Live Stack Health & Portal Launchers -->

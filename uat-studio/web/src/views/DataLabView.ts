@@ -1,5 +1,6 @@
 import {
   esc,
+  formatRichText,
   type DataActionCategory,
   type DataActionLog,
   type UatCatalog,
@@ -147,10 +148,10 @@ export function renderDataLabView(params: DataLabViewParams): string {
                 </div>
                 <div>
                   <h3 style="margin: 0 0 4px; font-size: 14.5px; font-weight: 700;">${esc(action.title)}</h3>
-                  <p style="margin: 0; font-size: 12.5px; color: var(--text-secondary);">${esc(action.description)}</p>
+                  <p style="margin: 0; font-size: 12.5px; color: var(--text-secondary);">${formatRichText(action.description)}</p>
                 </div>
                 <div style="font-size: 11.5px; color: var(--warn); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px;">
-                  <strong>Append-Only Note:</strong> ${esc(action.appendOnlyNote)}
+                  <strong>Safety &amp; Append-Only Note:</strong> ${formatRichText(action.appendOnlyNote)}
                 </div>
                 ${
                   action.requiresConfirmPhrase

@@ -303,6 +303,16 @@ export function esc(value: unknown): string {
 }
 
 /**
+ * Safely render lightweight inline formatting (`code` and **bold**) after full HTML escaping.
+ */
+export function formatRichText(value: unknown): string {
+  const escaped = esc(value);
+  return escaped
+    .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+}
+
+/**
  * Turns a portal identifier + routePath into a clickable live URL based on the active run's serviceUrls.
  */
 export function buildPortalUrl(

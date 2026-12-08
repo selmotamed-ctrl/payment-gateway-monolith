@@ -45,14 +45,30 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
       expect(step.learning.whyItExists.length).toBeGreaterThan(30);
       expect(step.learning.underTheHood.length).toBeGreaterThan(30);
       expect(step.learning.keyInvariants.length).toBeGreaterThanOrEqual(1);
+      expect(step.beforeYouStart?.length ?? 0).toBeGreaterThanOrEqual(2);
+      expect(step.glossary?.length ?? 0).toBeGreaterThanOrEqual(2);
       expect(step.checks.length).toBeGreaterThanOrEqual(6);
+
+      const stepProse = [
+        step.title,
+        step.narrative,
+        step.learning.whyItExists,
+        step.learning.underTheHood,
+        step.rustParity.note,
+        ...(step.beforeYouStart ?? []),
+      ].join("\n");
+      expect(stepProse).not.toMatch(/\b(both stacks|ts stack|typescript backend|ts vs rust)\b/i);
+      expect(stepProse).not.toContain("/home/");
 
       for (const chk of step.checks) {
         const key = `${step.id}:${chk.id}`;
         expect(seenChecks.has(key)).toBe(false);
         seenChecks.add(key);
         expect(chk.label.length).toBeGreaterThan(3);
+        expect(chk.howTo?.length ?? 0).toBeGreaterThanOrEqual(2);
         expect(chk.expectedOutcome.length).toBeGreaterThan(5);
+        const chkProse = [chk.label, chk.detail, ...(chk.howTo ?? []), chk.expectedOutcome].join("\n");
+        expect(chkProse).not.toMatch(/\b(both stacks|ts stack|typescript backend|ts vs rust)\b/i);
       }
 
       for (const actionId of step.dataActionIds) {

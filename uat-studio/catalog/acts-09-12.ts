@@ -1,16 +1,19 @@
 import type { StoryAct } from "./types";
 
 export const ACTS_09_12: StoryAct[] = [
+  // ===========================================================================
+  // ACT 9 — Balancing the Books
+  // ===========================================================================
   {
     id: "act-09",
     number: 9,
     title: "Balancing the Books",
-    subtitle: "Pricing, Double-Entry Ledger, 16-Way Shards & Statement Reconciliation",
+    subtitle: "Pricing, Double-Entry Ledger, 16-Way Account Sharding & Statement Reconciliation",
     chapterTag: "CHAPTER 09 · FINANCE & LEDGER",
     storyPrologue:
-      "Al-Noor Tech's Tripoli storefront and API checkout are now humming with live LYD and USD volume across Sadaad, Tadawul, MobiCash, and Card rails. Before a single dirham leaves the platform as a merchant payout, Finance Director Salma and Treasury Analyst Omar must prove that every fee rule is governed, every dirham balances across all 11 GL account types, the 16-way sharded hot accounts absorb peak contention without drift, and partner settlement statements reconcile down to the third decimal place.",
+      "Al-Noor Tech's Tripoli storefront and API checkout are now taking live Libyan Dinar (LYD) and US Dollar (USD) payments across Sadaad, Tadawul, MobiCash, and Card rails. Before a single dirham leaves the platform as a merchant bank payout, Finance Director Salma and Treasury Analyst Omar must prove four financial guarantees: every fee rule is approved by two people, every dirham balances across all 11 General Ledger account categories, high-traffic sharded accounts handle heavy load with zero balance drift, and partner clearing statements match the ledger down to the third decimal place.",
     storyEpilogue:
-      "Every fee tier is versioned under four-eyes governance, PostgreSQL triggers refuse any post-hoc edit to the ledger, all 16-way hot-account shards verify at zero drift across currencies, and Fake Rails clearing statements match the books with automatic settlement sweeps and overflow-bounded exception cases. The books are sealed and ready for payouts.",
+      "Every fee tier is versioned under four-eyes approval, PostgreSQL database triggers reject any attempt to edit or delete posted ledger rows, all 16-way sharded hot accounts reconcile at 0.0000 drift across currencies, and partner clearing statements match the books with automatic settlement sweeps and capped exception queues. The books are sealed and ready for merchant payouts.",
     personas: [
       "Finance Director (FINANCE)",
       "Treasury Analyst (FINANCE)",
@@ -25,10 +28,10 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 9.1 · Pricing & Velocity Controls",
         title: "Pricing Controls — Commission Profiles & Velocity Rules",
         narrative:
-          "Al-Noor Tech negotiates a tiered commission schedule for its high-volume Tripoli web checkout while Finance installs per-merchant and per-rail velocity ceilings to stop runaway card testing. Salma drafts both a tiered commission profile and a velocity rule, inspects their immutable histories, tests expiration/deactivation maker-checker gates, and verifies how Redis velocity counters behave under REDIS_VELOCITY_FAILURE_POLICY.",
+          "Al-Noor Tech negotiates a tiered commission schedule for its high-volume Tripoli web checkout while Finance installs per-merchant and per-rail spending limits (velocity rules) to stop runaway card testing. You will draft both a tiered commission schedule and a velocity rule, inspect their version histories, verify that expiring or deactivating a live rule requires a second admin to approve, and check how Redis rate counters behave if Redis briefly goes offline.",
         portal: "admin-front",
         routePath: "/finance/pricing",
-        persona: "Finance Director (FINANCE) + Second Finance Checker (FINANCE)",
+        persona: "Finance Director (Maker) + Independent Finance Checker",
         requiredAuthorities: [
           "commission.propose",
           "velocity.propose",
@@ -36,86 +39,158 @@ export const ACTS_09_12: StoryAct[] = [
           "liquidity.read",
         ],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Start the full local stack with `./scripts/codespaces-start.sh start full` and print the generated dev logins with `./scripts/codespaces-start.sh credentials`.",
+          "Sign in to the Admin Portal at `http://localhost:5101` using the Maker admin account (`dev-admin@payment-gateway.local`). Open Maildev at `http://127.0.0.1:1080` if you need a one-time login code.",
+          "Open a second private/incognito browser window signed in to `http://localhost:5101` as the Checker admin (`dev-checker@payment-gateway.local`) so you can approve four-eyes requests without logging out.",
+          "If no merchants or sample pricing rows exist yet, run the Sandbox Demo Merchant Seed (`sbx-seed-demo`) or Compact Synthetic Seeder (`cli-seed-synthetic-compact`) from the Data Lab first.",
+        ],
+        glossary: [
+          {
+            term: "Commission Profile",
+            meaning:
+              "A versioned fee rule defining how much the gateway charges on each payment (flat fee, percentage, or volume tiers), plus minimum/maximum caps and who pays the fee (merchant, customer surcharge, or split).",
+          },
+          {
+            term: "Velocity Rule",
+            meaning:
+              "A fraud and exposure limit that caps how many payments or how much total money can pass through a merchant or payment rail within a rolling time window.",
+          },
+          {
+            term: "Maker-Checker (Four-Eyes Approval)",
+            meaning:
+              "A dual-control rule where one staff member (the Maker) proposes a sensitive change and a different authorized staff member (the Checker) must review and approve it before it takes effect.",
+          },
+          {
+            term: "LYD & Dirhams",
+            meaning:
+              "Libyan Dinar (LYD) uses 3 decimal places because 1.000 LYD equals 1,000 dirhams. The database stores 4 decimal places using exact decimal math — never floating-point numbers.",
+          },
+          {
+            term: "Redis Velocity Failure Policy",
+            meaning:
+              "The setting that decides what checkout does if Redis is unreachable: `local-fallback` (default, counts in local process memory), `fail-open` (lets payments continue without velocity checks), or `fail-closed` (blocks payments until Redis returns).",
+          },
+        ],
         learning: {
           whyItExists:
-            "Pricing profiles directly control how much commission the platform earns and who pays it (merchant, payer surcharge, or split), while velocity rules cap exposure before a compromised token or stolen card drains clearing balances. Because loosening either control creates immediate revenue or fraud exposure, both are governed as immutable versioned rows with four-eyes approval.",
+            "Pricing profiles directly control platform revenue and customer surcharges, while velocity rules cap financial damage if a stolen card or leaked API key is abused. Because loosening either control creates immediate revenue or fraud risk, both are stored as immutable versioned records protected by four-eyes approval.",
           underTheHood:
-            "Commission profiles support FLAT, PERCENTAGE, and TIERED structures via CommissionTiersEditor, bounded by minFee/maxFee, feeBearer (MERCHANT, PAYER, SPLIT), roundingMode, and merchant/application scope. Expiring an active commission profile or deactivating a velocity rule does not mutate the live row directly: core-rs returns 202 with an ApprovalRequest (COMMISSION_PROFILE or VELOCITY_RULE). At checkout time, AttemptGuardPipeline evaluates velocity windows through Redis (incrWindowCounter); if Redis is unavailable, REDIS_VELOCITY_FAILURE_POLICY chooses between local-fallback (default per-node memory), fail-open, or fail-closed (VelocityUnavailableError).",
+            "Commission profiles support flat, percentage, and tiered bracket formulas with minimum/maximum caps, fee-bearer options (merchant, payer, or split), rounding rules, and merchant or application scoping. Expiring an active commission profile or deactivating a live velocity rule never edits the live database row directly: the backend returns HTTP 202 with a pending approval request. During checkout, the payment guard pipeline tracks rolling velocity windows in Redis; if Redis is unavailable, `REDIS_VELOCITY_FAILURE_POLICY` defaults to in-memory per-node fallback so a brief cache blip does not halt live payments unless operators explicitly choose fail-closed.",
           keyInvariants: [
-            "Commission calculations use Decimal/decimal.js only — never IEEE-754 floating point — and respect LYD 3-decimal dirham rounding.",
-            "Expiring a live commission profile or deactivating an active velocity rule returns 202 Pending Approval (COMMISSION_PROFILE / VELOCITY_RULE) and never skips maker ≠ checker.",
-            "Velocity is a risk signal, not a ledger invariant: REDIS_VELOCITY_FAILURE_POLICY defaults to local-fallback so a Redis blip does not halt live payments unless operators explicitly select fail-closed.",
+            "All fee math uses exact decimal arithmetic — never floating-point — and honors 3-decimal LYD dirham rounding.",
+            "Expiring a live commission profile or deactivating a live velocity rule always returns HTTP 202 Pending Approval and enforces maker ≠ checker.",
+            "Velocity counting is a risk control, not a ledger invariant: `local-fallback` keeps payments moving during a short Redis outage unless operators intentionally select `fail-closed`.",
           ],
           guideRefs: ["b08-05", "b03-13", "b04-03"],
           academyRefs: ["m6", "l-m6-1", "l-m6-2"],
           watchOutFor: [
-            "Tiered brackets in CommissionTiersEditor must be contiguous with no overlapping ranges or negative bounds.",
-            "Under local-fallback, per-node memory counters reset on process restart and do not coordinate across multiple core-rs replicas.",
+            "Tiered fee brackets must be contiguous with no gaps, overlapping ranges, or negative numbers.",
+            "Under `local-fallback`, per-node in-memory counters reset if the backend restarts and are not shared across multiple server replicas.",
           ],
         },
         checks: [
           {
             id: "act09-s01-c01",
             kind: "ROUTE",
-            label: "Open /finance/pricing and verify Commission Profiles & Velocity Rules tabs",
+            label: "Open the Pricing page and confirm Commission Profiles & Velocity Rules load",
             detail:
-              "Navigate to /finance/pricing as a FINANCE user and confirm both the Commission Profiles and Velocity Rules tables load with active/expired filters and scope badges.",
+              "Verify that both pricing tabs render cleanly with seeded records, status filters, and merchant/rail scope badges.",
+            howTo: [
+              "In the Admin Portal (`http://localhost:5101`), open the left sidebar under Finance and click Pricing (or visit `http://localhost:5101/finance/pricing`).",
+              "Inspect the Commission Profiles tab and toggle the status filter between Active and Expired.",
+              "Click the Velocity Rules tab and confirm seeded velocity limits appear with currency, window, and scope badges.",
+              "Open your browser DevTools Console and Network tab to confirm there are no 4xx/5xx errors.",
+            ],
             expectedOutcome:
-              "GET /v1/admin/commission-profiles and GET /v1/admin/velocity-rules return 200 and render existing seeded profiles and rules without console errors.",
+              "Both `GET /v1/admin/commission-profiles` and `GET /v1/admin/velocity-rules` return HTTP 200 and display existing records with zero console errors.",
           },
           {
             id: "act09-s01-c02",
             kind: "DIALOG",
-            label: "Draft FLAT, PERCENTAGE, and TIERED commission profiles with CommissionTiersEditor",
+            label: "Draft flat, percentage, and tiered commission schedules",
             detail:
-              "Open the New Commission Profile modal, switch calculation mode across FLAT, PERCENTAGE, and TIERED, configure stepped brackets in CommissionTiersEditor, and set minFee, maxFee, feeBearer (MERCHANT / PAYER / SPLIT), roundingMode, and Al-Noor Tech merchant/application scope.",
+              "Test the New Commission Profile dialog across all three pricing modes and submit a tiered schedule for approval.",
+            howTo: [
+              "On the Commission Profiles tab, click New Commission Profile.",
+              "Switch the calculation mode through Flat, Percentage, and Tiered to verify the form fields adapt for each mode.",
+              "In Tiered mode, deliberately enter an overlapping bracket (for example `0–100` and `50–500`) and confirm the form blocks it with a validation error.",
+              "Fix the brackets to contiguous LYD ranges (for example `0.000–1000.000` at 2.0%, `1000.001+` at 1.5%), set a minimum/maximum fee, choose Fee Bearer (Merchant, Payer, or Split), scope it to your demo merchant, and click Submit.",
+            ],
             expectedOutcome:
-              "CommissionTiersEditor validates contiguous tier boundaries, rejects malformed or floating-point-incompatible inputs, and submits POST /v1/admin/commission-profiles returning 202 with a COMMISSION_PROFILE approval request.",
+              "Overlapping or invalid decimal brackets are rejected in the form; submitting valid tiers calls `POST /v1/admin/commission-profiles` and returns HTTP 202 with a pending Commission Profile approval request.",
           },
           {
             id: "act09-s01-c03",
             kind: "UI_BUTTON",
-            label: "Inspect Commission Profile History modal & trigger Expire profile",
+            label: "Inspect commission version history and request profile expiration",
             detail:
-              "Click History on an active commission profile to inspect version lineage, then click Expire profile with a written justification.",
+              "Confirm prior pricing versions are preserved in history and that expiring an active profile queues four-eyes approval.",
+            howTo: [
+              "Locate an active commission profile in the table and click History.",
+              "Review the chronological list of effective windows, creator details, and approver timestamps, then close the modal.",
+              "Click Expire Profile on the active row, enter a clear business justification (for example: 'Replacing with Q4 tiered schedule'), and confirm.",
+              "Refresh the table and check whether the profile is still active while awaiting approval.",
+            ],
             expectedOutcome:
-              "History modal displays chronological effective windows and approver metadata; Expire profile returns 202 Pending Approval (subjectType COMMISSION_PROFILE) and leaves the live profile active until a second checker approves.",
+              "The History modal shows immutable version history; Expire Profile returns HTTP 202 Pending Approval and keeps the current profile active until the Checker approves.",
           },
           {
             id: "act09-s01-c04",
             kind: "DIALOG",
-            label: "Create a scoped Velocity Rule via POST /v1/admin/velocity-rules",
+            label: "Create a scoped velocity rule for LYD payments",
             detail:
-              "Switch to the Velocity Rules tab, open New Velocity Rule, configure currency (LYD), window duration, max count, max cumulative amount, and merchant/rail scope, and submit.",
+              "Configure a rolling count and cumulative amount ceiling for a merchant or payment rail.",
+            howTo: [
+              "Switch to the Velocity Rules tab on `/finance/pricing` and click New Velocity Rule.",
+              "Select currency `LYD`, set a short window (for example 10 minutes), enter a max transaction count (for example `3`) and a max cumulative amount (for example `5000.000`), and scope it to your demo merchant or Sadaad rail.",
+              "Try submitting a negative count or non-numeric amount first to confirm validation rejects it, then submit the valid rule.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/velocity-rules persists or queues approval cleanly (strictly validated decimal bounds and integer counts) and renders the new rule in the table.",
+              "`POST /v1/admin/velocity-rules` validates integer counts and decimal amounts cleanly and either creates or queues approval for the new velocity rule.",
           },
           {
             id: "act09-s01-c05",
             kind: "UI_BUTTON",
-            label: "Open Velocity Rule History modal & trigger Deactivate rule",
+            label: "Inspect velocity rule history and request rule deactivation",
             detail:
-              "Open History on an active velocity rule to verify prior versions, then click Deactivate rule with a mandatory reason.",
+              "Confirm that turning off an active fraud velocity limit requires a written reason and independent approval.",
+            howTo: [
+              "Click History on an active velocity rule and confirm prior versions and effective dates are shown.",
+              "Click Deactivate Rule on the active row, provide a mandatory reason (for example: 'Raising ceiling after merchant volume review'), and confirm.",
+              "Confirm the rule remains listed as active until a second admin approves the deactivation.",
+            ],
             expectedOutcome:
-              "Deactivating a live velocity rule returns 202 with a VELOCITY_RULE approval request; the rule continues enforcing limits until an independent checker approves.",
+              "Deactivating a live velocity rule returns HTTP 202 with a pending Velocity Rule approval request, and the rule continues enforcing limits until approved.",
           },
           {
             id: "act09-s01-c06",
             kind: "INVARIANT",
-            label: "Verify Redis velocity counters & REDIS_VELOCITY_FAILURE_POLICY modes",
+            label: "Verify Redis velocity counters and failure-policy behavior",
             detail:
-              "Trigger repeated checkout attempts for Al-Noor Tech to hit the velocity counter, then verify failure-policy behavior (local-fallback default, fail-open, fail-closed throwing VelocityUnavailableError) via the storage-engine velocity test or Redis pause drill.",
+              "Prove that rolling velocity limits count accurately in Redis and obey the configured failure policy if Redis becomes unreachable.",
+            howTo: [
+              "Run the backend velocity unit/integration tests from the repo root to verify Redis window counting alongside `local-fallback`, `fail-open`, and `fail-closed` policies.",
+              "Check the test output to confirm that exceeding the rolling count/amount blocks new attempts, `local-fallback` continues counting in memory when Redis is down, `fail-open` allows attempts, and `fail-closed` rejects with a velocity-unavailable error.",
+            ],
+            command: "cd backend-rs && cargo test --workspace velocity",
             expectedOutcome:
-              "Redis tracks window counts accurately under normal operation; under simulated Redis failure, local-fallback continues per-node counting, fail-open permits without counting, and fail-closed rejects attempts with VelocityUnavailableError.",
+              "All velocity tests pass: Redis accurately tracks rolling windows, and each failure policy (`local-fallback`, `fail-open`, `fail-closed`) behaves exactly as documented.",
           },
           {
             id: "act09-s01-c07",
             kind: "PARITY",
-            label: "Confirm Rust contract conformance on commission/velocity approval execution",
+            label: "Approve pending commission and velocity requests as a second admin",
             detail:
-              "Approve both COMMISSION_PROFILE and VELOCITY_RULE requests on the Rust stack via POST /v1/admin/approvals/:id/approve.",
+              "Complete the four-eyes cycle in the Checker window and verify both rules transition state cleanly with audit records.",
+            howTo: [
+              "Switch to your private browser window signed in as the Checker (`dev-checker@payment-gateway.local`) and open `http://localhost:5101/approvals`.",
+              "Open the pending Commission Profile approval, review the before/after diff, complete the confirmation checklist, and click Approve.",
+              "Repeat for the pending Velocity Rule approval.",
+              "Return to `http://localhost:5101/finance/pricing` and verify both changes are now active/expired as approved.",
+            ],
             expectedOutcome:
-              "Both COMMISSION_PROFILE and VELOCITY_RULE dispatch natively in pg-gov-exec::commerce and produce identical state transitions and audit rows against the documented contract.",
+              "Both approvals execute natively on `core-rs`, update the pricing/velocity tables atomically, and record immutable audit entries.",
           },
         ],
         apis: [
@@ -132,7 +207,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "cli-seed-synthetic-compact", "cli-live-shadow-smoke"],
         rustParity: {
           status: "EXACT",
-          note: "Commission profile & velocity rule routes, Redis velocity failure policy, and pg-gov-exec commerce handlers for COMMISSION_PROFILE and VELOCITY_RULE conform to the documented contract.",
+          note: "Commission profile routes, velocity rule routes, Redis velocity failure policies, and four-eyes approval execution run natively on `core-rs`.",
         },
       },
       {
@@ -141,93 +216,163 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 9.2 · The Append-Only Double-Entry Ledger",
         title: "Double-Entry Journal Entries & Append-Only Ledger Proofs",
         narrative:
-          "Omar opens the Journal Entries ledger to audit how Al-Noor Tech's payments, surcharges, AML holds, refunds, cash-outs, and suspense recoveries post across the chart of accounts. He inspects T-accounts in JournalEntryDrawer, drills into GlAccountDrawer, proves that PostgreSQL append-only triggers reject UPDATE/DELETE tampering, verifies monthly partition health via JournalPartitionWorker, and confirms Rust's DEV-063 raw-SQL-only posting enforcement.",
+          "Treasury Analyst Omar opens the Journal Entries screen to audit how payments, surcharges, AML holds, refunds, and merchant payouts are booked across the chart of accounts. You will inspect side-by-side T-accounts, drill into an individual General Ledger account, prove directly in PostgreSQL 18 that tampering with posted journal rows is blocked by database triggers, and check monthly partition health.",
         portal: "admin-front",
         routePath: "/finance/journal-entries",
         persona: "Treasury Analyst (FINANCE) + Database Auditor (SECURITY_ADMIN)",
         requiredAuthorities: ["profit.read", "liquidity.read"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`) and at least one payment or synthetic dataset is seeded (run `cli-seed-synthetic-compact` or `sbx-seed-history` from Data Lab if the ledger is empty).",
+          "Sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+          "Have a terminal open at the repository root with `psql` available so you can run the rolled-back PostgreSQL append-only proof and the dry-run partition check.",
+        ],
+        glossary: [
+          {
+            term: "Double-Entry Ledger",
+            meaning:
+              "An accounting system where every financial event posts at least two lines whose total debits exactly equal total credits per currency, making silent money creation or loss impossible.",
+          },
+          {
+            term: "General Ledger (GL) Account",
+            meaning:
+              "A categorized bucket tracking balances for a specific role — such as Treasury cash, Gateway Clearing, Merchant Wallet, Platform Income, Fee Expense, AML Hold escrow, Chargeback Reserve, or Suspense.",
+          },
+          {
+            term: "T-Account",
+            meaning:
+              "A visual side-by-side layout of a journal entry showing Debit lines on one side and Credit lines on the other so an auditor can immediately confirm they sum to the exact same amount.",
+          },
+          {
+            term: "Append-Only Trigger",
+            meaning:
+              "A PostgreSQL database trigger that permanently blocks any `UPDATE`, `DELETE`, or `TRUNCATE` on posted financial tables — mistakes can only be fixed by posting a new offsetting entry.",
+          },
+          {
+            term: "Monthly Partitioning",
+            meaning:
+              "Splitting the `journal_lines` table into one PostgreSQL child partition per month (`journal_lines_YYYY_MM`) so queries and archives stay fast as millions of lines accumulate.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Every Libyan dinar (1 LYD = 1,000 dirhams) that enters or leaves the gateway must be accounted for by a balanced, immutable double-entry journal entry. If a bug or insider could silently edit a posted journal line or drop a decimal place, merchant balances and CBL settlement accounts would silently diverge.",
+            "Every Libyan dinar (1.000 LYD = 1,000 dirhams) that enters or leaves the payment gateway must be backed by a balanced, immutable double-entry record. If a software bug or insider could silently edit a past line or lose a decimal place, merchant balances and bank settlement accounts would drift apart undetected.",
           underTheHood:
-            "The ledger defines 11 GlAccountType values (TREASURY, GATEWAY_CLEARING, MERCHANT_WALLET, PLATFORM_INCOME, PROVIDER_FEE_EXPENSE, GATEWAY_FEE_EXPENSE, GATEWAY_FEE_ACCRUAL, COMMISSION_RECEIVABLE, AML_HOLD, CHARGEBACK_RESERVE, SUSPENSE) and 17+ LedgerScenario templates (including SPLIT_SURCHARGE_CONFIRMATION and SUSPENSE_SETTLEMENT). Amounts use 4-decimal DECIMAL columns (LYD is 3-decimal dirhams, 1000x minor units). journal_entries and partitioned journal_lines are protected by PostgreSQL BEFORE UPDATE/DELETE/TRUNCATE triggers (pgw_journal_entries_append_only and pgw_journal_lines_append_only). JournalPartitionWorker runs every 6 hours calling SECURITY DEFINER ensure_journal_line_partitions and opens a P1 case if rows ever land in journal_lines_default; repair-journal-default-partition moves stranded rows in one privileged transaction. In Rust (DEV-063), pg-ledger only implements the raw-SQL path and refuses LEDGER_RAW_SQL=false with LEDGER_RAW_SQL_REQUIRES_RAW_PATH.",
+            "The ledger organizes balances across 11 GL account categories (Treasury, Gateway Clearing, Merchant Wallet, Platform Income, Provider Fee Expense, Gateway Fee Expense, Gateway Fee Accrual, Commission Receivable, AML Hold, Chargeback Reserve, and Suspense) and 17+ accounting scenarios (such as split-surcharge confirmation and suspense settlement). Amounts are stored as 4-decimal exact numeric columns (LYD displays 3 decimals for dirhams). PostgreSQL BEFORE UPDATE/DELETE/TRUNCATE triggers protect both `journal_entries` and `journal_lines`. Every 6 hours, `JournalPartitionWorker` pre-creates upcoming monthly partitions and raises a P1 operator case if rows ever fall into the default overflow partition. The backend strictly enforces the raw-SQL posting path with currency-scoped account lookups.",
           keyInvariants: [
-            "Every JournalEntry has >= 2 lines and Σ(DEBIT) === Σ(CREDIT) per currency; 0-line entries are flagged as unbalanced defects in SummaryExportCard.",
-            "PostgreSQL triggers pgw_journal_entries_append_only and pgw_journal_lines_append_only raise an exception on any UPDATE, DELETE, or TRUNCATE by the application role.",
-            "LYD uses 3 decimal places (1 LYD = 1,000 dirhams); all money calculations run through Decimal/decimal.js and never float.",
-            "No journal_lines rows may remain stranded in journal_lines_default; JournalPartitionWorker pre-creates future monthly partitions every 6 hours.",
+            "Every posted journal entry has at least 2 lines and total debits equal total credits per currency; 0-line entries are flagged as unbalanced defects.",
+            "PostgreSQL triggers abort any `UPDATE`, `DELETE`, or `TRUNCATE` on `journal_entries` or `journal_lines`.",
+            "LYD amounts maintain exact 3-decimal dirham precision (4 decimals in storage) with zero floating-point math.",
+            "Zero rows should ever remain stranded in the default overflow partition (`journal_lines_default`); monthly partitions are pre-created automatically.",
           ],
           guideRefs: ["b08-05", "b08-11", "b03-13"],
           academyRefs: ["m6", "l-m6-1", "l-m6-3", "lab-ledger-balancing"],
           watchOutFor: [
-            "Never run `core-rs ledger repair-default-partition --apply` without first inspecting its dry-run output; it acquires ACCESS EXCLUSIVE on journal_lines_default with a 5s lock timeout.",
-            "Rust DEV-063 refuses LEDGER_RAW_SQL=false (LEDGER_RAW_SQL_REQUIRES_RAW_PATH) and always scopes account lookup by currency.",
+            "Always run `cargo run -p core-rs -- ledger repair-default-partition` in dry-run mode first (without `--apply`), because `--apply` takes an exclusive lock on the default partition.",
+            "Raw-SQL ledger posting is mandatory (`DEV-063`): setting `LEDGER_RAW_SQL=false` is intentionally rejected at boot so no slower or non-currency-scoped posting path can run.",
           ],
         },
         checks: [
           {
             id: "act09-s02-c01",
             kind: "ROUTE",
-            label: "Browse /finance/journal-entries across all 11 GlAccountTypes and 17 LedgerScenarios",
+            label: "Browse Journal Entries across all 11 GL account types and accounting scenarios",
             detail:
-              "Filter journal entries by currency (LYD, USD), reference type, and GL account type to observe postings spanning TREASURY, GATEWAY_CLEARING, MERCHANT_WALLET, PLATFORM_INCOME, PROVIDER_FEE_EXPENSE, GATEWAY_FEE_EXPENSE, GATEWAY_FEE_ACCRUAL, COMMISSION_RECEIVABLE, AML_HOLD, CHARGEBACK_RESERVE, and SUSPENSE across all 17+ LedgerScenarios.",
+              "Confirm the ledger screen lists balanced postings across currencies and GL categories with exact dirham formatting.",
+            howTo: [
+              "In the Admin Portal, open Finance → Journal Entries (`http://localhost:5101/finance/journal-entries`).",
+              "Use the currency filter to toggle between `LYD` and `USD`, and filter by reference type and GL account type.",
+              "Sample entries across Merchant Wallet, Gateway Clearing, Platform Income, Fee Expense, Treasury, AML Hold, Chargeback Reserve, and Suspense.",
+              "Check that LYD amounts display clean 3-decimal dirham precision with no rounding artifacts like `.000000001`.",
+            ],
             expectedOutcome:
-              "All 11 GlAccountTypes appear with exact 3-decimal LYD dirham precision (4dp stored) and zero floating-point rounding artifacts.",
+              "All seeded GL account categories and ledger scenarios render cleanly with exact decimal formatting.",
           },
           {
             id: "act09-s02-c02",
             kind: "DIALOG",
-            label: "Open JournalEntryDrawer and verify T-account balanced check",
+            label: "Open a journal entry detail drawer and verify the balanced T-account view",
             detail:
-              "Click a multi-line payment confirmation (e.g. SPLIT_SURCHARGE_CONFIRMATION or PLATFORM_HELD_FEE_ACCRUAL) to open JournalEntryDrawer.",
+              "Inspect a multi-line payment or fee accrual entry to confirm debits and credits balance to the dirham.",
+            howTo: [
+              "Click any multi-line payment confirmation entry in the Journal Entries table (for example a split-surcharge or fee-accrual posting).",
+              "In the slide-over detail drawer, inspect the Debit and Credit columns side by side.",
+              "Verify the scenario name, external reference ID, posting timestamp, and the green Balanced indicator at the bottom.",
+            ],
             expectedOutcome:
-              "JournalEntryDrawer displays side-by-side DEBIT and CREDIT columns, exact totals matching to the dirham (1000x minor unit rule), scenario/ref metadata, and a green Balanced badge.",
+              "The detail drawer displays every debit and credit line, matching totals down to the dirham (0.001 LYD), and a green Balanced badge.",
           },
           {
             id: "act09-s02-c03",
             kind: "LINK",
-            label: "Click a GL account inside JournalEntryDrawer to launch GlAccountDrawer",
+            label: "Drill from a journal line into its General Ledger account drawer",
             detail:
-              "From within JournalEntryDrawer, click the MERCHANT_WALLET or GATEWAY_CLEARING account link.",
+              "Follow a clickable GL account link inside a journal entry to inspect that account's live and checkpoint balances.",
+            howTo: [
+              "While the journal entry detail drawer is open, click the Merchant Wallet or Gateway Clearing account link on one of the lines.",
+              "Inspect the account drawer that opens: review the account category, currency, live sharded balance, checkpoint balance, and recent ledger postings.",
+            ],
             expectedOutcome:
-              "GlAccountDrawer opens directly on that account, showing its account type, currency, live sharded balance, checkpoint balance, and recent postings.",
+              "Clicking the GL account link opens the account detail drawer directly for that account without leaving the page or losing context.",
           },
           {
             id: "act09-s02-c04",
             kind: "UI_BUTTON",
-            label: "Verify SummaryExportCard unbalanced entry detector (including 0-line entries) & XLSX export",
+            label: "Verify the unbalanced-entry detector (including 0-line entries) and XLSX export",
             detail:
-              "Inspect SummaryExportCard at the top of /finance/journal-entries for debit total, credit total, unbalanced count (which explicitly flags 0-line entries as unbalanced), and trigger XLSX export.",
+              "Check the top summary card for zero unbalanced entries and export the ledger view through the shared Excel pipeline.",
+            howTo: [
+              "Close the drawer and examine the summary card at the top of `http://localhost:5101/finance/journal-entries`.",
+              "Confirm Debit Total equals Credit Total per currency and that the Unbalanced Entries counter reads `0` (this check counts both mismatched totals and 0-line entries as unbalanced).",
+              "Click Export XLSX, save the downloaded `.xlsx` file, and open it (or inspect it with a spreadsheet viewer) to verify columns and totals match the table.",
+            ],
             expectedOutcome:
-              "SummaryExportCard shows 0 unbalanced entries (both debit!=credit and 0-line entries checked) and downloads a valid shared-pipeline XLSX workbook.",
+              "The summary card reports 0 unbalanced entries and downloads a valid `.xlsx` workbook via the shared spreadsheet pipeline.",
           },
           {
             id: "act09-s02-c05",
             kind: "INVARIANT",
-            label: "Prove PostgreSQL append-only triggers pgw_journal_entries_append_only & pgw_journal_lines_append_only",
+            label: "Prove PostgreSQL 18 triggers block UPDATE and DELETE on the ledger",
             detail:
-              "Attempt a direct SQL UPDATE and DELETE against journal_entries and journal_lines as the application role inside a rolled-back psql test.",
+              "Attempt direct SQL edits against `journal_entries` and `journal_lines` inside rolled-back transactions to confirm database-level immutability.",
+            howTo: [
+              "Run the command below in your terminal (it executes inside `BEGIN ... ROLLBACK` so nothing can change even if a trigger were missing).",
+              "Verify PostgreSQL rejects both the `UPDATE` on `journal_entries` and the `DELETE` on `journal_lines` with an append-only error message.",
+            ],
+            command:
+              "psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; UPDATE journal_entries SET description = 'tamper-test' WHERE id = (SELECT id FROM journal_entries LIMIT 1); ROLLBACK;\" && psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; DELETE FROM journal_lines WHERE id = (SELECT id FROM journal_lines LIMIT 1); ROLLBACK;\"",
             expectedOutcome:
-              "PostgreSQL aborts both mutations via pgw_journal_entries_append_only and pgw_journal_lines_append_only triggers; zero rows are modified.",
+              "PostgreSQL aborts both commands with an append-only trigger exception; zero rows are modified or deleted.",
           },
           {
             id: "act09-s02-c06",
             kind: "WORKER",
-            label: "Verify JournalPartitionWorker 6h monthly partitions & `ledger repair-default-partition` dry-run",
+            label: "Verify automatic monthly journal partitions and run the default-partition dry-run check",
             detail:
-              "Confirm JournalPartitionWorker created upcoming monthly journal_lines_YYYY_MM partitions and run `cargo run -p core-rs -- ledger repair-default-partition` (dry-run without `--apply`).",
+              "Confirm `JournalPartitionWorker` pre-created upcoming monthly tables and zero rows are stranded in the overflow partition.",
+            howTo: [
+              "Run the read-only dry-run partition command below (do NOT add `--apply`).",
+              "Confirm the output shows upcoming `journal_lines_YYYY_MM` monthly partitions exist and `0` rows are stranded in `journal_lines_default`.",
+              "Optionally check `/cases` in the Admin Portal to confirm no P1 `ledger.partition.default_rows` incident case is open.",
+            ],
+            command:
+              "cd backend-rs && cargo run -p core-rs -- ledger repair-default-partition",
             expectedOutcome:
-              "Future monthly partitions exist, journal_lines_default has 0 stranded rows (no P1 ledger.partition.default_rows case), and the repair script exits cleanly in dry-run.",
+              "Future monthly partitions exist, `journal_lines_default` contains 0 stranded rows, and the dry-run command exits with code 0.",
           },
           {
             id: "act09-s02-c07",
             kind: "PARITY",
-            label: "Verify Rust DEV-063 raw-SQL-only ledger enforcement",
+            label: "Verify raw-SQL ledger posting enforcement and currency-scoped accounts",
             detail:
-              "Check Rust core-rs ledger boot/config with LEDGER_RAW_SQL=false vs true and verify posted journal lines match the documented posting templates.",
+              "Confirm the backend refuses to start with `LEDGER_RAW_SQL=false` (documented behavior DEV-063) and always scopes account lookups by currency.",
+            howTo: [
+              "Run the ledger test suite command below to verify the `LEDGER_RAW_SQL=false` startup rejection (`LEDGER_RAW_SQL_REQUIRES_RAW_PATH`) and currency-scoped posting templates.",
+              "Check the test output for green results across balanced posting scenarios and raw-SQL enforcement.",
+            ],
+            command: "cd backend-rs && cargo test -p pg-ledger",
             expectedOutcome:
-              "Rust refuses LEDGER_RAW_SQL=false with LEDGER_RAW_SQL_REQUIRES_RAW_PATH (DEV-063), posts via raw SQL with always-scoped currency, and produces identical balanced journal entries.",
+              "Tests pass, confirming `LEDGER_RAW_SQL=false` is refused and every ledger posting uses the raw-SQL path with currency-scoped GL accounts.",
           },
         ],
         apis: [
@@ -242,7 +387,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "sbx-seed-history", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "DEV-063: Rust pg-ledger enforces raw-SQL posting only (refuses LEDGER_RAW_SQL=false with LEDGER_RAW_SQL_REQUIRES_RAW_PATH), always scopes accounts by currency, generates UUIDv7 ids in Rust, and uses CAS repair locks. Money semantics are identical.",
+          note: "Documented behavior (DEV-063): the ledger strictly requires raw-SQL posting (refusing `LEDGER_RAW_SQL=false`), always scopes GL accounts by currency, generates UUIDv7 IDs in-process, and uses compare-and-set locks for shard repairs while preserving exact decimal accounting semantics.",
           deviationIds: ["DEV-063"],
         },
       },
@@ -252,102 +397,177 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 9.3 · Zero-Drift Invariant, 16-Way Shards & Treasury Views",
         title: "Ledger Invariant, 16-Way Shards, Checkpoint Rollup, Scaling & Shard Repair",
         narrative:
-          "During a Ramadan flash sale, Al-Noor Tech's wallet and Sadaad clearing account take hundreds of concurrent postings per second. Salma verifies the platform-wide zero-drift ledger invariant, inspects the 16-way shard table in GlAccountDrawer, runs a manual O(delta) checkpoint rollup, scales shard width within 1..256, rehearses ShardRepairModal's RECOMPUTE vs 202 REBASELINE flows, and reviews Profitability and Liquidity route caps.",
+          "During a Ramadan flash sale, Al-Noor Tech's wallet and the Sadaad clearing account take hundreds of concurrent postings per second. You will verify the platform-wide zero-drift invariant, inspect how a hot GL account splits its balance across 16 shards to prevent database lock contention, trigger an incremental checkpoint rollup, scale shard count within 1..256, test the shard repair modal, and audit the Profitability and Liquidity dashboards.",
         portal: "admin-front",
         routePath: "/finance/invariant",
-        persona: "Finance Director (FINANCE) + Second Finance Checker (FINANCE)",
+        persona: "Finance Director (Maker) + Independent Finance Checker",
         requiredAuthorities: ["profit.read", "liquidity.read"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and ledger data is populated (`cli-seed-synthetic-compact` in Data Lab if needed).",
+          "Sign in to the Admin Portal at `http://localhost:5101` as Maker (`dev-admin@payment-gateway.local`).",
+          "Keep your second private browser window signed in as Checker (`dev-checker@payment-gateway.local`) in case you test a four-eyes shard rebaseline approval.",
+        ],
+        glossary: [
+          {
+            term: "Zero-Drift Invariant",
+            meaning:
+              "The mathematical proof that for every currency, total debits equal total credits AND the sum of all fast-lookup account shard balances equals the sum of all immutable journal lines (drift = 0.0000).",
+          },
+          {
+            term: "16-Way Account Sharding",
+            meaning:
+              "Splitting one busy ledger account into 16 (scalable up to 256) balance sub-rows so concurrent payments update different rows in parallel instead of waiting on one database row lock.",
+          },
+          {
+            term: "O(delta) Checkpoint Rollup",
+            meaning:
+              "Saving a verified balance snapshot up to the latest sequence number by reading only new lines posted since the last checkpoint, rather than rescanning the entire history of the gateway.",
+          },
+          {
+            term: "Recompute vs. Rebaseline Repair",
+            meaning:
+              "If a shard's sequence of journal lines is intact, Recompute fixes its cached balance immediately. If a sequence gap is detected, Rebaseline is required and must pass four-eyes Finance approval.",
+          },
+          {
+            term: "Commission Netting",
+            meaning:
+              "Automatically settling accumulated commission receivable balances for direct-settlement merchants against their payable balances.",
+          },
+        ],
         learning: {
           whyItExists:
-            "A single-row balance counter on a hot GL account (like GATEWAY_CLEARING or PLATFORM_INCOME) serializes all payment commits on one PostgreSQL row lock. Sharding each hot GL account into 16 (scalable up to 256) balance rows eliminates lock contention while O(delta) checkpoints and automated shard repair keep live balances provably identical to the immutable journal.",
+            "Storing a hot account's balance in a single database row forces every simultaneous checkout to queue behind one row lock. Sharding hot accounts across 16 to 256 rows unlocks high payment throughput, while incremental checkpoints, automated drift checks, and governed shard repair keep fast balances provably equal to the immutable journal.",
           underTheHood:
-            "LedgerInvariantWorker verifies Σ(DEBIT) === Σ(CREDIT) and Σ(shard balances) === Σ(journal lines) per currency and raises a P1 case on any drift. LedgerCheckpointWorker advances per-shard checkpoints incrementally (O(delta) from last_seq) and can auto-repair intact sequences. LedgerShardScalerWorker adjusts shard counts (1..256) under load; operators can also invoke POST /finance/gl-accounts/:id/checkpoint and POST /finance/gl-accounts/:id/shards/scale manually. ShardRepairModal fetches GET /finance/gl-accounts/:id/shards/:shardId/repair-plan: an intact sequence uses immediate RECOMPUTE, whereas a broken sequence requires REBASELINE, which returns 202 GL_SHARD_REPAIR approval for a second Finance checker. CommissionNettingWorker nets MERCHANT_DIRECT COMMISSION_RECEIVABLE balances.",
+            "`LedgerInvariantWorker` continuously checks that total debits equal total credits and that shard sums match journal line sums for every currency, opening a P1 case on any non-zero drift. `LedgerCheckpointWorker` advances per-shard checkpoints incrementally from the last sequence number. `LedgerShardScalerWorker` scales shard widths (1..256) under load, and Finance operators can also trigger checkpoints or scaling manually from the account drawer. The shard repair modal fetches a diagnostic repair plan: intact sequences run an immediate Recompute, whereas broken sequences classify as Rebaseline and queue a 202 approval for a second Finance checker. `CommissionNettingWorker` nets merchant-direct commission receivables.",
           keyInvariants: [
-            "Global Ledger Invariant drift MUST equal 0.0000 across every active currency (LYD, USD, EUR); any non-zero drift is a P1 incident.",
-            "Shard scaling is bounded to 1..256 shards and never drops or double-counts existing shard balances.",
-            "RECOMPUTE repairs an intact shard sequence immediately; REBASELINE (broken sequence) MUST pass through four-eyes 202 GL_SHARD_REPAIR approval.",
-            "gl_shard_repairs is protected by an append-only database trigger.",
+            "Ledger drift MUST be `0.0000` across every active currency (LYD, USD, EUR); any drift opens a P1 incident.",
+            "Shard count must stay within `1..256`; scaling up adds zero-balance shards without changing the account's total balance.",
+            "Intact shard sequences allow immediate Recompute; broken sequences require four-eyes approval (`GL_SHARD_REPAIR`) before Rebaseline runs.",
+            "The `gl_shard_repairs` history table is protected by an append-only database trigger.",
           ],
           guideRefs: ["b08-05", "b08-11", "b10-05", "b03-09"],
           academyRefs: ["m6", "l-m6-2", "l-m6-4", "lab-ledger-balancing"],
           watchOutFor: [
-            "Rust DEV-063 uses compare-and-set on (current_balance, line_seq) for shard repair instead of FOR UPDATE + frozen tail read, and leaves audit/case notes to the outer service layer.",
-            "Check Liquidity route caps (/finance/liquidity) after large settlement sweeps to verify clearing ageing buckets reset cleanly.",
+            "Shard repair applies updates using compare-and-set on `(current_balance, line_seq)` (documented behavior DEV-063) so concurrent traffic is never overwritten.",
+            "After running large clearing settlements, refresh `/finance/liquidity` to confirm clearing ageing buckets drop cleanly.",
           ],
         },
         checks: [
           {
             id: "act09-s03-c01",
             kind: "ROUTE",
-            label: "Verify zero-drift equation on /finance/invariant across all currencies",
+            label: "Verify zero ledger drift across every currency on the Invariant dashboard",
             detail:
-              "Open /finance/invariant and inspect the currency summary cards (LYD, USD) showing total debits, total credits, shard sum vs journal sum, and drift delta.",
+              "Confirm total debits, total credits, shard sums, and journal sums match with `0.0000` drift.",
+            howTo: [
+              "In the Admin Portal, open Finance → Ledger Invariant (`http://localhost:5101/finance/invariant`).",
+              "Review each currency summary card (`LYD`, `USD`, and any other active currency).",
+              "Verify that Total Debits equals Total Credits, Shard Balance Sum equals Journal Line Sum, Drift reads `0.0000`, and a recent worker check timestamp is displayed.",
+            ],
             expectedOutcome:
-              "Every currency reports 0.0000 drift with green invariant health and latest LedgerInvariantWorker check timestamp.",
+              "Every currency card shows a green healthy status and `0.0000` drift with no P1 drift alerts.",
           },
           {
             id: "act09-s03-c02",
             kind: "DIALOG",
-            label: "Inspect the 16-way shard table inside GlAccountDrawer",
+            label: "Inspect the 16-way shard breakdown inside a General Ledger account drawer",
             detail:
-              "Open GlAccountDrawer for Al-Noor Tech's MERCHANT_WALLET or Sadaad GATEWAY_CLEARING and expand the 16-way shard distribution table.",
+              "Open a hot Merchant Wallet or Gateway Clearing account and confirm all 16 shards sum cleanly to the account total.",
+            howTo: [
+              "From `/finance/invariant` (or by clicking an account in `/finance/journal-entries`), open the account drawer for a busy `MERCHANT_WALLET` or `GATEWAY_CLEARING` account.",
+              "Expand the Shards table inside the drawer.",
+              "Inspect shard indices `0` through `15`, noting each shard's current balance, checkpoint balance, checkpoint sequence, and latest line sequence.",
+            ],
             expectedOutcome:
-              "All 16 shards (indices 0..15) display current_balance, checkpoint_balance, checkpoint_seq, line_seq, and sum identically to the account's total balance.",
+              "All 16 shards display cleanly and the sum of all shard balances equals the account's headline balance to the exact dirham.",
           },
           {
             id: "act09-s03-c03",
             kind: "UI_BUTTON",
-            label: "Run manual O(delta) checkpoint rollup (POST /finance/gl-accounts/:id/checkpoint)",
+            label: "Trigger a manual incremental checkpoint rollup",
             detail:
-              "Click Run checkpoint rollup inside GlAccountDrawer and observe the checkpoint_seq and checkpoint_balance refresh.",
+              "Advance shard checkpoints on demand and confirm live balances stay untouched.",
+            howTo: [
+              "Inside the open GL account drawer, note the current headline balance and `checkpoint_seq` values.",
+              "Click Run Checkpoint Rollup (calling `POST /v1/admin/finance/gl-accounts/:id/checkpoint`).",
+              "Wait for the success banner and verify `checkpoint_seq` catches up to `line_seq` while the account's total balance remains unchanged.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/finance/gl-accounts/:id/checkpoint returns 200, advances checkpoint_seq to latest line_seq in O(delta) time, and updates the UI without changing live balances.",
+              "The endpoint returns HTTP 200, checkpoint sequences advance to the latest line sequence, and live balances do not change.",
           },
           {
             id: "act09-s03-c04",
             kind: "UI_BUTTON",
-            label: "Scale shard width within 1..256 (POST /finance/gl-accounts/:id/shards/scale)",
+            label: "Test shard-count bounds validation and scale a hot account within 1..256",
             detail:
-              "Use Set shard count in GlAccountDrawer to test out-of-range validation (0 or 257 rejected) and then scale a hot account (e.g., 16 → 32).",
+              "Verify out-of-range shard counts are rejected and valid scaling adds new zero-balance shards without balance drift.",
+            howTo: [
+              "Inside the GL account drawer, click Set Shard Count (or Scale Shards).",
+              "First try invalid counts `0` and `257` and confirm the form/API rejects them with a 400 validation error.",
+              "Now enter `32` (scaling from 16 → 32) and confirm.",
+              "Verify the shards table now lists 32 rows (new shards at `0.0000`) and the account's total balance is identical to before.",
+            ],
             expectedOutcome:
-              "Invalid counts outside 1..256 are rejected with 400; valid scaling creates new zero-balance shards, updates shard_count, and preserves the exact total account balance.",
+              "Counts outside `1..256` fail with HTTP 400; scaling to 32 succeeds with HTTP 200 and preserves the exact total balance.",
           },
           {
             id: "act09-s03-c05",
             kind: "DIALOG",
-            label: "Exercise ShardRepairModal: GET repair-plan, immediate RECOMPUTE vs 202 GL_SHARD_REPAIR REBASELINE",
+            label: "Inspect the Shard Repair modal for Recompute vs. four-eyes Rebaseline flows",
             detail:
-              "Open ShardRepairModal on a shard, inspect GET /v1/admin/finance/gl-accounts/:id/shards/:shardId/repair-plan, verify intact sequences offer immediate RECOMPUTE while broken sequences classify as REBASELINE requiring 202 GL_SHARD_REPAIR four-eyes approval.",
+              "Fetch a shard's repair plan and verify intact sequences allow immediate Recompute while broken sequences require four-eyes approval.",
+            howTo: [
+              "In the shards table inside the GL account drawer, click Repair on any shard row to open the Shard Repair modal.",
+              "Observe the diagnostic repair plan fetched from `GET /v1/admin/finance/gl-accounts/:id/shards/:shardId/repair-plan`.",
+              "Confirm that for an intact sequence, the modal offers immediate Recompute; run Recompute and verify a new repair audit entry is recorded.",
+              "Note in the UI/documentation (and backend unit test) that if a sequence gap is ever detected, the plan switches to Rebaseline and returns HTTP 202 requiring a second Finance checker to approve (`GL_SHARD_REPAIR`).",
+            ],
             expectedOutcome:
-              "Repair plan accurately reports sequence integrity, RECOMPUTE executes immediately with a gl_shard_repairs row, and REBASELINE queues a 202 GL_SHARD_REPAIR approval (executed by `core-rs`).",
+              "The repair plan accurately reports sequence integrity, Recompute succeeds immediately with an append-only repair log row, and Rebaseline is gated behind four-eyes approval.",
           },
           {
             id: "act09-s03-c06",
             kind: "ROUTE",
-            label: "Audit /finance/profitability charts & XLSX export",
+            label: "Audit the Profitability dashboard and export its Excel report",
             detail:
-              "Navigate to /finance/profitability, toggle date ranges and currency filters, inspect gross margin / platform income vs provider/gateway fee expense charts, and click Export XLSX.",
+              "Confirm platform income vs. provider/gateway fee expense charts reconcile with ledger accounts and export cleanly.",
+            howTo: [
+              "Navigate to Finance → Profitability (`http://localhost:5101/finance/profitability`).",
+              "Switch the date range and currency filter (`LYD` vs `USD`) and verify gross margin, platform income, and fee expense charts update cleanly.",
+              "Click Export XLSX and open the downloaded file to confirm numbers match the on-screen charts.",
+            ],
             expectedOutcome:
-              "Profitability figures match PLATFORM_INCOME minus FEE_EXPENSE ledger accounts and export cleanly through the shared XLSX pipeline.",
+              "Profitability totals reconcile with Platform Income minus Fee Expense accounts and download cleanly as an `.xlsx` workbook.",
           },
           {
             id: "act09-s03-c07",
             kind: "ROUTE",
-            label: "Audit /finance/liquidity clearing ageing & GET /finance/route-caps",
+            label: "Audit the Liquidity dashboard, clearing ageing buckets, and route caps",
             detail:
-              "Navigate to /finance/liquidity to inspect TREASURY vs GATEWAY_CLEARING ageing buckets, merchant liabilities, and route capacity utilization backed by GET /v1/admin/finance/route-caps.",
+              "Verify treasury cash coverage, clearing settlement ageing, merchant liabilities, and per-route capacity utilization.",
+            howTo: [
+              "Navigate to Finance → Liquidity (`http://localhost:5101/finance/liquidity`).",
+              "Inspect Treasury cash vs. Gateway Clearing ageing buckets and total merchant wallet liabilities.",
+              "Scroll to the Route Capacity Utilization panel (backed by `GET /v1/admin/finance/route-caps`) and verify daily/monthly cap percentages show real numeric figures with no `NaN` or blank cards.",
+            ],
             expectedOutcome:
-              "Clearing ageing buckets, cash cover ratio, and per-route daily/monthly cap utilization render accurately with no stale or NaN values.",
+              "Clearing ageing, cash cover ratio, merchant liabilities, and per-route capacity caps render accurately.",
           },
           {
             id: "act09-s03-c08",
             kind: "WORKER",
-            label: "Verify LedgerInvariantWorker, LedgerCheckpointWorker, LedgerShardScalerWorker & CommissionNettingWorker",
+            label: "Verify all four ledger maintenance workers tick cleanly without errors",
             detail:
-              "Check worker health/logs and trigger a MERCHANT_DIRECT netting cycle to confirm CommissionNettingWorker clears COMMISSION_RECEIVABLE alongside the three ledger maintenance workers.",
+              "Check core backend logs (or `/system/jobs-outbox`) to confirm the invariant, checkpoint, scaler, and commission-netting workers are healthy.",
+            howTo: [
+              "Open System → Jobs & Outbox (`http://localhost:5101/system/jobs-outbox`) in the Admin Portal and check the Worker Telemetry panel for `LedgerInvariantWorker`, `LedgerCheckpointWorker`, `LedgerShardScalerWorker`, and `CommissionNettingWorker`.",
+              "Optionally run the log filter command below in your terminal to confirm clean worker ticks and zero fatal errors.",
+            ],
+            command:
+              "./scripts/codespaces-start.sh logs core-rs | grep -E \"LedgerInvariant|LedgerCheckpoint|LedgerShardScaler|CommissionNetting\" | tail -n 30",
             expectedOutcome:
-              "All four workers tick cleanly, auto-repair/checkpoints advance without errors, and CommissionNettingWorker posts balanced COMMISSION_NETTING journal entries.",
+              "All four workers show healthy recent heartbeats/ticks, zero fatal errors, and balanced commission-netting entries when receivables exist.",
           },
         ],
         apis: [
@@ -372,7 +592,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "fr-settle-clearing", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "DEV-063: Shard repair apply uses CAS on (current_balance, line_seq) and GL_SHARD_REPAIR approval execution is ported in pg-gov-exec::finance. Invariant, checkpoint, scaler, and netting workers are ported.",
+          note: "Documented behavior (DEV-063): shard repairs apply via compare-and-set on `(current_balance, line_seq)` rather than locking the entire tail; four-eyes shard rebaseline approval and all four ledger maintenance workers run natively on `core-rs`.",
           deviationIds: ["DEV-063"],
         },
       },
@@ -382,93 +602,167 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 9.4 · Partner Statements & Reconciliation Pipeline",
         title: "Statement Reconciliation Pipeline & Schedule Monitoring",
         narrative:
-          "At end-of-day in Tripoli, Fake Rails generates a clearing statement for Sadaad and Card transactions — including an intentional 1.500 LYD fee variance, a missing local row, and an unknown-attempt settlement proof. Omar configures a Statement Source with ParserConfigBuilder and MismatchPolicyBuilder, completes the sg-run-reconciliation checklist, uploads the raw file (testing SHA-256 deduplication), watches BackgroundJobWorker run settlement sweeps and fee variance true-ups, checks the 500-case overflow cap, and verifies StatementScheduleWorker's missed-statement alarm.",
+          "At the end of the Tripoli business day, Fake Rails produces a clearing statement for settled Sadaad and Card transactions — including a deliberate fee variance and an exception row. You will configure a Statement Source with column-mapping and tolerance rules, upload the raw statement file after completing the reconciliation safeguard checklist, prove duplicate uploads are blocked by SHA-256 fingerprinting, watch background settlement sweeps run, and verify missing-statement deadline alarms.",
         portal: "admin-front",
         routePath: "/reconciliation",
         persona: "Treasury Analyst (FINANCE) + Senior Operations Lead (OPERATOR)",
         requiredAuthorities: ["reconciliation.run", "reconciliation.resolve"],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`), including Fake Rails (`http://localhost:5104`, login `tester_admin` — run `./scripts/codespaces-start.sh credentials` for the password).",
+          "In UAT Studio's Data Lab (or inside the Fake Rails portal at `http://localhost:5104`), run Settle Pending Fake Rails Clearing Batch (`fr-settle-clearing`) and Generate Fake Rails Clearing Statement (`fr-generate-statement`) so you have a fresh CSV/XLSX clearing file to upload.",
+          "Sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+        ],
+        glossary: [
+          {
+            term: "Statement Reconciliation",
+            meaning:
+              "Comparing the external clearing file sent by a payment partner (bank or rail) against the gateway's internal transaction records to catch missing payments, fee differences, or chargebacks.",
+          },
+          {
+            term: "Settlement Sweep",
+            meaning:
+              "The automated accounting entry that moves money from Gateway Clearing (promised by the partner) into Treasury (actually settled into our bank account) once a payment matches on a clearing statement.",
+          },
+          {
+            term: "Fee Variance True-Up",
+            meaning:
+              "An automatic adjustment entry booked when the partner's actual settlement fee differs slightly from the fee estimated at checkout time.",
+          },
+          {
+            term: "SHA-256 Deduplication",
+            meaning:
+              "Computing a cryptographic fingerprint of every uploaded statement file per source so accidentally uploading the same file twice is refused and can never double-book settlement sweeps.",
+          },
+          {
+            term: "Overflow Case Cap (500)",
+            meaning:
+              "A safety limit that creates individual operator cases for up to 500 mismatched rows per run, plus one summary overflow case if a bad file has thousands of mismatches, preventing alert storms.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Gateway webhooks and synchronous responses can lie, drop, or charge a slightly different acquirer fee than quoted. Statement reconciliation is the external ground truth that converts GATEWAY_CLEARING into TREASURY (settlement sweeps), books FEE_VARIANCE_TRUE_UP, triggers DISPUTE_INTAKE for statement chargebacks, and opens operator cases for every unexplained discrepancy.",
+            "Real-time webhooks can drop, arrive late, or report slightly different acquirer fees than quoted. End-of-day partner clearing statements are the external financial truth that confirms money arrived in Treasury, books fee true-ups, opens chargeback disputes, and raises operator cases for every discrepancy.",
           underTheHood:
-            "Reconciliation has three tabs: (1) Reconciliation Runs with Detail Drawer variances, two-way OperatorCaseDetail links, Download statement (from encrypted shared object storage), and Export run XLSX; (2) Statement Sources with ParserConfigBuilder (column mapping, delimiter, date/amount format) and MismatchPolicyBuilder (tolerance & severity thresholds); (3) Upload & Preview accepting raw-body uploads up to 100 MiB with per-source SHA-256 deduplication and sg-run-reconciliation safeguard gating. POST /reconciliation/upload queues a 202 RECONCILIATION_RUN job processed by BackgroundJobWorker: it posts SETTLEMENT_SWEEP & FEE_VARIANCE_TRUE_UP entries, then invokes ReconciliationFollowUp which opens keyed cases (recon.item:<itemId>) capped at 500 per run plus ONE summary case recon.overflow:<runId>. StatementScheduleWorker evaluates schedule_cron in Africa/Tripoli time every 5 min and opens P2 statement.missing:<source>:<slot> if a slot exceeds the 120-min grace window.",
+            "The `/reconciliation` screen has three tabs: (1) Reconciliation Runs (with a Detail Drawer, two-way links to Operator Cases, encrypted statement download, and XLSX export); (2) Statement Sources (with a visual parser configuration form for column mappings/formats, a mismatch tolerance form, and a cron schedule); and (3) Upload & Preview (streaming raw files up to 100 MiB with per-source SHA-256 deduplication and the `sg-run-reconciliation` safeguard checklist). Uploading queues an asynchronous `RECONCILIATION_RUN` job processed by `BackgroundJobWorker`, which posts settlement sweeps and fee true-ups and opens keyed exception cases (capped at 500 plus one overflow summary case). `StatementScheduleWorker` checks expected arrival schedules every 5 minutes in `Africa/Tripoli` time and opens a P2 missing-statement case if a file is more than 120 minutes overdue.",
           keyInvariants: [
-            "Duplicate statement uploads for the same source with identical SHA-256 are rejected/deduplicated so settlement sweeps can never double-book.",
-            "An UNKNOWN attempt confirmed on a partner statement appends [STATEMENT EVIDENCE run <id>] to attempt.unknown:<id> — it does NOT silently move money without human operator resolution.",
-            "ReconciliationFollowUp caps per-run exception cases at 500 and emits exactly one recon.overflow:<runId> summary case to prevent alert storms.",
-            "Never edit a partner's statement file to force a match; discrepancies must be resolved through cases or adjustments.",
+            "Re-uploading the exact same statement file for the same source is rejected by `(sourceId, sha256)` deduplication so settlement sweeps never double-book.",
+            "If a partner statement confirms a payment that is still `UNKNOWN` locally, the system attaches statement evidence to the existing operator case instead of silently moving money without human review.",
+            "Exception cases are capped at 500 per run plus exactly one `recon.overflow:<runId>` summary case.",
+            "Original partner statement files are stored untouched in encrypted object storage — operators resolve variances via cases or adjustments, never by editing the bank's file.",
           ],
           guideRefs: ["b08-06", "b08-10", "b10-05"],
           academyRefs: ["m6", "l-m6-5", "lab-reconciliation-desk"],
           watchOutFor: [
-            "DEV-078: Rust StatementScheduleWorker evaluates 5-field cron with `chrono-tz` (any IANA zone, Africa/Tripoli by default) rather than a hard-coded offset.",
-            "Upload & Preview streams raw bytes (up to 100 MiB) — ensure Content-Type and sourceId query/header match the configured parser.",
+            "Schedule evaluation supports any IANA timezone (defaulting to `Africa/Tripoli`) via standard 5-field cron expressions (documented behavior DEV-078).",
+            "Upload & Preview streams the raw file body (up to 100 MiB) — make sure the chosen file format (CSV vs. XLSX) matches the Statement Source's parser setting.",
           ],
         },
         checks: [
           {
             id: "act09-s04-c01",
             kind: "DIALOG",
-            label: "Configure a Statement Source using ParserConfigBuilder & MismatchPolicyBuilder (Tab 2)",
+            label: "Configure a Statement Source with parser columns, tolerances, and Tripoli schedule (Tab 2)",
             detail:
-              "Switch to Tab 2 (Statement Sources), create or edit a Fake Rails statement source using ParserConfigBuilder (column mapping badges, CSV/XLSX parser settings) and MismatchPolicyBuilder (fee/amount variance tolerances) plus a Tripoli schedule_cron.",
+              "Create or edit a Fake Rails statement source defining how columns are parsed, how variances are tolerated, and when files are due.",
+            howTo: [
+              "In the Admin Portal, open Finance → Reconciliation (`http://localhost:5101/reconciliation`) and click the Statement Sources tab.",
+              "Click New Statement Source (or edit an existing Fake Rails source).",
+              "In the parser setup section, map the reference, amount, fee, currency, and settlement-date columns and select CSV or XLSX.",
+              "In the mismatch policy section, set fee/amount variance tolerances, enter a daily cron schedule (for example `0 23 * * *` in `Africa/Tripoli`), and save.",
+            ],
             expectedOutcome:
-              "Statement source saves with validated parser JSON, mismatch policy, and cron schedule visible in the sources list.",
+              "The statement source saves cleanly and appears in the Statement Sources list with its validated parser badges, tolerance settings, and cron schedule.",
           },
           {
             id: "act09-s04-c02",
             kind: "UI_BUTTON",
-            label: "Preview statement, complete sg-run-reconciliation, and upload raw body (Tab 3)",
+            label: "Preview a clearing statement, complete the safeguard checklist, and upload (Tab 3)",
             detail:
-              "Generate a Fake Rails clearing statement (fr-generate-statement), drop it into Tab 3 (Upload & Preview), inspect parsed preview rows, complete the sg-run-reconciliation checklist, and click Run Reconciliation.",
+              "Drop a Fake Rails clearing statement into Upload & Preview, complete the reconciliation checklist, and queue the run.",
+            howTo: [
+              "Ensure you have a clearing statement file generated from Fake Rails (`fr-generate-statement` in Data Lab, or download from `http://localhost:5104`).",
+              "Switch to the Upload & Preview tab on `http://localhost:5101/reconciliation`, select your Statement Source, and drop/select the statement file.",
+              "Verify the preview table displays parsed rows and amounts cleanly.",
+              "Click Run Reconciliation, tick every box in the Reconciliation Safeguard Checklist (`sg-run-reconciliation`), and confirm.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/reconciliation/upload accepts the raw body (up to 100 MiB limit), stages the file in shared object storage, and returns 202 with a queued RECONCILIATION_RUN job ID.",
+              "`POST /v1/admin/reconciliation/upload` accepts the raw file, stages it in encrypted object storage, and returns HTTP 202 with a queued `RECONCILIATION_RUN` job ID.",
           },
           {
             id: "act09-s04-c03",
             kind: "INVARIANT",
-            label: "Verify per-source SHA-256 deduplication blocks re-uploading the same statement",
+            label: "Prove duplicate statement uploads are blocked by SHA-256 deduplication",
             detail:
-              "Re-submit the exact same statement file against the same statement source.",
+              "Re-upload the exact same file against the same Statement Source to verify double-booking is prevented.",
+            howTo: [
+              "Stay on Tab 3 (Upload & Preview), select the exact same Statement Source, and select the exact same statement file you just uploaded.",
+              "Click Run Reconciliation and confirm.",
+              "Observe the error banner and the Network response status.",
+            ],
             expectedOutcome:
-              "core-rs rejects the duplicate upload based on (sourceId, sha256) so no second RECONCILIATION_RUN or duplicate settlement sweep is queued.",
+              "The backend rejects the duplicate upload based on `(sourceId, sha256)` and does NOT queue a second reconciliation run or duplicate settlement sweeps.",
           },
           {
             id: "act09-s04-c04",
             kind: "WORKER",
-            label: "Verify BackgroundJobWorker settlement sweeps, fee variance true-ups & ReconciliationFollowUp",
+            label: "Verify background settlement sweeps, fee variance true-ups, and exception case creation",
             detail:
-              "Wait for the RECONCILIATION_RUN job to finish and inspect resulting journal entries and operator cases.",
+              "Confirm `BackgroundJobWorker` completes the run, posts balanced sweep/variance entries, and opens keyed operator cases (capped at 500).",
+            howTo: [
+              "Open System → Jobs & Outbox (`http://localhost:5101/system/jobs-outbox`) or refresh Tab 1 of `/reconciliation` until the `RECONCILIATION_RUN` job reaches `COMPLETED`.",
+              "Open Finance → Journal Entries (`http://localhost:5101/finance/journal-entries`) and filter for `SETTLEMENT_SWEEP` and `FEE_VARIANCE_TRUE_UP` entries created by the run.",
+              "Open Operations → Cases (`http://localhost:5101/cases`) and verify any unmatched or variance rows opened keyed `recon.item:<itemId>` cases.",
+              "Optionally run the command below to verify the 500-case overflow cap (`recon.overflow:<runId>`) in the automated reconciliation test suite.",
+            ],
+            command: "cd backend-rs && cargo test --workspace reconciliation",
             expectedOutcome:
-              "Matched settled items post SETTLEMENT_SWEEP (GATEWAY_CLEARING → TREASURY), fee deltas post FEE_VARIANCE_TRUE_UP, statement chargebacks queue DISPUTE_INTAKE, and exceptions open keyed recon.item:<itemId> cases (with 500-case cap + recon.overflow:<runId> verified by unit/synthetic test).",
+              "Matched items post balanced Gateway Clearing → Treasury sweeps, fee deltas post true-ups, statement chargebacks queue dispute intake, and exception cases honor the 500-case overflow cap.",
           },
           {
             id: "act09-s04-c05",
             kind: "DIALOG",
-            label: "Inspect Tab 1 Reconciliation Runs Detail Drawer, OperatorCaseDetail links, Download & Export XLSX",
+            label: "Inspect the Reconciliation Run drawer, linked cases, statement download & XLSX export (Tab 1)",
             detail:
-              "Open the completed run in Tab 1, review matched vs variance counts in Detail Drawer, click a linked Operator Case to navigate to OperatorCaseDetail, click Download statement, and click Export run.",
+              "Verify full traceability from a finished run to its operator cases, original encrypted file, and Excel export.",
+            howTo: [
+              "Return to Tab 1 (Reconciliation Runs) on `http://localhost:5101/reconciliation` and click your completed run to open its Detail Drawer.",
+              "Inspect matched, variance, and missing row counts.",
+              "Click a linked Operator Case badge to confirm it navigates directly to that case's detail page (and back).",
+              "Return to the drawer, click Download Statement to confirm the original file downloads cleanly from encrypted storage, then click Export Run to download the XLSX report.",
+            ],
             expectedOutcome:
-              "Detail Drawer shows bi-directional OperatorCaseDetail links, Download statement streams the vault-decrypted original file, and Export run produces a valid XLSX workbook.",
+              "Bi-directional case links work cleanly, Download Statement streams the decrypted original file matching the upload, and Export Run downloads a valid XLSX workbook.",
           },
           {
             id: "act09-s04-c06",
             kind: "WORKER",
-            label: "Verify StatementScheduleWorker opens P2 statement.missing:<source>:<slot> on overdue schedules",
+            label: "Verify missing-statement schedule monitoring opens a P2 overdue case",
             detail:
-              "Configure a statement source with a past-due cron slot beyond the 120-minute grace period and let StatementScheduleWorker tick.",
+              "Confirm `StatementScheduleWorker` raises a P2 case when a scheduled partner statement is more than 120 minutes past due and auto-resolves it once uploaded.",
+            howTo: [
+              "In Tab 2 (Statement Sources), verify or create a source with a cron schedule whose most recent slot is more than 120 minutes in the past with no uploaded file for that slot (or check worker tests).",
+              "Check `StatementScheduleWorker` logs using the command below and inspect `http://localhost:5101/cases` for a P2 `statement.missing:<source>:<slot>` case.",
+              "Upload a statement covering that slot and confirm the overdue case resolves automatically.",
+            ],
+            command:
+              "./scripts/codespaces-start.sh logs core-rs | grep -i \"StatementSchedule\" | tail -n 20",
             expectedOutcome:
-              "StatementScheduleWorker opens one keyed P2 case statement.missing:<source>:<slot> (kind UNMATCHED_STATEMENT, audited STATEMENT_MISSING) and auto-resolves it when the slot's statement is uploaded.",
+              "`StatementScheduleWorker` opens one keyed P2 `statement.missing:<source>:<slot>` case after the 120-minute grace window and auto-resolves it when the statement arrives.",
           },
           {
             id: "act09-s04-c07",
             kind: "PARITY",
-            label: "Verify Rust contract conformance on reconciliation ingestion and StatementScheduleWorker (DEV-078)",
+            label: "Verify timezone-aware schedule evaluation and end-to-end reconciliation contract",
             detail:
-              "Confirm Rust executes RECONCILIATION_RUN, ReconciliationFollowUp, and StatementScheduleWorker with IANA timezone-aware (Africa/Tripoli default) cron evaluation.",
+              "Confirm `core-rs` evaluates cron schedules in any IANA timezone (`Africa/Tripoli` default, documented behavior DEV-078) and executes sweeps and follow-up cases reliably.",
+            howTo: [
+              "Inspect the schedule configuration on a Statement Source and verify `Africa/Tripoli` is accepted as the default IANA timezone.",
+              "Run the backend schedule worker tests below to confirm timezone-aware cron evaluation and overdue-case creation pass cleanly.",
+            ],
+            command: "cd backend-rs && cargo test --workspace statement_schedule",
             expectedOutcome:
-              "Reconciliation items, sweeps, follow-up cases, and statement.missing alerts conform to the documented contract; cron schedules accept any IANA timezone (Africa/Tripoli by default) per DEV-078.",
+              "Statement ingestion, settlement sweeps, overflow caps, and IANA timezone-aware schedule alerts all pass on `core-rs`.",
           },
         ],
         apis: [
@@ -490,22 +784,26 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "DEV-078: Rust StatementScheduleWorker uses IANA timezones (Africa/Tripoli by default) and the injected NoticeAddressCipher. Core reconciliation ingestion, sweeps, and follow-up case caps conform to the documented contract.",
+          note: "Documented behavior (DEV-078): `StatementScheduleWorker` evaluates 5-field cron schedules using full IANA timezones (`Africa/Tripoli` by default) and encrypts notice addresses via the configured address cipher. Ingestion, settlement sweeps, and 500-case overflow caps conform to the documented contract.",
           deviationIds: ["DEV-078"],
         },
       },
     ],
   },
+
+  // ===========================================================================
+  // ACT 10 — Post-Payment Money Movement
+  // ===========================================================================
   {
     id: "act-10",
     number: 10,
     title: "Post-Payment Money Movement",
-    subtitle: "Merchant Statements, Cash-Outs, Maker-Checker Refunds & Vault-Backed Disputes",
+    subtitle: "Merchant Statements, Bank Cash-Outs, Maker-Checker Refunds & Encrypted Dispute Evidence",
     chapterTag: "CHAPTER 10 · PAYOUTS, REFUNDS & DISPUTES",
     storyPrologue:
-      "With Al-Noor Tech's clearing balances reconciled, founder Tariq logs into the Merchant Portal to download his cryptographically sealed monthly statement and request his first LYD bank payout. Almost simultaneously, a Tripoli buyer requests a full refund on a Sadaad order and a cardholder opens a chargeback dispute — testing every post-payment money-movement rail, business-hours SLA, refund inquiry dry-run, and encrypted evidence vault.",
+      "With Al-Noor Tech's clearing balances reconciled, merchant founder Tariq logs into the Merchant Portal to download his cryptographically sealed monthly statement and request his first LYD bank payout. Almost at the same time, a Tripoli buyer returns a Sadaad order for a refund and a cardholder opens a chargeback dispute — putting every post-payment money-movement safeguard, Libyan business-hours SLA, refund inquiry worker, and encrypted evidence vault to the test.",
     storyEpilogue:
-      "Tariq's cash-out clears within the Libyan Sunday–Thursday business-hours SLA (while two real frontend wiring bugs — BUG-01 and BUG-07 — are explicitly surfaced and logged), the customer refund completes via four-eyes Finance approval and single-owner booking, and the chargeback dispute carries AV-scanned encrypted vault evidence with automated T-72h/24h deadlines.",
+      "Tariq's monthly statement hashes verify cleanly, his cash-out clears within the Sunday–Thursday Libyan banking-week SLA, the buyer's refund completes through four-eyes Finance approval with single-owner booking, and the chargeback carries antivirus-scanned encrypted vault evidence with automated T-72h/24h deadlines.",
     personas: [
       "Al-Noor Tech Merchant Admin (MERCHANT_ADMIN)",
       "Finance Director (FINANCE)",
@@ -520,7 +818,7 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 10.1 · Merchant Statements & Cash-Out Requests",
         title: "Merchant Monthly Statements & Idempotent Cash-Out Requests",
         narrative:
-          "Tariq opens the Merchant Portal to verify his monthly closing balance and wire 5,000.000 LYD to Al-Noor Tech's verified Jumhouria Bank IBAN. Along the way, UAT explicitly verifies two known frontend wiring defects (BUG-07 on /portal/statements route authority registration and BUG-01 on /portal/cashouts calling an unmounted /options/wallets endpoint) while proving that core-rs's server-side MFA gate, SHA-256 snapshotHash, KYB payoutAccountHash binding, idempotencyKey, and available-balance minus open-cash-outs guards hold rock-solid.",
+          "Merchant founder Tariq signs in to the Merchant Portal to verify his monthly closing balance and request a 5,000.000 LYD payout to Al-Noor Tech's KYB-approved bank account. You will regression-check two previously fixed frontend wiring issues (BUG-07 on `/portal/statements` access and BUG-01 on `/portal/cashouts` wallet dropdown loading), verify the monthly statement SHA-256 snapshot hash, and prove that server-side MFA step-up, available-balance checks, KYB bank binding, and idempotency keys cannot be bypassed.",
         portal: "merchant-front",
         routePath: "/portal/cashouts",
         persona: "Al-Noor Tech Merchant Admin (MERCHANT_ADMIN)",
@@ -532,87 +830,158 @@ export const ACTS_09_12: StoryAct[] = [
           "wallets.read",
         ],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`) and get the merchant login password with `./scripts/codespaces-start.sh credentials`.",
+          "Sign in to the Merchant Portal at `http://localhost:5102` as `dev-merchant@payment-gateway.local`.",
+          "Open Maildev at `http://127.0.0.1:1080` in a separate tab so you can read MFA one-time codes needed for cash-out step-up verification.",
+          "If your merchant wallet has a `0.000 LYD` balance, run Sandbox Demo Merchant Seed (`sbx-seed-demo`) or Sandbox History Seed (`sbx-seed-history`) from the Data Lab first.",
+        ],
+        glossary: [
+          {
+            term: "Monthly Statement Snapshot Hash",
+            meaning:
+              "A deterministic SHA-256 fingerprint covering a month's opening balance, every posted transaction, and closing balance so merchants and auditors can prove a statement was never altered.",
+          },
+          {
+            term: "Cash-Out (Merchant Payout)",
+            meaning:
+              "A merchant's request to withdraw settled wallet funds into their KYB-approved bank account via bank transfer.",
+          },
+          {
+            term: "KYB Payout Bank Hash",
+            meaning:
+              "A cryptographic snapshot of the merchant's verified bank IBAN/account details copied onto each cash-out at request time so later profile edits cannot hijack an in-flight bank wire.",
+          },
+          {
+            term: "Idempotency Key",
+            meaning:
+              "A unique client-generated token sent with a payout request; if the request is retried after a network timeout, the server returns the original cash-out instead of paying the merchant twice.",
+          },
+          {
+            term: "Step-Up MFA",
+            meaning:
+              "Requiring a fresh 6-digit one-time verification code right before a high-risk action (like withdrawing money), even when the user is already signed in.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Merchants rely on hash-verified monthly statements for external accounting and tax audits, and on idempotent, MFA-gated cash-outs wired strictly to their KYB-approved payout bank account so a compromised session or double-clicked button can never divert funds or overdraw a wallet.",
+            "Merchants depend on tamper-evident monthly statements for accounting and tax audits, and on MFA-gated, idempotent cash-outs bound to their KYB-approved bank account so a stolen browser session or double-clicked button can never overdraw a wallet or divert a wire.",
           underTheHood:
-            "Monthly statements are served by GET /v1/merchant/wallets/:id/statements and exported via .../statements/:month/export (shared XLSX pipeline) with a SHA-256 snapshotHash sealing opening balance, postings, and closing balance. Cash-outs require MFA verification, an idempotencyKey (header or body), and an approved KYB payoutAccountHash snapshot; core-rs computes availableBalance = liveWalletBalance − sum(openCashouts) inside a locked transaction before creating the PENDING cash-out. Known UI bugs to reproduce and track: BUG-07 (merchant-front/src/layouts/sections.tsx omits Statements from routesAuthorities even though useSections renders it) and BUG-01 (merchant-front/src/pages/cashouts/index.tsx calls urlsMap.options('wallets') → /options/wallets which is not mounted on merchant-edge/core-rs).",
+            "Monthly statements are fetched from `GET /v1/merchant/wallets/:id/statements` and exported via the shared XLSX pipeline with a SHA-256 `snapshotHash` sealing opening balance, postings, and closing balance. Cash-outs require fresh MFA verification, an `idempotencyKey` (HTTP header or JSON body), and a KYB-approved payout bank account; inside a locked database transaction, `core-rs` checks `availableBalance = liveWalletBalance − sum(openCashouts)` before creating a `PENDING` cash-out. This scene also regression-tests two historical frontend defects that are now resolved: BUG-07 (direct navigation to `/portal/statements` previously failed the frontend route guard) and BUG-01 (`/portal/cashouts` wallet selector previously hit an unmounted `/options/wallets` endpoint).",
           keyInvariants: [
-            "Every monthly statement carries a deterministic SHA-256 snapshotHash where closingBalance(M) === openingBalance(M+1).",
-            "Cash-out requests MUST verify MFA, match the merchant's KYB-approved payoutAccountHash, and enforce amount <= walletBalance − sum(openCashouts).",
-            "Replaying POST /v1/merchant/cashouts with the same idempotencyKey returns the original cash-out rather than creating a second payout.",
-            "Edge/UI guards are advisory; core-rs enforces authorities even when frontend route maps have bugs like BUG-07.",
+            "Every monthly statement carries a deterministic SHA-256 `snapshotHash`, and one month's closing balance always equals the next month's opening balance.",
+            "Cash-out requests MUST pass step-up MFA, snapshot the merchant's KYB-approved `payoutAccountHash`, and enforce `amount <= walletBalance − sum(openCashouts)`.",
+            "Replaying `POST /v1/merchant/cashouts` with the same `Idempotency-Key` returns the original cash-out ID and never reserves funds twice.",
+            "Frontend route guards are advisory only — `core-rs` independently enforces every merchant authority on the server.",
           ],
           guideRefs: ["b08-07", "b03-09", "b05-06"],
           academyRefs: ["m6", "l-m6-6", "lab-cashout-adjustments"],
           watchOutFor: [
-            "BUG-07: Navigating directly to /portal/statements fails or triggers default-deny in merchant-front router guard because Statements is missing from routesAuthorities in merchant-front/src/layouts/sections.tsx.",
-            "BUG-01: Opening /portal/cashouts triggers a 404 on GET /v1/merchant/options/wallets when populating the wallet selector dropdown.",
+            "BUG-07 (historical, resolved): If direct navigation to `http://localhost:5102/portal/statements` redirects or shows Access Denied, log a regression against BUG-07.",
+            "BUG-01 (historical, resolved): Watch the DevTools Network tab on `/portal/cashouts`; if `GET /v1/merchant/options/wallets` returns 404, log a regression against BUG-01.",
           ],
         },
         checks: [
           {
             id: "act10-s01-c01",
             kind: "ROUTE",
-            label: "Reproduce BUG-07 on /portal/statements & verify backend statement endpoint",
+            label: "Open Merchant Statements (/portal/statements) and verify BUG-07 regression fix",
             detail:
-              "Click Statements (/portal/statements) in merchant-front as MERCHANT_ADMIN and observe the router guard behavior against merchant-front/src/layouts/sections.tsx routesAuthorities, then verify GET /v1/merchant/wallets/:id/statements directly.",
+              "Confirm a merchant admin can navigate directly to Statements and load monthly statement rows with SHA-256 hashes.",
+            howTo: [
+              "In the Merchant Portal (`http://localhost:5102`), click Statements in the sidebar AND test typing `http://localhost:5102/portal/statements` directly into the browser address bar.",
+              "Verify the page renders without redirecting to an Access Denied or 404 screen (verifying BUG-07 stays fixed).",
+              "Confirm monthly rows load from `GET /v1/merchant/wallets/:id/statements` with opening balance, closing balance, and a SHA-256 `snapshotHash`.",
+            ],
             expectedOutcome:
-              "BUG-07 is confirmed if the frontend guard blocks Statements due to missing routesAuthorities entry, while GET /v1/merchant/wallets/:id/statements returns 200 with monthly statement rows and snapshotHash.",
+              "Direct navigation to `/portal/statements` succeeds (BUG-07 remains resolved) and `GET /v1/merchant/wallets/:id/statements` returns HTTP 200 with monthly statements and `snapshotHash` values.",
           },
           {
             id: "act10-s01-c02",
             kind: "API",
-            label: "Verify monthly statement snapshotHash & XLSX export",
+            label: "Download a monthly statement XLSX export and verify balance math",
             detail:
-              "Download a monthly statement via GET /v1/merchant/wallets/:id/statements/:month/export and verify opening balance, transactions, closing balance, and SHA-256 snapshotHash.",
+              "Confirm the exported Excel statement matches the opening balance, posted movements, closing balance, and snapshot hash.",
+            howTo: [
+              "On `/portal/statements`, pick a month with posted transactions and click Export XLSX (calling `GET /v1/merchant/wallets/:id/statements/:month/export`).",
+              "Open the downloaded `.xlsx` file and confirm the opening balance plus net ledger movements equals the closing balance down to the third decimal place (LYD dirhams).",
+              "Confirm the displayed `snapshotHash` matches the value shown in the UI.",
+            ],
             expectedOutcome:
-              "Response delivers a valid XLSX workbook from the shared pipeline; closing balance equals opening balance plus net ledger movements and matches snapshotHash.",
+              "A valid `.xlsx` workbook downloads cleanly, closing balance equals opening balance plus net postings, and the `snapshotHash` is present and deterministic.",
           },
           {
             id: "act10-s01-c03",
             kind: "ROUTE",
-            label: "Open /portal/cashouts & reproduce BUG-01 (/options/wallets 404)",
+            label: "Open Merchant Cash-Outs (/portal/cashouts) and verify wallet dropdown (BUG-01 regression fix)",
             detail:
-              "Navigate to /portal/cashouts with browser DevTools Network tab open and click Request Cash-Out.",
+              "Verify the Cash-Outs page and Request Cash-Out wallet selector load cleanly with no 404 on `/options/wallets`.",
+            howTo: [
+              "Open browser DevTools → Network tab, then navigate to `http://localhost:5102/portal/cashouts`.",
+              "Click Request Cash-Out to open the payout request modal.",
+              "Inspect the Wallet dropdown and check the Network tab for `GET /v1/merchant/options/wallets`.",
+            ],
             expectedOutcome:
-              "Observe GET /v1/merchant/options/wallets returning 404 (BUG-01: unmounted options endpoint in merchant-front/src/pages/cashouts/index.tsx:76); document failure while proceeding to verify core API behavior.",
+              "The wallet selector populates with Al-Noor Tech's active wallets and `GET /v1/merchant/options/wallets` returns HTTP 200 (BUG-01 remains resolved; if 404 appears, record a BUG-01 regression).",
           },
           {
             id: "act10-s01-c04",
             kind: "API",
-            label: "Verify MFA-gated cash-out refusal without valid step-up token",
+            label: "Prove cash-out creation fails without valid step-up MFA verification",
             detail:
-              "Submit POST /v1/merchant/cashouts without MFA step-up verification or with an expired OTP code.",
+              "Verify `core-rs` rejects a cash-out request when no valid MFA code or step-up token is supplied.",
+            howTo: [
+              "In the Request Cash-Out dialog, try submitting with a wrong 6-digit MFA code (for example `000000`), OR call `POST /v1/merchant/cashouts` directly via curl without an MFA verification code using your merchant bearer token.",
+              "Inspect the response status and confirm no new cash-out appears in the table.",
+            ],
+            command:
+              "curl -i -X POST http://127.0.0.1:4102/v1/merchant/cashouts -H \"Authorization: Bearer $MERCHANT_TOKEN\" -H \"Content-Type: application/json\" -H \"Idempotency-Key: uat-no-mfa-1\" -d '{\"walletId\":\"'$WALLET_ID'\",\"amount\":\"100.000\"}'",
             expectedOutcome:
-              "core-rs refuses the cash-out request with 403/401 MFA required; no cash-out row is created.",
+              "The backend refuses the request with HTTP 401/403 (MFA required/invalid) and creates zero cash-out rows.",
           },
           {
             id: "act10-s01-c05",
             kind: "INVARIANT",
-            label: "Verify KYB payoutAccountHash binding & available balance minus open cash-outs guard",
+            label: "Verify available-balance overdraft protection and KYB bank account binding",
             detail:
-              "Attempt a cash-out exceeding (walletBalance − openCashouts), then attempt a valid cash-out after verifying the merchant's KYB payoutAccountHash is snapshotted onto the request.",
+              "Prove you cannot withdraw more than `(wallet balance − open cash-outs)` and that a valid payout snapshots the KYB-approved bank hash.",
+            howTo: [
+              "Note your wallet's available balance in `/portal/cashouts`.",
+              "Attempt to request a cash-out larger than your available balance (for example `999999999.000` LYD) with a valid MFA code from Maildev (`http://127.0.0.1:1080`).",
+              "Confirm the request is rejected with `409 INSUFFICIENT_AVAILABLE_BALANCE`.",
+              "Now submit a valid cash-out within your available balance (for example `50.000` LYD) and inspect the created `PENDING` cash-out details to confirm the KYB-verified bank destination is snapshotted.",
+            ],
             expectedOutcome:
-              "Overdraft attempt is rejected with 409 INSUFFICIENT_AVAILABLE_BALANCE; valid request snapshots the verified KYB payoutAccountHash so later bank edits cannot hijack an in-flight wire.",
+              "Overdraft attempts fail with HTTP 409 `INSUFFICIENT_AVAILABLE_BALANCE`; valid requests create a `PENDING` cash-out bound to the merchant's KYB `payoutAccountHash`.",
           },
           {
             id: "act10-s01-c06",
             kind: "INVARIANT",
-            label: "Verify idempotencyKey replay protection via header and body",
+            label: "Verify Idempotency-Key replay protection prevents duplicate payouts",
             detail:
-              "Replay POST /v1/merchant/cashouts twice with the same Idempotency-Key header (and test body idempotencyKey).",
+              "Send the exact same `POST /v1/merchant/cashouts` call twice with the same `Idempotency-Key` and verify only one payout is created.",
+            howTo: [
+              "Run the curl command below twice in a row with the same `Idempotency-Key` value (after filling in `$MERCHANT_TOKEN`, `$WALLET_ID`, and a valid MFA token/step-up header if required by your session).",
+              "Compare the returned cash-out `id` from both calls and check `/portal/cashouts` to confirm only one row exists and available balance was only reserved once.",
+            ],
+            command:
+              "KEY=\"uat-cashout-idem-$(date +%s)\"; for i in 1 2; do curl -s -X POST http://127.0.0.1:4102/v1/merchant/cashouts -H \"Authorization: Bearer $MERCHANT_TOKEN\" -H \"Content-Type: application/json\" -H \"Idempotency-Key: $KEY\" -d '{\"walletId\":\"'$WALLET_ID'\",\"amount\":\"10.000\",\"idempotencyKey\":\"'$KEY'\"}'; echo; done",
             expectedOutcome:
-              "Second request returns the exact existing PENDING cash-out ID without creating a duplicate payout row or double-reserving available balance.",
+              "Both calls return the exact same cash-out ID; no duplicate payout row is created and available balance is not double-reserved.",
           },
           {
             id: "act10-s01-c07",
             kind: "PARITY",
-            label: "Confirm Rust contract conformance on merchant statements and cash-out creation",
+            label: "Verify merchant statement & cash-out contract on core-rs",
             detail:
-              "Compare GET /v1/merchant/wallets/:id/statements and POST /v1/merchant/cashouts responses, snapshotHash, and error codes against the documented contract.",
+              "Confirm statement generation, XLSX export, MFA gating, overdraft checks, and idempotency work end-to-end on the Rust backend.",
+            howTo: [
+              "Run the backend cash-out and statement test suite using the command below.",
+              "Confirm every statement snapshot-hash and cash-out invariant test passes cleanly.",
+            ],
+            command: "cd backend-rs && cargo test --workspace cashout",
             expectedOutcome:
-              "Both stacks enforce identical MFA, payoutAccountHash, balance-minus-open-cashouts, and idempotency semantics (and both expose the frontend-only BUG-01/BUG-07 identically).",
+              "All merchant cash-out and statement tests pass on `core-rs`, verifying MFA, KYB bank binding, available-balance locking, and idempotency.",
           },
         ],
         apis: [
@@ -628,7 +997,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "sbx-seed-history"],
         rustParity: {
           status: "EXACT",
-          note: "Merchant statement generation, XLSX export, and idempotent MFA-gated cash-out creation conform to the documented contract. BUG-01 and BUG-07 are frontend/BFF wiring defects independent of the core.",
+          note: "Merchant monthly statement generation, SHA-256 snapshot hashing, XLSX export, and idempotent MFA-gated cash-out creation run natively on `core-rs`. Historical frontend issues BUG-01 and BUG-07 are resolved and regression-verified in this scene.",
         },
         knownBugIds: ["BUG-01", "BUG-07"],
       },
@@ -638,93 +1007,159 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 10.2 · Admin Cash-Out Processing & Libyan SLA",
         title: "Admin Cash-Out Processing & Libyan Business-Hours SLA",
         narrative:
-          "Salma opens /cashouts in the Admin Portal to process Al-Noor Tech's 5,000.000 LYD payout. She checks the currency-aware SummaryExportCard, opens the Detail Drawer to verify the snapshotted bank destination and clean AML status, executes a direct single-actor Process (and tests Reject on a second test request) gated by sg-process-cashout and sg-reject-cashout, traces the posted CASHOUT journal entry, and verifies DeadlineWorker's Sunday–Thursday Libyan business-hours SLA escalation.",
+          "Finance Director Salma opens the Admin Cash-Outs queue to settle Al-Noor Tech's pending LYD payout. You will inspect per-currency summary totals, review the merchant's snapshotted IBAN and AML clearance in the Detail Drawer, process one cash-out (tracing the posted accounting entry), reject a second test cash-out (verifying reserved balance is released), and confirm that payout SLA deadlines count only Libyan Sunday–Thursday business hours.",
         portal: "admin-front",
         routePath: "/cashouts",
         persona: "Finance Director (FINANCE)",
         requiredAuthorities: ["cashout.process"],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and at least two `PENDING` cash-out requests exist (create them in Scene 10.1 or seed via Data Lab).",
+          "Sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+          "Open Maildev at `http://127.0.0.1:1080` so you can verify merchant payout completion and rejection emails.",
+        ],
+        glossary: [
+          {
+            term: "Cash-Out SLA",
+            meaning:
+              "The service-level time target for Finance to process a merchant's withdrawal: reminder at 75% elapsed, P2 operator case at 100%, and P1 escalation at 200%.",
+          },
+          {
+            term: "Libyan Business Week",
+            meaning:
+              "Sunday through Thursday in `Africa/Tripoli` time. Friday and Saturday are the weekend in Libya, so payout SLA clocks pause over Friday and Saturday.",
+          },
+          {
+            term: "Safeguard Checklist",
+            meaning:
+              "A mandatory confirmation dialog (`sg-process-cashout` / `sg-reject-cashout`) that forces the operator to verify bank details and risk checks before executing an irreversible payout action.",
+          },
+          {
+            term: "Single-Actor Audited Execution",
+            meaning:
+              "Processing a cash-out executes immediately under the Finance operator's authority (without a second approval queue), so completing the safeguard checklist and checking the bank reference is essential.",
+          },
+          {
+            term: "Reserved Available Balance",
+            meaning:
+              "Funds set aside when a merchant submits a cash-out so they cannot request the same balance twice; rejecting the cash-out frees the reservation immediately.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Payouts turn digital wallet balances into irreversible bank wires. Finance operators need instant visibility into wallet liquidity, snapshotted IBANs, and AML clearance — plus strict Libyan banking-week (Sunday–Thursday) SLA monitoring so merchants are never left waiting silently for their funds.",
+            "Payouts turn digital wallet balances into irreversible bank transfers. Finance staff need immediate visibility into wallet liquidity, snapshotted bank accounts, and AML clearance — backed by Libyan Sunday–Thursday banking-week SLA tracking so merchants never wait silently for their money.",
           underTheHood:
-            "/cashouts provides Open, History, and All tabs plus a currency-aware SummaryExportCard. Unlike adjustments, executeCashout is currently a direct single-actor audited Finance action gated by safeguard cards sg-process-cashout (Process) and sg-reject-cashout (Reject): processing posts the CASHOUT ledger scenario (debiting MERCHANT_WALLET, crediting TREASURY) and exposes a clickable JournalEntryDrawer link. DeadlineWorker's cashoutDeadlines evaluator measures elapsed time strictly within Libyan business hours (Sunday–Thursday, Africa/Tripoli): at 75% SLA it sends a reminder, at 100% it opens P2 operator case cashout.sla:<id>:1, and at 200% it escalates to P1 case cashout.sla:<id>:2.",
+            "The `/cashouts` desk offers Open, History, and All tabs plus a currency-aware summary and XLSX export card (never summing LYD and USD together). Processing a cash-out is a safeguarded, single-actor Finance action (`sg-process-cashout`): in one atomic transaction, `core-rs` updates the cash-out to `COMPLETED`, posts a balanced `CASHOUT` journal entry (debiting Merchant Wallet, crediting Treasury), writes a merchant notification to the outbox, and appends an audit event. Rejecting (`sg-reject-cashout`) records a mandatory reason and frees the merchant's reserved balance. `DeadlineWorker` measures elapsed time strictly across Libyan Sunday–Thursday business hours (`Africa/Tripoli`), firing a reminder at 75%, a P2 case (`cashout.sla:<id>:1`) at 100%, and a P1 escalation (`cashout.sla:<id>:2`) at 200%.",
           keyInvariants: [
-            "Processing a cash-out atomically updates status, posts the balanced CASHOUT journal entry (MERCHANT_WALLET → TREASURY), writes outbox notices, and logs an immutable audit event.",
-            "Rejecting a cash-out frees the merchant's reserved available balance immediately and requires a written reason recorded in audit_log.",
-            "Cash-out SLA clocks count only Libyan business hours (Sunday–Thursday, Africa/Tripoli), excluding Friday/Saturday weekends.",
-            "A wallet with an active freeze or blocking AML hold cannot complete cash-out execution.",
+            "Processing a cash-out atomically updates status, posts the balanced Merchant Wallet → Treasury journal entry, queues the merchant email, and logs an immutable audit event.",
+            "Rejecting a cash-out immediately restores the merchant's available withdrawal balance and records the written rejection reason.",
+            "Cash-out SLA timers count ONLY Libyan Sunday–Thursday business hours (`Africa/Tripoli`), excluding Friday and Saturday.",
+            "A frozen wallet or a wallet with a blocking AML hold cannot complete cash-out processing.",
           ],
           guideRefs: ["b08-07", "b08-13"],
           academyRefs: ["m6", "l-m6-6", "lab-cashout-adjustments"],
           watchOutFor: [
-            "Cash-out processing is single-actor today (no second Finance approval queue) — completing the sg-process-cashout checklist and verifying the snapshotted IBAN is critical before confirming.",
-            "SummaryExportCard aggregates totals per currency; never sum LYD and USD into a single blended total.",
+            "Because cash-out processing executes immediately once confirmed, always double-check the snapshotted IBAN and bank transfer reference in the safeguard checklist.",
+            "Never add LYD and USD totals together — verify the summary card displays a separate total per currency.",
           ],
         },
         checks: [
           {
             id: "act10-s02-c01",
             kind: "ROUTE",
-            label: "Navigate /cashouts Open, History, and All tabs & verify currency-aware SummaryExportCard",
+            label: "Switch across Open, History, and All cash-out tabs and verify per-currency exports",
             detail:
-              "Switch across Open, History, and All tabs on /cashouts, inspect per-currency totals in SummaryExportCard, and trigger Summary/List XLSX export.",
+              "Confirm tabs partition pending vs. settled payouts cleanly, summary totals separate currencies, and XLSX exports download cleanly.",
+            howTo: [
+              "In the Admin Portal, open Finance → Cash-Outs (`http://localhost:5101/cashouts`).",
+              "Click through the Open, History, and All tabs and confirm pending items appear under Open while completed/rejected items appear under History.",
+              "Check the summary card at the top to confirm LYD and USD totals are shown separately.",
+              "Click Export XLSX (list and/or summary) and verify a valid `.xlsx` file downloads without errors.",
+            ],
             expectedOutcome:
-              "Tabs partition PENDING/PROCESSING vs COMPLETED/REJECTED accurately, SummaryExportCard separates LYD and USD totals cleanly, and XLSX exports download without error.",
+              "All three tabs filter accurately, currency totals are never blended, and XLSX exports download cleanly.",
           },
           {
             id: "act10-s02-c02",
             kind: "DIALOG",
-            label: "Inspect Detail Drawer wallet balance, snapshotted destination & AML checks",
+            label: "Inspect a pending cash-out's Detail Drawer for bank snapshot and AML status",
             detail:
-              "Click Al-Noor Tech's pending cash-out row to open the Detail Drawer and inspect wallet live balance, KYB payoutAccountHash/bank details snapshot, and AML/freeze status indicators.",
+              "Verify the operator sees the live wallet balance, snapshotted bank account details, and freeze/AML clearance before wiring funds.",
+            howTo: [
+              "On the Open tab, click Al-Noor Tech's pending cash-out row to open the Detail Drawer.",
+              "Verify the drawer displays the merchant's live wallet balance, the snapshotted bank IBAN / `payoutAccountHash` captured at request time, and clear AML/freeze status badges.",
+            ],
             expectedOutcome:
-              "Detail Drawer renders the exact bank snapshot captured at request time, live wallet balance, and clear AML/wallet eligibility indicators.",
+              "The Detail Drawer shows the exact bank snapshot from request time, current wallet balance, and clear AML/wallet eligibility indicators.",
           },
           {
             id: "act10-s02-c03",
             kind: "UI_BUTTON",
-            label: "Process cash-out with sg-process-cashout & verify single-actor executeCashout",
+            label: "Process a pending cash-out after completing the payout safeguard checklist",
             detail:
-              "Click Process, complete every checkbox in the sg-process-cashout safeguard card, enter the bank transfer reference, and confirm.",
+              "Execute a bank payout with a bank transfer reference and verify wallet deduction and merchant notification.",
+            howTo: [
+              "In the Detail Drawer of your pending cash-out, click Process.",
+              "Read and check every box in the Process Cash-Out Safeguard Checklist (`sg-process-cashout`).",
+              "Enter a bank transfer reference (for example `JUMH-WIRE-2026-001`) and click Confirm.",
+              "Check Maildev at `http://127.0.0.1:1080` for the merchant's payout-completed email.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/cashouts/:id/process returns 200, executes single-actor executeCashout, transitions status to COMPLETED, decrements MERCHANT_WALLET, and emits a merchant payout notification.",
+              "`POST /v1/admin/cashouts/:id/process` returns HTTP 200, status becomes `COMPLETED`, the merchant wallet balance decreases by the payout amount, and a payout notice arrives in Maildev.",
           },
           {
             id: "act10-s02-c04",
             kind: "LINK",
-            label: "Open posted CASHOUT journal entry from Detail Drawer via JournalEntryDrawer",
+            label: "Open the posted CASHOUT journal entry directly from the Cash-Out drawer",
             detail:
-              "Click the linked Journal Entry ID on the completed cash-out in the Detail Drawer.",
+              "Trace the completed payout directly into the double-entry ledger to confirm balanced Merchant Wallet → Treasury lines.",
+            howTo: [
+              "In the completed cash-out's Detail Drawer, click the linked Journal Entry ID.",
+              "Inspect the journal entry detail drawer that opens.",
+            ],
             expectedOutcome:
-              "JournalEntryDrawer opens showing balanced DEBIT MERCHANT_WALLET / CREDIT TREASURY lines for the exact LYD dirham amount.",
+              "The journal entry drawer opens showing balanced `DEBIT MERCHANT_WALLET` and `CREDIT TREASURY` lines matching the exact payout amount to 3 decimal places.",
           },
           {
             id: "act10-s02-c05",
             kind: "UI_BUTTON",
-            label: "Reject a second pending cash-out with sg-reject-cashout",
+            label: "Reject a second pending cash-out and verify reserved balance is freed",
             detail:
-              "Select a secondary test cash-out, click Reject, complete sg-reject-cashout, supply a written rejection reason, and submit.",
+              "Confirm rejecting a withdrawal requires a safeguard checklist and written reason, and immediately restores merchant capacity.",
+            howTo: [
+              "Select a second pending cash-out on `/cashouts` (create a small `10.000 LYD` test cash-out in the Merchant Portal if needed) and click Reject.",
+              "Complete the Reject Cash-Out Safeguard Checklist (`sg-reject-cashout`), enter a clear written reason (for example: 'Bank IBAN mismatch — please verify details'), and submit.",
+              "Check the Merchant Portal (`http://localhost:5102/portal/cashouts`) to confirm the rejected payout's amount is immediately available again.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/cashouts/:id/reject transitions the cash-out to REJECTED, restores the merchant's available cash-out capacity, and audits the rejection reason.",
+              "`POST /v1/admin/cashouts/:id/reject` marks the cash-out `REJECTED`, releases the reserved available balance immediately, and writes the rejection reason to the audit log.",
           },
           {
             id: "act10-s02-c06",
             kind: "WORKER",
-            label: "Verify DeadlineWorker cashoutDeadlines (Sun–Thu Libyan business hours: 75%, 100% P2, 200% P1)",
+            label: "Verify Libyan Sunday–Thursday business-hours cash-out SLA escalations",
             detail:
-              "Verify DeadlineWorker's cashoutDeadlines rule against aged open cash-outs (or showcase seed) across Friday/Saturday non-working days vs Sunday–Thursday business hours.",
+              "Confirm `DeadlineWorker` pauses SLA clocks on Friday/Saturday and fires 75% reminder, 100% P2 case, and 200% P1 escalation.",
+            howTo: [
+              "Run the deadline worker tests below to verify Sunday–Thursday Libyan business-hours math and the 75% / 100% / 200% SLA thresholds.",
+              "Optionally check Operations → Cases (`http://localhost:5101/cases`) after running Backfill Operator Cases (`cli-seed-case-showcase`) to see seeded `cashout.sla:<id>:{1,2}` cases.",
+            ],
+            command: "cd backend-rs && cargo test --workspace cashout_deadline",
             expectedOutcome:
-              "75% triggers a reminder notice, 100% opens keyed P2 case cashout.sla:<id>:1, and 200% escalates to P1 case cashout.sla:<id>:2; Friday/Saturday hours do not advance the clock.",
+              "Tests confirm Friday/Saturday hours do not advance the SLA clock, 75% queues a reminder, 100% opens P2 `cashout.sla:<id>:1`, and 200% escalates to P1 `cashout.sla:<id>:2`.",
           },
           {
             id: "act10-s02-c07",
             kind: "PARITY",
-            label: "Confirm Rust contract conformance on executeCashout and cashoutDeadlines",
+            label: "Verify admin cash-out processing, ledger posting, and SLA alerts on core-rs",
             detail:
-              "Compare Process/Reject responses, ledger journal entries, and DeadlineWorker SLA keys on `core-rs`.",
+              "Confirm process/reject endpoints, audit trail, journal entries, and SLA case keys match the documented contract.",
+            howTo: [
+              "Check `/audit-logs` in the Admin Portal (`http://localhost:5101/audit-logs`) for the Process and Reject audit events you just created.",
+              "Verify each event includes the actor, cash-out ID, bank reference or rejection reason, and zero leaked secrets.",
+            ],
             expectedOutcome:
-              "Both stacks execute identical CASHOUT postings, audit events, and cashout.sla:<id>:{1,2} operator cases.",
+              "Process/reject actions, `CASHOUT` ledger postings, audit records, and SLA escalation keys all match the documented contract on `core-rs`.",
           },
         ],
         apis: [
@@ -742,7 +1177,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "Admin cash-out listing, summary/XLSX export, executeCashout process/reject, and DeadlineWorker cashoutDeadlines conform to the documented contract.",
+          note: "Admin cash-out listing, currency-separated summary and XLSX exports, safeguarded process/reject execution, and Libyan business-hours SLA monitoring run natively on `core-rs`.",
         },
       },
       {
@@ -751,84 +1186,149 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 10.3 · Maker-Checker Adjustments & Refund Inquiry",
         title: "Adjustments, Maker-Checker Refunds & Refund Inquiry Worker",
         narrative:
-          "A buyer returns an order paid through Al-Noor Tech's Sadaad link. Omar launches /adjustments prefilled from the transaction via ?attemptId=&merchantId=, completes sg-propose-adjustment to propose a REFUND (and tests MANUAL_CREDIT/MANUAL_DEBIT/CORRECTION/CHARGEBACK modals), watches the 202 ADJUSTMENT approval require a FINANCE-only checker, observes the queued ADJUSTMENT_EXECUTION job call finalizeRefundAdjustment as single booking owner, and verifies AUTO-20 REFUND_INQUIRY dry-run behavior when a rail returns UNKNOWN.",
+          "A customer returns a Sadaad order from Al-Noor Tech. You will launch the Adjustments desk prefilled from a transaction link, inspect all 5 adjustment types (Refund, Manual Credit, Manual Debit, Correction, Chargeback), prove that ONLY a different Finance user can approve an adjustment, watch the background execution job book the refund exactly once, and test what happens when an upstream payment rail times out (`UNKNOWN`) during a refund.",
         portal: "admin-front",
         routePath: "/adjustments",
-        persona: "Treasury Analyst (FINANCE, Maker) + Finance Director (FINANCE, Checker)",
+        persona: "Treasury Analyst (Maker) + Finance Director (Independent Checker)",
         requiredAuthorities: ["adjustments.propose", "approvals.approve"],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`) and at least one settled Sadaad/Fake Rails payment exists (find an attempt ID and merchant ID on `http://localhost:5101/transactions`).",
+          "Sign in to the Admin Portal at `http://localhost:5101` as Maker (`dev-admin@payment-gateway.local`) in Window A and as Checker (`dev-checker@payment-gateway.local`) in Window B (private/incognito).",
+          "Keep Fake Rails Tester UI open at `http://localhost:5104` (login `tester_admin`) or use Data Lab's Chaos Preset (`fr-chaos-preset`) for the `UNKNOWN` refund inquiry test.",
+        ],
+        glossary: [
+          {
+            term: "Ledger Adjustment",
+            meaning:
+              "A governed financial correction (Refund, Manual Credit, Manual Debit, Correction, or Chargeback) that moves funds via a brand-new journal entry because past entries are immutable.",
+          },
+          {
+            term: "Four-Eyes Finance Approval",
+            meaning:
+              "Every adjustment requires two different authorized people — and for adjustments, only a user holding the Finance checker role is allowed to approve (Compliance or Security admins are refused).",
+          },
+          {
+            term: "Single Booking Owner",
+            meaning:
+              "An architectural rule ensuring only one dedicated finalization function posts refund journal entries, so background retries or inquiry polls can never refund a merchant twice.",
+          },
+          {
+            term: "Refund Inquiry Dry-Run",
+            meaning:
+              "The safe default (`REFUND_INQUIRY_DRY_RUN=true`) when a payment rail returns `UNKNOWN` on a refund: the worker polls the rail for a clear answer, logs the result, and hands off to an operator case rather than auto-posting money blindly.",
+          },
+          {
+            term: "Idempotent Refund Rail",
+            meaning:
+              "A payment rail whose API guarantees that retrying a refund with the same reference will never credit the customer twice. Non-idempotent rails skip auto-polling and open an operator case immediately.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Manual adjustments and refunds directly alter merchant wallets and platform income. Enforcing four-eyes approval with FINANCE as the sole eligible checker — plus single-owner booking after gateway confirmation — prevents both unauthorized balance tampering and double-booked refunds when an upstream rail times out.",
+            "Manual adjustments and refunds directly alter merchant balances and platform revenue. Enforcing Finance-only four-eyes approval plus single-owner ledger booking prevents both unauthorized wallet manipulation and double-booked refunds when an upstream bank times out.",
           underTheHood:
-            "/adjustments offers Open, Executed, and All tabs and supports ?attemptId=&merchantId= URL prefill from Transactions. Proposing any adjustment (REFUND, MANUAL_CREDIT, MANUAL_DEBIT, CORRECTION, CHARGEBACK) requires sg-propose-adjustment and returns 202 with an ADJUSTMENT approval request. Only a different FINANCE user may approve it (DOMAIN_CHECKER_ROLES). Approving queues an ADJUSTMENT_EXECUTION background job (202 QUEUED): for gateway refunds, finalizeRefundAdjustment is the sole ledger booking owner. If the rail answers UNKNOWN, createRefundInquiryScheduler chains REFUND_INQUIRY jobs (60s–1h backoff over 24h) on rails with capabilities.refund_idempotent; under REFUND_INQUIRY_DRY_RUN=true (default), a definitive answer audits REFUND_INQUIRY_DRY_RUN and hands off to operator case refund.inquiry:<adjustmentId>.",
+            "The `/adjustments` desk supports Open, Executed, and All tabs and accepts `?attemptId=&merchantId=` URL query parameters when launched from a transaction row. Proposing any adjustment (Refund, Manual Credit, Manual Debit, Correction, or Chargeback) requires completing the `sg-propose-adjustment` safeguard checklist and returns HTTP 202 with a pending `ADJUSTMENT` approval request. Only an independent Finance checker may approve it. Approval returns HTTP 202 `QUEUED` and schedules an `ADJUSTMENT_EXECUTION` background job: for gateway refunds, one single booking owner posts the `FULL_REFUND` ledger entry. If the upstream rail returns `UNKNOWN`, the inquiry scheduler polls idempotent rails with 60s–1h backoff over 24 hours; under `REFUND_INQUIRY_DRY_RUN=true`, a definitive answer logs an audit event and opens operator case `refund.inquiry:<adjustmentId>` for human sign-off.",
           keyInvariants: [
-            "ADJUSTMENT approvals accept FINANCE as the sole checker role and enforce maker ≠ checker.",
-            "Executed adjustments are immutable — mistakes are corrected only by an offsetting adjustment, never edited in place.",
-            "finalizeRefundAdjustment is the single booking owner for refund ledger postings so retries/inquiries can never double-book a refund.",
-            "With REFUND_INQUIRY_DRY_RUN=true, AUTO-20 never silently books a reconciled refund; it audits REFUND_INQUIRY_DRY_RUN and opens refund.inquiry:<adjustmentId>.",
+            "Only a different user with the Finance role may approve an `ADJUSTMENT` request — self-approval and non-Finance roles are blocked server-side.",
+            "Executed adjustments are immutable; mistakes are fixed only by creating a new offsetting adjustment.",
+            "Refund ledger postings go through a single booking owner so job retries can never double-book a refund.",
+            "Under `REFUND_INQUIRY_DRY_RUN=true`, automated refund inquiries never silently move money; they audit the finding and open `refund.inquiry:<adjustmentId>`.",
           ],
           guideRefs: ["b08-08", "b08-13", "b04-05"],
           academyRefs: ["m6", "l-m6-6", "lab-cashout-adjustments"],
           watchOutFor: [
-            "Approving an ADJUSTMENT returns 202 QUEUED (not immediate completion) — always follow the queued ADJUSTMENT_EXECUTION job to verify final EXECUTED vs FAILED state.",
-            "Rails lacking capabilities.refund_idempotent skip automatic replay and open refund.inquiry:<adjustmentId> immediately to avoid duplicate external refunds.",
+            "Approving an adjustment returns HTTP 202 `QUEUED`, not instant completion — wait for `BackgroundJobWorker` to finish `ADJUSTMENT_EXECUTION` and verify the final status is `EXECUTED`.",
+            "Rails without idempotent-refund support never auto-replay; they open a `refund.inquiry:<adjustmentId>` case right away to avoid double-refunding a buyer.",
           ],
         },
         checks: [
           {
             id: "act10-s03-c01",
             kind: "ROUTE",
-            label: "Open /adjustments with ?attemptId=&merchantId= query prefill & check Open/Executed/All tabs",
+            label: "Open Adjustments with transaction query prefill and inspect status tabs",
             detail:
-              "Navigate to /adjustments?attemptId=<id>&merchantId=<id> (as linked from Transactions) and inspect Open, Executed, and All tabs.",
+              "Confirm navigating from a transaction pre-populates the Propose Adjustment form and all three status tabs load cleanly.",
+            howTo: [
+              "Open `http://localhost:5101/transactions`, pick a settled payment attempt, and copy its Attempt ID and Merchant ID (or click its Refund/Adjust action link).",
+              "Visit `http://localhost:5101/adjustments?attemptId=<ATTEMPT_ID>&merchantId=<MERCHANT_ID>`.",
+              "Verify the Propose Adjustment dialog automatically prefills the attempt and merchant fields.",
+              "Close the modal briefly and click through the Open, Executed, and All tabs to confirm each tab loads cleanly.",
+            ],
             expectedOutcome:
-              "Query parameters prefill the Propose modal's attempt and merchant fields automatically, and all three status tabs load cleanly.",
+              "Query parameters prefill the adjustment form automatically and the Open, Executed, and All tabs load without errors.",
           },
           {
             id: "act10-s03-c02",
             kind: "DIALOG",
-            label: "Verify Propose modal across REFUND, MANUAL_CREDIT, MANUAL_DEBIT, CORRECTION & CHARGEBACK",
+            label: "Inspect all 5 adjustment types and propose a Refund with safeguard confirmation",
             detail:
-              "Open the Propose Adjustment modal, toggle through all 5 adjustment types (REFUND, MANUAL_CREDIT, MANUAL_DEBIT, CORRECTION, CHARGEBACK), confirm dynamic field validation, and complete sg-propose-adjustment for a REFUND.",
+              "Verify dynamic validation for Refund, Manual Credit, Manual Debit, Correction, and Chargeback, then submit a Refund proposal.",
+            howTo: [
+              "Click Propose Adjustment on `http://localhost:5101/adjustments`.",
+              "Switch the Adjustment Type selector through all 5 options: `REFUND`, `MANUAL_CREDIT`, `MANUAL_DEBIT`, `CORRECTION`, and `CHARGEBACK`, observing how required fields adapt for each type.",
+              "Select `REFUND` for your settled payment attempt, enter a clear reason, complete the Propose Adjustment Safeguard Checklist (`sg-propose-adjustment`), and click Submit.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/adjustments validates type-specific fields, requires sg-propose-adjustment confirmation, and returns 202 with an ADJUSTMENT approval request.",
+              "`POST /v1/admin/adjustments` validates type-specific fields, enforces the safeguard checklist, and returns HTTP 202 with a pending `ADJUSTMENT` approval request.",
           },
           {
             id: "act10-s03-c03",
             kind: "INVARIANT",
-            label: "Verify FINANCE is the sole allowed checker role for ADJUSTMENT approvals",
+            label: "Prove Finance is the sole allowed checker role for adjustments",
             detail:
-              "Attempt to approve the ADJUSTMENT request as SECURITY_ADMIN or COMPLIANCE (non-FINANCE), then approve as a second independent FINANCE user.",
+              "Verify non-Finance staff (or the original maker) cannot approve an adjustment, while a second Finance checker queues execution.",
+            howTo: [
+              "First, in Window A (as the Maker), open `http://localhost:5101/approvals` and confirm you cannot self-approve your own adjustment.",
+              "If you have a Compliance-only or Security-only test user (or via automated role test), verify attempting `POST /v1/admin/approvals/:id/approve` returns HTTP 403 `DOMAIN_CHECKER_REQUIRED`.",
+              "Now switch to Window B signed in as the Checker (`dev-checker@payment-gateway.local`), open `http://localhost:5101/approvals`, review the adjustment diff, and click Approve.",
+            ],
             expectedOutcome:
-              "Non-FINANCE roles receive 403 DOMAIN_CHECKER_REQUIRED; the second FINANCE checker succeeds with 202 QUEUED, enqueueing an ADJUSTMENT_EXECUTION job.",
+              "Self-approval and non-Finance roles are blocked; the independent Finance checker receives HTTP 202 `QUEUED` and enqueues an `ADJUSTMENT_EXECUTION` background job.",
           },
           {
             id: "act10-s03-c04",
             kind: "WORKER",
-            label: "Verify ADJUSTMENT_EXECUTION job & finalizeRefundAdjustment single booking owner",
+            label: "Verify background adjustment execution books the refund exactly once",
             detail:
-              "Monitor BackgroundJobWorker processing ADJUSTMENT_EXECUTION for the approved Sadaad refund and inspect the resulting FULL_REFUND journal entry.",
+              "Track the queued `ADJUSTMENT_EXECUTION` job to completion and confirm a single balanced `FULL_REFUND` journal entry is posted.",
+            howTo: [
+              "Open System → Jobs & Outbox (`http://localhost:5101/system/jobs-outbox`) and watch the `ADJUSTMENT_EXECUTION` job complete.",
+              "Return to `http://localhost:5101/adjustments` (Executed tab) and confirm your refund transitioned `PENDING → EXECUTING → EXECUTED`.",
+              "Open `http://localhost:5101/finance/journal-entries` and verify exactly one balanced `FULL_REFUND` entry exists for that adjustment.",
+            ],
             expectedOutcome:
-              "Adjustment transitions PENDING → EXECUTING → EXECUTED with exactly one balanced FULL_REFUND journal entry posted by finalizeRefundAdjustment; re-running the job is idempotent.",
+              "The refund completes as `EXECUTED` with one balanced `FULL_REFUND` journal entry; re-running the job is idempotent and cannot double-book.",
           },
           {
             id: "act10-s03-c05",
             kind: "WORKER",
-            label: "Verify BackgroundJobWorker REFUND_INQUIRY with REFUND_INQUIRY_DRY_RUN=true",
+            label: "Verify Refund Inquiry dry-run handling when an upstream rail returns UNKNOWN",
             detail:
-              "Use Fake Rails chaos preset (fr-chaos-preset) to force an UNKNOWN refund response on an idempotent rail, then observe BackgroundJobWorker scheduling REFUND_INQUIRY under REFUND_INQUIRY_DRY_RUN=true.",
+              "Trigger a simulated `UNKNOWN` refund response in Fake Rails and confirm the inquiry worker polls safely without silently moving money.",
+            howTo: [
+              "In UAT Studio's Data Lab (or Fake Rails at `http://localhost:5104`), apply the `unknown-drift` or `timeout` chaos preset (`fr-chaos-preset`) to your test rail.",
+              "Propose and approve a second test refund against a settled payment on that rail (or run the refund inquiry test command below).",
+              "Observe the adjustment stays `EXECUTING`, `BackgroundJobWorker` schedules `REFUND_INQUIRY` retries with backoff, and once the rail gives a definitive answer (after resetting chaos to `healthy`), `REFUND_INQUIRY_DRY_RUN=true` audits the result and opens operator case `refund.inquiry:<adjustmentId>` on `http://localhost:5101/cases`.",
+              "Remember to reset Fake Rails chaos back to `healthy` when finished.",
+            ],
+            command: "cd backend-rs && cargo test --workspace refund_inquiry",
             expectedOutcome:
-              "Adjustment remains EXECUTING, REFUND_INQUIRY polls with 60s–1h backoff, and upon a definitive gateway answer audits REFUND_INQUIRY_DRY_RUN and opens operator case refund.inquiry:<adjustmentId> without auto-booking.",
+              "Under `REFUND_INQUIRY_DRY_RUN=true`, the worker never auto-books a reconciled refund; it logs `REFUND_INQUIRY_DRY_RUN` and hands off to operator case `refund.inquiry:<adjustmentId>`.",
           },
           {
             id: "act10-s03-c06",
             kind: "PARITY",
-            label: "Confirm Rust contract conformance on ADJUSTMENT approval execution & refund inquiry",
+            label: "Confirm adjustment approval execution and refund inquiry contract on core-rs",
             detail:
-              "Execute an ADJUSTMENT approval on the Rust stack via pg-gov-exec::finance.",
+              "Verify Finance checker enforcement, asynchronous 202 queueing, and refund ledger entries conform end-to-end.",
+            howTo: [
+              "Run the backend adjustment governance test command below from the repository root.",
+              "Inspect the test output to confirm Finance checker enforcement, asynchronous 202 queueing, idempotent job execution, and single-owner refund booking all pass.",
+            ],
+            command: "cd backend-rs && cargo test --workspace adjustment",
             expectedOutcome:
-              "Both stacks enforce FINANCE sole-checker, queue ADJUSTMENT_EXECUTION with 202, and book identical FULL_REFUND ledger lines.",
+              "All adjustment governance, job execution, and refund inquiry tests pass cleanly on `core-rs`.",
           },
         ],
         apis: [
@@ -843,7 +1343,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "fr-chaos-preset", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "ADJUSTMENT dispatches natively in pg-gov-exec::finance; ADJUSTMENT_EXECUTION and AUTO-20 REFUND_INQUIRY conform to the documented contract.",
+          note: "Adjustment proposals, Finance-only four-eyes approval dispatch, asynchronous `ADJUSTMENT_EXECUTION`, single-owner refund booking, and `REFUND_INQUIRY` dry-run handling all execute natively on `core-rs`.",
         },
       },
       {
@@ -852,84 +1352,151 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 10.4 · Chargebacks, Encrypted Evidence & Dispute Deadlines",
         title: "Disputes & Chargebacks — Merchant & Admin Encrypted Vault Evidence",
         narrative:
-          "A cardholder challenges a 1,250.000 LYD purchase at Al-Noor Tech. The dispute enters via DISPUTE_INTAKE (and we also verify manual POST /disputes), immediately reserving funds into CHARGEBACK_RESERVE. Tariq uploads signed delivery proof through /portal/disputes into the encrypted shared object-storage vault — where AV scanning blocks downloads until status reaches ACTIVE — while Finance/Ops reviews the evidence in /disputes, submits the representment package, and verifies DeadlineWorker's T-72h/24h reminders, auto-expiry to EXPIRED, dispute.closed outbox event, and 30-day ruling SLA.",
+          "A cardholder disputes a 1,250.000 LYD purchase at Al-Noor Tech. The dispute immediately sets aside funds in the Chargeback Reserve GL account. You will open a dispute, sign in as the merchant to upload signed delivery proof into the encrypted object-storage vault, prove antivirus quarantine blocks downloads until a file is scanned clean (`ACTIVE`), review and submit the evidence in the Admin Portal, and verify automated T-72h/24h reminders and auto-expiry deadlines.",
         portal: "admin-front",
         routePath: "/disputes",
-        persona: "Al-Noor Tech Merchant Admin (MERCHANT_ADMIN) + Finance/Ops Dispute Handler (FINANCE)",
+        persona: "Merchant Admin (MERCHANT_ADMIN) + Finance/Ops Dispute Handler (FINANCE)",
         requiredAuthorities: ["dispute:read", "payments.read"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`), including the object storage daemon.",
+          "Sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` in Window A and the Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local` in Window B.",
+          "Create a tiny test PDF or PNG file on your machine (for example `printf '%%PDF-1.4\n%% UAT delivery receipt\n' > /tmp/uat-receipt.pdf`) to upload as dispute evidence.",
+        ],
+        glossary: [
+          {
+            term: "Chargeback Dispute",
+            meaning:
+              "A formal challenge filed by a cardholder through their bank claiming a payment was unauthorized or goods were not delivered; merchants have a strict deadline to submit proof.",
+          },
+          {
+            term: "Chargeback Reserve",
+            meaning:
+              "A dedicated General Ledger escrow account where disputed funds are held immediately upon dispute intake so the merchant cannot withdraw the disputed money before the bank rules.",
+          },
+          {
+            term: "Encrypted Evidence Vault",
+            meaning:
+              "Shared object storage that encrypts every uploaded document with a unique per-file data key wrapped by a master key-encryption key, protected by retention locks.",
+          },
+          {
+            term: "Antivirus Quarantine Gate",
+            meaning:
+              "A security rule that blocks downloading any uploaded file while its antivirus status is `PENDING` or `QUARANTINED`; only clean `ACTIVE` files can be downloaded.",
+          },
+          {
+            term: "Representment",
+            meaning:
+              "The formal evidence package (invoice, delivery receipt, customer communication) submitted back to the card network to contest a chargeback.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Chargebacks carry rigid card-scheme response windows and sensitive customer PII (invoices, delivery receipts, ID copies). Storing dispute evidence in the encrypted shared object-storage vault with mandatory AV scanning prevents malware delivery to staff and card networks, while automated CHARGEBACK_RESERVE entries protect the platform if a merchant withdraws funds before a ruling.",
+            "Chargebacks carry strict card-network deadlines and sensitive customer documents (invoices, IDs, delivery receipts). Encrypting attachments in the shared vault with mandatory antivirus gating stops malware from reaching staff or banks, while automatic Chargeback Reserve postings protect the gateway if a merchant drains their wallet mid-dispute.",
           underTheHood:
-            "Disputes enter either asynchronously via a DISPUTE_INTAKE background job (from a gateway webhook or statement CHARGEBACK row, deduplicated on gateway + externalRef) or manually via POST /v1/admin/disputes, setting evidence_due_at and drafting/posting CHARGEBACK_RESERVE ledger movements. Merchants respond on /portal/disputes and attach files via POST /v1/merchant/disputes/:id/attachments: blobs are encrypted via the shared object-storage SDK (pgos1 + per-object DEK wrapped by KEK) and held in STAGING/QUARANTINE until ClamAV marks them ACTIVE (infected files stay quarantined and blocked from download). On /disputes, staff inspect attachments, submit evidence, and resolve outcomes (CHARGEBACK_WON / CHARGEBACK_RESERVE_AND_LOST). DeadlineWorker's disputeDeadlines checks T-72h and T-24h reminders, auto-expires unanswered disputes past evidence_due_at to EXPIRED (emitting dispute.closed on the outbox), and tracks the 30-day scheme ruling SLA.",
+            "Disputes arrive either automatically via a `DISPUTE_INTAKE` background job (triggered by a webhook or a `CHARGEBACK` row in a partner statement, deduplicated by gateway + external reference) or manually via `POST /v1/admin/disputes`. Intake sets an `evidence_due_at` deadline and books `CHARGEBACK_RESERVE` entries. Merchants reply on `/portal/disputes` and upload attachments encrypted at rest in shared object storage with a storage retention lock; files cannot be downloaded until antivirus scanning marks them `ACTIVE`. On `/disputes`, admin staff inspect clean evidence, click Submit Evidence, and later record the ruling (`CHARGEBACK_WON` / `CHARGEBACK_RESERVE_AND_LOST`). `DeadlineWorker` sends T-72h and T-24h reminders, automatically expires unanswered disputes past `evidence_due_at` to `EXPIRED` (emitting a `dispute.closed` outbox event), and monitors the 30-day card-network ruling SLA.",
           keyInvariants: [
-            "Dispute attachments are encrypted at rest in shared object storage and MUST NOT be downloadable while AV status is PENDING or QUARANTINED — only ACTIVE objects stream.",
-            "Intake immediately protects platform liquidity via CHARGEBACK_RESERVE ledger postings (and drafts finance approval for chargeback settlement).",
-            "Unanswered disputes past evidence_due_at auto-transition to EXPIRED and publish a dispute.closed outbox event without human intervention.",
-            "Dispute deletion/retention respects storage_object_locks and legal holds (Rust DEV-078 also removes dispute_attachments before disputes due to ON DELETE RESTRICT).",
+            "Dispute attachments are encrypted at rest and CANNOT be downloaded while antivirus status is `PENDING` or `QUARANTINED` — only `ACTIVE` files stream.",
+            "Dispute intake immediately reserves disputed funds in `CHARGEBACK_RESERVE`.",
+            "Unanswered disputes past `evidence_due_at` automatically transition to `EXPIRED` and emit `dispute.closed` on the outbox.",
+            "Retention and deletion honor object-storage legal/retention locks and remove child `dispute_attachments` cleanly before expired parent disputes.",
           ],
           guideRefs: ["b08-09", "b08-08", "b12-12"],
           academyRefs: ["m6", "l-m6-7"],
           watchOutFor: [
-            "Test both a clean PDF/PNG upload (transitions to ACTIVE) and an EICAR test string if ClamAV is live to confirm quarantine enforcement.",
-            "Verify merchant-front /portal/disputes only shows Al-Noor Tech's own disputes (strict tenant isolation).",
+            "If ClamAV is running in your environment, you can also test uploading the standard harmless EICAR antivirus test string to see quarantine blocking in action.",
+            "Verify that in the Merchant Portal (`/portal/disputes`), Al-Noor Tech sees ONLY its own disputes (strict tenant isolation).",
           ],
         },
         checks: [
           {
             id: "act10-s04-c01",
             kind: "API",
-            label: "Create disputes via DISPUTE_INTAKE job & manual POST /v1/admin/disputes",
+            label: "Open disputes via automated intake and manual admin creation",
             detail:
-              "Trigger a dispute via DISPUTE_INTAKE (from statement CHARGEBACK row or webhook) and also open one manually via POST /v1/admin/disputes with an evidence_due_at deadline.",
+              "Confirm disputes deduplicate on gateway + external reference, set an evidence deadline, and reserve funds in Chargeback Reserve.",
+            howTo: [
+              "In the Admin Portal (`http://localhost:5101/disputes`), click New Dispute (or trigger a chargeback via statement/webhook intake).",
+              "Select a settled payment attempt belonging to your demo merchant, enter an external dispute reference (for example `CB-UAT-001`), set an evidence due date 5 days from today, and submit.",
+              "Try submitting the exact same gateway + external reference a second time to verify deduplication prevents duplicate disputes.",
+              "Check `/finance/journal-entries` to confirm `CHARGEBACK_RESERVE` postings or drafts were created.",
+            ],
             expectedOutcome:
-              "Dispute rows are created (deduplicated on gateway + externalRef), evidence_due_at is populated, and CHARGEBACK_RESERVE ledger postings/drafts appear immediately.",
+              "The dispute is created with `evidence_due_at` set, duplicate intake for the same `(gateway, externalRef)` is ignored/deduplicated, and `CHARGEBACK_RESERVE` ledger entries appear.",
           },
           {
             id: "act10-s04-c02",
             kind: "ROUTE",
-            label: "Merchant Respond & encrypted attachment upload on /portal/disputes",
+            label: "Respond as the merchant and upload an encrypted evidence file on /portal/disputes",
             detail:
-              "Sign in to merchant-front as Tariq, open /portal/disputes, enter a representment response, and upload an invoice PDF via POST /v1/merchant/disputes/:id/attachments.",
+              "Submit a merchant representment note and attach a PDF receipt stored encrypted in the shared object vault.",
+            howTo: [
+              "Switch to Window B signed in to the Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local` and open Disputes (`http://localhost:5102/portal/disputes`).",
+              "Confirm ONLY your merchant's disputes are visible, then open the dispute you created in the previous check.",
+              "Enter a representment explanation (for example: 'Signed delivery receipt from Tripoli courier attached') and upload `/tmp/uat-receipt.pdf`.",
+            ],
+            command:
+              "printf '%%PDF-1.4\n%% UAT delivery receipt for Al-Noor Tech\n' > /tmp/uat-receipt.pdf",
             expectedOutcome:
-              "Attachment is stored encrypted in shared object storage, linked to the dispute with a storage_object_lock, and initially shows AV scan pending until scanned.",
+              "`POST /v1/merchant/disputes/:id/attachments` stores the file encrypted in shared object storage with a retention lock and displays its antivirus scan status.",
           },
           {
             id: "act10-s04-c03",
             kind: "INVARIANT",
-            label: "Verify AV quarantine blocks download until ACTIVE, then verify Download & Delete",
+            label: "Verify antivirus quarantine blocks unscanned/infected downloads until ACTIVE",
             detail:
-              "Attempt to download a QUARANTINED / not-yet-ACTIVE attachment (expect 403/409 block), verify clean attachment becomes ACTIVE and downloads cleanly, and test merchant Delete of an unsubmitted attachment.",
+              "Confirm unscanned or quarantined files are refused, clean `ACTIVE` files download decrypted, and draft attachments can be deleted.",
+            howTo: [
+              "Confirm via the UI (or automated storage tests below) that downloading an attachment in `PENDING` or `QUARANTINED` state is refused with HTTP 403/409.",
+              "Wait for the clean receipt PDF to reach `ACTIVE` status, then click Download and verify the file opens cleanly with identical contents.",
+              "Upload a second draft test file and click Delete to confirm an unsubmitted draft attachment detaches cleanly.",
+            ],
+            command: "cd backend-rs && cargo test --workspace dispute_attachment",
             expectedOutcome:
-              "Quarantined/unscanned files are refused; ACTIVE files stream decrypted with verified integrity; deleted draft attachments detach cleanly.",
+              "Quarantined or pending files cannot be downloaded; `ACTIVE` files stream decrypted with verified integrity; draft deletions succeed cleanly.",
           },
           {
             id: "act10-s04-c04",
             kind: "DIALOG",
-            label: "Admin /disputes Detail Drawer: inspect attachments, submit evidence & trace CHARGEBACK_RESERVE",
+            label: "Inspect evidence in the Admin Disputes drawer, submit representment & trace reserve",
             detail:
-              "Open the dispute in admin-front /disputes Detail Drawer, download the merchant's ACTIVE vault evidence, click Submit Evidence, and inspect the linked CHARGEBACK_RESERVE journal entries.",
+              "Download the merchant's clean evidence in the Admin Portal, submit it to the scheme, and check the Chargeback Reserve ledger entry.",
+            howTo: [
+              "Switch back to Window A (Admin Portal at `http://localhost:5101/disputes`) and click the dispute to open its Detail Drawer.",
+              "Download the merchant's `ACTIVE` receipt PDF to confirm staff can view the decrypted file.",
+              "Click Submit Evidence and confirm the dispute status advances to `EVIDENCE_SUBMITTED`.",
+              "Inspect the linked Chargeback Reserve journal entry to verify debits and credits balance to the dirham.",
+            ],
             expectedOutcome:
-              "Dispute advances to EVIDENCE_SUBMITTED, audit_log records the submission, and CHARGEBACK_RESERVE postings balance cleanly in the ledger.",
+              "Dispute status transitions to `EVIDENCE_SUBMITTED`, an audit log entry records the submission, and `CHARGEBACK_RESERVE` ledger entries balance cleanly.",
           },
           {
             id: "act10-s04-c05",
             kind: "WORKER",
-            label: "Verify DeadlineWorker disputeDeadlines: T-72h/24h reminders, auto-EXPIRED, dispute.closed & 30d ruling SLA",
+            label: "Verify dispute deadline reminders (T-72h/24h), auto-expiry & 30-day ruling SLA",
             detail:
-              "Verify DeadlineWorker disputeDeadlines across an approaching deadline (T-72h and T-24h reminders), a lapsed evidence_due_at (auto-expire to EXPIRED + dispute.closed outbox row), and an open submitted dispute approaching the 30-day ruling SLA.",
+              "Confirm `DeadlineWorker` sends timely reminders, auto-expires missed evidence deadlines with a `dispute.closed` event, and monitors the 30-day ruling SLA.",
+            howTo: [
+              "Run the dispute deadline worker tests below to verify T-72h and T-24h reminders, automatic transition to `EXPIRED` when `evidence_due_at` passes, `dispute.closed` outbox emission, and 30-day ruling SLA alerts.",
+              "Optionally check `/system/jobs-outbox` for `dispute.closed` outbox records if a lapsed dispute exists.",
+            ],
+            command: "cd backend-rs && cargo test --workspace dispute_deadline",
             expectedOutcome:
-              "Reminders queue at T-72h and T-24h, lapsed disputes transition automatically to EXPIRED emitting dispute.closed on the outbox, and overdue scheme rulings raise the 30d SLA alert.",
+              "Reminders fire at T-72h and T-24h, unanswered overdue disputes auto-expire to `EXPIRED` with a `dispute.closed` outbox event, and overdue rulings trigger the 30-day SLA alert.",
           },
           {
             id: "act10-s04-c06",
             kind: "PARITY",
-            label: "Verify Rust contract conformance on dispute intake, vault attachments & disputeDeadlines",
+            label: "Confirm end-to-end dispute intake, encrypted vault storage & deadlines on core-rs",
             detail:
-              "Check dispute attachment upload/download via pg_objstore and DeadlineWorker disputeDeadlines on Rust.",
+              "Verify encrypted vault locks, antivirus gating, Chargeback Reserve postings, and deadline transitions all pass cleanly.",
+            howTo: [
+              "Run the full dispute test suite command below from the repository root.",
+              "Verify every intake, encrypted vault attachment, antivirus quarantine, Chargeback Reserve, and deadline test reports `ok`.",
+            ],
+            command: "cd backend-rs && cargo test --workspace dispute",
             expectedOutcome:
-              "Encrypted vault locks, AV quarantine gating, CHARGEBACK_RESERVE ledger entries, and EXPIRED transitions conform to the documented contract.",
+              "All dispute lifecycle, encrypted vault attachment, antivirus quarantine, and deadline tests pass on `core-rs`.",
           },
         ],
         apis: [
@@ -948,21 +1515,25 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase", "sbx-seed-demo"],
         rustParity: {
           status: "EXACT",
-          note: "Dispute intake, encrypted pg_objstore attachments with AV quarantine gating, CHARGEBACK_RESERVE ledger postings, and DeadlineWorker disputeDeadlines are served by core-rs and conform to the documented contract.",
+          note: "Dispute intake, encrypted shared object-storage attachments with antivirus quarantine gating, Chargeback Reserve postings, and dispute deadline tracking run natively on `core-rs`.",
         },
       },
     ],
   },
+
+  // ===========================================================================
+  // ACT 11 — Four-Eyes Governance
+  // ===========================================================================
   {
     id: "act-11",
     number: 11,
     title: "Four-Eyes Governance",
-    subtitle: "Approvals Queue, 22-Subject Rust Governance, Emergency Asymmetry & Hash-Chained Audit",
+    subtitle: "Approvals Queue, Full Governance Matrix, Emergency Asymmetry & Hash-Chained Audit",
     chapterTag: "CHAPTER 11 · GOVERNANCE & IMMUTABLE AUDIT",
     storyPrologue:
-      "Libya's Central Bank inspectors arrive to audit the gateway's internal controls. They want mathematical proof that no single employee — not even a super-admin or system automation account — can approve their own sensitive change, that emergency brakes auto-lift if left unratified after 48 hours, that Rust's governance executor fails closed on unported subjects rather than faking success, and that the dedicated hash-chained audit database detects even a single tampered byte.",
+      "Inspectors from the Central Bank of Libya arrive to audit the payment gateway's internal controls. They demand hard proof of four security promises: no single employee (not even a super-admin or system automation account) can approve their own sensitive change, every approval subject executes natively rather than silently stubbing success, emergency brakes automatically lift if nobody ratifies them within 48 hours, and the dedicated hash-chained audit database catches even a single tampered byte.",
     storyEpilogue:
-      "Three independent maker ≠ checker layers (UI, middleware, PostgreSQL trigger) hold firm, every approval subject executes natively in `pg-gov-exec`, an emergency suspension on Al-Noor Tech proves both extension and +48h auto-lift, and the dedicated SHA-256 audit chain plus 24h Vault-signed anchors pass forensic verification with OD-4 retention never touching ledger, AML, or KYB records.",
+      "All three independent maker ≠ checker defenses (UI, API, and PostgreSQL constraint) hold firm, every approval subject executes cleanly on `core-rs`, an emergency suspension demonstrates both extension and automatic +48h lift, and the dedicated SHA-256 hash-chained audit log with daily Vault-signed anchors passes forensic verification without ever purging financial, AML, or KYB history.",
     personas: [
       "Security Admin (SECURITY_ADMIN)",
       "Compliance Officer (COMPLIANCE)",
@@ -975,86 +1546,152 @@ export const ACTS_09_12: StoryAct[] = [
         id: "act11-s01",
         actId: "act-11",
         sceneTitle: "Scene 11.1 · Approvals Queue & Three-Layer Maker ≠ Checker",
-        title: "Approvals Queue, JsonDiffViewer & Three-Layer Maker ≠ Checker Proof",
+        title: "Approvals Queue, Diff Review & Three-Layer Maker ≠ Checker Proof",
         narrative:
-          "The CBL auditor watches Security Admin Karim and Compliance Officer Huda work the /approvals queue across all 9 filters and 27 subject types. Karim attempts to self-approve his own pending change — testing UI button disablement, server middleware assertCheckerIsNotMaker, PostgreSQL CHECK/trigger guards, DOMAIN_CHECKER_ROLES, and SYSTEM_AUTOMATION rejection — before Huda reviews the humanized RFC-6902 JsonDiffViewer, completes sg-approve-request / sg-reject-request, and clears stale requests with Bulk Reject.",
+          "With Central Bank auditors watching over your shoulder, you will explore the Approvals queue across its 9 filters and 27 subject types, inspect a human-readable before/after diff, and prove that self-approval is blocked at three separate layers — the browser UI, the backend API, and PostgreSQL itself — before completing an independent approval, a rejection, and a Bulk Reject.",
         portal: "admin-front",
         routePath: "/approvals",
-        persona: "Security Admin (SECURITY_ADMIN, Maker) + Compliance Officer (COMPLIANCE, Checker)",
+        persona: "Security Admin (Maker) + Compliance Officer (Independent Checker)",
         requiredAuthorities: ["approvals.approve", "approvals.reject"],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and run `./scripts/codespaces-start.sh credentials` if you need dev passwords.",
+          "Open two separate browser windows (normal + private/incognito) to `http://localhost:5101`: sign in as Maker (`dev-admin@payment-gateway.local`) in Window A and as Checker (`dev-checker@payment-gateway.local`) in Window B.",
+          "Have at least 3–4 pending approval requests in the queue (create them via pricing/velocity edits in Act 9 or seed synthetic/showcase data from Data Lab).",
+          "Keep a terminal ready with `psql` for the Layer-3 database constraint proof.",
+        ],
+        glossary: [
+          {
+            term: "Maker-Checker (Four-Eyes Governance)",
+            meaning:
+              "Requiring two distinct staff members for sensitive changes: the Maker proposes the edit and a different Checker approves or rejects it.",
+          },
+          {
+            term: "RFC-6902 JSON Patch Diff",
+            meaning:
+              "A standardized list of exact field additions, replacements, and removals rendered as a clear side-by-side before/after comparison so reviewers see exactly what will change.",
+          },
+          {
+            term: "Domain Checker Role",
+            meaning:
+              "A server-side rule limiting who may approve each kind of request — for example, only Finance checkers can approve ledger adjustments, and only MLRO/Compliance can approve AML changes.",
+          },
+          {
+            term: "System Automation Account",
+            meaning:
+              "The internal system actor (`system-drafter@payment-gateway.internal`) allowed to draft automated proposals (such as chargeback drafts) but strictly forbidden from ever approving anything.",
+          },
+          {
+            term: "Optimistic Concurrency (base_version)",
+            meaning:
+              "A version check on the target record so if someone else modified the record while an approval was waiting, execution refuses cleanly instead of overwriting newer data.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Four-eyes governance is the backbone of institutional trust. Relying solely on hiding a frontend button is theatre; true defense-in-depth enforces maker ≠ checker simultaneously in the UI, the API middleware/dispatcher, and the PostgreSQL schema/triggers, while restricting each subject family to qualified domain checkers.",
+            "Hiding an Approve button in the browser is never real security — anyone can replay an HTTP request with curl. True institutional governance enforces maker ≠ checker simultaneously in the UI, the API handler, and PostgreSQL itself, while verifying that the reviewer holds the right domain role.",
           underTheHood:
-            "/approvals offers Pending, History, and All tabs, 9 filter controls (domain, subjectType across 27 subject types, state, maker, checker, search, date range, emergency/expiring flags), and Bulk Reject via POST /v1/admin/approvals/bulk-reject. Clicking any row opens the Review Drawer displaying a humanized RFC-6902 JSON Patch diff via @pg/ui JsonDiffViewer plus subjectContext, canCheck, canApprove, and checkBlockedReason. Actions are gated by sg-approve-request and sg-reject-request. Server-side, assertCheckerIsNotMaker returns 409 APPROVAL_MAKER_EQUALS_CHECKER, SYSTEM_AUTOMATION (system-drafter@payment-gateway.internal) is rejected with 403 AUTOMATION_CANNOT_ACT_AS_CHECKER, DOMAIN_CHECKER_ROLES returns 403 DOMAIN_CHECKER_REQUIRED for wrong roles, and PostgreSQL CHECK/triggers block self-approval even on raw SQL.",
+            "The `/approvals` screen offers Pending, History, and All tabs, summary counters (total pending, expiring soon, emergency due, oldest age), 9 filter controls across 27 subject types, and Bulk Reject (`POST /v1/admin/approvals/bulk-reject`). Clicking a row opens the Review Drawer showing a humanized before/after JSON Patch diff, maker rationale, and eligibility flags (`canCheck`, `canApprove`, `checkBlockedReason`). Approve and Reject require safeguard checklists (`sg-approve-request`, `sg-reject-request`). Server-side, self-approval returns `409 APPROVAL_MAKER_EQUALS_CHECKER`, the system automation actor receives `403 AUTOMATION_CANNOT_ACT_AS_CHECKER`, wrong roles receive `403 DOMAIN_CHECKER_REQUIRED`, and PostgreSQL CHECK/trigger guards reject `checker_user_id = maker_user_id` even on raw SQL.",
           keyInvariants: [
-            "Maker ≠ Checker is enforced at 3 independent layers: UI (canApprove=false + disabled button), API/dispatcher (409 APPROVAL_MAKER_EQUALS_CHECKER), and PostgreSQL constraint/trigger.",
-            "SYSTEM_AUTOMATION can draft proposals (e.g. from automated intake) but can NEVER act as checker (403 AUTOMATION_CANNOT_ACT_AS_CHECKER).",
-            "Every subject with a DOMAIN_CHECKER_ROLES entry refuses unauthorized roles with 403 DOMAIN_CHECKER_REQUIRED.",
-            "Stale base_version conflicts refuse execution cleanly instead of silently overwriting concurrent changes.",
+            "Maker ≠ Checker is enforced at 3 independent layers: UI (disabled button + reason), API (`409 APPROVAL_MAKER_EQUALS_CHECKER`), and PostgreSQL constraint/trigger.",
+            "System automation can draft proposals but can NEVER approve them (`403 AUTOMATION_CANNOT_ACT_AS_CHECKER`).",
+            "Domain-restricted subjects reject unauthorized checker roles with `403 DOMAIN_CHECKER_REQUIRED`.",
+            "Stale `base_version` conflicts abort cleanly rather than silently clobbering concurrent edits.",
           ],
           guideRefs: ["b04-01", "b04-03", "b04-05", "b04-06"],
           academyRefs: ["m3", "l-m3-1", "l-m3-2", "l-m3-3", "lab-approval-desk"],
           watchOutFor: [
-            "Bulk Reject requires a mandatory written reason and checklist confirmation; never bulk-reject emergency ratifications without reviewing the underlying suspension.",
-            "Expired requests (7d standard, 3d for join/AML/operator-case/adjustment/regulatory subjects) become final EXPIRED and cannot be approved.",
+            "Bulk Reject requires a written justification and confirmation — never bulk-reject an Emergency Ratification request without reviewing the underlying suspension.",
+            "Standard pending requests expire after 7 days (3 days for join requests, AML, operator cases, adjustments, and regulatory subjects) and become final `EXPIRED`.",
           ],
         },
         checks: [
           {
             id: "act11-s01-c01",
             kind: "ROUTE",
-            label: "Navigate /approvals Pending/History/All tabs, 9 filters & 27 subject types",
+            label: "Navigate the Approvals tabs, summary badges, and all 9 filters across 27 subject types",
             detail:
-              "Open /approvals, inspect summary badges (totalPending, expiringSoon, emergencyDue, oldestAgeHours), cycle Pending/History/All tabs, and exercise all 9 filters including the 27 subject-type selector.",
+              "Confirm the queue summary counters and every filter (domain, subject type, state, maker, checker, search, date range, emergency/expiring) work cleanly.",
+            howTo: [
+              "In Window A (`http://localhost:5101/approvals`), inspect the top summary counters (Total Pending, Expiring Soon, Emergency Due, Oldest Age).",
+              "Switch across the Pending, History, and All tabs.",
+              "Open the Subject Type dropdown and confirm all 27 governance subject types are selectable, then test combining domain, state, search, and date filters.",
+            ],
             expectedOutcome:
-              "GET /v1/admin/approvals and /summary return accurate counts and filter cleanly across all 27 subject types.",
+              "`GET /v1/admin/approvals` and `/summary` return HTTP 200 with accurate counts and filter cleanly across all 27 subject types.",
           },
           {
             id: "act11-s01-c02",
             kind: "DIALOG",
-            label: "Inspect Review Drawer humanized RFC-6902 JsonDiffViewer",
+            label: "Review a humanized before/after diff inside the Approval Review Drawer",
             detail:
-              "Open a pending merchant sensitive-field edit or wallet/pricing approval in the Review Drawer.",
+              "Inspect a pending proposal's RFC-6902 diff, maker rationale, and target context without exposing secret fields.",
+            howTo: [
+              "Click any pending merchant, wallet, or pricing approval row to open the Review Drawer.",
+              "Inspect the human-readable before/after diff viewer showing changed fields, the maker's written rationale, `base_version` metadata, and target context.",
+              "Confirm that no raw passwords, API secrets, or encryption keys appear anywhere in the diff.",
+            ],
             expectedOutcome:
-              "JsonDiffViewer renders readable before/after RFC-6902 patch diffs, maker rationale, base_version metadata, and subjectContext without leaking secret fields.",
+              "The diff viewer renders clear before/after field changes and context with zero leaked secrets.",
           },
           {
             id: "act11-s01-c03",
             kind: "INVARIANT",
-            label: "Prove Layer 1 (UI) & Layer 2 (API assertCheckerIsNotMaker) block self-approval",
+            label: "Prove Layer 1 (UI) and Layer 2 (API) both block self-approval",
             detail:
-              "As the maker, open your own pending approval in the UI (verify Approve is disabled with checkBlockedReason), then bypass the UI and send POST /v1/admin/approvals/:id/approve with the maker's session token.",
+              "Verify the Maker's Approve button is disabled in the UI AND bypassing the UI with a direct API call fails with HTTP 409.",
+            howTo: [
+              "In Window A (signed in as the Maker `dev-admin@payment-gateway.local`), open an approval request that YOU created and confirm the Approve button is disabled with a clear explanation.",
+              "Copy that approval's ID and run the curl command below using the Maker's session cookie/bearer token to bypass the UI completely.",
+            ],
+            command:
+              "curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/approve\" -H \"Authorization: Bearer $MAKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"note\":\"self-approve-test\"}'",
             expectedOutcome:
-              "UI disables Approve explaining maker cannot approve own request; direct API call is rejected with 409 APPROVAL_MAKER_EQUALS_CHECKER.",
+              "Layer 1 disables the Approve button in the UI; Layer 2 rejects the direct API call with HTTP 409 `APPROVAL_MAKER_EQUALS_CHECKER`.",
           },
           {
             id: "act11-s01-c04",
             kind: "INVARIANT",
-            label: "Prove Layer 3 (PostgreSQL CHECK/trigger) blocks self-approval at DB level",
+            label: "Prove Layer 3 (PostgreSQL constraint) blocks self-approval directly in the database",
             detail:
-              "Run a rolled-back SQL test attempting to set checker_user_id = maker_user_id on approval_requests.",
+              "Attempt a rolled-back SQL UPDATE setting `checker_user_id = maker_user_id` to prove even direct database access cannot self-approve.",
+            howTo: [
+              "Run the safe rolled-back `psql` command below against your local PostgreSQL 18 database.",
+              "Verify PostgreSQL rejects the `UPDATE` with a CHECK constraint or trigger error.",
+            ],
+            command:
+              "psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; UPDATE approval_requests SET checker_user_id = maker_user_id, state = 'APPROVED' WHERE id = (SELECT id FROM approval_requests WHERE maker_user_id IS NOT NULL LIMIT 1); ROLLBACK;\"",
             expectedOutcome:
-              "PostgreSQL rejects the UPDATE via CHECK constraint / trigger; self-approval is mathematically impossible even outside the application layer.",
+              "PostgreSQL aborts the `UPDATE` via its constraint/trigger; self-approval is impossible even outside the application layer.",
           },
           {
             id: "act11-s01-c05",
             kind: "INVARIANT",
-            label: "Verify DOMAIN_CHECKER_ROLES & SYSTEM_AUTOMATION checker prohibition",
+            label: "Verify Domain Checker Roles and the System Automation checker ban",
             detail:
-              "Attempt to approve a domain-restricted subject (e.g. ADJUSTMENT or AML_CASE) with an ineligible role, and verify SYSTEM_AUTOMATION cannot approve.",
+              "Confirm unauthorized roles get `403 DOMAIN_CHECKER_REQUIRED` and the system automation actor can never approve requests.",
+            howTo: [
+              "Run the governance authorization test suite command below to verify both `DOMAIN_CHECKER_REQUIRED` (ineligible role rejected) and `AUTOMATION_CANNOT_ACT_AS_CHECKER` (system drafter blocked from approving).",
+              "Check the output to confirm both negative assertions pass.",
+            ],
+            command: "cd backend-rs && cargo test --workspace maker_checker",
             expectedOutcome:
-              "Ineligible roles receive 403 DOMAIN_CHECKER_REQUIRED listing allowedRoles; SYSTEM_AUTOMATION receives 403 AUTOMATION_CANNOT_ACT_AS_CHECKER.",
+              "Wrong-domain roles receive HTTP 403 `DOMAIN_CHECKER_REQUIRED` listing allowed roles, and the system automation actor receives HTTP 403 `AUTOMATION_CANNOT_ACT_AS_CHECKER`.",
           },
           {
             id: "act11-s01-c06",
             kind: "UI_BUTTON",
-            label: "Approve & Reject with sg-approve-request / sg-reject-request and test Bulk Reject",
+            label: "Approve, Reject, and Bulk Reject pending requests as an independent Checker",
             detail:
-              "As an independent authorized checker, approve one request using sg-approve-request, reject another using sg-reject-request, and select multiple pending test requests to execute Bulk Reject (POST /v1/admin/approvals/bulk-reject).",
+              "Complete the safeguard checklists to approve one item, reject another, and bulk-reject multiple stale test requests.",
+            howTo: [
+              "Switch to Window B signed in as the Checker (`dev-checker@payment-gateway.local`) and open `http://localhost:5101/approvals`.",
+              "Open one eligible pending request, click Approve, complete the Approve Safeguard Checklist (`sg-approve-request`), and confirm.",
+              "Open a second pending request, click Reject, complete the Reject Safeguard Checklist (`sg-reject-request`), type a written reason, and confirm.",
+              "Select two or more remaining test pending requests using row checkboxes, click Bulk Reject, enter a shared reason, and confirm.",
+            ],
             expectedOutcome:
-              "Approved item transitions to EXECUTED (or 202 QUEUED for ADJUSTMENT), rejected items capture written reasons, and Bulk Reject cleanly rejects all selected eligible rows.",
+              "The approved request transitions to `EXECUTED` (or `202 QUEUED` for adjustments), the rejected item saves its reason, and Bulk Reject cleanly rejects every selected eligible row.",
           },
         ],
         apis: [
@@ -1071,92 +1708,156 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "Queue listing, summary, bulk-reject, three-layer maker ≠ checker, SYSTEM_AUTOMATION ban, and DOMAIN_CHECKER_ROLES conform to the documented contract.",
+          note: "Queue listing, summary counters, bulk reject, three-layer maker ≠ checker enforcement, system-automation ban, and domain checker roles run natively on `core-rs`.",
         },
       },
       {
         id: "act11-s02",
         actId: "act-11",
-        sceneTitle: "Scene 11.2 · Native Rust Governance Matrix",
-        title: "Rust Governance Check Across All Approval Subjects",
+        sceneTitle: "Scene 11.2 · Complete Governance Execution Matrix",
+        title: "Governance Execution Verification Across All Approval Subjects",
         narrative:
-          "Before go-live on the Rust core-rs backend, Karim runs a systematic matrix across every approval subject in the governance registry. He verifies that commerce, finance, compliance, storage, gateway and Evolution subjects all execute natively in `pg-gov-exec` with the documented database mutations, audit rows and maker ≠ checker enforcement.",
+          "Before signing off for production, Security Admin Karim verifies every single approval subject family in the governance engine — commerce, finance, compliance, storage, gateway, and platform evolution. You will run the automated governance verification suites and CLI gates to prove every subject executes real atomic database changes and that unknown subjects fail closed with HTTP 409 instead of pretending they succeeded.",
         portal: "cli-backend",
         routePath: "/approvals",
-        persona: "Security Admin (SECURITY_ADMIN) + Rust Port Verification Engineer",
+        persona: "Security Admin (SECURITY_ADMIN) + Release Verification Engineer",
         requiredAuthorities: ["approvals.approve", "security:read"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Open a terminal at the repository root with PostgreSQL 18 and Redis running.",
+          "Ensure the full stack is healthy (`./scripts/codespaces-start.sh status`) if you also want to verify live HTTP approvals.",
+          "Print dev Maker and Checker credentials with `./scripts/codespaces-start.sh credentials` if running manual curl checks alongside the CLI tests.",
+        ],
+        glossary: [
+          {
+            term: "Approval Subject Type",
+            meaning:
+              "The exact kind of platform entity being governed by an approval request — such as Merchant, Wallet, Adjustment, AML Rule, Legal Hold, Gateway Version, or Feature Flag.",
+          },
+          {
+            term: "Fail-Closed Dispatcher",
+            meaning:
+              "A safety rule where any unrecognized or unsupported approval subject type returns HTTP 409 (`NO_EXECUTABLE_SUBJECT`) and leaves the approval untouched instead of marking it done.",
+          },
+          {
+            term: "Native Governance Executor",
+            meaning:
+              "The backend execution module that validates maker ≠ checker, checks role eligibility, applies the real entity change inside a transaction, and writes an immutable audit row.",
+          },
+          {
+            term: "Route Inventory Gate",
+            meaning:
+              "A CLI check (`core-rs routes check`) that verifies every mounted HTTP endpoint is listed in the route-policy manifest with explicit auth and authority rules.",
+          },
+          {
+            term: "Golden Vector Check",
+            meaning:
+              "A SHA-256 verification across frozen cryptographic, decimal-money, and framing test fixtures to confirm zero unintended changes to security-critical math.",
+          },
+        ],
         learning: {
           whyItExists:
-            "For any governance engine, the single most dangerous failure mode is a stubbed governance handler that marks an approval EXECUTED without applying the underlying change. Rust's pg-gov-exec crate dispatches every approval subject to a real executor and refuses unknown subjects with 409 NO_EXECUTABLE_SUBJECT instead of pretending they ran.",
+            "The worst possible governance bug is a stubbed handler that marks an approval `EXECUTED` without actually applying the underlying database change. Testing every subject family and proving unknown subjects fail closed guarantees that every approved decision truly takes effect.",
           underTheHood:
-            "backend-rs/crates/pg-gov-exec/src/common.rs dispatches POST /v1/admin/approvals/:id/approve across: (a) commerce.rs — MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST, BENEFICIAL_OWNER, COMMISSION_PROFILE, VELOCITY_RULE; (b) finance.rs — ADJUSTMENT, AML_CASE, OPERATOR_CASE, GL_SHARD_REPAIR, ROUTE_HEALTH_OVERRIDE; (c) compliance.rs — AML_RULE, REPORTING_RULE, REPORTING_RULE_SCHEMA_BINDING, REGULATORY_REPORT, REGULATORY_REPORT_SCHEMA, FILING_ADAPTER; (d) storage.rs — STORAGE_LEGAL_HOLD; (e) gateway.rs — GATEWAY_VERSION; and (f) evolution.rs — WORKER_CONTROL, FEATURE_FLAG, CONFIG_DEFINITION_OVERRIDE, PLATFORM_SETTING, CASHOUT_REQUEST.",
+            "When `POST /v1/admin/approvals/:id/approve` runs, the governance dispatcher routes each subject to its dedicated transactional handler across six modules: commerce (Merchant, Wallet, Application, POS Terminal, User, Join Request, Beneficial Owner, Commission Profile, Velocity Rule), finance/ops (Adjustment, AML Case, Operator Case, GL Shard Repair, Route Health Override), compliance (AML Rule, Reporting Rule, Schema Binding, Regulatory Report, Regulatory Schema, Filing Adapter), storage (Storage Legal Hold), gateway (Gateway Version), and platform evolution (Worker Control, Feature Flag, Config Override, Platform Setting, Cash-Out Request). Any unknown subject returns HTTP 409 `NO_EXECUTABLE_SUBJECT`.",
           keyInvariants: [
-            "Every dispatched subject produces the documented database mutations, audit rows and HTTP envelopes on `core-rs`.",
-            "Maker ≠ checker, the system-automation guard and the domain checker-role table are enforced before any handler runs.",
-            "Unknown non-executable subjects return 409 NO_EXECUTABLE_SUBJECT on the Rust stack.",
+            "Every supported approval subject executes atomically with matching entity mutations, audit rows, and HTTP responses.",
+            "Maker ≠ checker, the system-automation ban, and domain checker roles run BEFORE any subject handler executes.",
+            "Unknown non-executable subjects fail closed with HTTP 409 `NO_EXECUTABLE_SUBJECT` and never mutate state.",
           ],
           guideRefs: ["b04-03", "b04-05"],
           academyRefs: ["m3", "l-m3-4"],
           watchOutFor: [
-            "Every approval subject executes natively; there is no deferred approval path left to record as `RUST_501_EXPECTED`.",
-            "BENEFICIAL_OWNER is an additive Rust handler in pg-gov-exec::commerce beyond the historical registry.",
+            "Every approval subject executes natively in `core-rs`; there are no deferred 501 approval handlers left.",
+            "If PostgreSQL is unreachable, DB-backed tests may report skipped — verify PostgreSQL 18 is running so the tests actually execute.",
           ],
         },
         checks: [
           {
             id: "act11-s02-c01",
             kind: "PARITY",
-            label: "Verify 9 commerce subjects in pg-gov-exec::commerce on `core-rs`",
+            label: "Verify all 9 commerce approval subjects execute cleanly",
             detail:
-              "Approve representative requests for MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST, BENEFICIAL_OWNER, COMMISSION_PROFILE, and VELOCITY_RULE on the Rust stack.",
+              "Confirm Merchant, Wallet, Application, POS Terminal, User, Join Request, Beneficial Owner, Commission Profile, and Velocity Rule approvals apply real changes.",
+            howTo: [
+              "Run the commerce governance test suite command below from the repository root.",
+              "Verify all 9 commerce subject handlers pass with entity updates and audit entries recorded.",
+            ],
+            command: "cd backend-rs && cargo test -p pg-gov-exec commerce",
             expectedOutcome:
-              "All 9 commerce subjects execute cleanly on the Rust stack (with BENEFICIAL_OWNER additive on Rust) producing matching entity states and audit events.",
+              "All 9 commerce approval subjects execute cleanly with matching state changes and audit events.",
           },
           {
             id: "act11-s02-c02",
             kind: "PARITY",
-            label: "Verify 5 finance/ops subjects in pg-gov-exec::finance on `core-rs`",
+            label: "Verify all 5 finance & operations approval subjects execute cleanly",
             detail:
-              "Approve representative requests for ADJUSTMENT, AML_CASE, OPERATOR_CASE, GL_SHARD_REPAIR, and ROUTE_HEALTH_OVERRIDE on the Rust stack.",
+              "Confirm Adjustment, AML Case, Operator Case, GL Shard Repair, and Route Health Override handlers execute atomically.",
+            howTo: [
+              "Run the finance governance test suite command below.",
+              "Confirm ledger postings, background job queueing, and idempotent re-execution checks all pass.",
+            ],
+            command: "cd backend-rs && cargo test -p pg-gov-exec finance",
             expectedOutcome:
-              "All 5 finance subjects execute exactly as documented on `core-rs`, including ledger postings, job enqueueing, and idempotent re-execution.",
+              "All 5 finance and operations subjects execute as documented with balanced ledger postings and clean job enqueueing.",
           },
           {
             id: "act11-s02-c03",
             kind: "PARITY",
-            label: "Verify 6 compliance subjects in pg-gov-exec::compliance on `core-rs`",
+            label: "Verify all 6 compliance & regulatory approval subjects execute cleanly",
             detail:
-              "Submit POST /v1/admin/approvals/:id/approve on Rust for REGULATORY_REPORT, FILING_ADAPTER, REPORTING_RULE_SCHEMA_BINDING, REPORTING_RULE, REGULATORY_REPORT_SCHEMA and AML_RULE.",
+              "Confirm Regulatory Report, Filing Adapter, Rule-Schema Binding, Reporting Rule, Regulatory Schema, and AML Rule approvals run natively.",
+            howTo: [
+              "Run the compliance governance test suite command below.",
+              "Verify every compliance subject transitions status cleanly and writes its audit trail.",
+            ],
+            command: "cd backend-rs && cargo test -p pg-gov-exec compliance",
             expectedOutcome:
-              "All six compliance subjects execute natively with the documented state transitions and audit rows.",
+              "All 6 compliance subjects execute natively with the documented state transitions and audit entries.",
           },
           {
             id: "act11-s02-c04",
             kind: "PARITY",
-            label: "Verify STORAGE_LEGAL_HOLD, GATEWAY_VERSION and Evolution subjects on `core-rs`",
+            label: "Verify storage, gateway, and platform evolution approval subjects",
             detail:
-              "Submit POST /v1/admin/approvals/:id/approve on Rust for STORAGE_LEGAL_HOLD, GATEWAY_VERSION, WORKER_CONTROL, FEATURE_FLAG, CONFIG_DEFINITION_OVERRIDE, PLATFORM_SETTING and CASHOUT_REQUEST.",
+              "Confirm Storage Legal Hold, Gateway Version, Worker Control, Feature Flag, Config Override, Platform Setting, and Cash-Out Request execute atomically.",
+            howTo: [
+              "Run the full governance executor test suite command below to cover storage, gateway, and evolution subjects.",
+              "Confirm zero test failures and zero partial state mutations.",
+            ],
+            command: "cd backend-rs && cargo test -p pg-gov-exec",
             expectedOutcome:
-              "Storage, gateway and Evolution handlers execute atomically with zero partial state mutation.",
+              "Storage, gateway, and platform evolution approval handlers execute atomically with full test pass.",
           },
           {
             id: "act11-s02-c05",
             kind: "INVARIANT",
-            label: "Verify unknown subjects fail closed with 409 NO_EXECUTABLE_SUBJECT",
+            label: "Prove unknown approval subjects fail closed with HTTP 409",
             detail:
-              "Submit an approval whose subject type has no dispatcher handler and inspect approval_requests plus audit_log.",
+              "Confirm an unrecognized subject type returns `409 NO_EXECUTABLE_SUBJECT` and leaves the approval untouched.",
+            howTo: [
+              "Run the unknown-subject fail-closed test command below.",
+              "Verify the dispatcher returns `409 NO_EXECUTABLE_SUBJECT`, leaves the approval in `PENDING_REVIEW`, and modifies zero target tables.",
+            ],
+            command:
+              "cd backend-rs && cargo test -p pg-gov-exec no_executable_subject",
             expectedOutcome:
-              "`core-rs` returns 409 NO_EXECUTABLE_SUBJECT and leaves the approval PENDING_REVIEW with no entity mutation.",
+              "`core-rs` returns HTTP 409 `NO_EXECUTABLE_SUBJECT`, preserves `PENDING_REVIEW`, and applies zero partial mutations.",
           },
           {
             id: "act11-s02-c06",
             kind: "API",
-            label: "Run CLI route-inventory, golden, and live-shadow smoke verification gates",
+            label: "Run CLI route-policy, golden-vector, and live-shadow smoke gates",
             detail:
-              "Execute cli-verify-route-inventory, cli-verify-golden, and cli-live-shadow-smoke to confirm contract alignment across governance routes.",
+              "Execute the three release verification commands to confirm routes, cryptographic golden fixtures, and live edge-to-core mTLS paths all pass.",
+            howTo: [
+              "Run the chained verification command below from the repository root.",
+              "Wait for all three gates (`routes check`, `MANIFEST.sha256`, and `tools/live/run.ts`) to exit with code 0.",
+            ],
+            command:
+              "cd backend-rs && cargo run -p core-rs -- routes check && sha256sum -c tests/golden-vectors/MANIFEST.sha256 && cd .. && bun backend-rs/tools/live/run.ts",
             expectedOutcome:
-              "All three verification gates pass with zero undocumented drift.",
+              "All three verification gates exit 0 with zero undocumented route drift, 100% matching golden checksums, and green live smoke checks.",
           },
         ],
         apis: ["POST /v1/admin/approvals/:id/approve"],
@@ -1171,7 +1872,7 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Every approval subject family (commerce, finance, compliance, storage, gateway and Evolution) dispatches to a native `pg-gov-exec` handler; unknown subjects return 409 NO_EXECUTABLE_SUBJECT.",
+          note: "Every approval subject family (commerce, finance, compliance, storage, gateway, and evolution) dispatches to a native governance handler on `core-rs`; unknown subjects fail closed with `409 NO_EXECUTABLE_SUBJECT`.",
         },
       },
       {
@@ -1180,84 +1881,149 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 11.3 · Emergency Asymmetry & +48h Auto-Lift",
         title: "Emergency Asymmetry, Ratification Extension & Auto-Lift Safeguard",
         narrative:
-          "Fraud monitoring spots suspicious burst traffic against a sandbox clone of Al-Noor Tech at 2:00 AM. Operations invokes emergency asymmetry: POST /merchants/:id/suspend with mode=EMERGENCY freezes the merchant immediately while creating a mandatory 48-hour EMERGENCY_RATIFICATION approval. Huda exercises an independent COMPLIANCE/MLRO 1–7 day extension (POST /approvals/:id/extend-emergency), and on a second unratified test case we prove DeadlineWorker's T-4h/T-1h reminders, P1 emergency.unratified:<id> breach, 4h escalation, and automatic +48h lift emitting EMERGENCY_ACTION_LIFTED and MERCHANT_SUSPENSION_ENDED.",
+          "Fraud monitoring spots suspicious burst traffic against a sandbox merchant at 2:00 AM. Operations pulls the emergency brake: suspending the merchant immediately while automatically opening a mandatory 48-hour Emergency Ratification approval. You will trigger an emergency suspension, verify that only an independent Compliance/MLRO user can extend the deadline by 1–7 days, and verify the automated +48h auto-lift safeguard that restores the merchant if nobody ratifies the emergency action.",
         portal: "admin-front",
         routePath: "/approvals",
-        persona: "Senior Operations Lead (OPERATOR) + Compliance/MLRO (COMPLIANCE / MLRO)",
+        persona: "Senior Operations Lead (OPERATOR) + Independent Compliance/MLRO",
         requiredAuthorities: ["merchants.read", "approvals.approve", "approvals.reject"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and seed a disposable sandbox merchant (`sbx-seed-demo` in Data Lab) so you can safely suspend and restore it.",
+          "Open Window A to `http://localhost:5101` signed in as Maker (`dev-admin@payment-gateway.local`) and Window B (private/incognito) signed in as independent Checker (`dev-checker@payment-gateway.local`).",
+          "Open Maildev at `http://127.0.0.1:1080` so you can verify merchant suspension and auto-lift emails.",
+        ],
+        glossary: [
+          {
+            term: "Emergency Asymmetry",
+            meaning:
+              "A design rule where defensive tightening (like suspending a compromised merchant at 2:00 AM) takes effect immediately, while loosening or ratifying it permanently always requires a second independent reviewer.",
+          },
+          {
+            term: "Emergency Ratification Window",
+            meaning:
+              "The mandatory 48-hour deadline created alongside every emergency suspension during which a second admin must either ratify or lift the action.",
+          },
+          {
+            term: "Ratification Extension",
+            meaning:
+              "A 1-to-7-day deadline extension that ONLY an independent Compliance or MLRO user (never the original emergency actor) can grant when an investigation needs more time.",
+          },
+          {
+            term: "+48h Auto-Lift Safeguard",
+            meaning:
+              "An automatic safety net: if an emergency suspension goes unratified for 48 hours past its breach deadline, `DeadlineWorker` lifts the suspension automatically so a merchant is never trapped indefinitely.",
+          },
+          {
+            term: "Escalation Case",
+            meaning:
+              "A P1 operator case (`emergency.unratified:<id>`) opened when a ratification deadline is missed, escalating again 4 hours later if still unhandled.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Tightening actions (stopping a bleeding merchant or freezing a compromised wallet) cannot wait hours for a second person at 2:00 AM — so the platform allows immediate emergency action. To prevent unilateral abuse or forgotten suspensions, every emergency action automatically opens a 48-hour EMERGENCY_RATIFICATION clock that reverses itself if unratified.",
+            "Stopping a live fraud attack at 2:00 AM cannot wait hours for a second person to wake up, so emergency tightening is instant. Conversely, to prevent unilateral abuse or forgotten freezes, every emergency action automatically carries a countdown that alerts leadership and reverses itself if left unratified.",
           underTheHood:
-            "POST /v1/admin/merchants/:id/suspend with mode='EMERGENCY' suspends the merchant immediately in the same transaction and creates an EMERGENCY_RATIFICATION ApprovalRequest with a 48-hour deadline (ExpiryHousekeepingWorker deliberately never touches EMERGENCY_RATIFICATION rows). An independent COMPLIANCE or MLRO user (maker ≠ extender) may extend the ratification window by 1–7 days via POST /v1/admin/approvals/:id/extend-emergency. DeadlineWorker's emergencyDeadlines evaluates: T-4h and T-1h reminders; at breach (T+0) it opens P1 case emergency.unratified:<id>; 4 hours past breach it escalates; and at +48h past breach (if still unratified) it auto-lifts the suspension, writes audit EMERGENCY_ACTION_LIFTED, and dispatches MERCHANT_SUSPENSION_ENDED notice to the merchant.",
+            "Calling `POST /v1/admin/merchants/:id/suspend` with `mode: 'EMERGENCY'` suspends the merchant immediately inside the same transaction and creates an `EMERGENCY_RATIFICATION` approval with a 48-hour deadline. Standard expiry housekeeping (`ExpiryHousekeepingWorker`) deliberately skips emergency ratifications so `DeadlineWorker` owns their entire timeline: reminders at T-4h and T-1h, a P1 case (`emergency.unratified:<id>`) at breach, escalation 4 hours after breach, and automatic suspension reversal at +48h past breach (logging `EMERGENCY_ACTION_LIFTED` and emailing `MERCHANT_SUSPENSION_ENDED`). An independent Compliance or MLRO user may extend the window by 1–7 days via `POST /v1/admin/approvals/:id/extend-emergency`.",
           keyInvariants: [
-            "Emergency tightening takes effect immediately, but loosening (or ratifying) ALWAYS requires a second independent checker.",
-            "Only an independent COMPLIANCE or MLRO user (never the original emergency actor) can call extend-emergency (bounded strictly to 1–7 days).",
-            "ExpiryHousekeepingWorker NEVER expires EMERGENCY_RATIFICATION approvals — DeadlineWorker's emergencyDeadlines owns their full lifecycle including +48h auto-lift.",
-            "Auto-lift restores the merchant cleanly, audits EMERGENCY_ACTION_LIFTED, and notifies the merchant via MERCHANT_SUSPENSION_ENDED.",
+            "Emergency tightening takes effect immediately, but ratifying or loosening ALWAYS requires a second independent reviewer.",
+            "Only an independent Compliance or MLRO user (never the original emergency actor) may call `extend-emergency`, strictly bounded to 1–7 days.",
+            "`ExpiryHousekeepingWorker` never expires emergency ratifications — `DeadlineWorker` owns their full lifecycle including +48h auto-lift.",
+            "Auto-lift restores the merchant to `ACTIVE`, writes `EMERGENCY_ACTION_LIFTED` to the audit log, and queues `MERCHANT_SUSPENSION_ENDED` to the merchant.",
           ],
           guideRefs: ["b04-04", "b05-08", "b04-03"],
           academyRefs: ["m3", "l-m3-3", "l-m3-4"],
           watchOutFor: [
-            "Emergency ratification alerts appear prominently in /approvals summary badge `emergencyDue`.",
-            "Never confuse standard 7-day approval expiry with emergency ratification deadlines.",
+            "Emergency ratifications increment the highlighted `Emergency Due` badge on `/approvals` — always inspect that badge first during shift handover.",
+            "Do not confuse standard 7-day approval expiration with emergency ratification deadlines.",
           ],
         },
         checks: [
           {
             id: "act11-s03-c01",
             kind: "UI_BUTTON",
-            label: "Trigger Emergency Merchant Suspension (POST /merchants/:id/suspend mode=EMERGENCY)",
+            label: "Trigger an Emergency Merchant Suspension and verify instant freeze + 48h ratification",
             detail:
-              "Open a sandbox merchant detail page, click Suspend (with sg-suspend-merchant), select mode=EMERGENCY with a written incident rationale, and confirm.",
+              "Suspend a test merchant in `EMERGENCY` mode and verify checkout blocks immediately while a 48-hour ratification approval appears.",
+            howTo: [
+              "In Window A (`http://localhost:5101/merchants`), open your sandbox test merchant's detail page.",
+              "Click Suspend, complete the Suspend Merchant Safeguard Checklist (`sg-suspend-merchant`), choose Emergency Mode (`mode=EMERGENCY`), enter an incident reason (for example: 'Suspicious 2 AM card-testing burst'), and confirm.",
+              "Verify the merchant status immediately switches to `SUSPENDED`.",
+              "Open `http://localhost:5101/approvals` and confirm a new `EMERGENCY_RATIFICATION` approval with a 48-hour deadline appears and increments the `Emergency Due` badge.",
+            ],
             expectedOutcome:
-              "Merchant status switches to SUSPENDED immediately (checkout blocked), and an EMERGENCY_RATIFICATION approval with a 48h deadline appears in /approvals (incrementing emergencyDue).",
+              "The merchant becomes `SUSPENDED` immediately and a 48-hour `EMERGENCY_RATIFICATION` approval appears in `/approvals`.",
           },
           {
             id: "act11-s03-c02",
             kind: "INVARIANT",
-            label: "Verify extend-emergency rejects self-extension, non-COMPLIANCE/MLRO roles & out-of-range days",
+            label: "Prove extend-emergency rejects self-extension, wrong roles, and out-of-range days",
             detail:
-              "Attempt POST /v1/admin/approvals/:id/extend-emergency as the original maker, as an OPERATOR, and with days=0 or days=8.",
+              "Verify the maker cannot extend their own emergency freeze and that `days=0` or `days=8` are rejected.",
+            howTo: [
+              "Copy the `EMERGENCY_RATIFICATION` approval ID from `/approvals`.",
+              "Run the command below using the Maker's token (`$MAKER_TOKEN`) to prove self-extension is blocked, and using the Checker's token (`$CHECKER_TOKEN`) with `days: 0` and `days: 8` to prove range validation.",
+              "Verify all three invalid requests fail and the deadline remains unchanged.",
+            ],
+            command:
+              "curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $MAKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":3,\"reason\":\"self-extend-test\"}' && curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $CHECKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":8,\"reason\":\"over-limit-test\"}'",
             expectedOutcome:
-              "All three invalid calls fail with 403/400/409; the deadline remains unchanged.",
+              "Self-extension, non-Compliance/MLRO roles, and day counts outside `1..7` all fail with HTTP 400/403/409 without modifying the deadline.",
           },
           {
             id: "act11-s03-c03",
             kind: "API",
-            label: "Extend emergency ratification by 1–7 days as independent COMPLIANCE/MLRO",
+            label: "Extend the emergency ratification window by 3 days as an independent Compliance/MLRO user",
             detail:
-              "As an independent COMPLIANCE or MLRO user, call POST /v1/admin/approvals/:id/extend-emergency with days=3 and a documented investigation reason.",
+              "Confirm a valid 1–7 day extension updates the deadline and writes an audit record.",
+            howTo: [
+              "Using Window B (independent Checker with Compliance/MLRO authority) or the curl command below with `$CHECKER_TOKEN`, extend the ratification window by `3` days with a documented reason.",
+              "Refresh `/approvals` and verify the deadline moved forward by 3 days, then check `/audit-logs` for the extension audit record.",
+            ],
+            command:
+              "curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $CHECKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":3,\"reason\":\"Awaiting acquirer fraud confirmation\"}'",
             expectedOutcome:
-              "Endpoint returns 200, extends the ratification deadline by 3 days, and records the extension in audit_log.",
+              "The endpoint returns HTTP 200, extends the deadline by 3 days, and records the extension in the audit log.",
           },
           {
             id: "act11-s03-c04",
             kind: "WORKER",
-            label: "Verify DeadlineWorker emergencyDeadlines T-4h/T-1h reminders, breach P1 & 4h escalation",
+            label: "Verify emergency deadline reminders (T-4h/T-1h), P1 breach case & 4h escalation",
             detail:
-              "Verify DeadlineWorker emergencyDeadlines against a seeded near-expiry and breached emergency ratification.",
+              "Confirm `DeadlineWorker` alerts staff before breach, opens P1 `emergency.unratified:<id>` at breach, and escalates 4 hours later.",
+            howTo: [
+              "Run the emergency-deadline worker tests below to verify the full T-4h reminder, T-1h reminder, breach P1 case, and +4h escalation sequence.",
+              "Optionally inspect `http://localhost:5101/cases` if showcase cases (`cli-seed-case-showcase`) are seeded.",
+            ],
+            command: "cd backend-rs && cargo test --workspace emergency_deadline",
             expectedOutcome:
-              "T-4h and T-1h send reminders, breach opens keyed P1 case emergency.unratified:<id>, and +4h post-breach triggers escalation.",
+              "T-4h and T-1h queue reminders, deadline breach opens keyed P1 case `emergency.unratified:<id>`, and +4h past breach triggers escalation.",
           },
           {
             id: "act11-s03-c05",
             kind: "WORKER",
-            label: "Verify +48h auto-lift safeguard emits EMERGENCY_ACTION_LIFTED & MERCHANT_SUSPENSION_ENDED",
+            label: "Verify the +48h auto-lift safeguard restores an unratified merchant automatically",
             detail:
-              "Let DeadlineWorker process an unratified emergency ratification 48h past breach.",
+              "Confirm that 48 hours past breach, `DeadlineWorker` lifts the suspension, audits `EMERGENCY_ACTION_LIFTED`, and notifies the merchant.",
+            howTo: [
+              "Run the auto-lift test command below to verify an unratified emergency suspension past +48h automatically restores the merchant to `ACTIVE`.",
+              "Check the test assertions confirming `EMERGENCY_ACTION_LIFTED` is written to the audit log and `MERCHANT_SUSPENSION_ENDED` is queued to the merchant outbox.",
+            ],
+            command: "cd backend-rs && cargo test --workspace auto_lift",
             expectedOutcome:
-              "Merchant suspension automatically lifts back to ACTIVE, audit_log records EMERGENCY_ACTION_LIFTED, and the merchant outbox queues a MERCHANT_SUSPENSION_ENDED notification.",
+              "The merchant returns to `ACTIVE`, `EMERGENCY_ACTION_LIFTED` is recorded in the audit log, and `MERCHANT_SUSPENSION_ENDED` is queued for merchant delivery.",
           },
           {
             id: "act11-s03-c06",
             kind: "PARITY",
-            label: "Verify Rust contract conformance on emergency suspend, extend-emergency & emergencyDeadlines",
+            label: "Confirm emergency suspension, extension guards, and auto-lift contract on core-rs",
             detail:
-              "Compare emergency suspension, extension guards, and auto-lift audit/notice output against the documented contract.",
+              "Ratify or clean up your test emergency suspension in Window B and confirm all audit and notification records match the contract.",
+            howTo: [
+              "In Window B (`http://localhost:5101/approvals`), ratify (Approve) or reject your test emergency suspension so the sandbox merchant is left in a clean state.",
+              "Check `/audit-logs` and Maildev (`http://127.0.0.1:1080`) to confirm every step of the emergency lifecycle was recorded cleanly.",
+            ],
             expectedOutcome:
-              "Both stacks enforce identical emergency asymmetry, 1–7d bounds, and +48h auto-lift behavior.",
+              "Emergency asymmetry, 1–7 day extension bounds, audit events, and merchant notifications all work cleanly end-to-end on `core-rs`.",
           },
         ],
         apis: [
@@ -1272,7 +2038,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "Emergency suspension, extend-emergency, and DeadlineWorker emergencyDeadlines (reminders, P1 breach, escalation, +48h auto-lift) are fully ported in Rust.",
+          note: "Emergency suspension, 1–7 day extension guards, and `DeadlineWorker` emergency reminders, P1 breach cases, escalation, and +48h auto-lift run natively on `core-rs`.",
         },
       },
       {
@@ -1281,84 +2047,147 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 11.4 · Hash-Chained Audit DB, Vault Anchors & Retention",
         title: "Immutable Audit Log, Hash-Chained Audit DB, Anchors & Retention",
         narrative:
-          "Finally, the CBL inspector drills into /audit-logs to verify tamper-evident logging. Karim demonstrates the 4 filter dimensions, inline AuditChangeChips, Detail diff modal, Copy event JSON, and XLSX export — then proves under the hood how AuditShipperWorker ships outbox rows every 500ms into the dedicated AUDIT_DATABASE_URL where a BEFORE INSERT trigger computes the SHA-256 hash chain under pg_advisory_xact_lock(994001), how AuditChainAnchorWorker writes daily Vault-signed anchors to audit_chain_anchors (and fires P1 audit.chain_broken on tamper), and how RetentionWorker enforces OD-4/S-DB-02 while never purging ledger, AML, or KYB records.",
+          "To complete the governance inspection, the Central Bank auditor examines the tamper-evident Audit Log. You will test all 4 Audit Log filters, inspect inline field-change chips and the before/after diff modal, export events to Excel, prove PostgreSQL blocks tampering with `audit_log`, verify 500ms shipping into the hash-chained audit database and daily Vault-signed chain anchors, and confirm automated retention purges only transient operational rows while never touching ledger, AML, or KYB records.",
         portal: "admin-front",
         routePath: "/audit-logs",
         persona: "Security Admin (SECURITY_ADMIN)",
         requiredAuthorities: ["security:read"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+          "Have a terminal open at the repository root with `psql` available to verify the hash chain and append-only triggers.",
+        ],
+        glossary: [
+          {
+            term: "Hash-Chained Audit Log",
+            meaning:
+              "An append-only audit table where every new row's SHA-256 `row_hash` is computed from its own contents plus the previous row's `prev_hash`, so editing or deleting any past row breaks every hash after it.",
+          },
+          {
+            term: "Audit Outbox Shipper",
+            meaning:
+              "A background worker (`AuditShipperWorker`) running every 500ms that copies committed audit events from the primary database into the dedicated audit database.",
+          },
+          {
+            term: "Daily Cryptographic Anchor",
+            meaning:
+              "A signed daily checkpoint written by `AuditChainAnchorWorker` every 24 hours using a Vault HMAC signing key; if anyone rewrites history, the stored signature fails verification and triggers a P1 alert.",
+          },
+          {
+            term: "Selective Data Retention (OD-4)",
+            meaning:
+              "An automated cleanup policy (`RetentionWorker`) that prunes old transient operational noise (expired sessions, old webhook logs) while strictly preserving financial ledger, AML, and KYB records forever.",
+          },
+          {
+            term: "Secret Redaction",
+            meaning:
+              "The invariant that passwords, API tokens, ciphertext, AML-confidential narratives, and master keys must NEVER appear in audit logs or application logs.",
+          },
+        ],
         learning: {
           whyItExists:
-            "If an attacker or rogue DBA alters historical audit records in the primary database, forensic reconstruction fails. Shipping audit events to a separate hash-chained database and signing daily chain heads with a Vault HMAC key makes retrospective tampering mathematically detectable — while selective retention keeps operational tables bounded without ever erasing financial or regulatory evidence.",
+            "If an attacker or rogue administrator alters audit history inside the primary database, forensic investigation breaks down. Shipping audit rows to a dedicated hash-chained database and signing daily chain heads with a Vault key makes historical tampering mathematically detectable — while selective retention keeps database size healthy without erasing regulated records.",
           underTheHood:
-            "/audit-logs provides 4 filters (action, entityType, actor, date range), inline AuditChangeChips summarizing before/after deltas, a Detail modal with @pg/ui JsonDiffViewer + Copy event JSON, and XLSX export. In the storage engine, critical mutations write to audit_outbox atomically in the primary DB; AuditShipperWorker runs every 500ms (registered as a cluster singleton in Rust per DEV-092) inserting rows into AUDIT_DATABASE_URL without hashes so the audit DB's BEFORE INSERT trigger computes prev_hash/row_hash under pg_advisory_xact_lock(994001). Every 24h, AuditChainAnchorWorker verifies new segments, signs the tip with Vault (AUDIT_ANCHOR_KEY_ID), and appends to audit_chain_anchors (protected by trg_audit_chain_anchors_append_only); any break opens P1 audit.chain_broken, audit.chain_rewritten, or audit.anchor_invalid. RetentionWorker enforces OD-4 / S-DB-02 batch purges of transient operational tables while strictly preserving ledger, AML, and KYB data.",
+            "The `/audit-logs` screen offers 4 filters (action, entity type, actor, and date range), compact inline change chips summarizing modified fields, a Detail modal with before/after diff + Copy Event JSON, and XLSX export. Under the hood, critical mutations write to `audit_outbox` inside the same database transaction; `AuditShipperWorker` ships rows every 500ms (running as an advisory-locked cluster singleton, documented behavior DEV-092) into `AUDIT_DATABASE_URL`, where a PostgreSQL BEFORE INSERT trigger calculates `prev_hash` and `row_hash` sequentially under an advisory transaction lock (`994001`). Every 24 hours, `AuditChainAnchorWorker` verifies new segments, signs the chain tip with Vault, and appends to the append-only `audit_chain_anchors` table — raising a non-auto-closing P1 case (`audit.chain_broken`, `audit.chain_rewritten`, or `audit.anchor_invalid`) if any tamper is detected. `RetentionWorker` purges transient operational rows in bounded batches (removing child dispute attachments before expired parent disputes, documented behavior DEV-078) while never touching ledger, AML, or KYB tables.",
           keyInvariants: [
-            "Audit DB prev_hash and row_hash are computed exclusively by the audit database BEFORE INSERT trigger under pg_advisory_xact_lock(994001) — never trusted from app code.",
-            "audit_chain_anchors is append-only (UPDATE/DELETE/TRUNCATE rejected by triggers) and HMAC-signed by Vault.",
-            "Any chain break, rewritten anchored row, or invalid anchor signature raises a non-auto-closing P1 operator case (audit.chain_broken / audit.chain_rewritten / audit.anchor_invalid).",
-            "RetentionWorker NEVER purges journal_entries, journal_lines, AML cases/screenings/reports, or KYB documents — and secrets/ciphertext/AML-confidential payloads never appear in logs.",
+            "`prev_hash` and `row_hash` are computed strictly by the audit database's BEFORE INSERT trigger under an advisory lock — never trusted from application memory.",
+            "`audit_log` and `audit_chain_anchors` are append-only: PostgreSQL triggers reject `UPDATE`, `DELETE`, and `TRUNCATE`.",
+            "Any broken link, rewritten row, or invalid anchor signature immediately raises a P1 case (`audit.chain_broken` / `audit.chain_rewritten` / `audit.anchor_invalid`).",
+            "`RetentionWorker` NEVER deletes `journal_entries`, `journal_lines`, AML tables, or KYB records — and secrets or master keys never appear in logs.",
           ],
           guideRefs: ["b03-07", "b12-10", "b12-11"],
           academyRefs: ["m10", "l-m10-2", "l-m10-4", "lab-security-desk"],
           watchOutFor: [
-            "DEV-092: Rust runs AuditShipperWorker as a cluster singleton (advisory lock) rather than per-node lease competition; observable hash chain is identical.",
-            "DEV-078: Rust RetentionWorker also purges dispute_attachments before expired disputes due to ON DELETE RESTRICT and takes explicit config rather than reading env vars directly.",
+            "Cluster-singleton audit shipping (DEV-092): `AuditShipperWorker` holds one PostgreSQL advisory lock across the cluster rather than per-node lease competition; the resulting hash chain is identical.",
+            "Foreign-key safe retention (DEV-078): `RetentionWorker` explicitly deletes `dispute_attachments` before expired `disputes` and takes explicit config rather than reading env vars implicitly.",
           ],
         },
         checks: [
           {
             id: "act11-s04-c01",
             kind: "ROUTE",
-            label: "Exercise all 4 /audit-logs filters & inspect inline AuditChangeChips",
+            label: "Exercise all 4 Audit Log filters and verify inline change chips & secret redaction",
             detail:
-              "Open /audit-logs and filter by action, entity type, actor, and date window; verify rows render concise AuditChangeChips summarizing changed fields.",
+              "Filter audit events by action, entity type, actor, and date range and confirm no secrets or raw keys appear.",
+            howTo: [
+              "In the Admin Portal, open Security → Audit Logs (`http://localhost:5101/audit-logs`).",
+              "Test all 4 filters individually and together: Action, Entity Type, Actor (email/user), and Date Range.",
+              "Inspect the inline change chips on updated rows and verify they summarize modified fields cleanly without displaying passwords, tokens, ciphertext, or master keys.",
+            ],
             expectedOutcome:
-              "GET /v1/admin/audit-logs returns matching paginated events with AuditChangeChips and zero leaked secrets, ciphertext, or master keys.",
+              "`GET /v1/admin/audit-logs` returns matching paginated events with concise change chips and zero leaked secrets.",
           },
           {
             id: "act11-s04-c02",
             kind: "DIALOG",
-            label: "Open Detail diff modal (JsonDiffViewer), click Copy event JSON & run XLSX export",
+            label: "Inspect the Audit Detail diff modal, Copy Event JSON, and export XLSX",
             detail:
-              "Click an audit row to inspect beforeJson vs afterJson in JsonDiffViewer, click Copy event JSON, and trigger the page's XLSX export.",
+              "Open an event's full before/after diff, copy its structured JSON payload, and download the Audit Log Excel workbook.",
+            howTo: [
+              "Click any update event row on `http://localhost:5101/audit-logs` to open the Detail modal.",
+              "Inspect the before/after diff viewer, then click Copy Event JSON and paste it into a scratch editor to confirm it is valid JSON.",
+              "Close the modal, click Export XLSX, and verify a valid `.xlsx` workbook downloads cleanly.",
+            ],
             expectedOutcome:
-              "JsonDiffViewer displays clean field-level changes, Copy event JSON places valid JSON on clipboard, and XLSX export downloads a complete workbook.",
+              "The diff modal shows exact field changes, Copy Event JSON puts valid JSON on the clipboard, and Export XLSX produces a complete workbook.",
           },
           {
             id: "act11-s04-c03",
             kind: "WORKER",
-            label: "Verify AuditShipperWorker 500ms shipping & AUDIT_DATABASE_URL pg_advisory_xact_lock(994001) hash chain",
+            label: "Verify 500ms audit shipping, SHA-256 hash chain, and append-only DB protection",
             detail:
-              "Perform a write action, wait ~1s, and verify the event is marked shipped in audit_outbox and appended in AUDIT_DATABASE_URL with sequential seq_no and valid SHA-256 prev_hash/row_hash.",
+              "Confirm new events ship quickly with unbroken `prev_hash`/`row_hash` links and that PostgreSQL rejects `UPDATE`/`DELETE` on `audit_log`.",
+            howTo: [
+              "Run the safe rolled-back `psql` command below to prove PostgreSQL blocks direct `UPDATE` or `DELETE` on `audit_log` AND to inspect the latest hash-chained rows.",
+              "Confirm `audit_log` rejects tampering via its append-only trigger and that shipped rows have sequential sequence numbers with non-null SHA-256 hashes.",
+            ],
+            command:
+              "psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; UPDATE audit_log SET action = 'TAMPERED' WHERE id = (SELECT id FROM audit_log LIMIT 1); ROLLBACK;\" && psql \"${AUDIT_DATABASE_URL:-${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}}\" -c \"SELECT id, action, created_at FROM audit_log ORDER BY created_at DESC LIMIT 5;\"",
             expectedOutcome:
-              "AuditShipperWorker ships within ~500ms, reading RETURNING prev_hash/row_hash computed under pg_advisory_xact_lock(994001) with zero chain gaps.",
+              "PostgreSQL aborts the `UPDATE` via its append-only trigger; `AuditShipperWorker` ships new events within ~500ms into the unbroken SHA-256 hash chain.",
           },
           {
             id: "act11-s04-c04",
             kind: "WORKER",
-            label: "Verify AuditChainAnchorWorker 24h Vault-signed audit_chain_anchors & P1 audit.chain_broken",
+            label: "Verify daily Vault-signed chain anchors and tamper detection (P1 audit.chain_broken)",
             detail:
-              "Run AuditChainAnchorWorker to verify incremental segment verification, Vault HMAC signature persistence in append-only audit_chain_anchors, and tamper detection test (unit/scratch DB) opening P1 audit.chain_broken.",
+              "Confirm `AuditChainAnchorWorker` verifies chain segments, writes signed anchors, and raises P1 `audit.chain_broken` on any tampered row.",
+            howTo: [
+              "Run the audit chain anchor test suite command below from the repository root.",
+              "Verify the output confirms incremental chain verification, Vault HMAC anchor signing, append-only protection on `audit_chain_anchors`, and P1 `audit.chain_broken` detection on simulated tamper.",
+            ],
+            command: "cd backend-rs && cargo test --workspace audit_chain",
             expectedOutcome:
-              "Healthy chain writes a signed anchor row (audited AUDIT_CHAIN_ANCHORED); tampered rows immediately open P1 audit.chain_broken and halt anchor advancement.",
+              "Healthy chains persist signed anchor rows (`AUDIT_CHAIN_ANCHORED`); simulated tampering immediately opens P1 `audit.chain_broken` and halts anchor advancement.",
           },
           {
             id: "act11-s04-c05",
             kind: "WORKER",
-            label: "Verify RetentionWorker OD-4 policy & S-DB-02 retention safety (never touches ledger/AML/KYB)",
+            label: "Verify RetentionWorker dry-run policy never touches ledger, AML, or KYB tables",
             detail:
-              "Run RetentionWorker in dry-run (RETENTION_DRY_RUN=true) and inspect eligible purge tables vs protected tables.",
+              "Confirm selective OD-4 retention purges only transient operational tables and strictly protects regulated financial and compliance records.",
+            howTo: [
+              "Run the retention worker test suite below (which exercises `RETENTION_DRY_RUN=true` and bounded batch purges).",
+              "Verify the protected-table assertions confirm `journal_entries`, `journal_lines`, AML tables, and KYB records are never purged.",
+            ],
+            command: "cd backend-rs && cargo test --workspace retention",
             expectedOutcome:
-              "Only OD-4 transient operational records are eligible for bounded batch purge; journal_entries, journal_lines, AML tables, and KYB records are strictly untouched.",
+              "Only transient operational records are eligible for cleanup; ledger, AML, and KYB tables remain 100% untouched.",
           },
           {
             id: "act11-s04-c06",
             kind: "PARITY",
-            label: "Verify Rust DEV-092 AuditShipperWorker singleton & DEV-078 RetentionWorker conformance",
+            label: "Verify cluster-singleton audit shipping (DEV-092) and FK-safe retention (DEV-078)",
             detail:
-              "Confirm Rust AuditShipperWorker, AuditChainAnchorWorker, and RetentionWorker interoperate cleanly against the same audit DB and anchor table.",
+              "Confirm the audit shipper singleton lock and dispute-attachment retention order pass cleanly on `core-rs`.",
+            howTo: [
+              "Run the log filter command below to inspect `AuditShipperWorker`, `AuditChainAnchorWorker`, and `RetentionWorker` activity in `core-rs`.",
+              "Confirm all three workers are running cleanly with zero lock or foreign-key errors, and open `http://localhost:5101/system/jobs-outbox` to verify their healthy telemetry badges.",
+            ],
+            command:
+              "./scripts/codespaces-start.sh logs core-rs | grep -E \"AuditShipper|AuditChainAnchor|Retention\" | tail -n 25",
             expectedOutcome:
-              "Rust ships identical hash-chained rows as cluster singleton (DEV-092), verifies/signs anchors identically, and respects dispute_attachments FK order during retention (DEV-078).",
+              "All three audit/retention workers operate cleanly on `core-rs` with advisory-locked singleton shipping (DEV-092) and foreign-key-safe attachment pruning (DEV-078).",
           },
         ],
         apis: [
@@ -1372,27 +2201,31 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-verify-golden"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "DEV-092: Rust AuditShipperWorker runs as a cluster singleton advisory lock (still lease-safe). DEV-078: Rust RetentionWorker also purges dispute_attachments before expired disputes.",
+          note: "Documented behaviors: `AuditShipperWorker` runs as a cluster singleton using a PostgreSQL advisory lock (DEV-092), and `RetentionWorker` explicitly deletes `dispute_attachments` before expired `disputes` to satisfy foreign-key constraints (DEV-078).",
           deviationIds: ["DEV-078", "DEV-092"],
         },
       },
     ],
   },
+
+  // ===========================================================================
+  // ACT 12 — The Confidential AML Zone, Incidents & CBL Regulatory Filings
+  // ===========================================================================
   {
     id: "act-12",
     number: 12,
     title: "The Confidential AML Zone, Incidents & CBL Regulatory Filings",
-    subtitle: "Anti-Tipping-Off, AML Holds, 7 CBL Baseline Schemas, Filing Adapters & Incident Command",
+    subtitle: "Anti-Tipping-Off, AML Hold Escrow, 7 CBL Baseline Schemas, Filing Adapters & Incident Command",
     chapterTag: "CHAPTER 12 · AML, INCIDENTS & CBL REPORTING",
     storyPrologue:
-      "The final act enters the most sensitive perimeter of Libya's National Payment Gateway: the Confidential AML Zone. An overnight PeriodicScreeningWorker watchlist update flags a beneficial owner of a partner sub-merchant, while a 65,000.000 LYD single transfer trips an AML_HOLD escrow rule and triggers a Large Transaction Report (LTR). Compliance Analyst Noura and MLRO Dr. Fathi prove that Operations and Support are sealed out with hard 403s (zero tipping-off), manage encrypted case evidence, inspect all 7 provisional CBL baseline schemas in the Reporting Studio, test SSRF-pinned Filing Adapters, and run a full security incident postmortem.",
+      "Our final chapter enters the highest-security perimeter of Libya's National Payment Gateway: the Confidential Anti-Money Laundering (AML) Zone. Overnight watchlist screening flags a beneficial owner of a partner sub-merchant, while a 65,000.000 LYD single transfer triggers an AML Hold escrow and drafts a Large Transaction Report (LTR). Compliance Analyst Noura and MLRO Dr. Fathi prove that Operations and Support are locked out with hard HTTP 403s (zero tipping-off), manage encrypted investigation dossiers, inspect all 7 Central Bank of Libya (CBL) baseline schemas, configure SSRF-pinned Filing Adapters, and run a security incident through mandatory postmortem.",
     storyEpilogue:
-      "Every confidential boundary holds with zero leakage to non-AML staff, AML_HOLD escrows never touch merchant wallets without MLRO four-eyes release, all 7 CBL baseline schemas (goAML XML, CBL XLSX, Incident DOCX) and their native Rust authoring legs are explicitly verified, and RegulatoryReportWorker + DeadlineWorker enforce Central Bank filing SLAs down to the business day.",
+      "Every confidential boundary holds with zero leakage to non-AML staff, AML Hold escrows stay segregated from merchant wallets until MLRO four-eyes release, all 7 CBL baseline schemas (goAML XML, CBL XLSX, Incident DOCX) compile and simulate natively, and automated regulatory reporting enforces Central Bank filing deadlines down to the Libyan business day.",
     personas: [
       "Compliance Analyst (COMPLIANCE)",
       "MLRO (MLRO)",
-      "Senior Operations Lead (OPERATOR — negative 403 test)",
-      "Support Agent (SUPPORT — negative 403 test)",
+      "Senior Operations Lead (OPERATOR — negative 403 check)",
+      "Support Agent (SUPPORT — negative 403 check)",
     ],
     estimatedMinutes: 120,
     steps: [
@@ -1402,83 +2235,148 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 12.1 · Anti-Tipping-Off Boundary & AML Screenings",
         title: "Confidentiality Boundary, Anti-Tipping-Off & AML Screenings",
         narrative:
-          "Before touching a single screening hit, Noura verifies the confidentiality wall: OPERATOR and SUPPORT sessions must receive hard HTTP 403s on every /aml/* and /incidents endpoint and never learn an AML investigation exists (Libyan anti-tipping-off law). Then she reviews screening matches on /aml/screenings with sg-aml-disposition — clearing a benign FALSE_POSITIVE and confirming a TRUE_MATCH that automatically suspends the merchant (AML_CONFIRMED_MATCH) and opens a confidential AML case — and tests all 3 triggers of PeriodicScreeningWorker.",
+          "Before touching a single sanctions hit, you must prove the confidentiality wall works: Operations and Support staff must receive hard HTTP 403 Forbidden errors on every `/aml/*` and `/incidents` endpoint so they never learn an investigation exists (Libyan anti-tipping-off law). Then, signed in with Compliance authority, you will clear a false-positive hit, confirm a true sanctions match (watching it automatically suspend the merchant and open a confidential AML case without tipping off the merchant), and verify all 3 re-screening triggers.",
         portal: "admin-front",
         routePath: "/aml/screenings",
-        persona: "Compliance Analyst (COMPLIANCE) + OPERATOR/SUPPORT (403 Negative Check)",
+        persona: "Compliance Analyst (COMPLIANCE) + Operator/Support (403 Negative Check)",
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 25,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and run `./scripts/codespaces-start.sh credentials` for dev logins.",
+          "Sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` (which has Compliance/AML access) and have a second non-AML staff account (Operator or Support role, created in `/users` if needed) to verify HTTP 403 blocking.",
+          "Open Maildev at `http://127.0.0.1:1080` so you can verify that a merchant suspension notice uses neutral wording and never mentions AML or sanctions.",
+          "If `/aml/screenings` is empty, run Compact Synthetic Seeder (`cli-seed-synthetic-compact`) or Backfill Operator Cases (`cli-seed-case-showcase`) from Data Lab.",
+        ],
+        glossary: [
+          {
+            term: "Anti-Tipping-Off Law",
+            meaning:
+              "A strict AML/CFT legal rule making it a criminal offense to reveal to a customer, merchant, or unauthorized staff member that an AML investigation or Suspicious Transaction Report (STR) exists.",
+          },
+          {
+            term: "AML Screening",
+            meaning:
+              "Automated name and identity matching of merchants and their beneficial owners against international and local sanctions and PEP (Politically Exposed Person) watchlists.",
+          },
+          {
+            term: "False Positive vs. True Match",
+            meaning:
+              "A False Positive is an innocent name similarity cleared with a written reason; a True Match confirms a real sanctions hit, immediately suspending the merchant and opening a confidential AML case.",
+          },
+          {
+            term: "Watchlist Fingerprint",
+            meaning:
+              "A hash of the active sanctions dataset; whenever the list updates and the fingerprint changes, `PeriodicScreeningWorker` automatically sweeps all active merchants.",
+          },
+          {
+            term: "Beneficial Owner (UBO)",
+            meaning:
+              "Any real human individual who ultimately owns or controls a merchant company; editing a UBO immediately triggers a fresh `OWNER_CHANGE` screening.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Tipping off a subject about an active sanctions match or STR filing is a criminal offense under AML/CFT law. Core-back therefore enforces a strict server-side confidentiality wall isolating /aml/* and /incidents from OPERATOR and SUPPORT roles, while automating periodic, watchlist-update, and beneficial-owner re-screening.",
+            "Tipping off a subject about a sanctions hit or FIU filing is a serious criminal offense. The backend therefore enforces a hard server-side confidentiality wall sealing `/aml/*` and `/incidents/*` away from Operations and Support staff, while automating scheduled, list-update, and ownership-change re-screening.",
           underTheHood:
-            "All /v1/admin/aml/* and /v1/admin/incidents/* routes require confidential AML/Compliance authorities enforced in core-rs (never merely hidden in admin-front). On /aml/screenings, every match disposition requires sg-aml-disposition and a written rationale: FALSE_POSITIVE closes the hit with an audit record; TRUE_MATCH immediately transitions the merchant to SUSPENDED (reason AML_CONFIRMED_MATCH) and creates a confidential AML case. PeriodicScreeningWorker drives three distinct screening triggers: (1) 24h PERIODIC re-screening of active merchants/owners, (2) LIST_UPDATE sweeps whenever the watchlist fingerprint changes, and (3) OWNER_CHANGE immediate screening whenever beneficial ownership changes.",
+            "Every `/v1/admin/aml/*` and `/v1/admin/incidents/*` endpoint checks confidential AML/Compliance authorities in `core-rs` (never relying merely on hiding sidebar items). On `/aml/screenings`, disposing of any hit requires completing the AML Disposition Safeguard Checklist (`sg-aml-disposition`) and entering a written rationale: `FALSE_POSITIVE` closes the hit and leaves the merchant active, while `TRUE_MATCH` atomically suspends the merchant (`AML_CONFIRMED_MATCH`), opens a confidential AML case, and sends only generic compliance-review wording to the merchant. `PeriodicScreeningWorker` runs on 3 triggers: 24-hour `PERIODIC` sweeps, `LIST_UPDATE` sweeps when the watchlist fingerprint changes, and immediate `OWNER_CHANGE` screening when beneficial ownership is edited.",
           keyInvariants: [
-            "OPERATOR and SUPPORT users MUST receive HTTP 403 on all /v1/admin/aml/* and /v1/admin/incidents/* endpoints — both in UI and on direct API calls.",
-            "AML-confidential data, screening rationales, and STR existence MUST NEVER appear in general logs, merchant notices, or Support screens (anti-tipping-off).",
-            "A TRUE_MATCH disposition atomically suspends the merchant with AML_CONFIRMED_MATCH and opens a confidential AML case.",
-            "PeriodicScreeningWorker covers all 3 triggers: 24h PERIODIC, watchlist fingerprint LIST_UPDATE, and OWNER_CHANGE.",
+            "Operations (`OPERATOR`) and Support (`SUPPORT`) staff MUST receive HTTP 403 Forbidden on every `/v1/admin/aml/*` and `/v1/admin/incidents/*` endpoint — in both the UI and direct API calls.",
+            "AML-confidential narratives, screening rationales, and STR existence MUST NEVER leak into merchant emails, Support screens, or general application logs.",
+            "Marking a hit `TRUE_MATCH` atomically suspends the merchant (`AML_CONFIRMED_MATCH`) and creates a confidential AML case.",
+            "`PeriodicScreeningWorker` handles all 3 triggers (`PERIODIC`, `LIST_UPDATE`, `OWNER_CHANGE`) without duplicate screenings on unchanged fingerprints.",
           ],
           guideRefs: ["b09-03", "b05-05", "b09-08"],
           academyRefs: ["m7", "l-m7-1", "l-m7-2", "l-m7-5", "lab-compliance-desk"],
           watchOutFor: [
-            "Verify that merchant-facing suspension notices for AML_CONFIRMED_MATCH use generic compliance-review wording and never mention AML screening, sanctions hits, or FIU filings.",
+            "Always check the merchant email in Maildev after a `TRUE_MATCH` suspension to confirm the wording says 'compliance review' and NEVER mentions AML, sanctions, or FIU.",
           ],
         },
         checks: [
           {
             id: "act12-s01-c01",
             kind: "INVARIANT",
-            label: "Prove OPERATOR and SUPPORT receive HTTP 403 on all /aml/* and /incidents endpoints",
+            label: "Prove Operations and Support roles get HTTP 403 on all AML & Incident endpoints",
             detail:
-              "Authenticate as OPERATOR and SUPPORT and request GET /v1/admin/aml/screenings, /aml/cases, /aml/rules, /aml/reports, /aml/reporting-schemas, and /incidents (both via browser routes and direct API calls).",
+              "Verify non-AML staff cannot view AML/Incident menus in the UI AND receive hard HTTP 403 responses on direct API requests.",
+            howTo: [
+              "Sign in as an `OPERATOR` or `SUPPORT` staff user in a private window and verify AML and Incidents entries are hidden from the sidebar, and typing `http://localhost:5101/aml/screenings` is refused.",
+              "Run the curl loop below using that Operator/Support user's bearer token (`$NON_AML_TOKEN`) to prove `core-rs` returns HTTP 403 on every confidential endpoint.",
+            ],
+            command:
+              "for p in aml/screenings aml/cases aml/rules aml/reports aml/reporting-schemas incidents; do printf '%s -> ' \"$p\"; curl -s -o /dev/null -w '%{http_code}\\n' \"http://127.0.0.1:4101/v1/admin/$p\" -H \"Authorization: Bearer $NON_AML_TOKEN\"; done",
             expectedOutcome:
-              "Every single endpoint returns HTTP 403 Forbidden from core-rs; admin-front hides all AML/Incidents navigation entries and refuses direct route navigation.",
+              "Every single endpoint prints `403` from `core-rs`, and the Admin Portal hides and blocks all AML/Incidents routes for Operator and Support users.",
           },
           {
             id: "act12-s01-c02",
             kind: "ROUTE",
-            label: "Open /aml/screenings as COMPLIANCE and inspect match list & watchlist scores",
+            label: "Open AML Screenings as Compliance and inspect match scores & trigger types",
             detail:
-              "Sign in as COMPLIANCE, navigate to /aml/screenings, filter by status and match score, and inspect candidate details against official/internal watchlists.",
+              "Confirm screening hits load with candidate details, watchlist names, match scores, and trigger badges.",
+            howTo: [
+              "Signed in as Compliance (`dev-admin@payment-gateway.local`), open Compliance → AML Screenings (`http://localhost:5101/aml/screenings`).",
+              "Filter by Status and Match Score and open a hit to compare the merchant/owner details against the matched watchlist entry.",
+              "Check the Trigger badge (`PERIODIC`, `LIST_UPDATE`, or `OWNER_CHANGE`).",
+            ],
             expectedOutcome:
-              "GET /v1/admin/aml/screenings returns 200 with screening hits, matched watchlist names, scores, and trigger types (PERIODIC / LIST_UPDATE / OWNER_CHANGE).",
+              "`GET /v1/admin/aml/screenings` returns HTTP 200 and renders screening hits with watchlist names, similarity scores, and trigger types.",
           },
           {
             id: "act12-s01-c03",
             kind: "UI_BUTTON",
-            label: "Dispose a benign hit as FALSE_POSITIVE with sg-aml-disposition",
+            label: "Clear a false-positive hit using the AML Disposition safeguard checklist",
             detail:
-              "Select a low-confidence false match, complete sg-aml-disposition, write a clear distinguishing rationale, and mark FALSE_POSITIVE.",
+              "Mark a benign name-similarity hit as `FALSE_POSITIVE` with a written rationale and verify the merchant stays active.",
+            howTo: [
+              "Select a pending low-confidence screening hit on `http://localhost:5101/aml/screenings`.",
+              "Click Dispose, select `FALSE_POSITIVE`, enter a specific distinguishing rationale (for example: 'Different date of birth and national ID number'), complete the AML Disposition Safeguard Checklist (`sg-aml-disposition`), and submit.",
+              "Verify the hit moves to `FALSE_POSITIVE` and the merchant remains `ACTIVE`.",
+            ],
             expectedOutcome:
-              "POST /v1/admin/aml/screenings/:id/disposition updates hit status to FALSE_POSITIVE, leaves the merchant ACTIVE, and writes an immutable audit entry.",
+              "`POST /v1/admin/aml/screenings/:id/disposition` updates the hit to `FALSE_POSITIVE`, keeps the merchant `ACTIVE`, and logs an immutable audit entry.",
           },
           {
             id: "act12-s01-c04",
             kind: "UI_BUTTON",
-            label: "Confirm a TRUE_MATCH with sg-aml-disposition & verify AML_CONFIRMED_MATCH suspension + AML case",
+            label: "Confirm a TRUE_MATCH and verify atomic suspension, AML case & zero tipping-off",
             detail:
-              "Select a confirmed sanctions match on a test merchant, complete sg-aml-disposition, and submit TRUE_MATCH.",
+              "Confirm a sanctions match on a test merchant and verify instant suspension, confidential case creation, and neutral merchant notice wording.",
+            howTo: [
+              "Select a pending screening hit on a disposable test merchant, click Dispose, choose `TRUE_MATCH`, write the verification rationale, complete `sg-aml-disposition`, and confirm.",
+              "Verify the merchant is immediately `SUSPENDED` with internal reason `AML_CONFIRMED_MATCH`.",
+              "Open `http://localhost:5101/aml/cases` and confirm a confidential AML case was opened automatically.",
+              "Check Maildev (`http://127.0.0.1:1080`) and confirm the email sent to the merchant uses generic account-review wording with zero mention of AML, sanctions, or screening.",
+            ],
             expectedOutcome:
-              "Merchant is atomically suspended with reason AML_CONFIRMED_MATCH, a confidential AML case opens immediately, and no tipping-off text is sent to the merchant.",
+              "The merchant suspends atomically, a confidential AML case opens immediately, and zero tipping-off text appears in merchant communications.",
           },
           {
             id: "act12-s01-c05",
             kind: "WORKER",
-            label: "Verify PeriodicScreeningWorker all 3 triggers: 24h PERIODIC, LIST_UPDATE & OWNER_CHANGE",
+            label: "Verify PeriodicScreeningWorker covers 24h PERIODIC, LIST_UPDATE & OWNER_CHANGE triggers",
             detail:
-              "Verify PeriodicScreeningWorker triggers on (a) 24h periodic cadence, (b) updated watchlist fingerprint sweep (LIST_UPDATE), and (c) beneficial-owner edit (OWNER_CHANGE).",
+              "Confirm automated re-screening fires for scheduled cadence, watchlist updates, and beneficial-owner edits without redundant runs.",
+            howTo: [
+              "Run the periodic screening worker test command below from the repository root.",
+              "Verify the test output confirms all 3 triggers (`PERIODIC`, `LIST_UPDATE`, and `OWNER_CHANGE`) create screening records with the exact trigger enum and skip redundant sweeps when the watchlist fingerprint has not changed.",
+            ],
+            command: "cd backend-rs && cargo test --workspace periodic_screening",
             expectedOutcome:
-              "All three trigger paths enqueue/create screening records with the exact trigger enum and avoid duplicate screenings for unchanged fingerprints.",
+              "All three trigger paths create screening rows with the exact trigger type and skip redundant runs when the watchlist fingerprint has not changed.",
           },
           {
             id: "act12-s01-c06",
             kind: "PARITY",
-            label: "Verify Rust contract conformance on AML 403 boundary, dispositions & PeriodicScreeningWorker",
+            label: "Verify AML 403 confidentiality boundary & screening contract on core-rs",
             detail:
-              "Run the 403 boundary checks, screening dispositions, and PeriodicScreeningWorker against the documented contract.",
+              "Confirm the complete AML screening test suite passes end-to-end on the Rust backend.",
+            howTo: [
+              "Run the AML screening test suite command below from the repository root.",
+              "Confirm every HTTP 403 confidentiality check, `AML_CONFIRMED_MATCH` auto-suspension assertion, and re-screening test passes cleanly.",
+            ],
+            command: "cd backend-rs && cargo test --workspace aml_screening",
             expectedOutcome:
-              "Both stacks enforce identical 403 confidentiality walls, AML_CONFIRMED_MATCH suspensions, and three-trigger re-screening.",
+              "All 403 confidentiality checks, `AML_CONFIRMED_MATCH` auto-suspension flows, and re-screening triggers pass cleanly on `core-rs`.",
           },
         ],
         apis: [
@@ -1493,7 +2391,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "AML confidentiality 403 checks, screening disposition flows, AML_CONFIRMED_MATCH auto-suspension, and PeriodicScreeningWorker are served by core-rs and conform to the documented contract.",
+          note: "AML confidentiality 403 enforcement, screening dispositions, automatic `AML_CONFIRMED_MATCH` suspension, and three-trigger periodic re-screening run natively on `core-rs`.",
         },
       },
       {
@@ -1502,84 +2400,149 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 12.2 · AML Cases, AML_HOLD Escrow & AML Rules",
         title: "AML Cases, AML_HOLD Escrow, Encrypted Evidence & AML Rules",
         narrative:
-          "A 65,000.000 LYD payment trips a high-value rule and lands in the AML_HOLD escrow GL account rather than the merchant's wallet. Noura opens the case on /aml/cases (verifying every read is audited as AML_CASE_VIEWED), uploads encrypted supporting documents to the shared vault, and proposes a resolution (testing HOLD/RELEASE/REJECT/ESCALATE via sg-aml-propose-resolution → 202 AML_CASE for MLRO Fathi). Then she visits /aml/rules to exercise AmlParamsBuilder across all 7 rule types, submits a rule change via sg-aml-rule-change (202 AML_RULE), and tests Reporting Rules 'Promote to confirmed'.",
+          "A 65,000.000 LYD payment triggers a high-value AML rule and routes its funds into the segregated `AML_HOLD` escrow GL account instead of the merchant's spendable wallet. You will open the confidential case (proving even viewing a case writes an `AML_CASE_VIEWED` audit event), attach encrypted investigation evidence, propose a release resolution for the MLRO to approve under four-eyes governance, and configure AML monitoring rules and provisional reporting rules on `/aml/rules`.",
         portal: "admin-front",
         routePath: "/aml/cases",
-        persona: "Compliance Analyst (COMPLIANCE, Maker) + MLRO (MLRO, Checker)",
+        persona: "Compliance Analyst (Maker) + MLRO (Independent Checker)",
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and synthetic/showcase AML cases exist (`cli-seed-synthetic-compact` or `cli-seed-case-showcase` in Data Lab).",
+          "Open Window A to `http://localhost:5101` signed in as Compliance Maker (`dev-admin@payment-gateway.local`) and Window B (private/incognito) signed in as independent Checker/MLRO (`dev-checker@payment-gateway.local`).",
+          "Have a small test PDF ready on disk (for example `printf '%%PDF-1.4\n%% Confidential AML dossier\n' > /tmp/uat-aml-dossier.pdf`) to upload as encrypted case evidence.",
+        ],
+        glossary: [
+          {
+            term: "AML Hold Escrow",
+            meaning:
+              "A segregated General Ledger account (`AML_HOLD`) that holds funds from a flagged payment so the merchant cannot spend or withdraw them until the MLRO explicitly approves a Release.",
+          },
+          {
+            term: "MLRO (Money Laundering Reporting Officer)",
+            meaning:
+              "The senior compliance executive legally responsible for approving AML case resolutions, AML rule changes, and regulatory filings to the Financial Intelligence Unit.",
+          },
+          {
+            term: "Confidential Read Audit (AML_CASE_VIEWED)",
+            meaning:
+              "An automatic audit event recorded every single time any staff member opens an AML case, proving who viewed confidential investigation records and when.",
+          },
+          {
+            term: "AML Monitoring Rule",
+            meaning:
+              "An automated rule (covering single amount, cumulative window, structuring, risk tier, country, rail, or direct-settlement amount) that flags or holds suspicious payments.",
+          },
+          {
+            term: "Provisional vs. Confirmed Reporting Rule",
+            meaning:
+              "A provisional reporting rule can generate internal draft reports for review, but cannot submit live regulatory filings until promoted to Confirmed under four-eyes MLRO approval.",
+          },
+        ],
         learning: {
           whyItExists:
-            "When a captured payment triggers an AML hold, the funds must sit in segregated AML_HOLD escrow — never spendable by the merchant and never silently released by one analyst. Even viewing a confidential AML case must leave an audit trail (AML_CASE_VIEWED), and every AML rule change requires MLRO four-eyes approval.",
+            "When a captured payment triggers an AML hold, the money must stay quarantined away from the merchant wallet and never be released by one analyst acting alone. Even opening a confidential case must leave an immutable read-audit trail, and any change to AML detection thresholds requires four-eyes MLRO approval.",
           underTheHood:
-            "Opening GET /v1/admin/aml/cases/:id writes an AML_CASE_VIEWED audit event. Evidence files uploaded via POST /v1/admin/aml/cases/:id/evidence are encrypted in shared object storage with AML retention locks. Captured payments under hold post to GL account AML_HOLD (AML_HOLD_AND_RELEASE stage HOLD); only after an analyst proposes a resolution (HOLD, RELEASE, REJECT, ESCALATE) with sg-aml-propose-resolution (202 AML_CASE) and the MLRO approves does money move (AML_HOLD → MERCHANT_WALLET on RELEASE, or AML_VOID on REJECT). On /aml/rules, AmlParamsBuilder configures all 7 AmlRuleTypes (SINGLE_AMOUNT, CUMULATIVE_WINDOW, STRUCTURING, RISK_TIER, COUNTERPARTY_COUNTRY, RAIL, MERCHANT_DIRECT_AMOUNT) and submits changes via sg-aml-rule-change → 202 AML_RULE. The Reporting Rules tab lets MLRO promote provisional reporting rules via Promote to confirmed.",
+            "Opening `GET /v1/admin/aml/cases/:id` writes an `AML_CASE_VIEWED` audit row without leaking case text into general logs. Evidence uploaded via `POST /v1/admin/aml/cases/:id/evidence` is encrypted in shared object storage with an AML retention lock. Held captures credit `AML_HOLD` instead of `MERCHANT_WALLET`; an analyst proposes a resolution (`HOLD`, `RELEASE`, `REJECT`, or `ESCALATE`) with `sg-aml-propose-resolution` (returning HTTP 202 `AML_CASE`), and only after an independent MLRO approves does the ledger move funds (`AML_HOLD → MERCHANT_WALLET` on Release, or void on Reject). On `/aml/rules`, the parameter editor supports all 7 rule types (`SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL`, `MERCHANT_DIRECT_AMOUNT`) gated by `sg-aml-rule-change` (202 `AML_RULE`), and the Reporting Rules tab lets Compliance propose promoting provisional rules via 202 `REPORTING_RULE`.",
           keyInvariants: [
-            "Every read of GET /v1/admin/aml/cases/:id MUST write an AML_CASE_VIEWED audit record.",
-            "Funds on an AML-held capture sit strictly in AML_HOLD escrow and NEVER credit MERCHANT_WALLET until MLRO approves RELEASE.",
-            "AML_CASE, AML_RULE and REPORTING_RULE approvals all execute natively in `pg-gov-exec` with maker ≠ checker enforcement.",
-            "A PROVISIONAL reporting rule can draft reports for review but can NEVER submit a live regulatory filing until promoted to CONFIRMED.",
+            "Every read of `GET /v1/admin/aml/cases/:id` MUST record an `AML_CASE_VIEWED` audit event.",
+            "AML-held funds remain strictly in `AML_HOLD` escrow and NEVER credit `MERCHANT_WALLET` until an independent MLRO approves `RELEASE`.",
+            "`AML_CASE`, `AML_RULE`, and `REPORTING_RULE` approvals all execute natively with maker ≠ checker and MLRO role enforcement.",
+            "A `PROVISIONAL` reporting rule can draft reports for review but CANNOT file live regulatory submissions until promoted to `CONFIRMED`.",
           ],
           guideRefs: ["b09-05", "b09-06", "b09-04", "b09-08"],
           academyRefs: ["m7", "l-m7-3", "l-m7-4", "lab-compliance-desk"],
           watchOutFor: [
-            "AML_RULE and REPORTING_RULE execute natively in `pg-gov-exec::compliance`; the MLRO checker role is still enforced server-side.",
-            "AmlParamsBuilder validates 4-decimal money strings, integer counts, and uppercase ISO country/rail chips; scope is stored but current engine evaluates effective rules platform-wide.",
+            "AML rule parameter inputs enforce exact 4-decimal money strings, integer counts, and uppercase ISO country/rail codes.",
+            "Remember that an analyst cannot approve their own AML case resolution or rule change — switch to your independent Checker/MLRO window to approve.",
           ],
         },
         checks: [
           {
             id: "act12-s02-c01",
             kind: "API",
-            label: "Open an AML case (GET /v1/admin/aml/cases/:id) & prove AML_CASE_VIEWED audit trail",
+            label: "Open an AML case and prove an AML_CASE_VIEWED audit event is recorded",
             detail:
-              "Open a confidential AML case on /aml/cases as Noura, then verify in /audit-logs (as SECURITY_ADMIN) that an AML_CASE_VIEWED audit event was recorded for that exact actor and case ID.",
+              "Confirm every confidential case read leaves an immutable audit trail without leaking case narrative into plain logs.",
+            howTo: [
+              "In Window A (`http://localhost:5101/aml/cases`), click any open AML case to view its details (triggering `GET /v1/admin/aml/cases/:id`).",
+              "Note the case ID, then open `http://localhost:5101/audit-logs` and filter by Action = `AML_CASE_VIEWED`.",
+              "Verify a fresh `AML_CASE_VIEWED` row appears with your actor email and the exact case ID, and zero confidential investigation text is dumped into plain application logs.",
+            ],
             expectedOutcome:
-              "GET /v1/admin/aml/cases/:id succeeds for COMPLIANCE/MLRO and immediately emits an AML_CASE_VIEWED audit record without leaking case narrative into plain logs.",
+              "Opening the case succeeds for Compliance/MLRO and immediately records an `AML_CASE_VIEWED` audit event.",
           },
           {
             id: "act12-s02-c02",
             kind: "UI_BUTTON",
-            label: "Upload & download encrypted AML case evidence (POST /v1/admin/aml/cases/:id/evidence)",
+            label: "Upload and download encrypted AML case evidence from the shared vault",
             detail:
-              "Attach an investigation dossier PDF to the AML case, wait for AV status ACTIVE, and download it back.",
+              "Attach a PDF dossier to the AML case, wait for antivirus `ACTIVE` status, and confirm authorized AML roles can download it decrypted.",
+            howTo: [
+              "Create a small test dossier PDF using the command below if you do not have one yet.",
+              "Inside the AML case detail view on `http://localhost:5101/aml/cases`, upload `/tmp/uat-aml-dossier.pdf` in the Evidence section.",
+              "Wait for antivirus status to reach `ACTIVE`, then click Download and verify the downloaded PDF matches your uploaded file.",
+            ],
+            command:
+              "printf '%%PDF-1.4\n%% Confidential AML investigation dossier\n' > /tmp/uat-aml-dossier.pdf",
             expectedOutcome:
-              "Evidence is stored encrypted in shared object storage with an AML lock and streams back decrypted only to authorized AML roles.",
+              "The dossier is encrypted at rest with an AML retention lock and downloads decrypted cleanly for authorized AML staff.",
           },
           {
             id: "act12-s02-c03",
             kind: "INVARIANT",
-            label: "Verify AML_HOLD capture escrow invariant before & after MLRO resolution",
+            label: "Verify AML_HOLD escrow keeps funds out of Merchant Wallet until MLRO approves RELEASE",
             detail:
-              "Inspect the ledger journal entry for an AML-held captured payment, confirming credits went to AML_HOLD (not MERCHANT_WALLET), then propose RELEASE (and verify HOLD/REJECT/ESCALATE options) via sg-aml-propose-resolution → 202 AML_CASE, and approve as MLRO.",
+              "Confirm held payment funds sit strictly in `AML_HOLD`, propose a resolution, and verify `MERCHANT_WALLET` is credited only after MLRO approval.",
+            howTo: [
+              "Open an AML case tied to a held payment and inspect its linked journal entry in `/finance/journal-entries` to confirm funds credited `AML_HOLD` (0.000 LYD credited to `MERCHANT_WALLET`).",
+              "In Window A (Maker), click Propose Resolution, verify all four options (`HOLD`, `RELEASE`, `REJECT`, `ESCALATE`) are present, select `RELEASE` with a written rationale, complete `sg-aml-propose-resolution`, and submit (HTTP 202 `AML_CASE`).",
+              "Confirm `MERCHANT_WALLET` STILL has not received the funds yet.",
+              "Switch to Window B (independent Checker/MLRO), open `http://localhost:5101/approvals`, approve the `AML_CASE` request, and then confirm a balanced release entry moves the funds from `AML_HOLD` to `MERCHANT_WALLET`.",
+            ],
             expectedOutcome:
-              "Prior to MLRO approval, MERCHANT_WALLET has 0.000 LYD from the payment and AML_HOLD holds the full amount; upon MLRO approval of RELEASE, AML_HOLD_AND_RELEASE (stage RELEASE) moves funds cleanly into MERCHANT_WALLET.",
+              "Merchant Wallet receives 0.000 LYD while the hold is open; after MLRO four-eyes approval of `RELEASE`, balanced ledger lines move the exact amount from `AML_HOLD` into `MERCHANT_WALLET`.",
           },
           {
             id: "act12-s02-c04",
             kind: "DIALOG",
-            label: "Exercise /aml/rules AmlParamsBuilder across all 7 rule types & sg-aml-rule-change",
+            label: "Exercise all 7 AML rule types on /aml/rules and propose a rule change",
             detail:
-              "Navigate to /aml/rules, open New/Edit Rule, cycle AmlParamsBuilder across SINGLE_AMOUNT, CUMULATIVE_WINDOW, STRUCTURING, RISK_TIER, COUNTERPARTY_COUNTRY, RAIL, and MERCHANT_DIRECT_AMOUNT, complete sg-aml-rule-change, and submit.",
+              "Verify parameter validation across all 7 AML monitoring rule types and submit a governed rule proposal.",
+            howTo: [
+              "Navigate to Compliance → AML Rules (`http://localhost:5101/aml/rules`) and click New Rule (or Edit Rule).",
+              "Cycle the Rule Type selector through all 7 types: `SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL`, and `MERCHANT_DIRECT_AMOUNT`, confirming tailored validated inputs appear for each.",
+              "Configure a valid `SINGLE_AMOUNT` rule (for example threshold `50000.000 LYD`), complete the AML Rule Change Safeguard Checklist (`sg-aml-rule-change`), and submit.",
+            ],
             expectedOutcome:
-              "All 7 rule types render validated parameter inputs; submitting returns 202 with an AML_RULE approval request.",
+              "All 7 rule types validate decimal/integer/code inputs cleanly, and submitting returns HTTP 202 with a pending `AML_RULE` approval request.",
           },
           {
             id: "act12-s02-c05",
             kind: "UI_BUTTON",
-            label: "Verify Reporting Rules tab & Promote to confirmed four-eyes proposal",
+            label: "Propose promoting a provisional reporting rule to Confirmed",
             detail:
-              "Switch to the Reporting Rules tab on /aml/rules and click Promote to confirmed on a provisional reporting rule.",
+              "Switch to the Reporting Rules tab and confirm promoting a provisional rule queues four-eyes MLRO approval.",
+            howTo: [
+              "On `http://localhost:5101/aml/rules`, click the Reporting Rules tab.",
+              "Find a reporting rule marked `PROVISIONAL` and click Promote to Confirmed.",
+              "Confirm the action creates a pending `REPORTING_RULE` approval rather than immediately activating live filing.",
+            ],
             expectedOutcome:
-              "Queues a 202 REPORTING_RULE approval request requiring MLRO confirmation before live filing is allowed.",
+              "`POST /v1/admin/aml/reporting-rules/:id/promote` returns HTTP 202 with a pending `REPORTING_RULE` approval for the MLRO.",
           },
           {
             id: "act12-s02-c06",
             kind: "PARITY",
-            label: "Verify Rust governance: AML_CASE, AML_RULE & REPORTING_RULE all execute natively",
+            label: "Approve AML_CASE, AML_RULE, and REPORTING_RULE natively on core-rs",
             detail:
-              "Approve AML_CASE, AML_RULE and REPORTING_RULE on Rust and inspect the resulting entity states, audit rows and approval rows.",
+              "Approve your pending AML rule and reporting-rule proposals as the independent Checker/MLRO and verify atomic activation.",
+            howTo: [
+              "Switch to Window B (independent Checker/MLRO) and open `http://localhost:5101/approvals`.",
+              "Approve the pending `AML_RULE` and `REPORTING_RULE` requests you just created.",
+              "Return to `http://localhost:5101/aml/rules` and confirm both rules are now active/confirmed with audit entries in `/audit-logs`.",
+            ],
             expectedOutcome:
-              "All three subjects execute exactly as documented on `core-rs`; the AML rule and reporting rule are activated atomically with audit rows and no partial state.",
+              "`AML_CASE`, `AML_RULE`, and `REPORTING_RULE` all execute atomically on `core-rs` with full audit records and zero partial state.",
           },
         ],
         apis: [
@@ -1597,7 +2560,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "AML cases, evidence vault, AML_HOLD escrow, and AML_CASE / AML_RULE / REPORTING_RULE approval execution are native in `core-rs` (`pg-gov-exec::finance` and `::compliance`).",
+          note: "AML cases, `AML_CASE_VIEWED` read auditing, encrypted evidence storage, `AML_HOLD` escrow accounting, and native `AML_CASE`, `AML_RULE`, and `REPORTING_RULE` approvals all run on `core-rs`.",
         },
       },
       {
@@ -1606,83 +2569,144 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 12.3 · CBL Regulatory Reporting Studio (All 7 Baselines)",
         title: "CBL Regulatory Reporting Studio — All 7 Baseline Schemas (XML/XLSX/DOCX)",
         narrative:
-          "Dr. Fathi opens /aml/reporting-studio to inspect the 7 provisional baseline regulatory contracts seeded for the Central Bank of Libya and the Libyan FIU (goAML): cbl-goaml-str-v1, cbl-goaml-ltr-v1, cbl-goaml-ltr-xlsx-v1, cbl-psp-m-v1, cbl-aml-q-v1, cbl-aml-a-v1, and cbl-incident-docx-v1. He walks through all 5 Studio Drawer tabs (Overview, Definition, Structure, Simulate, Bindings), exercises XSD compile/validate, XLSX template upload/analyze/mapping, sample context preview, and rule bindings on the native Rust stack.",
+          "MLRO Dr. Fathi opens the Regulatory Reporting Studio to inspect all 7 provisional Central Bank of Libya (CBL) and Libyan Financial Intelligence Unit (goAML) baseline schemas: STR XML, LTR XML, LTR XLSX, Monthly PSP XLSX, Quarterly AML XLSX, Annual AML XLSX, and Incident Narrative DOCX. You will walk through all 5 Studio Drawer tabs, compile and validate an XSD schema, analyze an XLSX template workbook, simulate a DOCX incident report, and test four-eyes schema promotion and rule bindings.",
         portal: "admin-front",
         routePath: "/aml/reporting-studio",
         persona: "MLRO (MLRO) + Compliance Analyst (COMPLIANCE)",
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 30,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`). If the 7 baseline schemas do not appear yet, run `cd backend-rs && cargo run -p core-rs -- seed base`.",
+          "Sign in to the Admin Portal (`http://localhost:5101`) as Compliance/MLRO Maker (`dev-admin@payment-gateway.local`) in Window A and independent Checker (`dev-checker@payment-gateway.local`) in Window B.",
+        ],
+        glossary: [
+          {
+            term: "Central Bank of Libya (CBL)",
+            meaning:
+              "Libya's national banking regulator overseeing payment service providers (PSPs), periodic operational returns (PSP-M, AML-Q, AML-A), and major incident notifications.",
+          },
+          {
+            term: "goAML (Libyan FIU)",
+            meaning:
+              "The UNODC-standard XML/XLSX reporting platform used by Financial Intelligence Units to receive Suspicious Transaction Reports (STR) and Large Transaction Reports (LTR).",
+          },
+          {
+            term: "Provisional Schema",
+            meaning:
+              "A seeded starter regulatory contract marked `PROVISIONAL`; it can be edited, cloned, and simulated safely, but live filing is blocked until the organization verifies it against official regulator specs and promotes it to `CONFIRMED`.",
+          },
+          {
+            term: "XSD Compilation",
+            meaning:
+              "Parsing an XML Schema Definition (`.xsd`) into a structured tree so the studio can map gateway fields to exact regulator XML tags and reject invalid XML before submission.",
+          },
+          {
+            term: "Code-List Translation",
+            meaning:
+              "Mapping internal gateway values (such as rail codes or merchant categories) into the exact regulator-mandated codes required inside XML or Excel columns.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Regulatory schemas change whenever the Central Bank of Libya or FIU updates its goAML XSD or quarterly XLSX workbook. Housing versioned XML, XLSX, and DOCX schemas in Reporting Studio — with simulation, code-list translation, and four-eyes promotion from PROVISIONAL to CONFIRMED — lets compliance adapt without code deployments while guaranteeing provisional templates can never be accidentally filed.",
+            "Regulators periodically update their goAML XSD definitions and Excel return templates. Managing versioned XML, XLSX, and DOCX schemas inside Reporting Studio — with simulation, code-list mapping, and four-eyes promotion — lets Compliance adapt to regulator changes without waiting for a code deploy while making accidental filing of draft templates impossible.",
           underTheHood:
-            "ensureBaselineReportingSchemas lazily seeds 7 PROVISIONAL baseline schemas: cbl-goaml-str-v1 (XML), cbl-goaml-ltr-v1 (XML), cbl-goaml-ltr-xlsx-v1 (XLSX), cbl-psp-m-v1 (XLSX), cbl-aml-q-v1 (XLSX), cbl-aml-a-v1 (XLSX), and cbl-incident-docx-v1 (DOCX). The Studio Drawer exposes 5 tabs: Overview (lifecycle status, clone-as-new-version, promote via 202 REGULATORY_REPORT_SCHEMA), Definition (XSD/XLSX/DOCX source editor + upload/download), Structure (compiled AST, XML element mapper, code-list translator, XLSX workbook column mapping), Simulate (sample context + dry-run validation), and Bindings (default & per-rule schema bindings via 202 REPORTING_RULE_SCHEMA_BINDING). On Rust: read/registry, XSD compile/validate/simulate, XLSX template upload/analyze/mapping, derived sample-context and DOCX authoring are native (`pg_compliance`, `pg_office`), and schema/binding approvals execute in `pg-gov-exec::compliance`.",
+            "Base seeding installs 7 `PROVISIONAL` baseline schemas: `cbl-goaml-str-v1` (XML), `cbl-goaml-ltr-v1` (XML), `cbl-goaml-ltr-xlsx-v1` (XLSX), `cbl-psp-m-v1` (XLSX), `cbl-aml-q-v1` (XLSX), `cbl-aml-a-v1` (XLSX), and `cbl-incident-docx-v1` (DOCX). Each schema's Studio Drawer exposes 5 tabs: Overview (status, clone-as-new-version, promote via 202 `REGULATORY_REPORT_SCHEMA`), Definition (XSD/XLSX/DOCX editor and upload/download), Structure (compiled AST, XML element mapper, code-list translator, XLSX column mapper), Simulate (sample context and dry-run output preview), and Bindings (default and per-rule schema bindings via 202 `REPORTING_RULE_SCHEMA_BINDING`). All schema compilation, template analysis, simulation, and DOCX authoring run natively in `core-rs`.",
           keyInvariants: [
-            "All 7 seeded baseline schemas start as PROVISIONAL and CANNOT be used for live filing (REPORT_SCHEMA_NOT_CONFIRMED) until reviewed and promoted under four-eyes approval.",
-            "Draft edits enforce optimistic revision locking (409 conflict on stale revision); promoted/confirmed versions are immutable and must be cloned as a new version.",
-            "XSD compile/validate, stored-template authoring, derived sample-context and DOCX authoring are native in `core-rs`; a malformed definition fails with a typed 4xx instead of corrupting state.",
+            "All 7 seeded baseline schemas start as `PROVISIONAL` and CANNOT be used for live filing (`REPORT_SCHEMA_NOT_CONFIRMED`) until promoted under four-eyes approval.",
+            "Draft edits enforce optimistic revision locking (HTTP 409 on stale revision); promoted versions are immutable and must be cloned to create a new version.",
+            "Malformed XSD or template definitions fail cleanly with a typed 4xx validation error without corrupting saved schema state.",
           ],
           guideRefs: ["b09-07", "b09-08"],
           academyRefs: ["m7", "l-m7-4"],
           watchOutFor: [
-            "No official FIU XSD or CBL Excel workbook is committed in the repo, so the 7 baselines intentionally remain PROVISIONAL until an organization uploads its official regulator contract.",
-            "REGULATORY_REPORT_SCHEMA and REPORTING_RULE_SCHEMA_BINDING approvals execute natively; PROVISIONAL schemas still cannot be used for live filing.",
+            "Because no official external FIU XSD or CBL Excel template is committed in this repository, the 7 baselines intentionally start as `PROVISIONAL`.",
+            "Promoted schemas cannot be edited in place — always click Clone as New Version to make changes.",
           ],
         },
         checks: [
           {
             id: "act12-s03-c01",
             kind: "ROUTE",
-            label: "Verify all 7 CBL baseline schemas load on /aml/reporting-studio",
+            label: "Confirm all 7 CBL & goAML baseline schemas load in Reporting Studio",
             detail:
-              "Open /aml/reporting-studio and confirm all 7 baseline schemas appear with PROVISIONAL status: cbl-goaml-str-v1 (XML), cbl-goaml-ltr-v1 (XML), cbl-goaml-ltr-xlsx-v1 (XLSX), cbl-psp-m-v1 (XLSX), cbl-aml-q-v1 (XLSX), cbl-aml-a-v1 (XLSX), and cbl-incident-docx-v1 (DOCX).",
+              "Verify every seeded XML, XLSX, and DOCX baseline contract appears with its format badge and `PROVISIONAL` status.",
+            howTo: [
+              "In the Admin Portal, open Compliance → Reporting Studio (`http://localhost:5101/aml/reporting-studio`).",
+              "Verify all 7 baseline schemas are listed: `cbl-goaml-str-v1` (XML), `cbl-goaml-ltr-v1` (XML), `cbl-goaml-ltr-xlsx-v1` (XLSX), `cbl-psp-m-v1` (XLSX), `cbl-aml-q-v1` (XLSX), `cbl-aml-a-v1` (XLSX), and `cbl-incident-docx-v1` (DOCX).",
+              "Confirm each displays a format badge (`XML`, `XLSX`, or `DOCX`), version number, and `PROVISIONAL` badge.",
+            ],
             expectedOutcome:
-              "All 7 schemas render with format badges (XML/XLSX/DOCX), version numbers, and PROVISIONAL badges.",
+              "All 7 CBL/goAML baseline schemas render cleanly with accurate format, version, and `PROVISIONAL` status badges.",
           },
           {
             id: "act12-s03-c02",
             kind: "DIALOG",
-            label: "Walk all 5 Studio Drawer tabs: Overview, Definition, Structure, Simulate, Bindings",
+            label: "Walk through all 5 Studio Drawer tabs on cbl-goaml-str-v1",
             detail:
-              "Open cbl-goaml-str-v1 in the Studio Drawer and inspect every tab: Overview (metadata/lifecycle), Definition (XSD source), Structure (XML element mapper & code lists), Simulate (sample context & preview), and Bindings (default & per-rule bindings).",
+              "Inspect Overview, Definition, Structure, Simulate, and Bindings to verify the full schema authoring workspace loads without errors.",
+            howTo: [
+              "Click `cbl-goaml-str-v1` to open the Studio Drawer.",
+              "Click through each of the 5 tabs in order: Overview (lifecycle metadata), Definition (XSD source), Structure (XML element mapper and code-list translator), Simulate (sample context & preview), and Bindings (default & per-rule bindings).",
+              "Verify browser DevTools shows zero console errors across all 5 tabs.",
+            ],
             expectedOutcome:
-              "All 5 tabs render cleanly with no console errors, displaying compiled structure and active default bindings.",
+              "All 5 tabs render cleanly, showing the compiled XML structure, code lists, sample simulation context, and active bindings.",
           },
           {
             id: "act12-s03-c03",
             kind: "API",
-            label: "Test XSD compile & validate on `core-rs`",
+            label: "Clone an XML schema draft and run native XSD compile & validation",
             detail:
-              "Clone cbl-goaml-str-v1 into a draft, run XSD compile and XML validation in the Studio Drawer against `core-rs`.",
+              "Test compiling a valid XSD draft into a structured tree and verify malformed XML/XSD fails cleanly with a typed 4xx error.",
+            howTo: [
+              "In the Overview tab of `cbl-goaml-str-v1`, click Clone as New Version to create an editable draft.",
+              "Switch to the Definition tab and click Compile / Validate to verify the valid XSD compiles into a clean element tree.",
+              "Temporarily introduce a syntax typo (for example an unclosed XML tag), click Validate, and confirm `core-rs` returns a clear 4xx validation error without corrupting the saved schema; revert the typo afterward.",
+            ],
             expectedOutcome:
-              "`core-rs` compiles the XSD and returns the compiled AST; an invalid definition fails with a typed 4xx without corrupting state.",
+              "Valid XSD compiles cleanly into the element AST; malformed definitions fail with a descriptive 4xx error and leave stored data intact.",
           },
           {
             id: "act12-s03-c04",
             kind: "DIALOG",
-            label: "Test XLSX template upload, analyze & column mapping (cbl-psp-m-v1 / cbl-goaml-ltr-xlsx-v1)",
+            label: "Analyze an XLSX workbook template and verify column mappings",
             detail:
-              "Open cbl-psp-m-v1 or cbl-goaml-ltr-xlsx-v1, upload/analyze an XLSX template workbook, verify sheet/column mapping in Structure, and preview workbook output.",
+              "Inspect an Excel baseline schema (`cbl-psp-m-v1` or `cbl-goaml-ltr-xlsx-v1`), analyze a template workbook, and preview mapped columns.",
+            howTo: [
+              "Open `cbl-psp-m-v1` (or `cbl-goaml-ltr-xlsx-v1`) in the Studio Drawer.",
+              "Clone it as a draft if needed, then on the Definition/Structure tabs upload or re-analyze the XLSX template workbook.",
+              "Inspect the Structure tab to verify sheet names and column mappings, then run Simulate to preview the generated workbook summary.",
+            ],
             expectedOutcome:
-              "The native `core-rs` stored-template authoring leg analyzes the workbook and returns sheet/column mappings.",
+              "`core-rs` analyzes the XLSX template natively, displays detected sheets and column mappings, and previews output cleanly.",
           },
           {
             id: "act12-s03-c05",
             kind: "TRANSCRIPT",
-            label: "Verify cbl-incident-docx-v1 DOCX narrative schema structure & sample context",
+            label: "Verify the cbl-incident-docx-v1 Word narrative schema structure & simulation",
             detail:
-              "Open cbl-incident-docx-v1, inspect required sections and table definitions in Structure, and run Simulate with sample context.",
+              "Inspect the CBL Incident DOCX baseline's required narrative sections and run a sample simulation preview.",
+            howTo: [
+              "Open `cbl-incident-docx-v1` on `http://localhost:5101/aml/reporting-studio`.",
+              "In the Structure tab, inspect the required incident narrative sections and tables.",
+              "Switch to the Simulate tab, load the derived sample context, and run Simulate to verify the preview renders cleanly.",
+            ],
             expectedOutcome:
-              "The native `core-rs` derived sample-context and DOCX authoring legs return the expected structure and preview.",
+              "The native DOCX authoring and sample-context simulation endpoints return the expected narrative sections and preview without errors.",
           },
           {
             id: "act12-s03-c06",
             kind: "UI_BUTTON",
-            label: "Verify rule bindings & schema promotion four-eyes gate (sg-aml-report)",
+            label: "Verify four-eyes governance on rule-to-schema bindings and schema promotion",
             detail:
-              "In the Bindings tab, propose a rule-to-schema binding (202 REPORTING_RULE_SCHEMA_BINDING) and attempt schema promotion (202 REGULATORY_REPORT_SCHEMA) with sg-aml-report.",
+              "Propose a rule binding and a schema promotion with safeguard confirmation, then approve them as an independent Checker.",
+            howTo: [
+              "In Window A (Maker), open the Bindings tab on a schema and propose a rule-to-schema binding (returns HTTP 202 `REPORTING_RULE_SCHEMA_BINDING`).",
+              "On the Overview tab of a draft/provisional schema, click Promote to Confirmed, complete the Regulatory Report Safeguard Checklist (`sg-aml-report`), and submit (returns HTTP 202 `REGULATORY_REPORT_SCHEMA`).",
+              "Switch to Window B (independent Checker) at `http://localhost:5101/approvals` and approve both requests to confirm they execute cleanly.",
+            ],
             expectedOutcome:
-              "Both actions create 202 approval requests rather than mutating live bindings directly; the checker executes them natively in `pg-gov-exec::compliance`.",
+              "Both binding updates and schema promotions queue HTTP 202 approvals instead of mutating live schemas directly, and execute cleanly when approved by a second admin.",
           },
         ],
         apis: [
@@ -1710,7 +2734,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-verify-route-inventory"],
         rustParity: {
           status: "EXACT",
-          note: "Schema registry, XSD compile/validate/simulate, XLSX template analysis, derived sample-context, DOCX authoring and schema/binding approvals are native in `core-rs` (`pg_compliance`, `pg_office`, `pg-gov-exec::compliance`).",
+          note: "Baseline schema registry, XSD compile/validate/simulate, XLSX template analysis, sample-context derivation, DOCX authoring, and schema/binding approvals all run natively on `core-rs`.",
         },
       },
       {
@@ -1719,93 +2743,166 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 12.4 · Regulatory Filing, Adapters & Incident Command",
         title: "Regulatory Reports Filing, External Adapters & Incident Command",
         narrative:
-          "To close the full story of Al-Noor Tech and Libya's National Payment Gateway, Noura and Dr. Fathi take a drafted regulatory report on /aml/reports from narrative edit through output generation (POST /aml/reports/:id/generate-output), SHA-256-verified XML/XLSX/DOCX download, request-approval, and filing via both Manual and SSRF-pinned HTTPS Filing Adapters (/filing-adapters with write-only encrypted auth secret and sg-aml-report). Then they run a live security incident through all 6 /incidents drawer tabs (Overview, Timeline, Responders, Actions, Communications, Postmortem), draft its CBL incident report via POST /incidents/:id/report, and verify RegulatoryReportWorker auto-drafting (PSP-M, AML-Q, AML-A, LTR ≥ 50,000 LYD) alongside DeadlineWorker's AML and 3-business-day report SLAs.",
+          "To close out the entire UAT story, you will take a regulatory report from narrative editing through on-demand encrypted XML/XLSX/DOCX generation, prove stale-output and provisional-schema safety blocks, configure an SSRF-pinned HTTPS Filing Adapter with a write-only encrypted secret, submit and acknowledge an approved filing, run a High-severity security incident through all 6 Incident Command tabs (including mandatory Postmortem before close), and verify automated LTR (>= 50,000.000 LYD) and periodic CBL report drafting.",
         portal: "admin-front",
         routePath: "/aml/reports",
         persona: "Compliance Analyst (COMPLIANCE) + MLRO (MLRO)",
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 35,
+        beforeYouStart: [
+          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and synthetic/showcase data is seeded (`cli-seed-synthetic-compact` / `cli-seed-case-showcase`) so draft reports and incidents exist.",
+          "Open Window A to `http://localhost:5101` signed in as Maker (`dev-admin@payment-gateway.local`) and Window B (private/incognito) signed in as independent Checker/MLRO (`dev-checker@payment-gateway.local`).",
+          "If you promoted a schema to `CONFIRMED` in Scene 12.3, keep its name handy so you can verify both provisional-schema refusal and confirmed-schema filing.",
+        ],
+        glossary: [
+          {
+            term: "STR & LTR",
+            meaning:
+              "Suspicious Transaction Report (filed when activity looks suspicious) and Large Transaction Report (automatically drafted when a single payment reaches or exceeds 50,000.000 LYD).",
+          },
+          {
+            term: "Stale Output Invalidation",
+            meaning:
+              "A safeguard that automatically marks a previously generated XML/XLSX/DOCX file as `STALE` whenever someone edits the report narrative, forcing fresh regeneration before filing.",
+          },
+          {
+            term: "SSRF IP Pinning",
+            meaning:
+              "Server-Side Request Forgery protection that resolves an external Filing Adapter's URL and blocks loopback (`127.0.0.1`), private network (`10.x`, `192.168.x`), and cloud metadata (`169.254.169.254`) addresses.",
+          },
+          {
+            term: "Write-Only Encrypted Secret",
+            meaning:
+              "An adapter API key or auth token that is encrypted immediately upon save and NEVER returned in any subsequent `GET` API response or screen.",
+          },
+          {
+            term: "Mandatory Incident Postmortem",
+            meaning:
+              "A rule enforced by the backend preventing any HIGH, CRITICAL, or security-flagged incident from being closed until its Postmortem tab is completed.",
+          },
+        ],
         learning: {
           whyItExists:
-            "Detecting suspicious activity or a major payment outage is legally incomplete until a hash-verified report is approved by the MLRO, transmitted over an authenticated SSRF-safe channel (or recorded manual portal submission), acknowledged with a regulator receipt, and — for high-severity/security incidents — closed with a mandatory postmortem.",
+            "Catching suspicious activity or a major payment outage is legally unfinished until a hash-verified report is approved by the MLRO, delivered over a safe authenticated channel (or recorded manual portal submission), logged with a regulator receipt, and — for severe security incidents — closed with a full root-cause postmortem.",
           underTheHood:
-            "On /aml/reports, editing a draft's narrative updates the payload SHA-256 and marks any prior generated output stale. POST /v1/admin/aml/reports/:id/generate-output renders XML, XLSX, or DOCX encrypted at rest on `core-rs` (`pg_compliance::baseline` + `rust_xlsxwriter`), and RegulatoryReportWorker renders the scheduled baseline XML/XLSX. Outputs are hash-verified on download, and filing refuses missing, stale, invalid, or PROVISIONAL-schema outputs. /filing-adapters manages MANUAL (default) and SSRF-pinned HTTPS adapters whose auth secret is write-only encrypted (never returned in GET responses); changes require 202 FILING_ADAPTER approval. /incidents provides 6 drawer tabs (Overview, Timeline, Responders, Actions, Communications, Postmortem — mandatory before closing HIGH/CRITICAL or security incidents) plus POST /v1/admin/incidents/:id/report. RegulatoryReportWorker auto-drafts periodic PSP-M, AML-Q, AML-A reports and LTR drafts for transactions >= 50,000 LYD. DeadlineWorker enforces AML case SLAs and 3-business-day regulatory report filing deadlines.",
+            "On `/aml/reports`, editing a draft's narrative recomputes its payload SHA-256 and marks any prior generated file `STALE`. Calling `POST /v1/admin/aml/reports/:id/generate-output` renders XML, XLSX, or DOCX encrypted at rest on `core-rs`, and downloads verify the SHA-256 integrity hash. Filing refuses missing, stale, invalid, or `PROVISIONAL`-schema outputs. `/filing-adapters` manages `MANUAL` (default) and SSRF-pinned `HTTPS` adapters whose auth secrets are write-only encrypted and whose changes require 202 `FILING_ADAPTER` approval. `/incidents` provides 6 drawer tabs (Overview, Timeline, Responders, Actions, Communications, and mandatory Postmortem for High/Critical/security incidents) plus `POST /v1/admin/incidents/:id/report` to draft a CBL incident report. `RegulatoryReportWorker` automatically drafts monthly PSP-M, quarterly AML-Q, annual AML-A, and `>= 50,000.000 LYD` LTR reports, while `DeadlineWorker` enforces AML case SLAs and the 3-business-day regulatory filing SLA.",
           keyInvariants: [
-            "Editing a report narrative after generating output marks the output STALE; filing refuses stale, missing, invalid, or PROVISIONAL-schema outputs.",
-            "HTTP Filing Adapters enforce SSRF IP pinning (blocking loopback/private RFC1918 targets) and store auth secrets write-only encrypted (never echoed back).",
-            "High-severity and security incidents CANNOT be closed without a completed Postmortem tab.",
-            "RegulatoryReportWorker auto-drafts LTRs at the >= 50,000.000 LYD threshold plus scheduled PSP-M, AML-Q, and AML-A drafts.",
+            "Editing a report narrative after generating output marks the output `STALE`; filing refuses stale, missing, invalid, or `PROVISIONAL`-schema outputs.",
+            "HTTPS Filing Adapters enforce SSRF IP pinning (blocking loopback/private/metadata IPs) and store auth secrets write-only encrypted (never echoed back).",
+            "High-severity, Critical, and security incidents CANNOT close without a completed Postmortem.",
+            "`RegulatoryReportWorker` auto-drafts LTRs at `>= 50,000.000 LYD` plus scheduled PSP-M, AML-Q, and AML-A reports without duplicating periods.",
           ],
           guideRefs: ["b09-07", "b09-08"],
           academyRefs: ["m7", "l-m7-4", "l-m7-5", "m9", "l-m9-1", "lab-runbook-drill"],
           watchOutFor: [
-            "On-demand POST /aml/reports/:id/generate-output and the RegulatoryReportWorker baseline XML/XLSX generation are both native in `core-rs`.",
-            "REGULATORY_REPORT and FILING_ADAPTER approvals execute natively in `pg-gov-exec::compliance`; PROVISIONAL schemas still cannot be filed.",
+            "Always test SSRF rejection against both `http://127.0.0.1` and `http://169.254.169.254` on `/filing-adapters`.",
+            "Even though schema and report approvals execute natively, a `PROVISIONAL` schema will still be blocked from live filing until promoted to `CONFIRMED`.",
           ],
         },
         checks: [
           {
             id: "act12-s04-c01",
             kind: "DIALOG",
-            label: "Draft report, edit narrative & run POST /aml/reports/:id/generate-output",
+            label: "Edit a draft regulatory report narrative and generate encrypted output on demand",
             detail:
-              "Open a draft STR/LTR/PSP-M report on /aml/reports, edit the narrative text (observing stale-output invalidation if an output existed), and click Generate Output (POST /v1/admin/aml/reports/:id/generate-output).",
+              "Confirm editing narrative text marks prior outputs `STALE` and clicking Generate Output produces a fresh SHA-256-sealed XML/XLSX/DOCX file.",
+            howTo: [
+              "In Window A (`http://localhost:5101/aml/reports`), open a draft STR, LTR, or PSP-M report.",
+              "Edit the narrative summary and save — if an older generated output existed, verify its status flips to `STALE`.",
+              "Click Generate Output (calling `POST /v1/admin/aml/reports/:id/generate-output`) and wait for the fresh encrypted output with its new SHA-256 fingerprint to appear.",
+            ],
             expectedOutcome:
-              "`core-rs` generates the encrypted XML/XLSX/DOCX output on demand with a fresh SHA-256, and worker baseline generation remains wired.",
+              "`core-rs` invalidates stale outputs on narrative edits and generates a fresh encrypted XML/XLSX/DOCX output with a new SHA-256 checksum.",
           },
           {
             id: "act12-s04-c02",
             kind: "UI_BUTTON",
-            label: "Download hash-verified XML/XLSX/DOCX output & test PROVISIONAL filing refusal + request-approval",
+            label: "Download hash-verified output, verify PROVISIONAL refusal & request MLRO approval",
             detail:
-              "Download the generated output (verifying content-type and integrity), confirm filing refuses PROVISIONAL schemas, and trigger request-approval with sg-aml-report on a confirmed-schema report.",
+              "Download the generated file, prove a `PROVISIONAL`-schema report cannot be filed, and queue approval for a `CONFIRMED`-schema report.",
+            howTo: [
+              "Click Download on the newly generated output and confirm the XML, XLSX, or DOCX file opens cleanly.",
+              "On a report linked to a `PROVISIONAL` schema, attempt to request filing/submit and verify the backend refuses with `REPORT_SCHEMA_NOT_CONFIRMED`.",
+              "On a report linked to a `CONFIRMED` schema (promoted in Scene 12.3), click Request Approval, complete the Regulatory Report Safeguard Checklist (`sg-aml-report`), and submit (HTTP 202 `REGULATORY_REPORT`).",
+              "Switch to Window B (independent Checker/MLRO) at `http://localhost:5101/approvals` and approve the `REGULATORY_REPORT` request.",
+            ],
             expectedOutcome:
-              "Download streams decrypted output matching stored SHA-256; provisional schemas are refused with REPORT_SCHEMA_NOT_CONFIRMED; confirmed reports queue 202 REGULATORY_REPORT approval.",
+              "Download streams decrypted output verified against its SHA-256; provisional schemas fail with `REPORT_SCHEMA_NOT_CONFIRMED`; confirmed reports queue 202 approval and transition to `APPROVED` once checked.",
           },
           {
             id: "act12-s04-c03",
             kind: "ROUTE",
-            label: "Configure Manual & SSRF-pinned HTTPS Filing Adapter on /filing-adapters (write-only secret)",
+            label: "Configure Filing Adapters and prove SSRF blocking & write-only secret storage",
             detail:
-              "Navigate to /filing-adapters, inspect the default MANUAL adapter, create an HTTPS adapter with an auth secret (also testing SSRF rejection on 127.0.0.1 / 169.254.169.254), and verify GET responses never echo the secret.",
+              "Inspect the default Manual adapter, prove private/metadata URLs are blocked by SSRF pinning, and verify auth secrets are never echoed on GET.",
+            howTo: [
+              "Navigate to Compliance → Filing Adapters (`http://localhost:5101/filing-adapters`) and confirm the default `MANUAL` adapter is present.",
+              "Click New Adapter, choose HTTPS, and first try saving `https://127.0.0.1:8443/submit` and `http://169.254.169.254/latest/meta-data/` — confirm both are blocked by SSRF validation.",
+              "Now enter a valid public HTTPS endpoint (for example `https://fiu-sandbox.example.ly/api/v1/filings`) and an auth secret (for example `uat-secret-token-999`), and submit (queues 202 `FILING_ADAPTER` approval).",
+              "Inspect the `GET /v1/admin/filing-adapters` response in DevTools Network tab to confirm `uat-secret-token-999` is NEVER returned.",
+            ],
             expectedOutcome:
-              "Private/link-local URLs are blocked by SSRF pinning, auth secret is stored write-only encrypted (masked/omitted on read), and adapter activation queues 202 FILING_ADAPTER approval.",
+              "Loopback/private/link-local URLs are rejected by SSRF pinning, secrets are stored write-only encrypted (masked/omitted on read), and adapter activation queues HTTP 202 `FILING_ADAPTER` approval.",
           },
           {
             id: "act12-s04-c04",
             kind: "UI_BUTTON",
-            label: "Execute submit & acknowledge on an approved report with sg-aml-report",
+            label: "Submit an approved report and record regulator acknowledgement",
             detail:
-              "On an approved report in /aml/reports, complete sg-aml-report, click Submit via the configured adapter, and record regulator acknowledgement with external reference number.",
+              "Take an `APPROVED` report through Submit and Acknowledge with safeguard confirmation and receipt reference tracking.",
+            howTo: [
+              "Return to `http://localhost:5101/aml/reports` and open your `APPROVED` report.",
+              "Complete `sg-aml-report`, select the `MANUAL` adapter (or an approved adapter), and click Submit.",
+              "Confirm status transitions to `SUBMITTED`, then click Record Acknowledgement and enter a regulator receipt reference (for example `CBL-FIU-ACK-2026-0042`).",
+              "Verify status advances to `ACKNOWLEDGED` and check `/audit-logs` for the immutable filing trail.",
+            ],
             expectedOutcome:
-              "Report transitions APPROVED → SUBMITTED → ACKNOWLEDGED with immutable receipt metadata and audit_log trail.",
+              "The report transitions cleanly `APPROVED → SUBMITTED → ACKNOWLEDGED` with receipt metadata and full audit history.",
           },
           {
             id: "act12-s04-c05",
             kind: "DIALOG",
-            label: "Work all 6 /incidents drawer tabs & generate incident report (POST /incidents/:id/report)",
+            label: "Run a High/Security Incident through all 6 tabs, mandatory Postmortem & CBL report draft",
             detail:
-              "Navigate to /incidents, open a HIGH/security incident, populate all 6 drawer tabs (Overview, Timeline, Responders, Actions, Communications, Postmortem), verify close is blocked before Postmortem is filled, and click Generate Regulatory Report (POST /v1/admin/incidents/:id/report).",
+              "Verify Incident Command blocks closing a High/Security incident without a Postmortem and drafts a CBL Incident report linked to `cbl-incident-docx-v1`.",
+            howTo: [
+              "Navigate to Compliance/Security → Incidents (`http://localhost:5101/incidents`) and open (or create) a `HIGH` severity security incident.",
+              "Try closing the incident BEFORE filling out the Postmortem tab and confirm the backend blocks closure.",
+              "Fill in all 6 drawer tabs: Overview, Timeline, Responders, Actions, Communications, and Postmortem (root cause, impact, remediation).",
+              "Click Generate Regulatory Report (calling `POST /v1/admin/incidents/:id/report`), then confirm a new CBL `INC` draft linked to `cbl-incident-docx-v1` appears on `/aml/reports`, and verify closing the incident now succeeds.",
+            ],
             expectedOutcome:
-              "All 6 tabs persist cleanly, high-severity/security close requires a completed Postmortem, and POST /incidents/:id/report drafts a CBL INC report linked to cbl-incident-docx-v1.",
+              "All 6 tabs persist cleanly, High/Security incidents require a completed Postmortem before closing, and Generate Regulatory Report creates a CBL `INC` draft linked to `cbl-incident-docx-v1`.",
           },
           {
             id: "act12-s04-c06",
             kind: "WORKER",
-            label: "Verify RegulatoryReportWorker auto-drafting (PSP-M/AML-Q/AML-A/LTR ≥ 50k LYD) & DeadlineWorker SLAs",
+            label: "Verify automated PSP-M/AML-Q/AML-A/LTR (>= 50k LYD) drafting & 3-day filing SLAs",
             detail:
-              "Verify RegulatoryReportWorker drafts periodic PSP-M, AML-Q, AML-A reports plus an LTR for a >= 50,000.000 LYD transaction, and verify DeadlineWorker's AML case SLAs and 3-business-day regulatory report filing SLA.",
+              "Confirm `RegulatoryReportWorker` drafts periodic and high-value LTR reports without duplicates and `DeadlineWorker` enforces 3-business-day filing deadlines.",
+            howTo: [
+              "Run the regulatory worker test suite command below to verify automatic drafting of PSP-M, AML-Q, AML-A, and `>= 50,000.000 LYD` LTR reports plus `DeadlineWorker` AML case and 3-business-day filing SLAs.",
+              "Optionally check `/aml/reports` for auto-drafted periodic or LTR rows from seeded synthetic data.",
+            ],
+            command:
+              "cd backend-rs && cargo test --workspace regulatory_report",
             expectedOutcome:
-              "RegulatoryReportWorker auto-drafts all four report types without duplicating existing periods/attempts, and DeadlineWorker raises timely SLA reminders/escalations across Libyan business days.",
+              "`RegulatoryReportWorker` auto-drafts all four report types without duplicates, and `DeadlineWorker` enforces AML case SLAs and 3-business-day filing reminders/escalations across Libyan business days.",
           },
           {
             id: "act12-s04-c07",
             kind: "PARITY",
-            label: "Verify native Rust on-demand output, worker baseline & filing approvals",
+            label: "Verify complete native regulatory filing, incident & adapter contract on core-rs",
             detail:
-              "Verify Rust executes the on-demand generate-output route, RegulatoryReportWorker baseline XML/XLSX generation, Incident Command CRUD, DeadlineWorker SLAs and REGULATORY_REPORT/FILING_ADAPTER approvals.",
+              "Confirm on-demand output generation, worker baseline rendering, Incident Command, and filing approvals all pass end-to-end.",
+            howTo: [
+              "Run the route-policy and compliance test command below from the repository root.",
+              "Verify `routes check` exits 0 and all `pg-compliance` tests pass for on-demand output generation, worker baseline rendering, Incident Command, Filing Adapters, and approvals.",
+            ],
+            command:
+              "cd backend-rs && cargo run -p core-rs -- routes check && cargo test -p pg-compliance",
             expectedOutcome:
-              "Every leg conforms to the documented contract with hash-verified outputs, native approvals and zero corrupt state.",
+              "Route policy checks and all `pg-compliance` tests pass on `core-rs` with hash-verified outputs, native approvals, and zero corrupt state.",
           },
         ],
         apis: [
@@ -1839,7 +2936,7 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Incident Command, Filing Adapter SSRF/secret storage, DeadlineWorker SLAs, on-demand generate-output, RegulatoryReportWorker baseline rendering and REGULATORY_REPORT / FILING_ADAPTER approvals are native in `core-rs`.",
+          note: "Incident Command, Filing Adapter SSRF IP pinning and write-only secret storage, AML/regulatory deadlines, on-demand encrypted output generation, scheduled baseline rendering, and `REGULATORY_REPORT` / `FILING_ADAPTER` approvals all run natively on `core-rs`.",
         },
       },
     ],

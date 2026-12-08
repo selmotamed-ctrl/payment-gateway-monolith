@@ -875,7 +875,7 @@
 | `companion-app/tests/search.test.ts` | 36 | 5 |
 | `companion-app/tests/transform-parity.test.ts` | 175 | 14 |
 | `companion-app/tests/updates.test.ts` | 25 | 4 |
-| `uat-studio/test/catalog.test.ts` | 142 | 3 |
+| `uat-studio/test/catalog.test.ts` | 158 | 3 |
 | `uat-studio/test/server.test.ts` | 232 | 4 |
 | `tests/e2e/admin/a11y.spec.ts` | 37 | 2 |
 | `tests/e2e/admin/academy-a11y.spec.ts` | 118 | 6 |
