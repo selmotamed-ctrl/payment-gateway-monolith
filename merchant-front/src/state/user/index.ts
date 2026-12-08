@@ -3,7 +3,7 @@ import router from "@/router";
 import { nextTick, ref } from "vue";
 import { getBaseUrl } from "@/constants/baseUrl";
 import { urlsMap } from "@/constants/urlsMap";
-import { revokeServerSession } from "@/utils/security/sessionToken";
+import { revokeServerSession, sessionHeaders } from "@/utils/security/sessionToken";
 import { mapHasAllAuthorities, mapHasAuthority, type MerchantRole } from "@/utils/authorities";
 
 export type MerchantUserInfo = {
@@ -67,6 +67,27 @@ export const getUserStateFromLocalStorage = (): UserState | null => {
         localStorage.removeItem(userStorageKey);
         return null;
     }
+};
+
+/**
+ * Validate the stored session against the Live core before the first protected route renders.
+ * A fresh deployment replaces the user table, so an old token must produce one login redirect
+ * instead of a burst of 401s from every page request. Network errors keep the session.
+ */
+let bootSessionValidation: { token: string; promise: Promise<boolean> } | null = null;
+
+export const validateLiveSession = (token: string): Promise<boolean> => {
+    if (!token) return Promise.resolve(false);
+    if (bootSessionValidation?.token === token) return bootSessionValidation.promise;
+    const promise = fetch(`${getBaseUrl()}/v1/merchant/onboarding/join-request`, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { ...sessionHeaders(token), "X-Client-Channel": "merchant" },
+    })
+        .then((response) => response.status !== 401)
+        .catch(() => true);
+    bootSessionValidation = { token, promise };
+    return promise;
 };
 
 export const user = ref<null | UserState>(getUserStateFromLocalStorage());

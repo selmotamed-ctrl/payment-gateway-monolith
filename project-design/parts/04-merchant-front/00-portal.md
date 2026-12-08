@@ -96,6 +96,7 @@ Rules:
 - Sections: Overview (dashboard, onboarding, both guides), Money (wallets, cash-outs, statements), Commerce (links, applications, POS, payments, disputes), Sandbox Studio, Sandbox Live Mirror and Developer (tokens, webhooks, events, reports/branding/migration/studio, credentials, team).
 - Active navigation uses `meta.parentName` or the longest matching path; guide search is `Ctrl+K`; `?` opens the merchant help drawer; skip link, route progress and operator card with maker/checker dots.
 - Auth pages use `layouts/auth.tsx` with the same theme menu. The POS screen is a focused full-height surface under the portal layout.
+- `merchant-front/index.html` loads `/runtime-config.js` before the bundle. `isSandboxEnabled()` (fail-closed) hides the Sandbox Studio/Live Mirror and refuses `/portal/sandbox/*` when the deployment has no Sandbox core; the deployed flag is `sandboxEnabled: true`. The router also validates the stored session once with an authenticated Live endpoint (`/v1/merchant/onboarding/join-request`) before a protected page mounts, so a token left over from a previous deployment redirects to Login once instead of producing a 401 storm. `api/sandbox.ts` carries the same defensive Sandbox guard.
 
 ### 3.4 Onboarding
 
@@ -222,7 +223,7 @@ The portal uses no admin checklist/help-panel flags; its shell always exposes gu
 
 ## 7. Status and deviations
 
-Implemented: 49 protected routes, public landing/login/register/verify/forgot/reset/Google finish, 248/56 shell, five-step onboarding with masked payout identifiers and withdraw, wallets/statements/applications/links/POS/payments/disputes/cash-outs, v1+v2 tokens, webhooks + delivery attempts, event feed/schemas/OpenAPI, merchant reports + signed assets, credentials, team with `appScopeIds`, Sandbox Studio and Live Mirror, merchant guide surfaces, shared XLSX statements and no-store portal responses.
+Implemented: 49 protected routes, public landing/login/register/verify/forgot/reset/Google finish, 248/56 shell, five-step onboarding with masked payout identifiers and withdraw, wallets/statements/applications/links/POS/payments/disputes/cash-outs, v1+v2 tokens, webhooks + delivery attempts, event feed/schemas/OpenAPI, merchant reports + signed assets, credentials, team with `appScopeIds`, Sandbox Studio and Live Mirror, merchant guide surfaces, shared XLSX statements and no-store portal responses. The portal loads `runtime-config.js` before the bundle; `sandboxEnabled` gates the Sandbox Studio and the session bootstrap validates a stored token before the first protected render.
 
 Fixed residuals: `Statements` is route-gated; live applications activate; links must use the application wallet; onboarding reloads its server state; sandbox routing is detected under `/portal/sandbox`.
 
@@ -258,6 +259,7 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 
 ## 10. Change history
 
+- 2026-12-08 — `index.html` now loads `runtime-config.js`; `isSandboxEnabled()` gates the Sandbox Studio/mirror and direct `/portal/sandbox/*` routes (fail-closed), and the router validates a stored session against an authenticated Live endpoint before a protected page mounts.
 - 2026-12-02 — Current: 49 protected routes, v2 tokens, webhooks/events/OpenAPI, delivery attempts, POS QR/countdown/cancel, `appScopeIds`, signed report assets, onboarding reload/masked payout, statements gate fixed.
 - 2026-11-27 — `@pg/ui` migration and sandbox routing fix.
 - 2026-11-13 — Sandbox Studio and mirror.

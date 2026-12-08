@@ -1970,6 +1970,7 @@ Sandbox merchant reset, demo/history seeding, Fake Rails account reset, scenario
 
 ## Change history
 
+- 2026-12-08: the fresh single-host test deployment runs with `SANDBOX_ENABLED=true` (`pg-core-sandbox` on `:4005`, `payment_gateway_sandbox`, schema 48/73 migrations). The admin, merchant and checkout edges carry `SANDBOX_CORE_BACK_URLS`; the portals read `sandboxEnabled` from `runtime-config.js` and hide/refuse the Sandbox only when a deployment truly has none. The seeded demo workspace has one merchant, a 3,000.00 LYD wallet, one application, three `sbx_` links and 20 payments; the UAT run `run-test-server-20261208` probes all 15 services (Live and Sandbox cores, both daemons, all four APIs/portals, PostgreSQL, Redis and mail). The physical backup and latest restore drill (65,177 journal lines, 0.0000 drift, 614 restored objects) include the shared cluster; the Sandbox database remains a non-target logical dataset.
 - 2026-11-13: v38 parallel plane, fence, sandbox control API and edge routing.
 - 2026-11-16: sandbox control authorities and mirror refresh in the then-current implementation.
 - 2026-11-23: safeguard checklists and reset confirmation.
@@ -8168,7 +8169,22 @@ Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 i
 | Payer layout | `checkout-front/src/layouts/checkout.tsx` |
 | Fake Rails layouts | `fake-rails-front/src/layouts/{portal,hosted}.tsx` |
 | Host config | `*/src/uiConfig.tsx` |
-| Deploy flags | `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_HELP_PANELS` (admin `runtime-config.js`) |
+| Deploy flags | `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_HELP_PANELS`, `sandboxEnabled` (admin `runtime-config.js`) |
+
+### Runtime feature flags and session bootstrap
+
+`admin-front/index.html` loads `/runtime-config.js` before the module bundle. The deploy writes
+`window.__PG_RUNTIME_CONFIG__` from `PgctlConfig`; the portal reads it through
+`admin-front/src/constants/env/index.ts` (`areChecklistsVisible`, `areHelpPanelsVisible`,
+`isSandboxEnabled`). `sandboxEnabled` is **fail-closed**: a deployment without the parallel
+Sandbox core hides the Sandbox menu/sections and refuses direct `/sandbox/*` navigation rather
+than issuing requests that can only answer `503 SANDBOX_NODE_UNAVAILABLE`. The same guard is
+enforced defensively in `admin-front/src/api/sandbox.ts`.
+
+The router validates the stored session once per token with `/v1/admin/auth/me` before mounting a
+protected route (`validateLiveSession` in `state/user`, async `beforeEach`). A token left in the
+browser by a previous deployment therefore produces one login redirect, not a burst of 401s from
+every page component; the Axios 401 interceptor remains as the fallback and is idempotent.
 
 ## 6. Operational usage
 
@@ -8183,7 +8199,7 @@ Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 i
 
 ## 7. Status and deviations
 
-Implemented: the shared package, provider, tokens, primitive families, icon registry, ECharts wrapper, four shells, three-mode theme, mobile date sheets, table family, governance gate and runtime visibility flags. All four portals type-check, build and pass `ui:audit`.
+Implemented: the shared package, provider, tokens, primitive families, icon registry, ECharts wrapper, four shells, three-mode theme, mobile date sheets, table family, governance gate and runtime visibility flags. The admin runtime also gates the Sandbox plane from `sandboxEnabled` and validates the stored Live session before the first protected render. All four portals type-check, build and pass `ui:audit`.
 
 Deviations and residuals:
 
@@ -8231,6 +8247,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## 10. Change history
 
+- 2026-12-08 — Runtime Sandbox visibility and session bootstrap: `sandboxEnabled` from `runtime-config.js` gates the Sandbox menu/routes (`isSandboxEnabled`, fail-closed), a direct `/sandbox/*` load on a deployment without the Sandbox core redirects to the dashboard, `validateLiveSession` probes `/auth/me` once per stored token before a protected route mounts, and the 401 interceptor expires the session once instead of per request.
 - 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.
@@ -9464,6 +9481,7 @@ Rules:
 - Sections: Overview (dashboard, onboarding, both guides), Money (wallets, cash-outs, statements), Commerce (links, applications, POS, payments, disputes), Sandbox Studio, Sandbox Live Mirror and Developer (tokens, webhooks, events, reports/branding/migration/studio, credentials, team).
 - Active navigation uses `meta.parentName` or the longest matching path; guide search is `Ctrl+K`; `?` opens the merchant help drawer; skip link, route progress and operator card with maker/checker dots.
 - Auth pages use `layouts/auth.tsx` with the same theme menu. The POS screen is a focused full-height surface under the portal layout.
+- `merchant-front/index.html` loads `/runtime-config.js` before the bundle. `isSandboxEnabled()` (fail-closed) hides the Sandbox Studio/Live Mirror and refuses `/portal/sandbox/*` when the deployment has no Sandbox core; the deployed flag is `sandboxEnabled: true`. The router also validates the stored session once with an authenticated Live endpoint (`/v1/merchant/onboarding/join-request`) before a protected page mounts, so a token left over from a previous deployment redirects to Login once instead of producing a 401 storm. `api/sandbox.ts` carries the same defensive Sandbox guard.
 
 ### 3.4 Onboarding
 
@@ -9590,7 +9608,7 @@ The portal uses no admin checklist/help-panel flags; its shell always exposes gu
 
 ## 7. Status and deviations
 
-Implemented: 49 protected routes, public landing/login/register/verify/forgot/reset/Google finish, 248/56 shell, five-step onboarding with masked payout identifiers and withdraw, wallets/statements/applications/links/POS/payments/disputes/cash-outs, v1+v2 tokens, webhooks + delivery attempts, event feed/schemas/OpenAPI, merchant reports + signed assets, credentials, team with `appScopeIds`, Sandbox Studio and Live Mirror, merchant guide surfaces, shared XLSX statements and no-store portal responses.
+Implemented: 49 protected routes, public landing/login/register/verify/forgot/reset/Google finish, 248/56 shell, five-step onboarding with masked payout identifiers and withdraw, wallets/statements/applications/links/POS/payments/disputes/cash-outs, v1+v2 tokens, webhooks + delivery attempts, event feed/schemas/OpenAPI, merchant reports + signed assets, credentials, team with `appScopeIds`, Sandbox Studio and Live Mirror, merchant guide surfaces, shared XLSX statements and no-store portal responses. The portal loads `runtime-config.js` before the bundle; `sandboxEnabled` gates the Sandbox Studio and the session bootstrap validates a stored token before the first protected render.
 
 Fixed residuals: `Statements` is route-gated; live applications activate; links must use the application wallet; onboarding reloads its server state; sandbox routing is detected under `/portal/sandbox`.
 
@@ -9626,6 +9644,7 @@ The Playwright suites run against `bun run preview` with mocked APIs; the conten
 
 ## 10. Change history
 
+- 2026-12-08 — `index.html` now loads `runtime-config.js`; `isSandboxEnabled()` gates the Sandbox Studio/mirror and direct `/portal/sandbox/*` routes (fail-closed), and the router validates a stored session against an authenticated Live endpoint before a protected page mounts.
 - 2026-12-02 — Current: 49 protected routes, v2 tokens, webhooks/events/OpenAPI, delivery attempts, POS QR/countdown/cancel, `appScopeIds`, signed report assets, onboarding reload/masked payout, statements gate fixed.
 - 2026-11-27 — `@pg/ui` migration and sandbox routing fix.
 - 2026-11-13 — Sandbox Studio and mirror.
@@ -13058,7 +13077,7 @@ Each step is one of `WriteFile`, `RunScript`, `Sql`, `Packages`, `Verify` or `Sy
 
 **Install and cluster layout.** Packages: `postgresql-18`, `postgresql-client-18`, `postgresql-contrib-18` (Arch: `postgresql`, `liburing`). `database.pg_version` must be 18. Cluster naming follows the old rule: 5432 is `main`; a replica gets `replica_<host>`; the audit and log tiers get `audit`/`log`; any other port gets its own named cluster with its own data directory, config directory, HBA and `postgresql@18-<cluster>` unit.
 
-**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression`, `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, `max_wal_size = 16GB`, `min_wal_size = 2GB`, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`.
+**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression`, `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, `max_wal_size = 16GB`, `min_wal_size = 2GB`, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`. `PG_RAM_GB` is propagated into the provisioner's `ram_gb` even when the plan also derives a co-location share: `PG_RAM_GB=4` renders the 1 GiB/3 GiB profile (25%/75%), while omitting it keeps the telemetry-derived share. The 2026-12-08 fix closed the previous fall-through to the 32 GB reference profile on small hosts.
 
 **TLS and HBA.** `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster>/tls/{server.crt,server.key}`, `ssl_ca_file = ca.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`, `password_encryption = 'scram-sha-256'`. `pg_hba.conf` is `hostssl`-only (loopback and every allowed source) with `clientcert=verify-full` for the owner/app rules on direct deployments (default; `verify-ca`/`off` explicit) and `scram-sha-256`; when PgBouncer fronts PostgreSQL its single server certificate cannot match every pooled role (the owner included, because migrations use the session alias), so both rules degrade to `verify-ca` and the planner warns. Plain `host` lines do not exist. The leaf/key/CA/CRL must exist under the cluster TLS directory before the cluster starts; a missing file is a blocking finding.
 
@@ -15298,6 +15317,7 @@ cargo run --release -p pg-bench -- --env ../deploy/pg-dev/deploy.env \
 
 - Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
 - `pg-bench`: env-driven checkout journey generator with preflight, reversible fixtures (token/links, route override, velocity rules, Fake Rails scenario, edge limits), open-loop rate stages and closed-loop concurrency stages, 1 Hz host/DB/cgroup sampling, resource-saturation analysis (CPU, iowait, memory, DB connections, waiting locks, throughput plateau), per-tier CPU shares, network-adjusted latency and scale projections. Measured 2026-12-06 on the live single-host test deployment: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48 (7.07 with 11 failures at 48); clean peak 6.87/s, up from 4.80/s before the optimized run. CPU is the hard limit; PostgreSQL is the hottest tier.
+- Fresh 2026-12-08 test-server smoke (single host, 2 vCPU/4 GiB, schema 48, 73 migrations, direct PostgreSQL, 1 GiB/3 GiB/8 MB/150): preflight ready; clean closed-loop concurrency 8 gave **8.73 journeys/s, 131/131 successes**, p50/p99 886/1,274 ms, CPU 74–81%, PostgreSQL the hottest tier at 66%. With only six links, concurrency 16 produced 78 failures (50 `ATTEMPT_NOT_CONFIRMABLE` slot collisions and 28 `PAYMENT_UNKNOWN` egress timeouts) and concurrency 32 hit nginx's 50 r/s per-IP limit (2,477 `429`s). This is a **smoke**, not a capacity claim; the clean point is above the previous 6.87/s live peak. Cleanup restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token, cancelled all six links and cleared the route override.
 - Allocator micro-benchmark and the mimalloc decision.
 - Deploy stress scenarios (unit-tested harness; manual live run).
 - Lab intensity presets with TPS/SLO fields.
@@ -15359,6 +15379,7 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 - 2026-12-06: added `pg-bench`: the env-driven checkout journey harness with reversible fixtures, 1 Hz host/DB sampling and a scaling report; recorded the live single-host knee (6 journeys/s stable, first breach at 8/s, 210/210 journeys successful) and documented the as-deployed per-IP limits.
 - 2026-12-06: optimized the checkout path after the first stress result: direct core→PostgreSQL (PgBouncer removed on the co-located host), sharded daily-balance projection, 1 s visibility/AML caches, enum-typed AML predicates with covering indexes, a `merchant_events` dedupe index, and 1 GiB/3 GiB PostgreSQL sizing. Final clean peak 6.87 journeys/s (+43% over the 4.80/s baseline); 7.07/s at concurrency 48 with 11 failures. See `docs/reports/2026-12-06-checkout-path-optimization.md`.
 - 2026-12-06: made resource saturation the primary stress result. Added closed-loop concurrency stages, cumulative CPU/iowait/net and cgroup-v2 per-service CPU sampling, DB connection/lock/WAL/commit deltas, deadline cutoff accounting, per-tier CPU shares, a measured network floor with a server-side latency estimate, and resource-based scale projections (`resources.csv`). Live closed-loop run: 6.40/6.87/7.07 journeys/s at concurrency 16/32/48, clean peak 6.87/s at 32, CPU saturation at 16 (93%), PostgreSQL the hottest tier, and a confirmed throughput plateau. The full co-located pass gives 5.60/6.53/s.
+- 2026-12-08: fresh test-server smoke after the redeploy: 8.73 journeys/s at concurrency 8 with 131/131 successes (p99 1.27 s), then slot/egress failures at 16 with a six-link pool and nginx `429`s at 32. Reported as a smoke, not capacity; the clean point is above the previous 6.87/s live peak.
 
 ## Campaign v2 final numbers (2026-12-08)
 

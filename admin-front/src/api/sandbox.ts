@@ -1,23 +1,39 @@
 import { api } from "@/state/api";
+import { isSandboxEnabled } from "@/constants/env";
 
 export const sandboxPath = (path: string): string => `/v1/admin/sandbox${path.startsWith("/") ? path : `/${path}`}`;
 
+/**
+ * Defensive gate: the router and menu already hide the Sandbox when the deployment has no
+ * Sandbox core, but a stale bookmark or a component mounted by another route must never emit a
+ * `503 SANDBOX_NODE_UNAVAILABLE` request.
+ */
+const requireSandbox = (): void => {
+    if (!isSandboxEnabled()) {
+        throw new Error("The Sandbox environment is not enabled on this deployment.");
+    }
+};
+
 export const sandboxGet = async <T>(path: string, params?: Record<string, unknown>): Promise<T> => {
+    requireSandbox();
     const response = await api.get(sandboxPath(path), { params });
     return (response.data?.data ?? response.data) as T;
 };
 
 export const sandboxPost = async <T>(path: string, body?: unknown): Promise<T> => {
+    requireSandbox();
     const response = await api.post(sandboxPath(path), body ?? {});
     return (response.data?.data ?? response.data) as T;
 };
 
 export const sandboxPatch = async <T>(path: string, body?: unknown): Promise<T> => {
+    requireSandbox();
     const response = await api.patch(sandboxPath(path), body ?? {});
     return (response.data?.data ?? response.data) as T;
 };
 
 export const sandboxPut = async <T>(path: string, body?: unknown): Promise<T> => {
+    requireSandbox();
     const response = await api.put(sandboxPath(path), body ?? {});
     return (response.data?.data ?? response.data) as T;
 };

@@ -1,19 +1,30 @@
 import { api } from "@/state/api";
+import { isSandboxEnabled } from "@/constants/env";
 
 /** `/api/v1/merchant/sandbox/*` — always the isolated Sandbox database. */
 export const sandboxPath = (path: string): string => `/v1/merchant/sandbox${path.startsWith("/") ? path : `/${path}`}`;
 
+/** A deployment without a Sandbox core must never emit a sandbox request (it can only 503). */
+const requireSandbox = (): void => {
+    if (!isSandboxEnabled()) {
+        throw new Error("The Sandbox environment is not enabled on this deployment.");
+    }
+};
+
 export const sandboxGet = async <T>(path: string, params?: Record<string, unknown>): Promise<T> => {
+    requireSandbox();
     const response = await api.get(sandboxPath(path), { params });
     return (response.data?.data ?? response.data) as T;
 };
 
 export const sandboxPost = async <T>(path: string, body?: unknown): Promise<T> => {
+    requireSandbox();
     const response = await api.post(sandboxPath(path), body ?? {});
     return (response.data?.data ?? response.data) as T;
 };
 
 export const sandboxPatch = async <T>(path: string, body?: unknown): Promise<T> => {
+    requireSandbox();
     const response = await api.patch(sandboxPath(path), body ?? {});
     return (response.data?.data ?? response.data) as T;
 };

@@ -370,3 +370,22 @@ still defaults to logical cores until the physical-core probe lands (P3-T07).
 - Ledger target (S1/S2) remains a Rust acceptance target; the TS baseline on this host is ~1,000
   postings/s at 8 posters and ~4.0 ms CPU per posting, so the Rust implementation must be measured
   on the same host before any target is claimed.
+
+## Fresh test-server smoke (2026-12-08)
+
+Fresh single-host deployment at `102.203.203.96` (2 vCPU / 4 GiB, schema 48, 73 migrations,
+direct PostgreSQL with 1 GiB `shared_buffers` / 3 GiB `effective_cache_size` / 8 MB `work_mem` /
+150 connections). `pg-bench preflight` reported ready; the closed-loop checkout smoke gave:
+
+| Concurrency | Achieved | Success | Failure | p50 / p99 | Note |
+| ---: | ---: | ---: | ---: | ---: | :--- |
+| 8 | **8.73 j/s** | 131 | 0 | 886 / 1,274 ms | clean point; CPU 74–81%, PostgreSQL hottest at 66% |
+| 16 | 15.00 | 147 | 78 | 1,033 / 1,814 ms | six-link pool exhausted (`ATTEMPT_NOT_CONFIRMABLE` ×50) + 28 `PAYMENT_UNKNOWN` egress timeouts |
+| 32 | — | 52 | 2,520 | 114 / 1,333 ms | nginx 50 r/s per-IP limit (`429` ×2,477); not a capacity point |
+
+The clean concurrency-8 result is a smoke and is above the previous live peak of 6.87 j/s. It is
+not a fleet capacity claim: the 3.9 GiB host saturates CPU at concurrency 16, the shipped nginx
+limit caps one source IP, and the six-link fixture pool is too small for sustained concurrency.
+Campaign v2 W1 1,352.70 j/s was measured on the separate local benchmark host, not here. Cleanup
+restored 7/7 velocity rules, `PAY_RATE_LIMIT_MAX=120`, revoked the run token, cancelled all six
+links and cleared the route override.

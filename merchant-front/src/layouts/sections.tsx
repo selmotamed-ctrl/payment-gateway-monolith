@@ -3,6 +3,7 @@ import { hasOneOfAuthorities } from "@/state/user";
 import type { UserAuthorityType } from "@/utils/authorities";
 import { useLocale } from "@/utils/vael-compat";
 import { localeVersion } from "@/plugins/localization";
+import { isSandboxEnabled } from "@/constants/env";
 
 export type Route = {
     name: string;
@@ -170,6 +171,7 @@ export const useSections = () => {
         {
             title: t("Sandbox Studio (Testing & Training)"),
             icon: "mdi-flask-outline",
+            if: () => isSandboxEnabled(),
             routes: [
                 { label: t("Sandbox Overview & Seeder"), name: "SandboxOverview", icon: "mdi-view-dashboard-outline", if: () => hasOneOfAuthorities(["stats.read"]) },
                 { label: t("Sandbox Wallets"), name: "SandboxWallets", icon: "mdi-wallet-outline", if: () => hasOneOfAuthorities(["wallets.read"]) },
@@ -183,6 +185,7 @@ export const useSections = () => {
         {
             title: t("Sandbox Live Mirror"),
             icon: "mdi-monitor-multiple",
+            if: () => isSandboxEnabled(),
             routes: [
                 { label: t("Sandbox Cash-Outs"), name: "SandboxMirrorCashouts", icon: "mdi-cash-fast", if: () => hasOneOfAuthorities(["cashout.read", "cashout.request"]) },
                 { label: t("Sandbox Disputes"), name: "SandboxMirrorDisputes", icon: "mdi-scale-balance", if: () => hasOneOfAuthorities(["payments.read"]) },

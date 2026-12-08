@@ -356,11 +356,16 @@ pub fn resolve_storage_with_resources(
             {
                 settings.postgres.io_method = pg_budget.io_method;
             }
-            if config.database.pg_ram_gb.is_none()
-                && config.storage.postgres.ram_gb.is_none()
-                && overrides.postgres.ram_gb.is_none()
-            {
-                settings.postgres.ram_gb = Some(pg_budget.ram_share_gb);
+            if config.storage.postgres.ram_gb.is_none() && overrides.postgres.ram_gb.is_none() {
+                // `PG_RAM_GB` is the operator's PostgreSQL sizing budget (25% shared buffers /
+                // 75% effective cache). Without it, use the co-location-aware share derived from
+                // telemetry. Leaving `ram_gb` at `None` would silently fall back to the 32 GB
+                // reference profile (8 GiB shared buffers) on a small host.
+                settings.postgres.ram_gb = config
+                    .database
+                    .pg_ram_gb
+                    .map(u32::from)
+                    .or(Some(pg_budget.ram_share_gb));
             }
             if config.storage.postgres.max_connections.is_none()
                 && overrides.postgres.max_connections.is_none()
@@ -466,5 +471,48 @@ mod tests {
             "co-located 8GB box shouldn't grab 2GB+ for PG"
         );
         assert!(plan.pool_and_workers.pgbouncer_default_pool_size <= u32::from(pg.max_connections));
+    }
+
+    #[test]
+    fn pg_ram_gb_sizes_postgresql_instead_of_the_32gb_reference_profile() {
+        let mut cfg = PgctlConfig {
+            hosts: vec![Host {
+                name: "box-1".to_owned(),
+                address: "127.0.0.1".to_owned(),
+                roles: vec![Role::PgPrimary, Role::Core],
+                private_ip: "127.0.0.1".to_owned(),
+                ..Host::default()
+            }],
+            ..PgctlConfig::default()
+        };
+        cfg.database.pg_ram_gb = Some(4);
+        let mut tel = BTreeMap::new();
+        tel.insert(
+            "box-1".to_owned(),
+            HostTelemetry {
+                host: "box-1".to_owned(),
+                cpu_cores: 4,
+                ram_total_mb: 4096,
+                kernel_major: 6,
+                kernel_minor: 8,
+                liburing_present: true,
+                disk_type: DiskType::Ssd,
+                ..HostTelemetry::default()
+            },
+        );
+        let (settings, plan) = resolve_storage_with_resources(
+            &cfg,
+            &pg_deploy_config::StorageOverrides::default(),
+            &tel,
+        );
+        assert_eq!(settings.postgres.ram_gb, Some(4));
+        let memory = settings.postgres.memory();
+        assert_eq!(memory.shared_buffers, "1GB");
+        assert_eq!(memory.effective_cache_size, "3GB");
+        let pg = plan.hosts["box-1"].postgres.as_ref().expect("pg budget");
+        assert!(
+            pg.shared_buffers_mb < 1024,
+            "the cgroup share stays below the operator-sized shared buffers"
+        );
     }
 }

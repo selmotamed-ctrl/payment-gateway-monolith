@@ -71,12 +71,12 @@
 | `backend-rs/crates/pg-deploy-plan/src/metrics.rs` | 266 | 5 |
 | `backend-rs/crates/pg-deploy-plan/src/minio.rs` | 1823 | 12 |
 | `backend-rs/crates/pg-deploy-plan/src/mode.rs` | 277 | 1 |
-| `backend-rs/crates/pg-deploy-plan/src/nginx.rs` | 3267 | 18 |
+| `backend-rs/crates/pg-deploy-plan/src/nginx.rs` | 3291 | 18 |
 | `backend-rs/crates/pg-deploy-plan/src/object_storage.rs` | 2513 | 23 |
 | `backend-rs/crates/pg-deploy-plan/src/observability.rs` | 3031 | 27 |
 | `backend-rs/crates/pg-deploy-plan/src/plan.rs` | 1473 | 16 |
 | `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 150 | 2 |
-| `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 471 | 1 |
+| `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 519 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/service_env.rs` | 1112 | 9 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/audit_log.rs` | 708 | 4 |
@@ -822,6 +822,7 @@
 | `admin-front/src/lib/reportEngineSdk/sanitizer/ClientDomSanitizer.ts` | 247 | 9 |
 | `admin-front/src/lib/reportEngineSdk/utils/decimalFormat.ts` | 52 | 2 |
 | `admin-front/src/lib/reportEngineSdk/utils/inputValidation.ts` | 131 | 4 |
+| `admin-front/src/pages/__tests__/sandbox-availability.test.ts` | 25 | 3 |
 | `admin-front/src/pages/__tests__/vapor-render-reactivity.test.ts` | 158 | 4 |
 | `admin-front/src/pages/applications/applicationActions.ts` | 367 | 1 |
 | `admin-front/src/pages/dashboard/__tests__/metricLabels.test.ts` | 28 | 3 |
@@ -834,7 +835,7 @@
 | `admin-front/src/pages/settings/platform/components/evolutionDateTime.ts` | 110 | 5 |
 | `admin-front/src/pages/system/jobs-outbox/components/__tests__/MonitorTable.test.ts` | 31 | 2 |
 | `admin-front/src/pages/transactions/payloadRows.ts` | 189 | 2 |
-| `admin-front/src/state/api/index.ts` | 90 | 1 |
+| `admin-front/src/state/api/index.ts` | 97 | 1 |
 | `admin-front/src/utils/arabic.ts` | 92 | 1 |
 | `admin-front/src/utils/backupsGuard.ts` | 99 | 2 |
 | `admin-front/src/utils/reports/jsonSpec.ts` | 260 | 1 |
@@ -848,7 +849,7 @@
 | `merchant-front/src/lib/reportEngineSdk/sanitizer/ClientDomSanitizer.ts` | 247 | 9 |
 | `merchant-front/src/lib/reportEngineSdk/utils/decimalFormat.ts` | 52 | 2 |
 | `merchant-front/src/lib/reportEngineSdk/utils/inputValidation.ts` | 131 | 4 |
-| `merchant-front/src/state/api/index.ts` | 80 | 1 |
+| `merchant-front/src/state/api/index.ts` | 90 | 1 |
 | `merchant-front/src/utils/arabic.ts` | 92 | 1 |
 | `merchant-front/src/utils/security/__tests__/sessionToken.test.ts` | 39 | 3 |
 | `merchant-front/src/utils/security/amount.ts` | 11 | 1 |
@@ -959,7 +960,7 @@
 | `tests/unit/dark-overlay-colors.test.ts` | 16 | 1 |
 | `tests/unit/deploy-launcher.test.ts` | 19 | 2 |
 | `tests/unit/dispute-evidence.test.ts` | 101 | 7 |
-| `tests/unit/evolution-contracts.test.ts` | 278 | 8 |
+| `tests/unit/evolution-contracts.test.ts` | 284 | 8 |
 | `tests/unit/fresh-deploy-workflow.test.ts` | 105 | 11 |
 | `tests/unit/frontend-contracts.test.ts` | 140 | 6 |
 | `tests/unit/frontend-security-admin.test.ts` | 188 | 21 |
@@ -985,11 +986,11 @@
 | `tests/unit/report-preview-print-reset.test.ts` | 25 | 2 |
 | `tests/unit/report-ui-styles.test.ts` | 41 | 2 |
 | `tests/unit/session-vault-contracts.test.ts` | 166 | 6 |
-| `tests/unit/system-finalization.test.ts` | 94 | 5 |
+| `tests/unit/system-finalization.test.ts` | 96 | 5 |
 | `tests/unit/ui-2026-polish.test.ts` | 55 | 5 |
 | `tests/unit/ui-authorities.test.ts` | 76 | 4 |
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **986**
-- Total literal test declarations: **6445**
+- Total files: **987**
+- Total literal test declarations: **6449**

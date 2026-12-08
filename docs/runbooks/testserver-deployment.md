@@ -1,154 +1,166 @@
 # Single-host test-server deployment (102.203.203.96)
 
-Status: deployed and verified on 2026-12-03.
-Stack: Rust/ntex (`backend-rs/`), PostgreSQL 18, Redis/Valkey, nginx + Let's Encrypt.
-This is a **test** environment. It is not production-safe.
+Status: freshly redeployed and verified on 2026-12-08 (`v0.1.0-7aa7416f`, schema 48,
+73 migrations). This is a **test** environment and is not production-safe.
+
+The stack is deployed by `pgctl up` from one `.env` document; the old PM2/`pg-local-stack`
+layout is retired. The current host runs every tier, including the parallel Sandbox plane.
 
 ## Topology
 
 | Tier | What runs | Where |
 | :--- | :--- | :--- |
-| Database | PostgreSQL 18 (`postgresql@18-main`), Live/Sandbox/Audit/Log databases | `127.0.0.1:5432` |
-| Cache | Redis/Valkey (`redis-server`) | `127.0.0.1:6379` |
-| Core | Live + Sandbox `core-rs` (mTLS) | `127.0.0.1:4000`, `127.0.0.1:4005` |
-| Edges | `admin-edge`, `merchant-edge`, `checkout-edge` | `127.0.0.1:4101-4103` |
-| Fake Rails | `fake-rails-rs` + tester portal | `127.0.0.1:4104`, public `http://102.203.203.96:8444` |
-| Backup | `backup-daemon-rs` (pg-native) | `127.0.0.1:4090` (mTLS) |
-| Object vault | `object-storage-daemon-rs` | `127.0.0.1:4095` (mTLS) |
-| Portals | static SPA builds served by nginx | `443` |
-| UAT Studio | Bun server + SPA | `127.0.0.1:5299`, public `https://uat-pg-dev.duckdns.org` |
-| Mail sink | `scripts/local-mail-sink.py` (SMTP + inbox) | `127.0.0.1:1025`, `127.0.0.1:1080` |
+| Database | PostgreSQL 18.6, cluster `18/main`; Live, Sandbox, audit and log databases | `102.203.203.96:5432` (direct, no PgBouncer) |
+| Cache | Redis 8 over TLS/ACL (`rediss://`) | `127.0.0.1:6379` |
+| Core (Live) | `pg-core-back` (`core-rs`, mTLS) | `102.203.203.96:4000` |
+| Core (Sandbox) | `pg-core-sandbox` (`core-rs`, mTLS, `EXECUTION_PLANE=SANDBOX`) | `102.203.203.96:4005` |
+| Edges | `pg-admin-back`, `pg-merchant-back`, `pg-checkout-back` | `:4101`, `:4102`, `:4103` |
+| Fake Rails | `pg-fake-rails-back` + tester portal | `127.0.0.1:4104`, public `http://102.203.203.96:8444` |
+| Backup | `pg-backup-daemon` (pg-native, mTLS) | `:4090` |
+| Object vault | `pg-object-storage-daemon` (pgos1, mTLS, shared by Live/Sandbox) | `:4095` |
+| Portals | static SPA builds served by nginx | `https://admin-pg-dev.duckdns.org`, `https://merchant-pg-dev.duckdns.org`, `https://checkout-pg-dev.duckdns.org` |
+| UAT Studio | Bun server + SQLite + mail sink | `127.0.0.1:5299`, public `https://uat-pg-dev.duckdns.org` |
+| Mail sink | `scripts/local-mail-sink.py` | `127.0.0.1:1025` SMTP, `127.0.0.1:1080` inbox / UAT `/mail/` |
 
-Application directory: `/opt/pg/app` (user `pgdeploy`).
-Supervisor: `pg-local-stack.service` runs `pgctl local up --profile full`.
-Portals/UAT/mail: `pg-local-uat-studio.service`, `pg-local-mail-sink.service`; the SPA
-portals are served directly by nginx from `*/dist`.
+The Live and Sandbox cores share the Fake Rails emulator and the encrypted object vault. The
+vault's destructive orphan sweep is disabled on both cores (`OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false`)
+because the two control planes have separate `storage_objects` tables.
+
+PostgreSQL is deliberately tuned for the 4 GiB host: `shared_buffers=1GB`,
+`effective_cache_size=3GB`, `work_mem=8MB`, `maintenance_work_mem=256MB`,
+`max_connections=150`. The deploy derives this from `PG_RAM_GB=4`; the values live in
+`/etc/postgresql/18/main/postgresql.auto.conf`.
+
+Application releases live in `/opt/pg/releases/<release>` with `/opt/pg/current` pointing at the
+active one. Portal releases live in `/var/www/pg-{admin,merchant,checkout,fake-rails}/releases/<release>`
+with the per-portal `current` symlink switched by nginx.
 
 ## Public URLs
 
 | Portal | URL | Certificate |
 | :--- | :--- | :--- |
-| Admin | `https://admin-pg-dev.duckdns.org` | Let's Encrypt SAN |
-| Merchant | `https://merchant-pg-dev.duckdns.org` | Let's Encrypt SAN |
-| Checkout | `https://checkout-pg-dev.duckdns.org` | Let's Encrypt SAN |
-| UAT Studio | `https://uat-pg-dev.duckdns.org` | Let's Encrypt SAN |
-| Fake Rails tester | `http://102.203.203.96:8444` | HTTP (by agreement) |
+| Admin | `https://admin-pg-dev.duckdns.org` | Let's Encrypt (admin vhost) |
+| Merchant | `https://merchant-pg-dev.duckdns.org` | Let's Encrypt (SAN) |
+| Checkout | `https://checkout-pg-dev.duckdns.org` | Let's Encrypt (SAN) |
+| UAT Studio | `https://uat-pg-dev.duckdns.org` | Let's Encrypt (basic auth) |
+| Fake Rails tester | `http://102.203.203.96:8444` | HTTP (test only) |
 
-The SAN certificate is `/etc/letsencrypt/live/merchant-pg-dev.duckdns.org/` and covers all four
-names. Renewal is certbot's systemd timer; the deploy hook runs `nginx -t` before reloading.
+The merchant certificate covers `merchant-pg-dev`, `checkout-pg-dev`, `admin-pg-dev` and
+`uat-pg-dev`; the admin/checkout/uat certificates also exist individually. Renewal is the
+pgctl-managed `pg-certbot-renew.timer` (03:00 and 15:00, reload hook validated with `nginx -t`).
 
-## First-run order (already executed)
+## Source of truth
 
-1. Wipe the old PostgreSQL cluster, Redis data and the old `/var/www/pg-*`, `/opt/pg-*`,
-   PM2/systemd units and nginx `pg-*` vhosts.
-2. Install packages, configure PostgreSQL/Redis, create roles/databases.
-3. `pgctl pki dev` (local PKI) and copy `.local/certs` to the host.
-4. `pgctl config import` → `pgctl.toml` + `secrets.env`, then validate/plan.
-5. `pgctl deploy --strategy local-build --no-build --no-restart --with-portals --with-uat`
-   (builds locally and copies the stripped binaries, `share/db`, portals and UAT).
-6. `core-rs migrate deploy` for Live and Sandbox, `migrate audit deploy`, `migrate log deploy`.
-7. Grant `pgw_app`/`pgw_worker_rt` to `pgw_app_login` and `BYPASSRLS` (local test shortcut).
-8. Start `pg-local-stack`, then `seed base`, `seed fake-rails`, and
-   `seed synthetic --profile COMPACT`.
-9. Create the dev/admin users.
-10. Start the mail sink and UAT, install nginx vhosts and the SAN certificate.
+`deploy/deploy.testserver.env` (operator machine, mode 0600, git-ignored) is the single source of
+truth. It includes the target host, SSH and sudo material, domains, TLS, PostgreSQL/Redis,
+object vault, pg-native backups, Fake Rails, seeds, UAT/mail sink, and:
+
+```dotenv
+SANDBOX_ENABLED=true
+SANDBOX_DB_NAME=payment_gateway_sandbox
+PGBOUNCER_ENABLED=false
+PG_RAM_GB=4
+PG_MAX_CONNECTIONS=150
+PG_WORK_MEM_MB=8
+```
+
+`deploy/.pgctl-state/pg-testserver/` holds the generated secrets (`secrets.env`, `secrets.age`),
+the internal PKI, checkpoints and the compiled plan. Losing it invalidates the DB passwords,
+the object-storage KEK and the internal CA.
+
+## Fresh deploy
+
+```bash
+# Local preflight and plan (no remote mutations)
+backend-rs/target/release/pgctl config validate --env deploy/deploy.testserver.env
+backend-rs/target/release/pgctl plan --env deploy/deploy.testserver.env
+
+# Build the release locally, then run the 16-stage deploy
+PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.testserver.env \
+  --fresh --force-fresh --accept-new-host-keys --with-portals --with-uat --yes
+```
+
+The deploy provisions PostgreSQL/Redis/object storage/backups, applies Live and Sandbox
+migrations, seeds base data, creates dev users, syncs Fake Rails, deploys the portals/UAT and runs
+`pg-certbot-renew.timer` and the mail sink. A fresh run refuses a host with existing data unless
+`--force-fresh` is passed; the wipe takes a pre-clean dump under `/var/lib/pg-backup/pre-wipe-backups`.
 
 ## Redeploy after a code change
 
-The deployment engine's default strategy builds locally and copies the artifacts. The server
-does not need a Rust toolchain:
-
 ```bash
-cd /home/salem/payment-gateway-monolith
-PGCTL_SUDO_PASSWORD='<sudo password>' \
-  backend-rs/target/release/pgctl deploy \
-    --file .local/pgctl-test/pgctl.toml \
-    --known-hosts .local/pgctl-test/known_hosts \
-    --with-portals --with-uat --execute
+PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.testserver.env \
+  --update --accept-new-host-keys --with-portals --with-uat --yes
 ```
 
-`--no-restart` copies without starting the stack (use it for a first migration/seed run).
-`--strategy remote-build` uploads `backend-rs/` and compiles on the host instead.
+Use `--skip-build` when the Rust binaries and portal `dist/` directories are already current.
+`--only=admin,merchant,portals,nginx` deploys only the portals/edge vhosts.
+
+## Sandbox plane
+
+- `payment_gateway_sandbox` is owned by `gw_core_user` and stamped
+  `system_execution_plane.plane = SANDBOX`; it has the full 73-migration schema and the same
+  reference catalog as Live.
+- `pg-core-sandbox` runs on `:4005` with the same KMS/object-vault/Fake Rails credentials.
+- The admin, merchant and checkout edges receive
+  `SANDBOX_CORE_BACK_URLS=https://102.203.203.96:4005`; the checkout edge routes `sbx_` links to
+  the Sandbox core.
+- Portals read `sandboxEnabled` from `/runtime-config.js`; a deployment without a Sandbox core
+  hides the Sandbox UI and refuses direct routes instead of issuing doomed `503` calls.
+- Demo data: the dev merchant has `Sandbox Primary LYD Wallet` (3,000.00 LYD), one application,
+  three `sbx_` links and 20 seeded payments. `POST /api/v1/merchant/sandbox/seed-demo` and
+  `/seed-history` recreate/refresh it.
+
+## UAT
+
+The UAT Studio is deployed with basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
+`UAT_STUDIO_BASIC_AUTH_PASSWORD` in the deploy env) and a public-URL run:
+
+| Field | Value |
+| :--- | :--- |
+| Run | `run-test-server-20261208` — “Test Server — Full UAT (all features)” |
+| Admin | `https://admin-pg-dev.duckdns.org` |
+| Merchant | `https://merchant-pg-dev.duckdns.org` |
+| Checkout | `https://checkout-pg-dev.duckdns.org` |
+| Fake Rails | `http://102.203.203.96:8444` |
+| Cores | `https://102.203.203.96:4000`, `https://102.203.203.96:4005` |
+| Vault / backup | `https://102.203.203.96:4095`, `https://102.203.203.96:4090` |
+| Mail | `https://uat-pg-dev.duckdns.org/mail/` |
+
+The run probe is 15/15: all four edge APIs, both cores, both daemons, PostgreSQL, Redis, the mail
+inbox and all four portals. The UAT catalog currently has 17 acts, 70 steps and 485 checks.
 
 ## Health and smoke
 
 ```bash
-sudo systemctl status pg-local-stack pg-local-uat-studio pg-local-mail-sink --no-pager
-sudo journalctl -u pg-local-stack -n 100 --no-pager
-tail -f /opt/pg/app/.local/pgctl-local/logs/pg-core-back.log
+sudo systemctl status pg-core-back pg-core-sandbox pg-admin-back pg-merchant-back \
+  pg-checkout-back pg-fake-rails-back pg-backup-daemon pg-object-storage-daemon \
+  pg-uat-studio pg-mail-sink nginx postgresql@18-main redis-server --no-pager
 
-# loops are loopback; use the client certificates for core/backup/vault
-C=/opt/pg/app/.local/certs
-curl -s --cacert $C/internal-ca.crt --cert $C/pg-client.crt --key $C/pg-client.key \
-  https://127.0.0.1:4000/health
-curl -s --cacert $C/internal-ca.crt --cert $C/object-storage-client.crt \
-  --key $C/object-storage-client.key https://127.0.0.1:4095/v1/health
-curl -s --cacert $C/internal-ca.crt --cert $C/backup-client.crt \
-  --key $C/backup-client.key https://127.0.0.1:4090/health
+# Public portals
+for u in https://admin-pg-dev.duckdns.org https://merchant-pg-dev.duckdns.org \
+         https://checkout-pg-dev.duckdns.org https://uat-pg-dev.duckdns.org; do
+  curl -fsS -o /dev/null -w "$u %{http_code}\n" "$u"
+done
+curl -fsS -o /dev/null -w 'fake-rails %{http_code}\n' http://102.203.203.96:8444/health
 
-# UAT probe: 15/15 expected
-curl -sS -X POST http://127.0.0.1:5299/api/runs/run-local-default/probe \
+# mTLS endpoints from the operator PKI (core, vault, backup)
+PKI=deploy/.pgctl-state/pg-testserver/pki
+curl -sS --cacert "$PKI/internal-ca.crt" --cert "$PKI/pg-client.crt" \
+  --key "$PKI/pg-client.key" https://102.203.203.96:4000/health
+curl -sS --cacert "$PKI/internal-ca.crt" --cert "$PKI/object-storage-client.crt" \
+  --key "$PKI/object-storage-client.key" https://102.203.203.96:4095/v1/health
+curl -sS --cacert "$PKI/internal-ca.crt" --cert "$PKI/backup-client.crt" \
+  --key "$PKI/backup-client.key" https://102.203.203.96:4090/health
+
+# UAT probe (server-local)
+curl -fsS -X POST http://127.0.0.1:5299/api/runs/run-test-server-20261208/probe \
   -H 'content-type: application/json' -d '{}'
 ```
 
-Backups: full weekly / delta daily, restore drill weekly, repository under
-`/opt/pg/app/.local/pgctl-local/backup/repo`, encrypted with `BACKUP_ENCRYPTION_KEY_HEX`.
-
-## Files to back up (persist the deployment)
-
-Treat these as the deployment's state. Losing the CA, KEK/keyring, or DB passwords makes
-existing encrypted data unrecoverable.
-
-| Path | Why |
-| :--- | :--- |
-| `deploy/deploy.env.testserver.local` (operator machine, mode 600) | all inputs and generated secrets (git-ignored) |
-| `.local/pgctl-test/pgctl.toml`, `.local/pgctl-test/secrets.env`, `.local/pgctl-test/known_hosts` | local generated state used by redeploys |
-| `/opt/pg/app/.local/pgctl-local/pgctl.toml` | desired state on the server |
-| `/opt/pg/app/.local/pgctl-local/secrets.env` | all secret values resolved by services |
-| `/opt/pg/app/.local/pgctl-local/migrate.env` | owner/audit/log URLs and seed/object-storage environment |
-| `/opt/pg/app/.local/pgctl-local/uat.env` | UAT database URLs |
-| `/opt/pg/app/.local/pgctl-local/release.json` | deployed release id |
-| `/opt/pg/app/.local/certs/` | internal CA, intermediate, all client/server keys |
-| `/opt/pg/app/.local/pgctl-local/backup/` | encrypted pg-native repository, catalog, WAL spool |
-| `/opt/pg/app/.local/pgctl-local/object-storage/` | encrypted shared object vault (KYB, reconciliation, reports) |
-| `/opt/pg/app/.local/pgctl-local/uat-studio.sqlite` | UAT progress (optional, regenerable) |
-| `/etc/letsencrypt/` | public Let's Encrypt certificate and renewal configuration |
-| `/etc/nginx/sites-available/pg-test.conf` | public and loopback vhosts |
-| `/etc/systemd/system/pg-local-{stack,mail-sink,uat-studio}.service` | supervisors |
-| PostgreSQL dumps of Live/Sandbox/Audit/Log | data backup outside the encrypted repository |
-
-Critical secret values inside `secrets.env`/`deploy.env.testserver.local`:
-`KMS_MASTER_KEY`, `PG_DB_PASSWORD`, `PG_APP_PASSWORD`, `PG_REPLICATION_PASSWORD`,
-`AUDIT_DB_PASSWORD`, `LOG_DB_PASSWORD`, `REDIS_PASSWORD`, `BACKUP_ENCRYPTION_KEY_HEX`,
-`OBJECT_STORAGE_KEK_KEYRING`, `FAKE_RAILS_ADMIN_PASSWORD`, `FAKE_RAILS_JWT_SECRET`,
-`FAKE_RAILS_SEEDER_TOKEN`, `FAKE_RAILS_CONTROL_TOKEN`.
-The `pgctl pki dev` CA and the object/backup keys are **not** in the database dump; back them
-up separately.
-
-## GitHub Actions deploys and PKI
-
-The fresh workflow runs on an ephemeral runner. The internal CA is long-lived state, so the
-workflow restores it from the repository secret `DEPLOY_PKI_TAR` and fails closed at preflight if
-the target already has a different CA. Do not generate a new CA per run: that invalidates every
-existing client certificate and the next deploy with the old local PKI fails with
-`invalid peer certificate: BadSignature`.
-
-Create or refresh the secret from the operator PKI:
-
-```bash
-./scripts/pki-export-secret.sh deploy/pki --out /tmp/pki.b64
-# GitHub -> Settings -> Secrets and variables -> Actions -> DEPLOY_PKI_TAR
-# paste the single line, then remove /tmp/pki.b64
-```
-
-`rotate_certs=true` on the workflow is the only intentional way to replace the CA; it reissues
-every leaf and should be used only for recovery. The workflow also forces
-`AUTO_GENERATE_MISSING_SECRETS=false`, so KMS/KEK/backup/database keys must be present in
-`DEPLOY_ENV`; otherwise the run stops before mutation instead of creating keys that die with the
-runner.
-
-`deploy/deploy.env.testserver.local` is operator-local: it is untracked and mode 0600. If an older
-copy was ever committed, treat every secret in it as exposed and rotate it.
+Last verified: full backup `a7047f30-4307-48b7-857d-65440a060e54` PASSED (50,570,716 bytes;
+local repo, Redis and 614 object-vault blobs); latest restore drill
+`b7e17396-c5b2-4da3-9267-1c4d13bc433c` PASSED (65,177 journal lines, `0.0000` drift, 0 shard
+mismatches, 0 broken audit links, 614 restored objects, 10/10 decrypted samples).
 
 ## Test accounts
 
@@ -160,20 +172,16 @@ roles, MFA off, maker + checker and the full admin authority set.
 | Admin | `alaa@pg.dev`, `ayoub@pg.dev`, `moatasem@pg.dev`, `salem@pg.dev` |
 | Admin (dev) | `dev-admin@payment-gateway.local`, `dev-checker@payment-gateway.local` |
 | Merchant | `dev-merchant@payment-gateway.local` |
-| Fake Rails tester | `tester_admin` (password in `secrets.env`) |
+| Fake Rails tester | `tester_admin` (same dev password) |
 
-## Known follow-ups
+## Known test-environment caveats
 
-- The admin portal is intentionally public at `https://admin-pg-dev.duckdns.org`; the admin
-  edge `LAN_ALLOWED_CIDRS` was opened to `0.0.0.0/0,::/0` for this test deployment. Restore a
-  private allowlist if the box ever holds real data.
-- `pgw_audit_writer`/`pgw_log_writer` were not created (owner roles write the audit/log
-  databases). The migration logs this as a notice, not a failure.
-- A `COMMUNICATION_UNCONFIGURED` P2 case can be raised when a seeded merchant notification has
-  no encrypted recipient address. The email channel and Mail sink are configured (merchant
-  sign-in and verification work); the case is seed-data noise and can be acknowledged.
-- The UAT DNS record was corrected to `102.203.203.96` on 2026-12-03; local resolvers may cache
-  the old address until the 60 s TTL expires.
-- ClamAV was not installed; `KYB_SCANNER_MODE=eicar` is the test scanner.
-- The deployment uses `PGBOUNCER_ENABLED=false`; add PgBouncer and the `pgw_session` alias before
-  any production use.
+- The admin portal is intentionally public at `https://admin-pg-dev.duckdns.org`; restore a
+  private allowlist if the box ever holds real data. MFA is off for the seeded test accounts.
+- PgBouncer is disabled on this co-located host (`PGBOUNCER_ENABLED=false`); production and
+  multi-host deployments keep the pooler.
+- `KYB_SCANNER_MODE=eicar`; a real ClamAV daemon is not installed on the 4 GiB test host.
+- The Fresh deploy's admin/merchant login rate limiter is per address (10 attempts/15 minutes).
+  Restart `pg-admin-back` to clear the in-memory bucket, or wait for the window.
+- The Sandbox “sync from Live” UI is a reference-data synchronization path; the deploy keeps the
+  sandbox catalog fresh, but operator-customised Live reference data is not automatically copied.

@@ -1,6 +1,7 @@
 import { computed } from "vue";
 import { hasOneOfAuthorities } from "@/state/user";
 import { resolveRouteRequirement } from "@/utils/routeAuthorities";
+import { isSandboxEnabled } from "@/constants/env";
 
 const canOpenRoute = (name: string): boolean => {
     const requirement = resolveRouteRequirement(name);
@@ -344,6 +345,7 @@ export const useSections = () => {
         {
             title: t("Sandbox & Fake Rails"),
             icon: "mdi-flask-outline",
+            if: () => isSandboxEnabled(),
             routes: [
                 {
                     label: t("Sandbox Overview"),
@@ -368,6 +370,7 @@ export const useSections = () => {
         {
             title: t("Sandbox Live Mirror"),
             icon: "mdi-monitor-multiple",
+            if: () => isSandboxEnabled(),
             routes: [
                 { label: t("Sandbox Merchants"), name: "SandboxMirrorMerchants", icon: "mdi-storefront-outline" },
                 { label: t("Sandbox Wallets"), name: "SandboxMirrorWallets", icon: "mdi-wallet-outline" },

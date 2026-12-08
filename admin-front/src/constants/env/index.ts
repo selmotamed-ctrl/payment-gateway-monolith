@@ -21,6 +21,21 @@ export const areChecklistsVisible = () => {
     );
 };
 
+/**
+ * Whether this deployment has a parallel Sandbox core (`runtime-config.js` `sandboxEnabled`).
+ *
+ * The Sandbox is a separate execution plane with its own core and database. When the deploy has no
+ * sandbox, every `/api/v1/admin/sandbox/*` call answers `503 SANDBOX_NODE_UNAVAILABLE`; the portal
+ * must not render the Sandbox menu or fire those requests. Fail closed when the runtime flag is
+ * absent (a bare Vite dev server), and let local developers opt in with
+ * `VITE_SANDBOX_ENABLED=true`.
+ */
+export const isSandboxEnabled = (): boolean => {
+    const runtimeConfig = typeof window === "undefined" ? undefined : window.__PG_RUNTIME_CONFIG__;
+    if (typeof runtimeConfig?.sandboxEnabled === "boolean") return runtimeConfig.sandboxEnabled;
+    return isEnabled(import.meta.env.VITE_SANDBOX_ENABLED, false);
+};
+
 /** Public checkout URL that hosts `/verify/certificate/<publicId>`; empty when not configured. */
 export const academyCertificateVerifyUrl = (): string => {
     const runtimeConfig = typeof window === "undefined" ? undefined : window.__PG_RUNTIME_CONFIG__;

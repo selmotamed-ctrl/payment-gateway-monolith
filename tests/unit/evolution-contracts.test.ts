@@ -250,8 +250,14 @@ describe("Evolution v2 core contracts", () => {
         expect(inbound).toContain('"async_inbound_v2"');
         expect(inbound).toContain("feature_enabled(");
 
-        const search = read("backend-rs/bins/core-rs/src/routes/search/providers.rs");
-        expect(search).toContain('feature_flag_enabled(pool, "arabic_fts_search"');
+        // Campaign v2 reads the flag once per search request in the route module and hands the
+        // evaluated boolean to the providers (`set_arabic_fts_enabled`), instead of calling the
+        // evaluator from every provider.
+        const search = read("backend-rs/bins/core-rs/src/routes/search.rs");
+        expect(search).toContain('feature_flag_enabled(');
+        expect(search).toContain('"arabic_fts_search"');
+        const providers = read("backend-rs/bins/core-rs/src/routes/search/providers.rs");
+        expect(providers).toContain("set_arabic_fts_enabled");
 
         // `feature_flag_enabled` is the shared evaluator (not a bare enabled-column read).
         const adminEvolution = read("backend-rs/bins/core-rs/src/routes/admin_evolution.rs");

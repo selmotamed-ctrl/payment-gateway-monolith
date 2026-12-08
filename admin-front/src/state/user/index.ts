@@ -3,7 +3,7 @@ import router from "@/router";
 import { nextTick, ref } from "vue";
 import { getBaseUrl } from "@/constants/baseUrl";
 import { urlsMap } from "@/constants/urlsMap";
-import { revokeServerSession } from "@/utils/security/sessionToken";
+import { revokeServerSession, sessionHeaders } from "@/utils/security/sessionToken";
 import { mapHasAllAuthorities, mapHasAuthority, type AdminRole } from "@/utils/authorities";
 
 export type AdminUserInfo = {
@@ -73,6 +73,30 @@ export const getUserStateFromLocalStorage = (): UserState | null => {
         localStorage.removeItem(userStorageKey);
         return null;
     }
+};
+
+/**
+ * Validate the stored session against the Live core before the first protected route renders.
+ *
+ * A deployment can replace the database (fresh deploy) while a browser still holds the old token;
+ * without this check every page component fires its own request and the console fills with 401s
+ * before the response interceptor redirects. One `/auth/me` probe turns that into a single
+ * redirect. Network failures do not sign the user out.
+ */
+let bootSessionValidation: { token: string; promise: Promise<boolean> } | null = null;
+
+export const validateLiveSession = (token: string): Promise<boolean> => {
+    if (!token) return Promise.resolve(false);
+    if (bootSessionValidation?.token === token) return bootSessionValidation.promise;
+    const promise = fetch(`${getBaseUrl()}/v1/admin/auth/me`, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { ...sessionHeaders(token), "X-Client-Channel": "admin" },
+    })
+        .then((response) => response.status !== 401)
+        .catch(() => true);
+    bootSessionValidation = { token, promise };
+    return promise;
 };
 
 export const user = ref<null | UserState>(getUserStateFromLocalStorage());
