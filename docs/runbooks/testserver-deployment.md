@@ -117,7 +117,7 @@ The UAT Studio is deployed with basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
 
 | Field | Value |
 | :--- | :--- |
-| Run | `run-test-server-20261208` — “Test Server — Full UAT (all features)” |
+| Runs | `run-test-server-20261208` — “Test Server — Full UAT (all features)”; `run-ayoub`, `run-salem`, `run-moatasem` — per-tester full tracks with the same public URLs |
 | Admin | `https://admin-pg-dev.duckdns.org` |
 | Merchant | `https://merchant-pg-dev.duckdns.org` |
 | Checkout | `https://checkout-pg-dev.duckdns.org` |
@@ -126,8 +126,11 @@ The UAT Studio is deployed with basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
 | Vault / backup | `https://102.203.203.96:4095`, `https://102.203.203.96:4090` |
 | Mail | `https://uat-pg-dev.duckdns.org/mail/` |
 
-The run probe is 15/15: all four edge APIs, both cores, both daemons, PostgreSQL, Redis, the mail
-inbox and all four portals. The UAT catalog currently has 17 acts, 70 steps and 485 checks.
+The run probe is 15/15 for each track: all four edge APIs, both cores, both daemons, PostgreSQL,
+Redis, the mail inbox and all four portals. The UAT catalog currently has 17 acts, 70 steps and
+485 checks. `deploy/deploy.testserver.env` sets
+`UAT_STUDIO_TRACKS=ayoub,salem,moatasem`, so a future deploy recreates the per-tester runs
+idempotently (the full run is also retained).
 
 ## Health and smoke
 
