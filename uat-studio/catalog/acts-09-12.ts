@@ -40,9 +40,9 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Start the full local stack with `./scripts/codespaces-start.sh start full` and print the generated dev logins with `./scripts/codespaces-start.sh credentials`.",
-          "Sign in to the Admin Portal at `http://localhost:5101` using the Maker admin account (`dev-admin@payment-gateway.local`). Open Maildev at `http://127.0.0.1:1080` if you need a one-time login code.",
-          "Open a second private/incognito browser window signed in to `http://localhost:5101` as the Checker admin (`dev-checker@payment-gateway.local`) so you can approve four-eyes requests without logging out.",
+          "Confirm your target environment's URLs and hosts are configured in UAT Studio's Run Settings and that the deployed Admin Portal (`{{adminFront}}`) is reachable.",
+          "Sign in to the Admin Portal at `{{adminFront}}` using a Finance Maker admin account provisioned for your target environment. Check your email or test mail inbox (`{{maildev}}`) if MFA or one-time login codes are delivered there.",
+          "Open a second private/incognito browser window signed in to `{{adminFront}}` using an independent Finance Checker admin account provisioned for your environment so you can approve four-eyes requests without logging out.",
           "If no merchants or sample pricing rows exist yet, run the Sandbox Demo Merchant Seed (`sbx-seed-demo`) or Compact Synthetic Seeder (`cli-seed-synthetic-compact`) from the Data Lab first.",
         ],
         glossary: [
@@ -97,7 +97,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify that both pricing tabs render cleanly with seeded records, status filters, and merchant/rail scope badges.",
             howTo: [
-              "In the Admin Portal (`http://localhost:5101`), open the left sidebar under Finance and click Pricing (or visit `http://localhost:5101/finance/pricing`).",
+              "In the Admin Portal (`{{adminFront}}`), open the left sidebar under Finance and click Pricing (or visit `{{adminFront}}/finance/pricing`).",
               "Inspect the Commission Profiles tab and toggle the status filter between Active and Expired.",
               "Click the Velocity Rules tab and confirm seeded velocity limits appear with currency, window, and scope badges.",
               "Open your browser DevTools Console and Network tab to confirm there are no 4xx/5xx errors.",
@@ -170,7 +170,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Prove that rolling velocity limits count accurately in Redis and obey the configured failure policy if Redis becomes unreachable.",
             howTo: [
-              "Run the backend velocity unit/integration tests from the repo root to verify Redis window counting alongside `local-fallback`, `fail-open`, and `fail-closed` policies.",
+              "From your operator workstation / repo checkout, run the backend velocity unit/integration tests below to verify Redis window counting alongside `local-fallback`, `fail-open`, and `fail-closed` policies.",
               "Check the test output to confirm that exceeding the rolling count/amount blocks new attempts, `local-fallback` continues counting in memory when Redis is down, `fail-open` allows attempts, and `fail-closed` rejects with a velocity-unavailable error.",
             ],
             command: "cd backend-rs && cargo test --workspace velocity",
@@ -184,10 +184,10 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Complete the four-eyes cycle in the Checker window and verify both rules transition state cleanly with audit records.",
             howTo: [
-              "Switch to your private browser window signed in as the Checker (`dev-checker@payment-gateway.local`) and open `http://localhost:5101/approvals`.",
+              "Switch to your private browser window signed in as the independent Finance Checker and open `{{adminFront}}/approvals`.",
               "Open the pending Commission Profile approval, review the before/after diff, complete the confirmation checklist, and click Approve.",
               "Repeat for the pending Velocity Rule approval.",
-              "Return to `http://localhost:5101/finance/pricing` and verify both changes are now active/expired as approved.",
+              "Return to `{{adminFront}}/finance/pricing` and verify both changes are now active/expired as approved.",
             ],
             expectedOutcome:
               "Both approvals execute natively on `core-rs`, update the pricing/velocity tables atomically, and record immutable audit entries.",
@@ -223,9 +223,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["profit.read", "liquidity.read"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`) and at least one payment or synthetic dataset is seeded (run `cli-seed-synthetic-compact` or `sbx-seed-history` from Data Lab if the ledger is empty).",
-          "Sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
-          "Have a terminal open at the repository root with `psql` available so you can run the rolled-back PostgreSQL append-only proof and the dry-run partition check.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and at least one payment or synthetic dataset is populated (run `cli-seed-synthetic-compact` or `sbx-seed-history` from Data Lab if the ledger is empty).",
+          "Sign in to the Admin Portal at `{{adminFront}}` using a Finance / Treasury Analyst admin account provisioned for your environment.",
+          "Have SSH access to the deployed server (`ssh <user>@{{serverHost}}`) with `sudo` privileges so you can run the rolled-back PostgreSQL append-only proof and the dry-run partition check against the deployed `core-rs` service.",
         ],
         glossary: [
           {
@@ -268,7 +268,7 @@ export const ACTS_09_12: StoryAct[] = [
           guideRefs: ["b08-05", "b08-11", "b03-13"],
           academyRefs: ["m6", "l-m6-1", "l-m6-3", "lab-ledger-balancing"],
           watchOutFor: [
-            "Always run `cargo run -p core-rs -- ledger repair-default-partition` in dry-run mode first (without `--apply`), because `--apply` takes an exclusive lock on the default partition.",
+            "Always run the deployed `core-rs` binary's `ledger repair-default-partition` command in dry-run mode first (without `--apply`), because `--apply` takes an exclusive lock on the default partition.",
             "Raw-SQL ledger posting is mandatory (`DEV-063`): setting `LEDGER_RAW_SQL=false` is intentionally rejected at boot so no slower or non-currency-scoped posting path can run.",
           ],
         },
@@ -280,7 +280,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm the ledger screen lists balanced postings across currencies and GL categories with exact dirham formatting.",
             howTo: [
-              "In the Admin Portal, open Finance → Journal Entries (`http://localhost:5101/finance/journal-entries`).",
+              "In the Admin Portal, open Finance → Journal Entries (`{{adminFront}}/finance/journal-entries`).",
               "Use the currency filter to toggle between `LYD` and `USD`, and filter by reference type and GL account type.",
               "Sample entries across Merchant Wallet, Gateway Clearing, Platform Income, Fee Expense, Treasury, AML Hold, Chargeback Reserve, and Suspense.",
               "Check that LYD amounts display clean 3-decimal dirham precision with no rounding artifacts like `.000000001`.",
@@ -322,7 +322,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Check the top summary card for zero unbalanced entries and export the ledger view through the shared Excel pipeline.",
             howTo: [
-              "Close the drawer and examine the summary card at the top of `http://localhost:5101/finance/journal-entries`.",
+              "Close the drawer and examine the summary card at the top of `{{adminFront}}/finance/journal-entries`.",
               "Confirm Debit Total equals Credit Total per currency and that the Unbalanced Entries counter reads `0` (this check counts both mismatched totals and 0-line entries as unbalanced).",
               "Click Export XLSX, save the downloaded `.xlsx` file, and open it (or inspect it with a spreadsheet viewer) to verify columns and totals match the table.",
             ],
@@ -336,11 +336,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Attempt direct SQL edits against `journal_entries` and `journal_lines` inside rolled-back transactions to confirm database-level immutability.",
             howTo: [
-              "Run the command below in your terminal (it executes inside `BEGIN ... ROLLBACK` so nothing can change even if a trigger were missing).",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the command block below. It auto-discovers `DATABASE_URL` (and TLS credentials if configured) from the running `pg-core-back*` systemd unit and executes inside `BEGIN ... ROLLBACK` so nothing can change even if a trigger were missing.",
               "Verify PostgreSQL rejects both the `UPDATE` on `journal_entries` and the `DELETE` on `journal_lines` with an append-only error message.",
             ],
             command:
-              "psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; UPDATE journal_entries SET description = 'tamper-test' WHERE id = (SELECT id FROM journal_entries LIMIT 1); ROLLBACK;\" && psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; DELETE FROM journal_lines WHERE id = (SELECT id FROM journal_lines LIMIT 1); ROLLBACK;\"",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nDB_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=DATABASE_URL://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nDB_URL=$([ -n \"$DB_CRED\" ] && sudo cat \"$DB_CRED\" || sudo grep -h '^DATABASE_URL=' \"$ENV_FILE\" | cut -d= -f2- | head -n1)\nDB_CA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-ca://p' | tail -n1)\nDB_CERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-cert://p' | tail -n1)\nDB_KEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-key://p' | tail -n1)\nsudo env ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} psql \"$DB_URL\" -v ON_ERROR_STOP=1 -c \"BEGIN; UPDATE journal_entries SET description = 'tamper-test' WHERE id = (SELECT id FROM journal_entries LIMIT 1); ROLLBACK;\"\nsudo env ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} psql \"$DB_URL\" -v ON_ERROR_STOP=1 -c \"BEGIN; DELETE FROM journal_lines WHERE id = (SELECT id FROM journal_lines LIMIT 1); ROLLBACK;\"",
             expectedOutcome:
               "PostgreSQL aborts both commands with an append-only trigger exception; zero rows are modified or deleted.",
           },
@@ -351,12 +351,12 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `JournalPartitionWorker` pre-created upcoming monthly tables and zero rows are stranded in the overflow partition.",
             howTo: [
-              "Run the read-only dry-run partition command below (do NOT add `--apply`).",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the read-only dry-run partition command below using the deployed `core-rs` binary (do NOT add `--apply`).",
               "Confirm the output shows upcoming `journal_lines_YYYY_MM` monthly partitions exist and `0` rows are stranded in `journal_lines_default`.",
-              "Optionally check `/cases` in the Admin Portal to confirm no P1 `ledger.partition.default_rows` incident case is open.",
+              "Optionally check `{{adminFront}}/cases` in the Admin Portal to confirm no P1 `ledger.partition.default_rows` incident case is open.",
             ],
             command:
-              "cd backend-rs && cargo run -p core-rs -- ledger repair-default-partition",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCORE_BIN=$(systemctl cat \"$UNIT\" | sed -n 's/^ExecStart=//p' | tail -n1 | awk '{print $1}')\nDB_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=DATABASE_URL://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nDB_URL=$([ -n \"$DB_CRED\" ] && sudo cat \"$DB_CRED\" || sudo grep -h '^DATABASE_URL=' \"$ENV_FILE\" | cut -d= -f2- | head -n1)\nDB_CA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-ca://p' | tail -n1)\nDB_CERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-cert://p' | tail -n1)\nDB_KEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-key://p' | tail -n1)\nsudo env DATABASE_URL=\"$DB_URL\" ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} \"$CORE_BIN\" ledger repair-default-partition",
             expectedOutcome:
               "Future monthly partitions exist, `journal_lines_default` contains 0 stranded rows, and the dry-run command exits with code 0.",
           },
@@ -367,7 +367,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm the backend refuses to start with `LEDGER_RAW_SQL=false` (documented behavior DEV-063) and always scopes account lookups by currency.",
             howTo: [
-              "Run the ledger test suite command below to verify the `LEDGER_RAW_SQL=false` startup rejection (`LEDGER_RAW_SQL_REQUIRES_RAW_PATH`) and currency-scoped posting templates.",
+              "From your operator workstation / repo checkout, run the ledger test suite command below to verify the `LEDGER_RAW_SQL=false` startup rejection (`LEDGER_RAW_SQL_REQUIRES_RAW_PATH`) and currency-scoped posting templates.",
               "Check the test output for green results across balanced posting scenarios and raw-SQL enforcement.",
             ],
             command: "cd backend-rs && cargo test -p pg-ledger",
@@ -404,9 +404,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["profit.read", "liquidity.read"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and ledger data is populated (`cli-seed-synthetic-compact` in Data Lab if needed).",
-          "Sign in to the Admin Portal at `http://localhost:5101` as Maker (`dev-admin@payment-gateway.local`).",
-          "Keep your second private browser window signed in as Checker (`dev-checker@payment-gateway.local`) in case you test a four-eyes shard rebaseline approval.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and ledger data is populated (`cli-seed-synthetic-compact` in Data Lab if needed).",
+          "Sign in to the Admin Portal at `{{adminFront}}` as a provisioned Finance Maker admin account.",
+          "Keep your second private browser window signed in to `{{adminFront}}` as an independent Finance Checker admin account in case you test a four-eyes shard rebaseline approval.",
         ],
         glossary: [
           {
@@ -461,7 +461,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm total debits, total credits, shard sums, and journal sums match with `0.0000` drift.",
             howTo: [
-              "In the Admin Portal, open Finance → Ledger Invariant (`http://localhost:5101/finance/invariant`).",
+              "In the Admin Portal, open Finance → Ledger Invariant (`{{adminFront}}/finance/invariant`).",
               "Review each currency summary card (`LYD`, `USD`, and any other active currency).",
               "Verify that Total Debits equals Total Credits, Shard Balance Sum equals Journal Line Sum, Drift reads `0.0000`, and a recent worker check timestamp is displayed.",
             ],
@@ -533,7 +533,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm platform income vs. provider/gateway fee expense charts reconcile with ledger accounts and export cleanly.",
             howTo: [
-              "Navigate to Finance → Profitability (`http://localhost:5101/finance/profitability`).",
+              "Navigate to Finance → Profitability (`{{adminFront}}/finance/profitability`).",
               "Switch the date range and currency filter (`LYD` vs `USD`) and verify gross margin, platform income, and fee expense charts update cleanly.",
               "Click Export XLSX and open the downloaded file to confirm numbers match the on-screen charts.",
             ],
@@ -547,7 +547,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify treasury cash coverage, clearing settlement ageing, merchant liabilities, and per-route capacity utilization.",
             howTo: [
-              "Navigate to Finance → Liquidity (`http://localhost:5101/finance/liquidity`).",
+              "Navigate to Finance → Liquidity (`{{adminFront}}/finance/liquidity`).",
               "Inspect Treasury cash vs. Gateway Clearing ageing buckets and total merchant wallet liabilities.",
               "Scroll to the Route Capacity Utilization panel (backed by `GET /v1/admin/finance/route-caps`) and verify daily/monthly cap percentages show real numeric figures with no `NaN` or blank cards.",
             ],
@@ -561,11 +561,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Check core backend logs (or `/system/jobs-outbox`) to confirm the invariant, checkpoint, scaler, and commission-netting workers are healthy.",
             howTo: [
-              "Open System → Jobs & Outbox (`http://localhost:5101/system/jobs-outbox`) in the Admin Portal and check the Worker Telemetry panel for `LedgerInvariantWorker`, `LedgerCheckpointWorker`, `LedgerShardScalerWorker`, and `CommissionNettingWorker`.",
-              "Optionally run the log filter command below in your terminal to confirm clean worker ticks and zero fatal errors.",
+              "Open System → Jobs & Outbox (`{{adminFront}}/system/jobs-outbox`) in the Admin Portal and check the Worker Telemetry panel for `LedgerInvariantWorker`, `LedgerCheckpointWorker`, `LedgerShardScalerWorker`, and `CommissionNettingWorker`.",
+              "Optionally SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the journald log filter command below to confirm clean worker ticks and zero fatal errors.",
             ],
             command:
-              "./scripts/codespaces-start.sh logs core-rs | grep -E \"LedgerInvariant|LedgerCheckpoint|LedgerShardScaler|CommissionNetting\" | tail -n 30",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager | grep -E \"LedgerInvariant|LedgerCheckpoint|LedgerShardScaler|CommissionNetting\" | tail -n 30",
             expectedOutcome:
               "All four workers show healthy recent heartbeats/ticks, zero fatal errors, and balanced commission-netting entries when receivables exist.",
           },
@@ -609,9 +609,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["reconciliation.run", "reconciliation.resolve"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`), including Fake Rails (`http://localhost:5104`, login `tester_admin` — run `./scripts/codespaces-start.sh credentials` for the password).",
-          "In UAT Studio's Data Lab (or inside the Fake Rails portal at `http://localhost:5104`), run Settle Pending Fake Rails Clearing Batch (`fr-settle-clearing`) and Generate Fake Rails Clearing Statement (`fr-generate-statement`) so you have a fresh CSV/XLSX clearing file to upload.",
-          "Sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings, including the Admin Portal (`{{adminFront}}`) and Fake Rails (`{{fakeRailsFront}}`, signed in with your environment's provisioned Fake Rails admin account).",
+          "In UAT Studio's Data Lab (or inside the Fake Rails portal at `{{fakeRailsFront}}`), run Settle Pending Fake Rails Clearing Batch (`fr-settle-clearing`) and Generate Fake Rails Clearing Statement (`fr-generate-statement`) so you have a fresh CSV/XLSX clearing file to upload.",
+          "Sign in to the Admin Portal at `{{adminFront}}` using a provisioned Finance / Operations admin account.",
         ],
         glossary: [
           {
@@ -666,7 +666,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Create or edit a Fake Rails statement source defining how columns are parsed, how variances are tolerated, and when files are due.",
             howTo: [
-              "In the Admin Portal, open Finance → Reconciliation (`http://localhost:5101/reconciliation`) and click the Statement Sources tab.",
+              "In the Admin Portal, open Finance → Reconciliation (`{{adminFront}}/reconciliation`) and click the Statement Sources tab.",
               "Click New Statement Source (or edit an existing Fake Rails source).",
               "In the parser setup section, map the reference, amount, fee, currency, and settlement-date columns and select CSV or XLSX.",
               "In the mismatch policy section, set fee/amount variance tolerances, enter a daily cron schedule (for example `0 23 * * *` in `Africa/Tripoli`), and save.",
@@ -681,8 +681,8 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Drop a Fake Rails clearing statement into Upload & Preview, complete the reconciliation checklist, and queue the run.",
             howTo: [
-              "Ensure you have a clearing statement file generated from Fake Rails (`fr-generate-statement` in Data Lab, or download from `http://localhost:5104`).",
-              "Switch to the Upload & Preview tab on `http://localhost:5101/reconciliation`, select your Statement Source, and drop/select the statement file.",
+              "Ensure you have a clearing statement file generated from Fake Rails (`fr-generate-statement` in Data Lab, or download from `{{fakeRailsFront}}`).",
+              "Switch to the Upload & Preview tab on `{{adminFront}}/reconciliation`, select your Statement Source, and drop/select the statement file.",
               "Verify the preview table displays parsed rows and amounts cleanly.",
               "Click Run Reconciliation, tick every box in the Reconciliation Safeguard Checklist (`sg-run-reconciliation`), and confirm.",
             ],
@@ -710,10 +710,10 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `BackgroundJobWorker` completes the run, posts balanced sweep/variance entries, and opens keyed operator cases (capped at 500).",
             howTo: [
-              "Open System → Jobs & Outbox (`http://localhost:5101/system/jobs-outbox`) or refresh Tab 1 of `/reconciliation` until the `RECONCILIATION_RUN` job reaches `COMPLETED`.",
-              "Open Finance → Journal Entries (`http://localhost:5101/finance/journal-entries`) and filter for `SETTLEMENT_SWEEP` and `FEE_VARIANCE_TRUE_UP` entries created by the run.",
-              "Open Operations → Cases (`http://localhost:5101/cases`) and verify any unmatched or variance rows opened keyed `recon.item:<itemId>` cases.",
-              "Optionally run the command below to verify the 500-case overflow cap (`recon.overflow:<runId>`) in the automated reconciliation test suite.",
+              "Open System → Jobs & Outbox (`{{adminFront}}/system/jobs-outbox`) or refresh Tab 1 of `/reconciliation` until the `RECONCILIATION_RUN` job reaches `COMPLETED`.",
+              "Open Finance → Journal Entries (`{{adminFront}}/finance/journal-entries`) and filter for `SETTLEMENT_SWEEP` and `FEE_VARIANCE_TRUE_UP` entries created by the run.",
+              "Open Operations → Cases (`{{adminFront}}/cases`) and verify any unmatched or variance rows opened keyed `recon.item:<itemId>` cases.",
+              "Optionally, from your operator workstation / repo checkout, run the command below to verify the 500-case overflow cap (`recon.overflow:<runId>`) in the automated reconciliation test suite.",
             ],
             command: "cd backend-rs && cargo test --workspace reconciliation",
             expectedOutcome:
@@ -726,7 +726,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify full traceability from a finished run to its operator cases, original encrypted file, and Excel export.",
             howTo: [
-              "Return to Tab 1 (Reconciliation Runs) on `http://localhost:5101/reconciliation` and click your completed run to open its Detail Drawer.",
+              "Return to Tab 1 (Reconciliation Runs) on `{{adminFront}}/reconciliation` and click your completed run to open its Detail Drawer.",
               "Inspect matched, variance, and missing row counts.",
               "Click a linked Operator Case badge to confirm it navigates directly to that case's detail page (and back).",
               "Return to the drawer, click Download Statement to confirm the original file downloads cleanly from encrypted storage, then click Export Run to download the XLSX report.",
@@ -742,11 +742,11 @@ export const ACTS_09_12: StoryAct[] = [
               "Confirm `StatementScheduleWorker` raises a P2 case when a scheduled partner statement is more than 120 minutes past due and auto-resolves it once uploaded.",
             howTo: [
               "In Tab 2 (Statement Sources), verify or create a source with a cron schedule whose most recent slot is more than 120 minutes in the past with no uploaded file for that slot (or check worker tests).",
-              "Check `StatementScheduleWorker` logs using the command below and inspect `http://localhost:5101/cases` for a P2 `statement.missing:<source>:<slot>` case.",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and check `StatementScheduleWorker` logs using the journald command below, then inspect `{{adminFront}}/cases` for a P2 `statement.missing:<source>:<slot>` case.",
               "Upload a statement covering that slot and confirm the overdue case resolves automatically.",
             ],
             command:
-              "./scripts/codespaces-start.sh logs core-rs | grep -i \"StatementSchedule\" | tail -n 20",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager | grep -i \"StatementSchedule\" | tail -n 20",
             expectedOutcome:
               "`StatementScheduleWorker` opens one keyed P2 `statement.missing:<source>:<slot>` case after the 120-minute grace window and auto-resolves it when the statement arrives.",
           },
@@ -758,7 +758,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Confirm `core-rs` evaluates cron schedules in any IANA timezone (`Africa/Tripoli` default, documented behavior DEV-078) and executes sweeps and follow-up cases reliably.",
             howTo: [
               "Inspect the schedule configuration on a Statement Source and verify `Africa/Tripoli` is accepted as the default IANA timezone.",
-              "Run the backend schedule worker tests below to confirm timezone-aware cron evaluation and overdue-case creation pass cleanly.",
+              "From your operator workstation / repo checkout, run the backend schedule worker tests below to confirm timezone-aware cron evaluation and overdue-case creation pass cleanly.",
             ],
             command: "cd backend-rs && cargo test --workspace statement_schedule",
             expectedOutcome:
@@ -831,9 +831,9 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`) and get the merchant login password with `./scripts/codespaces-start.sh credentials`.",
-          "Sign in to the Merchant Portal at `http://localhost:5102` as `dev-merchant@payment-gateway.local`.",
-          "Open Maildev at `http://127.0.0.1:1080` in a separate tab so you can read MFA one-time codes needed for cash-out step-up verification.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and that the deployed Merchant Portal (`{{merchantFront}}`) and Merchant API (`{{merchantApi}}`) are reachable.",
+          "Sign in to the Merchant Portal at `{{merchantFront}}` using a Merchant Admin account provisioned for your target environment.",
+          "Open your test mail inbox (`{{maildev}}` in non-production environments, or the merchant's configured MFA inbox/authenticator) in a separate tab so you can read MFA one-time codes needed for cash-out step-up verification.",
           "If your merchant wallet has a `0.000 LYD` balance, run Sandbox Demo Merchant Seed (`sbx-seed-demo`) or Sandbox History Seed (`sbx-seed-history`) from the Data Lab first.",
         ],
         glossary: [
@@ -877,7 +877,7 @@ export const ACTS_09_12: StoryAct[] = [
           guideRefs: ["b08-07", "b03-09", "b05-06"],
           academyRefs: ["m6", "l-m6-6", "lab-cashout-adjustments"],
           watchOutFor: [
-            "BUG-07 (historical, resolved): If direct navigation to `http://localhost:5102/portal/statements` redirects or shows Access Denied, log a regression against BUG-07.",
+            "BUG-07 (historical, resolved): If direct navigation to `{{merchantFront}}/portal/statements` redirects or shows Access Denied, log a regression against BUG-07.",
             "BUG-01 (historical, resolved): Watch the DevTools Network tab on `/portal/cashouts`; if `GET /v1/merchant/options/wallets` returns 404, log a regression against BUG-01.",
           ],
         },
@@ -889,7 +889,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm a merchant admin can navigate directly to Statements and load monthly statement rows with SHA-256 hashes.",
             howTo: [
-              "In the Merchant Portal (`http://localhost:5102`), click Statements in the sidebar AND test typing `http://localhost:5102/portal/statements` directly into the browser address bar.",
+              "In the Merchant Portal (`{{merchantFront}}`), click Statements in the sidebar AND test typing `{{merchantFront}}/portal/statements` directly into the browser address bar.",
               "Verify the page renders without redirecting to an Access Denied or 404 screen (verifying BUG-07 stays fixed).",
               "Confirm monthly rows load from `GET /v1/merchant/wallets/:id/statements` with opening balance, closing balance, and a SHA-256 `snapshotHash`.",
             ],
@@ -917,7 +917,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify the Cash-Outs page and Request Cash-Out wallet selector load cleanly with no 404 on `/options/wallets`.",
             howTo: [
-              "Open browser DevTools → Network tab, then navigate to `http://localhost:5102/portal/cashouts`.",
+              "Open browser DevTools → Network tab, then navigate to `{{merchantFront}}/portal/cashouts`.",
               "Click Request Cash-Out to open the payout request modal.",
               "Inspect the Wallet dropdown and check the Network tab for `GET /v1/merchant/options/wallets`.",
             ],
@@ -935,7 +935,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Inspect the response status and confirm no new cash-out appears in the table.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4102/v1/merchant/cashouts -H \"Authorization: Bearer $MERCHANT_TOKEN\" -H \"Content-Type: application/json\" -H \"Idempotency-Key: uat-no-mfa-1\" -d '{\"walletId\":\"'$WALLET_ID'\",\"amount\":\"100.000\"}'",
+              "curl -ki -X POST \"{{merchantApi}}/api/v1/merchant/cashouts\" -H \"Authorization: Bearer $MERCHANT_TOKEN\" -H \"Content-Type: application/json\" -H \"Idempotency-Key: uat-no-mfa-1\" -d '{\"walletId\":\"'$WALLET_ID'\",\"amount\":\"100.000\"}'",
             expectedOutcome:
               "The backend refuses the request with HTTP 401/403 (MFA required/invalid) and creates zero cash-out rows.",
           },
@@ -947,7 +947,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Prove you cannot withdraw more than `(wallet balance − open cash-outs)` and that a valid payout snapshots the KYB-approved bank hash.",
             howTo: [
               "Note your wallet's available balance in `/portal/cashouts`.",
-              "Attempt to request a cash-out larger than your available balance (for example `999999999.000` LYD) with a valid MFA code from Maildev (`http://127.0.0.1:1080`).",
+              "Attempt to request a cash-out larger than your available balance (for example `999999999.000` LYD) with a valid MFA code from your mail inbox (`{{maildev}}` or configured authenticator).",
               "Confirm the request is rejected with `409 INSUFFICIENT_AVAILABLE_BALANCE`.",
               "Now submit a valid cash-out within your available balance (for example `50.000` LYD) and inspect the created `PENDING` cash-out details to confirm the KYB-verified bank destination is snapshotted.",
             ],
@@ -965,7 +965,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Compare the returned cash-out `id` from both calls and check `/portal/cashouts` to confirm only one row exists and available balance was only reserved once.",
             ],
             command:
-              "KEY=\"uat-cashout-idem-$(date +%s)\"; for i in 1 2; do curl -s -X POST http://127.0.0.1:4102/v1/merchant/cashouts -H \"Authorization: Bearer $MERCHANT_TOKEN\" -H \"Content-Type: application/json\" -H \"Idempotency-Key: $KEY\" -d '{\"walletId\":\"'$WALLET_ID'\",\"amount\":\"10.000\",\"idempotencyKey\":\"'$KEY'\"}'; echo; done",
+              "KEY=\"uat-cashout-idem-$(date +%s)\"; for i in 1 2; do curl -ks -X POST \"{{merchantApi}}/api/v1/merchant/cashouts\" -H \"Authorization: Bearer $MERCHANT_TOKEN\" -H \"Content-Type: application/json\" -H \"Idempotency-Key: $KEY\" -d '{\"walletId\":\"'$WALLET_ID'\",\"amount\":\"10.000\",\"idempotencyKey\":\"'$KEY'\"}'; echo; done",
             expectedOutcome:
               "Both calls return the exact same cash-out ID; no duplicate payout row is created and available balance is not double-reserved.",
           },
@@ -976,7 +976,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm statement generation, XLSX export, MFA gating, overdraft checks, and idempotency work end-to-end on the Rust backend.",
             howTo: [
-              "Run the backend cash-out and statement test suite using the command below.",
+              "From your operator workstation / repo checkout, run the backend cash-out and statement test suite using the command below.",
               "Confirm every statement snapshot-hash and cash-out invariant test passes cleanly.",
             ],
             command: "cd backend-rs && cargo test --workspace cashout",
@@ -1014,9 +1014,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["cashout.process"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and at least two `PENDING` cash-out requests exist (create them in Scene 10.1 or seed via Data Lab).",
-          "Sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
-          "Open Maildev at `http://127.0.0.1:1080` so you can verify merchant payout completion and rejection emails.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and at least two `PENDING` cash-out requests exist (create them in Scene 10.1 or seed via Data Lab).",
+          "Sign in to the Admin Portal at `{{adminFront}}` using a Finance Director / Finance admin account provisioned for your target environment.",
+          "Open your environment's mail inbox (`{{maildev}}` in non-production environments) so you can verify merchant payout completion and rejection emails.",
         ],
         glossary: [
           {
@@ -1071,7 +1071,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm tabs partition pending vs. settled payouts cleanly, summary totals separate currencies, and XLSX exports download cleanly.",
             howTo: [
-              "In the Admin Portal, open Finance → Cash-Outs (`http://localhost:5101/cashouts`).",
+              "In the Admin Portal, open Finance → Cash-Outs (`{{adminFront}}/cashouts`).",
               "Click through the Open, History, and All tabs and confirm pending items appear under Open while completed/rejected items appear under History.",
               "Check the summary card at the top to confirm LYD and USD totals are shown separately.",
               "Click Export XLSX (list and/or summary) and verify a valid `.xlsx` file downloads without errors.",
@@ -1102,10 +1102,10 @@ export const ACTS_09_12: StoryAct[] = [
               "In the Detail Drawer of your pending cash-out, click Process.",
               "Read and check every box in the Process Cash-Out Safeguard Checklist (`sg-process-cashout`).",
               "Enter a bank transfer reference (for example `JUMH-WIRE-2026-001`) and click Confirm.",
-              "Check Maildev at `http://127.0.0.1:1080` for the merchant's payout-completed email.",
+              "Check your environment's mail inbox (`{{maildev}}` or the merchant's email) for the merchant's payout-completed email.",
             ],
             expectedOutcome:
-              "`POST /v1/admin/cashouts/:id/process` returns HTTP 200, status becomes `COMPLETED`, the merchant wallet balance decreases by the payout amount, and a payout notice arrives in Maildev.",
+              "`POST /v1/admin/cashouts/:id/process` returns HTTP 200, status becomes `COMPLETED`, the merchant wallet balance decreases by the payout amount, and a payout notice arrives in the merchant's mail inbox (`{{maildev}}`).",
           },
           {
             id: "act10-s02-c04",
@@ -1129,7 +1129,7 @@ export const ACTS_09_12: StoryAct[] = [
             howTo: [
               "Select a second pending cash-out on `/cashouts` (create a small `10.000 LYD` test cash-out in the Merchant Portal if needed) and click Reject.",
               "Complete the Reject Cash-Out Safeguard Checklist (`sg-reject-cashout`), enter a clear written reason (for example: 'Bank IBAN mismatch — please verify details'), and submit.",
-              "Check the Merchant Portal (`http://localhost:5102/portal/cashouts`) to confirm the rejected payout's amount is immediately available again.",
+              "Check the Merchant Portal (`{{merchantFront}}/portal/cashouts`) to confirm the rejected payout's amount is immediately available again.",
             ],
             expectedOutcome:
               "`POST /v1/admin/cashouts/:id/reject` marks the cash-out `REJECTED`, releases the reserved available balance immediately, and writes the rejection reason to the audit log.",
@@ -1141,8 +1141,8 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `DeadlineWorker` pauses SLA clocks on Friday/Saturday and fires 75% reminder, 100% P2 case, and 200% P1 escalation.",
             howTo: [
-              "Run the deadline worker tests below to verify Sunday–Thursday Libyan business-hours math and the 75% / 100% / 200% SLA thresholds.",
-              "Optionally check Operations → Cases (`http://localhost:5101/cases`) after running Backfill Operator Cases (`cli-seed-case-showcase`) to see seeded `cashout.sla:<id>:{1,2}` cases.",
+              "From your operator workstation / repo checkout, run the deadline worker tests below to verify Sunday–Thursday Libyan business-hours math and the 75% / 100% / 200% SLA thresholds.",
+              "Optionally check Operations → Cases (`{{adminFront}}/cases`) after running Backfill Operator Cases (`cli-seed-case-showcase`) to see seeded `cashout.sla:<id>:{1,2}` cases.",
             ],
             command: "cd backend-rs && cargo test --workspace cashout_deadline",
             expectedOutcome:
@@ -1155,7 +1155,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm process/reject endpoints, audit trail, journal entries, and SLA case keys match the documented contract.",
             howTo: [
-              "Check `/audit-logs` in the Admin Portal (`http://localhost:5101/audit-logs`) for the Process and Reject audit events you just created.",
+              "Check `/audit-logs` in the Admin Portal (`{{adminFront}}/audit-logs`) for the Process and Reject audit events you just created.",
               "Verify each event includes the actor, cash-out ID, bank reference or rejection reason, and zero leaked secrets.",
             ],
             expectedOutcome:
@@ -1193,9 +1193,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["adjustments.propose", "approvals.approve"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Make sure the full stack is running (`./scripts/codespaces-start.sh start full`) and at least one settled Sadaad/Fake Rails payment exists (find an attempt ID and merchant ID on `http://localhost:5101/transactions`).",
-          "Sign in to the Admin Portal at `http://localhost:5101` as Maker (`dev-admin@payment-gateway.local`) in Window A and as Checker (`dev-checker@payment-gateway.local`) in Window B (private/incognito).",
-          "Keep Fake Rails Tester UI open at `http://localhost:5104` (login `tester_admin`) or use Data Lab's Chaos Preset (`fr-chaos-preset`) for the `UNKNOWN` refund inquiry test.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and at least one settled Sadaad/Fake Rails payment exists (find an attempt ID and merchant ID on `{{adminFront}}/transactions`).",
+          "Sign in to the Admin Portal at `{{adminFront}}` as a provisioned Finance Maker account in Window A and as an independent Finance Checker account in Window B (private/incognito).",
+          "Keep Fake Rails Tester UI open at `{{fakeRailsFront}}` (signed in with your environment's provisioned Fake Rails account) or use Data Lab's Chaos Preset (`fr-chaos-preset`) for the `UNKNOWN` refund inquiry test.",
         ],
         glossary: [
           {
@@ -1250,8 +1250,8 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm navigating from a transaction pre-populates the Propose Adjustment form and all three status tabs load cleanly.",
             howTo: [
-              "Open `http://localhost:5101/transactions`, pick a settled payment attempt, and copy its Attempt ID and Merchant ID (or click its Refund/Adjust action link).",
-              "Visit `http://localhost:5101/adjustments?attemptId=<ATTEMPT_ID>&merchantId=<MERCHANT_ID>`.",
+              "Open `{{adminFront}}/transactions`, pick a settled payment attempt, and copy its Attempt ID and Merchant ID (or click its Refund/Adjust action link).",
+              "Visit `{{adminFront}}/adjustments?attemptId=<ATTEMPT_ID>&merchantId=<MERCHANT_ID>`.",
               "Verify the Propose Adjustment dialog automatically prefills the attempt and merchant fields.",
               "Close the modal briefly and click through the Open, Executed, and All tabs to confirm each tab loads cleanly.",
             ],
@@ -1265,7 +1265,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify dynamic validation for Refund, Manual Credit, Manual Debit, Correction, and Chargeback, then submit a Refund proposal.",
             howTo: [
-              "Click Propose Adjustment on `http://localhost:5101/adjustments`.",
+              "Click Propose Adjustment on `{{adminFront}}/adjustments`.",
               "Switch the Adjustment Type selector through all 5 options: `REFUND`, `MANUAL_CREDIT`, `MANUAL_DEBIT`, `CORRECTION`, and `CHARGEBACK`, observing how required fields adapt for each type.",
               "Select `REFUND` for your settled payment attempt, enter a clear reason, complete the Propose Adjustment Safeguard Checklist (`sg-propose-adjustment`), and click Submit.",
             ],
@@ -1279,9 +1279,9 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify non-Finance staff (or the original maker) cannot approve an adjustment, while a second Finance checker queues execution.",
             howTo: [
-              "First, in Window A (as the Maker), open `http://localhost:5101/approvals` and confirm you cannot self-approve your own adjustment.",
+              "First, in Window A (as the Maker), open `{{adminFront}}/approvals` and confirm you cannot self-approve your own adjustment.",
               "If you have a Compliance-only or Security-only test user (or via automated role test), verify attempting `POST /v1/admin/approvals/:id/approve` returns HTTP 403 `DOMAIN_CHECKER_REQUIRED`.",
-              "Now switch to Window B signed in as the Checker (`dev-checker@payment-gateway.local`), open `http://localhost:5101/approvals`, review the adjustment diff, and click Approve.",
+              "Now switch to Window B signed in as the independent Finance Checker, open `{{adminFront}}/approvals`, review the adjustment diff, and click Approve.",
             ],
             expectedOutcome:
               "Self-approval and non-Finance roles are blocked; the independent Finance checker receives HTTP 202 `QUEUED` and enqueues an `ADJUSTMENT_EXECUTION` background job.",
@@ -1293,9 +1293,9 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Track the queued `ADJUSTMENT_EXECUTION` job to completion and confirm a single balanced `FULL_REFUND` journal entry is posted.",
             howTo: [
-              "Open System → Jobs & Outbox (`http://localhost:5101/system/jobs-outbox`) and watch the `ADJUSTMENT_EXECUTION` job complete.",
-              "Return to `http://localhost:5101/adjustments` (Executed tab) and confirm your refund transitioned `PENDING → EXECUTING → EXECUTED`.",
-              "Open `http://localhost:5101/finance/journal-entries` and verify exactly one balanced `FULL_REFUND` entry exists for that adjustment.",
+              "Open System → Jobs & Outbox (`{{adminFront}}/system/jobs-outbox`) and watch the `ADJUSTMENT_EXECUTION` job complete.",
+              "Return to `{{adminFront}}/adjustments` (Executed tab) and confirm your refund transitioned `PENDING → EXECUTING → EXECUTED`.",
+              "Open `{{adminFront}}/finance/journal-entries` and verify exactly one balanced `FULL_REFUND` entry exists for that adjustment.",
             ],
             expectedOutcome:
               "The refund completes as `EXECUTED` with one balanced `FULL_REFUND` journal entry; re-running the job is idempotent and cannot double-book.",
@@ -1307,9 +1307,9 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Trigger a simulated `UNKNOWN` refund response in Fake Rails and confirm the inquiry worker polls safely without silently moving money.",
             howTo: [
-              "In UAT Studio's Data Lab (or Fake Rails at `http://localhost:5104`), apply the `unknown-drift` or `timeout` chaos preset (`fr-chaos-preset`) to your test rail.",
-              "Propose and approve a second test refund against a settled payment on that rail (or run the refund inquiry test command below).",
-              "Observe the adjustment stays `EXECUTING`, `BackgroundJobWorker` schedules `REFUND_INQUIRY` retries with backoff, and once the rail gives a definitive answer (after resetting chaos to `healthy`), `REFUND_INQUIRY_DRY_RUN=true` audits the result and opens operator case `refund.inquiry:<adjustmentId>` on `http://localhost:5101/cases`.",
+              "In UAT Studio's Data Lab (or Fake Rails at `{{fakeRailsFront}}`), apply the `unknown-drift` or `timeout` chaos preset (`fr-chaos-preset`) to your test rail.",
+              "Propose and approve a second test refund against a settled payment on that rail (or run the refund inquiry test command below from your operator workstation / repo checkout).",
+              "Observe the adjustment stays `EXECUTING`, `BackgroundJobWorker` schedules `REFUND_INQUIRY` retries with backoff, and once the rail gives a definitive answer (after resetting chaos to `healthy`), `REFUND_INQUIRY_DRY_RUN=true` audits the result and opens operator case `refund.inquiry:<adjustmentId>` on `{{adminFront}}/cases`.",
               "Remember to reset Fake Rails chaos back to `healthy` when finished.",
             ],
             command: "cd backend-rs && cargo test --workspace refund_inquiry",
@@ -1323,7 +1323,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify Finance checker enforcement, asynchronous 202 queueing, and refund ledger entries conform end-to-end.",
             howTo: [
-              "Run the backend adjustment governance test command below from the repository root.",
+              "From your operator workstation / repo checkout, run the backend adjustment governance test command below.",
               "Inspect the test output to confirm Finance checker enforcement, asynchronous 202 queueing, idempotent job execution, and single-owner refund booking all pass.",
             ],
             command: "cd backend-rs && cargo test --workspace adjustment",
@@ -1359,8 +1359,8 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["dispute:read", "payments.read"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`), including the object storage daemon.",
-          "Sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` in Window A and the Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local` in Window B.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings, including the object storage service (`{{objectStorage}}`).",
+          "Sign in to the Admin Portal (`{{adminFront}}`) using a provisioned Finance/Operations admin account in Window A and the Merchant Portal (`{{merchantFront}}`) using a provisioned Merchant Admin account in Window B.",
           "Create a tiny test PDF or PNG file on your machine (for example `printf '%%PDF-1.4\n%% UAT delivery receipt\n' > /tmp/uat-receipt.pdf`) to upload as dispute evidence.",
         ],
         glossary: [
@@ -1416,7 +1416,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm disputes deduplicate on gateway + external reference, set an evidence deadline, and reserve funds in Chargeback Reserve.",
             howTo: [
-              "In the Admin Portal (`http://localhost:5101/disputes`), click New Dispute (or trigger a chargeback via statement/webhook intake).",
+              "In the Admin Portal (`{{adminFront}}/disputes`), click New Dispute (or trigger a chargeback via statement/webhook intake).",
               "Select a settled payment attempt belonging to your demo merchant, enter an external dispute reference (for example `CB-UAT-001`), set an evidence due date 5 days from today, and submit.",
               "Try submitting the exact same gateway + external reference a second time to verify deduplication prevents duplicate disputes.",
               "Check `/finance/journal-entries` to confirm `CHARGEBACK_RESERVE` postings or drafts were created.",
@@ -1431,7 +1431,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Submit a merchant representment note and attach a PDF receipt stored encrypted in the shared object vault.",
             howTo: [
-              "Switch to Window B signed in to the Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local` and open Disputes (`http://localhost:5102/portal/disputes`).",
+              "Switch to Window B signed in to the Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant Admin account and open Disputes (`{{merchantFront}}/portal/disputes`).",
               "Confirm ONLY your merchant's disputes are visible, then open the dispute you created in the previous check.",
               "Enter a representment explanation (for example: 'Signed delivery receipt from Tripoli courier attached') and upload `/tmp/uat-receipt.pdf`.",
             ],
@@ -1447,7 +1447,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm unscanned or quarantined files are refused, clean `ACTIVE` files download decrypted, and draft attachments can be deleted.",
             howTo: [
-              "Confirm via the UI (or automated storage tests below) that downloading an attachment in `PENDING` or `QUARANTINED` state is refused with HTTP 403/409.",
+              "Confirm via the UI (or via the automated storage tests below from your operator workstation / repo checkout) that downloading an attachment in `PENDING` or `QUARANTINED` state is refused with HTTP 403/409.",
               "Wait for the clean receipt PDF to reach `ACTIVE` status, then click Download and verify the file opens cleanly with identical contents.",
               "Upload a second draft test file and click Delete to confirm an unsubmitted draft attachment detaches cleanly.",
             ],
@@ -1462,7 +1462,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Download the merchant's clean evidence in the Admin Portal, submit it to the scheme, and check the Chargeback Reserve ledger entry.",
             howTo: [
-              "Switch back to Window A (Admin Portal at `http://localhost:5101/disputes`) and click the dispute to open its Detail Drawer.",
+              "Switch back to Window A (Admin Portal at `{{adminFront}}/disputes`) and click the dispute to open its Detail Drawer.",
               "Download the merchant's `ACTIVE` receipt PDF to confirm staff can view the decrypted file.",
               "Click Submit Evidence and confirm the dispute status advances to `EVIDENCE_SUBMITTED`.",
               "Inspect the linked Chargeback Reserve journal entry to verify debits and credits balance to the dirham.",
@@ -1477,7 +1477,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `DeadlineWorker` sends timely reminders, auto-expires missed evidence deadlines with a `dispute.closed` event, and monitors the 30-day ruling SLA.",
             howTo: [
-              "Run the dispute deadline worker tests below to verify T-72h and T-24h reminders, automatic transition to `EXPIRED` when `evidence_due_at` passes, `dispute.closed` outbox emission, and 30-day ruling SLA alerts.",
+              "From your operator workstation / repo checkout, run the dispute deadline worker tests below to verify T-72h and T-24h reminders, automatic transition to `EXPIRED` when `evidence_due_at` passes, `dispute.closed` outbox emission, and 30-day ruling SLA alerts.",
               "Optionally check `/system/jobs-outbox` for `dispute.closed` outbox records if a lapsed dispute exists.",
             ],
             command: "cd backend-rs && cargo test --workspace dispute_deadline",
@@ -1491,7 +1491,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify encrypted vault locks, antivirus gating, Chargeback Reserve postings, and deadline transitions all pass cleanly.",
             howTo: [
-              "Run the full dispute test suite command below from the repository root.",
+              "From your operator workstation / repo checkout, run the full dispute test suite command below.",
               "Verify every intake, encrypted vault attachment, antivirus quarantine, Chargeback Reserve, and deadline test reports `ok`.",
             ],
             command: "cd backend-rs && cargo test --workspace dispute",
@@ -1555,10 +1555,10 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["approvals.approve", "approvals.reject"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and run `./scripts/codespaces-start.sh credentials` if you need dev passwords.",
-          "Open two separate browser windows (normal + private/incognito) to `http://localhost:5101`: sign in as Maker (`dev-admin@payment-gateway.local`) in Window A and as Checker (`dev-checker@payment-gateway.local`) in Window B.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and that the deployed Admin Portal (`{{adminFront}}`) and Admin API (`{{adminApi}}`) are reachable.",
+          "Open two separate browser windows (normal + private/incognito) to `{{adminFront}}`: sign in as a provisioned Maker admin account in Window A and as an independent Checker admin account in Window B.",
           "Have at least 3–4 pending approval requests in the queue (create them via pricing/velocity edits in Act 9 or seed synthetic/showcase data from Data Lab).",
-          "Keep a terminal ready with `psql` for the Layer-3 database constraint proof.",
+          "Have SSH access to the deployed server (`ssh <user>@{{serverHost}}`) with `sudo` privileges for the Layer-3 PostgreSQL database constraint proof.",
         ],
         glossary: [
           {
@@ -1613,7 +1613,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm the queue summary counters and every filter (domain, subject type, state, maker, checker, search, date range, emergency/expiring) work cleanly.",
             howTo: [
-              "In Window A (`http://localhost:5101/approvals`), inspect the top summary counters (Total Pending, Expiring Soon, Emergency Due, Oldest Age).",
+              "In Window A (`{{adminFront}}/approvals`), inspect the top summary counters (Total Pending, Expiring Soon, Emergency Due, Oldest Age).",
               "Switch across the Pending, History, and All tabs.",
               "Open the Subject Type dropdown and confirm all 27 governance subject types are selectable, then test combining domain, state, search, and date filters.",
             ],
@@ -1641,11 +1641,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify the Maker's Approve button is disabled in the UI AND bypassing the UI with a direct API call fails with HTTP 409.",
             howTo: [
-              "In Window A (signed in as the Maker `dev-admin@payment-gateway.local`), open an approval request that YOU created and confirm the Approve button is disabled with a clear explanation.",
+              "In Window A (signed in as the Maker admin account), open an approval request that YOU created and confirm the Approve button is disabled with a clear explanation.",
               "Copy that approval's ID and run the curl command below using the Maker's session cookie/bearer token to bypass the UI completely.",
             ],
             command:
-              "curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/approve\" -H \"Authorization: Bearer $MAKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"note\":\"self-approve-test\"}'",
+              "curl -ki -X POST \"{{adminApi}}/api/v1/admin/approvals/$APPROVAL_ID/approve\" -H \"Authorization: Bearer $MAKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"note\":\"self-approve-test\"}'",
             expectedOutcome:
               "Layer 1 disables the Approve button in the UI; Layer 2 rejects the direct API call with HTTP 409 `APPROVAL_MAKER_EQUALS_CHECKER`.",
           },
@@ -1656,11 +1656,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Attempt a rolled-back SQL UPDATE setting `checker_user_id = maker_user_id` to prove even direct database access cannot self-approve.",
             howTo: [
-              "Run the safe rolled-back `psql` command below against your local PostgreSQL 18 database.",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the safe rolled-back `psql` block below. It auto-discovers `DATABASE_URL` (and TLS credentials if configured) from the running `pg-core-back*` systemd unit.",
               "Verify PostgreSQL rejects the `UPDATE` with a CHECK constraint or trigger error.",
             ],
             command:
-              "psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; UPDATE approval_requests SET checker_user_id = maker_user_id, state = 'APPROVED' WHERE id = (SELECT id FROM approval_requests WHERE maker_user_id IS NOT NULL LIMIT 1); ROLLBACK;\"",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nDB_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=DATABASE_URL://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nDB_URL=$([ -n \"$DB_CRED\" ] && sudo cat \"$DB_CRED\" || sudo grep -h '^DATABASE_URL=' \"$ENV_FILE\" | cut -d= -f2- | head -n1)\nDB_CA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-ca://p' | tail -n1)\nDB_CERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-cert://p' | tail -n1)\nDB_KEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-key://p' | tail -n1)\nsudo env ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} psql \"$DB_URL\" -v ON_ERROR_STOP=1 -c \"BEGIN; UPDATE approval_requests SET checker_user_id = maker_user_id, state = 'APPROVED' WHERE id = (SELECT id FROM approval_requests WHERE maker_user_id IS NOT NULL LIMIT 1); ROLLBACK;\"",
             expectedOutcome:
               "PostgreSQL aborts the `UPDATE` via its constraint/trigger; self-approval is impossible even outside the application layer.",
           },
@@ -1671,7 +1671,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm unauthorized roles get `403 DOMAIN_CHECKER_REQUIRED` and the system automation actor can never approve requests.",
             howTo: [
-              "Run the governance authorization test suite command below to verify both `DOMAIN_CHECKER_REQUIRED` (ineligible role rejected) and `AUTOMATION_CANNOT_ACT_AS_CHECKER` (system drafter blocked from approving).",
+              "From your operator workstation / repo checkout, run the governance authorization test suite command below to verify both `DOMAIN_CHECKER_REQUIRED` (ineligible role rejected) and `AUTOMATION_CANNOT_ACT_AS_CHECKER` (system drafter blocked from approving).",
               "Check the output to confirm both negative assertions pass.",
             ],
             command: "cd backend-rs && cargo test --workspace maker_checker",
@@ -1685,7 +1685,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Complete the safeguard checklists to approve one item, reject another, and bulk-reject multiple stale test requests.",
             howTo: [
-              "Switch to Window B signed in as the Checker (`dev-checker@payment-gateway.local`) and open `http://localhost:5101/approvals`.",
+              "Switch to Window B signed in as the independent Checker admin account and open `{{adminFront}}/approvals`.",
               "Open one eligible pending request, click Approve, complete the Approve Safeguard Checklist (`sg-approve-request`), and confirm.",
               "Open a second pending request, click Reject, complete the Reject Safeguard Checklist (`sg-reject-request`), type a written reason, and confirm.",
               "Select two or more remaining test pending requests using row checkboxes, click Bulk Reject, enter a shared reason, and confirm.",
@@ -1724,9 +1724,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["approvals.approve", "security:read"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Open a terminal at the repository root with PostgreSQL 18 and Redis running.",
-          "Ensure the full stack is healthy (`./scripts/codespaces-start.sh status`) if you also want to verify live HTTP approvals.",
-          "Print dev Maker and Checker credentials with `./scripts/codespaces-start.sh credentials` if running manual curl checks alongside the CLI tests.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and have SSH access to the deployed server (`ssh <user>@{{serverHost}}`) to run deployed `core-rs` CLI verification gates.",
+          "Have an operator workstation / repo checkout with PostgreSQL 18 (`{{postgresHost}}:{{postgresPort}}` or local test DB) and Redis (`{{redisHost}}:{{redisPort}}` or local test Redis) available to run the Rust governance executor test suites.",
+          "Have provisioned Maker and Checker Admin credentials ready if running optional manual HTTP approval checks against `{{adminApi}}`.",
         ],
         glossary: [
           {
@@ -1780,7 +1780,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm Merchant, Wallet, Application, POS Terminal, User, Join Request, Beneficial Owner, Commission Profile, and Velocity Rule approvals apply real changes.",
             howTo: [
-              "Run the commerce governance test suite command below from the repository root.",
+              "From your operator workstation / repo checkout, run the commerce governance test suite command below.",
               "Verify all 9 commerce subject handlers pass with entity updates and audit entries recorded.",
             ],
             command: "cd backend-rs && cargo test -p pg-gov-exec commerce",
@@ -1794,7 +1794,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm Adjustment, AML Case, Operator Case, GL Shard Repair, and Route Health Override handlers execute atomically.",
             howTo: [
-              "Run the finance governance test suite command below.",
+              "From your operator workstation / repo checkout, run the finance governance test suite command below.",
               "Confirm ledger postings, background job queueing, and idempotent re-execution checks all pass.",
             ],
             command: "cd backend-rs && cargo test -p pg-gov-exec finance",
@@ -1808,7 +1808,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm Regulatory Report, Filing Adapter, Rule-Schema Binding, Reporting Rule, Regulatory Schema, and AML Rule approvals run natively.",
             howTo: [
-              "Run the compliance governance test suite command below.",
+              "From your operator workstation / repo checkout, run the compliance governance test suite command below.",
               "Verify every compliance subject transitions status cleanly and writes its audit trail.",
             ],
             command: "cd backend-rs && cargo test -p pg-gov-exec compliance",
@@ -1822,7 +1822,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm Storage Legal Hold, Gateway Version, Worker Control, Feature Flag, Config Override, Platform Setting, and Cash-Out Request execute atomically.",
             howTo: [
-              "Run the full governance executor test suite command below to cover storage, gateway, and evolution subjects.",
+              "From your operator workstation / repo checkout, run the full governance executor test suite command below to cover storage, gateway, and evolution subjects.",
               "Confirm zero test failures and zero partial state mutations.",
             ],
             command: "cd backend-rs && cargo test -p pg-gov-exec",
@@ -1836,7 +1836,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm an unrecognized subject type returns `409 NO_EXECUTABLE_SUBJECT` and leaves the approval untouched.",
             howTo: [
-              "Run the unknown-subject fail-closed test command below.",
+              "From your operator workstation / repo checkout, run the unknown-subject fail-closed test command below.",
               "Verify the dispatcher returns `409 NO_EXECUTABLE_SUBJECT`, leaves the approval in `PENDING_REVIEW`, and modifies zero target tables.",
             ],
             command:
@@ -1851,11 +1851,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Execute the three release verification commands to confirm routes, cryptographic golden fixtures, and live edge-to-core mTLS paths all pass.",
             howTo: [
-              "Run the chained verification command below from the repository root.",
-              "Wait for all three gates (`routes check`, `MANIFEST.sha256`, and `tools/live/run.ts`) to exit with code 0.",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the deployed `core-rs` binary's `routes check` command below to verify zero undocumented route drift.",
+              "From your operator workstation / repo checkout (or using Data Lab's `cli-verify-golden` and `cli-live-shadow-smoke` actions), verify `MANIFEST.sha256` golden checksums and run the live smoke checks against your deployed endpoints.",
             ],
             command:
-              "cd backend-rs && cargo run -p core-rs -- routes check && sha256sum -c tests/golden-vectors/MANIFEST.sha256 && cd .. && bun backend-rs/tools/live/run.ts",
+              "# 1. On the deployed server (ssh <user>@{{serverHost}}):\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCORE_BIN=$(systemctl cat \"$UNIT\" | sed -n 's/^ExecStart=//p' | tail -n1 | awk '{print $1}')\nsudo \"$CORE_BIN\" routes check\n\n# 2. From your operator workstation / repo checkout:\ncd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256",
             expectedOutcome:
               "All three verification gates exit 0 with zero undocumented route drift, 100% matching golden checksums, and green live smoke checks.",
           },
@@ -1888,9 +1888,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["merchants.read", "approvals.approve", "approvals.reject"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and seed a disposable sandbox merchant (`sbx-seed-demo` in Data Lab) so you can safely suspend and restore it.",
-          "Open Window A to `http://localhost:5101` signed in as Maker (`dev-admin@payment-gateway.local`) and Window B (private/incognito) signed in as independent Checker (`dev-checker@payment-gateway.local`).",
-          "Open Maildev at `http://127.0.0.1:1080` so you can verify merchant suspension and auto-lift emails.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and seed a disposable sandbox merchant (`sbx-seed-demo` in Data Lab) so you can safely suspend and restore it.",
+          "Open Window A to `{{adminFront}}` signed in as a provisioned Operations/Maker admin account and Window B (private/incognito) signed in as an independent Compliance/MLRO Checker account.",
+          "Open your environment's mail inbox (`{{maildev}}` in non-production environments) so you can verify merchant suspension and auto-lift emails.",
         ],
         glossary: [
           {
@@ -1945,10 +1945,10 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Suspend a test merchant in `EMERGENCY` mode and verify checkout blocks immediately while a 48-hour ratification approval appears.",
             howTo: [
-              "In Window A (`http://localhost:5101/merchants`), open your sandbox test merchant's detail page.",
+              "In Window A (`{{adminFront}}/merchants`), open your sandbox test merchant's detail page.",
               "Click Suspend, complete the Suspend Merchant Safeguard Checklist (`sg-suspend-merchant`), choose Emergency Mode (`mode=EMERGENCY`), enter an incident reason (for example: 'Suspicious 2 AM card-testing burst'), and confirm.",
               "Verify the merchant status immediately switches to `SUSPENDED`.",
-              "Open `http://localhost:5101/approvals` and confirm a new `EMERGENCY_RATIFICATION` approval with a 48-hour deadline appears and increments the `Emergency Due` badge.",
+              "Open `{{adminFront}}/approvals` and confirm a new `EMERGENCY_RATIFICATION` approval with a 48-hour deadline appears and increments the `Emergency Due` badge.",
             ],
             expectedOutcome:
               "The merchant becomes `SUSPENDED` immediately and a 48-hour `EMERGENCY_RATIFICATION` approval appears in `/approvals`.",
@@ -1965,7 +1965,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Verify all three invalid requests fail and the deadline remains unchanged.",
             ],
             command:
-              "curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $MAKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":3,\"reason\":\"self-extend-test\"}' && curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $CHECKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":8,\"reason\":\"over-limit-test\"}'",
+              "curl -ki -X POST \"{{adminApi}}/api/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $MAKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":3,\"reason\":\"self-extend-test\"}' && curl -ki -X POST \"{{adminApi}}/api/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $CHECKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":8,\"reason\":\"over-limit-test\"}'",
             expectedOutcome:
               "Self-extension, non-Compliance/MLRO roles, and day counts outside `1..7` all fail with HTTP 400/403/409 without modifying the deadline.",
           },
@@ -1980,7 +1980,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Refresh `/approvals` and verify the deadline moved forward by 3 days, then check `/audit-logs` for the extension audit record.",
             ],
             command:
-              "curl -i -X POST \"http://127.0.0.1:4101/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $CHECKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":3,\"reason\":\"Awaiting acquirer fraud confirmation\"}'",
+              "curl -ki -X POST \"{{adminApi}}/api/v1/admin/approvals/$APPROVAL_ID/extend-emergency\" -H \"Authorization: Bearer $CHECKER_TOKEN\" -H \"x-pg-csrf: 1\" -H \"Content-Type: application/json\" -d '{\"days\":3,\"reason\":\"Awaiting acquirer fraud confirmation\"}'",
             expectedOutcome:
               "The endpoint returns HTTP 200, extends the deadline by 3 days, and records the extension in the audit log.",
           },
@@ -1991,8 +1991,8 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `DeadlineWorker` alerts staff before breach, opens P1 `emergency.unratified:<id>` at breach, and escalates 4 hours later.",
             howTo: [
-              "Run the emergency-deadline worker tests below to verify the full T-4h reminder, T-1h reminder, breach P1 case, and +4h escalation sequence.",
-              "Optionally inspect `http://localhost:5101/cases` if showcase cases (`cli-seed-case-showcase`) are seeded.",
+              "From your operator workstation / repo checkout, run the emergency-deadline worker tests below to verify the full T-4h reminder, T-1h reminder, breach P1 case, and +4h escalation sequence.",
+              "Optionally inspect `{{adminFront}}/cases` if showcase cases (`cli-seed-case-showcase`) are seeded.",
             ],
             command: "cd backend-rs && cargo test --workspace emergency_deadline",
             expectedOutcome:
@@ -2005,7 +2005,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm that 48 hours past breach, `DeadlineWorker` lifts the suspension, audits `EMERGENCY_ACTION_LIFTED`, and notifies the merchant.",
             howTo: [
-              "Run the auto-lift test command below to verify an unratified emergency suspension past +48h automatically restores the merchant to `ACTIVE`.",
+              "From your operator workstation / repo checkout, run the auto-lift test command below to verify an unratified emergency suspension past +48h automatically restores the merchant to `ACTIVE`.",
               "Check the test assertions confirming `EMERGENCY_ACTION_LIFTED` is written to the audit log and `MERCHANT_SUSPENSION_ENDED` is queued to the merchant outbox.",
             ],
             command: "cd backend-rs && cargo test --workspace auto_lift",
@@ -2019,8 +2019,8 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Ratify or clean up your test emergency suspension in Window B and confirm all audit and notification records match the contract.",
             howTo: [
-              "In Window B (`http://localhost:5101/approvals`), ratify (Approve) or reject your test emergency suspension so the sandbox merchant is left in a clean state.",
-              "Check `/audit-logs` and Maildev (`http://127.0.0.1:1080`) to confirm every step of the emergency lifecycle was recorded cleanly.",
+              "In Window B (`{{adminFront}}/approvals`), ratify (Approve) or reject your test emergency suspension so the sandbox merchant is left in a clean state.",
+              "Check `/audit-logs` and your environment's mail inbox (`{{maildev}}`) to confirm every step of the emergency lifecycle was recorded cleanly.",
             ],
             expectedOutcome:
               "Emergency asymmetry, 1–7 day extension bounds, audit events, and merchant notifications all work cleanly end-to-end on `core-rs`.",
@@ -2054,8 +2054,8 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["security:read"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
-          "Have a terminal open at the repository root with `psql` available to verify the hash chain and append-only triggers.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and sign in to the Admin Portal at `{{adminFront}}` using a provisioned Security Admin account.",
+          "Have SSH access to the deployed server (`ssh <user>@{{serverHost}}`) with `sudo` privileges so you can verify the audit hash chain, append-only PostgreSQL triggers, and worker journald logs.",
         ],
         glossary: [
           {
@@ -2110,7 +2110,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Filter audit events by action, entity type, actor, and date range and confirm no secrets or raw keys appear.",
             howTo: [
-              "In the Admin Portal, open Security → Audit Logs (`http://localhost:5101/audit-logs`).",
+              "In the Admin Portal, open Security → Audit Logs (`{{adminFront}}/audit-logs`).",
               "Test all 4 filters individually and together: Action, Entity Type, Actor (email/user), and Date Range.",
               "Inspect the inline change chips on updated rows and verify they summarize modified fields cleanly without displaying passwords, tokens, ciphertext, or master keys.",
             ],
@@ -2124,7 +2124,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Open an event's full before/after diff, copy its structured JSON payload, and download the Audit Log Excel workbook.",
             howTo: [
-              "Click any update event row on `http://localhost:5101/audit-logs` to open the Detail modal.",
+              "Click any update event row on `{{adminFront}}/audit-logs` to open the Detail modal.",
               "Inspect the before/after diff viewer, then click Copy Event JSON and paste it into a scratch editor to confirm it is valid JSON.",
               "Close the modal, click Export XLSX, and verify a valid `.xlsx` workbook downloads cleanly.",
             ],
@@ -2138,11 +2138,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm new events ship quickly with unbroken `prev_hash`/`row_hash` links and that PostgreSQL rejects `UPDATE`/`DELETE` on `audit_log`.",
             howTo: [
-              "Run the safe rolled-back `psql` command below to prove PostgreSQL blocks direct `UPDATE` or `DELETE` on `audit_log` AND to inspect the latest hash-chained rows.",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the safe rolled-back `psql` block below. It auto-discovers `DATABASE_URL` and `AUDIT_DATABASE_URL` (plus TLS credentials if configured) from the running `pg-core-back*` systemd unit to prove PostgreSQL blocks direct `UPDATE` on `audit_log` AND to inspect the latest hash-chained rows.",
               "Confirm `audit_log` rejects tampering via its append-only trigger and that shipped rows have sequential sequence numbers with non-null SHA-256 hashes.",
             ],
             command:
-              "psql \"${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}\" -c \"BEGIN; UPDATE audit_log SET action = 'TAMPERED' WHERE id = (SELECT id FROM audit_log LIMIT 1); ROLLBACK;\" && psql \"${AUDIT_DATABASE_URL:-${DATABASE_URL:-postgresql://postgres@127.0.0.1:5432/payment_gateway_monolith}}\" -c \"SELECT id, action, created_at FROM audit_log ORDER BY created_at DESC LIMIT 5;\"",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nDB_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=DATABASE_URL://p' | tail -n1)\nAUDIT_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=AUDIT_DATABASE_URL://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nDB_URL=$([ -n \"$DB_CRED\" ] && sudo cat \"$DB_CRED\" || sudo grep -h '^DATABASE_URL=' \"$ENV_FILE\" | cut -d= -f2- | head -n1)\nAUDIT_URL=$([ -n \"$AUDIT_CRED\" ] && sudo cat \"$AUDIT_CRED\" || sudo grep -h '^AUDIT_DATABASE_URL=' \"$ENV_FILE\" | cut -d= -f2- | head -n1)\nAUDIT_URL=\"${AUDIT_URL:-$DB_URL}\"\nDB_CA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-ca://p' | tail -n1)\nDB_CERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-cert://p' | tail -n1)\nDB_KEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-key://p' | tail -n1)\nsudo env ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} psql \"$DB_URL\" -v ON_ERROR_STOP=1 -c \"BEGIN; UPDATE audit_log SET action = 'TAMPERED' WHERE id = (SELECT id FROM audit_log LIMIT 1); ROLLBACK;\"\nsudo env ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} psql \"$AUDIT_URL\" -v ON_ERROR_STOP=1 -c \"SELECT id, action, created_at FROM audit_log ORDER BY created_at DESC LIMIT 5;\"",
             expectedOutcome:
               "PostgreSQL aborts the `UPDATE` via its append-only trigger; `AuditShipperWorker` ships new events within ~500ms into the unbroken SHA-256 hash chain.",
           },
@@ -2153,7 +2153,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `AuditChainAnchorWorker` verifies chain segments, writes signed anchors, and raises P1 `audit.chain_broken` on any tampered row.",
             howTo: [
-              "Run the audit chain anchor test suite command below from the repository root.",
+              "From your operator workstation / repo checkout, run the audit chain anchor test suite command below.",
               "Verify the output confirms incremental chain verification, Vault HMAC anchor signing, append-only protection on `audit_chain_anchors`, and P1 `audit.chain_broken` detection on simulated tamper.",
             ],
             command: "cd backend-rs && cargo test --workspace audit_chain",
@@ -2167,7 +2167,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm selective OD-4 retention purges only transient operational tables and strictly protects regulated financial and compliance records.",
             howTo: [
-              "Run the retention worker test suite below (which exercises `RETENTION_DRY_RUN=true` and bounded batch purges).",
+              "From your operator workstation / repo checkout, run the retention worker test suite below (which exercises `RETENTION_DRY_RUN=true` and bounded batch purges).",
               "Verify the protected-table assertions confirm `journal_entries`, `journal_lines`, AML tables, and KYB records are never purged.",
             ],
             command: "cd backend-rs && cargo test --workspace retention",
@@ -2181,11 +2181,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm the audit shipper singleton lock and dispute-attachment retention order pass cleanly on `core-rs`.",
             howTo: [
-              "Run the log filter command below to inspect `AuditShipperWorker`, `AuditChainAnchorWorker`, and `RetentionWorker` activity in `core-rs`.",
-              "Confirm all three workers are running cleanly with zero lock or foreign-key errors, and open `http://localhost:5101/system/jobs-outbox` to verify their healthy telemetry badges.",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the journald log filter command below to inspect `AuditShipperWorker`, `AuditChainAnchorWorker`, and `RetentionWorker` activity in `core-rs`.",
+              "Confirm all three workers are running cleanly with zero lock or foreign-key errors, and open `{{adminFront}}/system/jobs-outbox` to verify their healthy telemetry badges.",
             ],
             command:
-              "./scripts/codespaces-start.sh logs core-rs | grep -E \"AuditShipper|AuditChainAnchor|Retention\" | tail -n 25",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager | grep -E \"AuditShipper|AuditChainAnchor|Retention\" | tail -n 25",
             expectedOutcome:
               "All three audit/retention workers operate cleanly on `core-rs` with advisory-locked singleton shipping (DEV-092) and foreign-key-safe attachment pruning (DEV-078).",
           },
@@ -2242,9 +2242,9 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and run `./scripts/codespaces-start.sh credentials` for dev logins.",
-          "Sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` (which has Compliance/AML access) and have a second non-AML staff account (Operator or Support role, created in `/users` if needed) to verify HTTP 403 blocking.",
-          "Open Maildev at `http://127.0.0.1:1080` so you can verify that a merchant suspension notice uses neutral wording and never mentions AML or sanctions.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and that the deployed Admin Portal (`{{adminFront}}`) and Admin API (`{{adminApi}}`) are reachable.",
+          "Sign in to the Admin Portal (`{{adminFront}}`) using a provisioned Compliance/AML account, and have a second non-AML staff account (Operator or Support role, created in `/users` if needed) to verify HTTP 403 blocking.",
+          "Open your environment's mail inbox (`{{maildev}}` in non-production environments) so you can verify that a merchant suspension notice uses neutral wording and never mentions AML or sanctions.",
           "If `/aml/screenings` is empty, run Compact Synthetic Seeder (`cli-seed-synthetic-compact`) or Backfill Operator Cases (`cli-seed-case-showcase`) from Data Lab.",
         ],
         glossary: [
@@ -2288,7 +2288,7 @@ export const ACTS_09_12: StoryAct[] = [
           guideRefs: ["b09-03", "b05-05", "b09-08"],
           academyRefs: ["m7", "l-m7-1", "l-m7-2", "l-m7-5", "lab-compliance-desk"],
           watchOutFor: [
-            "Always check the merchant email in Maildev after a `TRUE_MATCH` suspension to confirm the wording says 'compliance review' and NEVER mentions AML, sanctions, or FIU.",
+            "Always check the merchant email (in `{{maildev}}` or the merchant's inbox) after a `TRUE_MATCH` suspension to confirm the wording says 'compliance review' and NEVER mentions AML, sanctions, or FIU.",
           ],
         },
         checks: [
@@ -2299,11 +2299,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify non-AML staff cannot view AML/Incident menus in the UI AND receive hard HTTP 403 responses on direct API requests.",
             howTo: [
-              "Sign in as an `OPERATOR` or `SUPPORT` staff user in a private window and verify AML and Incidents entries are hidden from the sidebar, and typing `http://localhost:5101/aml/screenings` is refused.",
+              "Sign in as an `OPERATOR` or `SUPPORT` staff user in a private window and verify AML and Incidents entries are hidden from the sidebar, and typing `{{adminFront}}/aml/screenings` is refused.",
               "Run the curl loop below using that Operator/Support user's bearer token (`$NON_AML_TOKEN`) to prove `core-rs` returns HTTP 403 on every confidential endpoint.",
             ],
             command:
-              "for p in aml/screenings aml/cases aml/rules aml/reports aml/reporting-schemas incidents; do printf '%s -> ' \"$p\"; curl -s -o /dev/null -w '%{http_code}\\n' \"http://127.0.0.1:4101/v1/admin/$p\" -H \"Authorization: Bearer $NON_AML_TOKEN\"; done",
+              "for p in aml/screenings aml/cases aml/rules aml/reports aml/reporting-schemas incidents; do printf '%s -> ' \"$p\"; curl -ks -o /dev/null -w '%{http_code}\\n' \"{{adminApi}}/api/v1/admin/$p\" -H \"Authorization: Bearer $NON_AML_TOKEN\"; done",
             expectedOutcome:
               "Every single endpoint prints `403` from `core-rs`, and the Admin Portal hides and blocks all AML/Incidents routes for Operator and Support users.",
           },
@@ -2314,7 +2314,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm screening hits load with candidate details, watchlist names, match scores, and trigger badges.",
             howTo: [
-              "Signed in as Compliance (`dev-admin@payment-gateway.local`), open Compliance → AML Screenings (`http://localhost:5101/aml/screenings`).",
+              "Signed in with your provisioned Compliance account, open Compliance → AML Screenings (`{{adminFront}}/aml/screenings`).",
               "Filter by Status and Match Score and open a hit to compare the merchant/owner details against the matched watchlist entry.",
               "Check the Trigger badge (`PERIODIC`, `LIST_UPDATE`, or `OWNER_CHANGE`).",
             ],
@@ -2328,7 +2328,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Mark a benign name-similarity hit as `FALSE_POSITIVE` with a written rationale and verify the merchant stays active.",
             howTo: [
-              "Select a pending low-confidence screening hit on `http://localhost:5101/aml/screenings`.",
+              "Select a pending low-confidence screening hit on `{{adminFront}}/aml/screenings`.",
               "Click Dispose, select `FALSE_POSITIVE`, enter a specific distinguishing rationale (for example: 'Different date of birth and national ID number'), complete the AML Disposition Safeguard Checklist (`sg-aml-disposition`), and submit.",
               "Verify the hit moves to `FALSE_POSITIVE` and the merchant remains `ACTIVE`.",
             ],
@@ -2344,8 +2344,8 @@ export const ACTS_09_12: StoryAct[] = [
             howTo: [
               "Select a pending screening hit on a disposable test merchant, click Dispose, choose `TRUE_MATCH`, write the verification rationale, complete `sg-aml-disposition`, and confirm.",
               "Verify the merchant is immediately `SUSPENDED` with internal reason `AML_CONFIRMED_MATCH`.",
-              "Open `http://localhost:5101/aml/cases` and confirm a confidential AML case was opened automatically.",
-              "Check Maildev (`http://127.0.0.1:1080`) and confirm the email sent to the merchant uses generic account-review wording with zero mention of AML, sanctions, or screening.",
+              "Open `{{adminFront}}/aml/cases` and confirm a confidential AML case was opened automatically.",
+              "Check your environment's mail inbox (`{{maildev}}`) and confirm the email sent to the merchant uses generic account-review wording with zero mention of AML, sanctions, or screening.",
             ],
             expectedOutcome:
               "The merchant suspends atomically, a confidential AML case opens immediately, and zero tipping-off text appears in merchant communications.",
@@ -2357,7 +2357,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm automated re-screening fires for scheduled cadence, watchlist updates, and beneficial-owner edits without redundant runs.",
             howTo: [
-              "Run the periodic screening worker test command below from the repository root.",
+              "From your operator workstation / repo checkout, run the periodic screening worker test command below.",
               "Verify the test output confirms all 3 triggers (`PERIODIC`, `LIST_UPDATE`, and `OWNER_CHANGE`) create screening records with the exact trigger enum and skip redundant sweeps when the watchlist fingerprint has not changed.",
             ],
             command: "cd backend-rs && cargo test --workspace periodic_screening",
@@ -2371,7 +2371,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm the complete AML screening test suite passes end-to-end on the Rust backend.",
             howTo: [
-              "Run the AML screening test suite command below from the repository root.",
+              "From your operator workstation / repo checkout, run the AML screening test suite command below.",
               "Confirm every HTTP 403 confidentiality check, `AML_CONFIRMED_MATCH` auto-suspension assertion, and re-screening test passes cleanly.",
             ],
             command: "cd backend-rs && cargo test --workspace aml_screening",
@@ -2407,8 +2407,8 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and synthetic/showcase AML cases exist (`cli-seed-synthetic-compact` or `cli-seed-case-showcase` in Data Lab).",
-          "Open Window A to `http://localhost:5101` signed in as Compliance Maker (`dev-admin@payment-gateway.local`) and Window B (private/incognito) signed in as independent Checker/MLRO (`dev-checker@payment-gateway.local`).",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and synthetic/showcase AML cases exist (`cli-seed-synthetic-compact` or `cli-seed-case-showcase` in Data Lab).",
+          "Open Window A to `{{adminFront}}` signed in as a provisioned Compliance Maker account and Window B (private/incognito) signed in as an independent MLRO Checker account.",
           "Have a small test PDF ready on disk (for example `printf '%%PDF-1.4\n%% Confidential AML dossier\n' > /tmp/uat-aml-dossier.pdf`) to upload as encrypted case evidence.",
         ],
         glossary: [
@@ -2464,8 +2464,8 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm every confidential case read leaves an immutable audit trail without leaking case narrative into plain logs.",
             howTo: [
-              "In Window A (`http://localhost:5101/aml/cases`), click any open AML case to view its details (triggering `GET /v1/admin/aml/cases/:id`).",
-              "Note the case ID, then open `http://localhost:5101/audit-logs` and filter by Action = `AML_CASE_VIEWED`.",
+              "In Window A (`{{adminFront}}/aml/cases`), click any open AML case to view its details (triggering `GET /v1/admin/aml/cases/:id`).",
+              "Note the case ID, then open `{{adminFront}}/audit-logs` and filter by Action = `AML_CASE_VIEWED`.",
               "Verify a fresh `AML_CASE_VIEWED` row appears with your actor email and the exact case ID, and zero confidential investigation text is dumped into plain application logs.",
             ],
             expectedOutcome:
@@ -2479,7 +2479,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Attach a PDF dossier to the AML case, wait for antivirus `ACTIVE` status, and confirm authorized AML roles can download it decrypted.",
             howTo: [
               "Create a small test dossier PDF using the command below if you do not have one yet.",
-              "Inside the AML case detail view on `http://localhost:5101/aml/cases`, upload `/tmp/uat-aml-dossier.pdf` in the Evidence section.",
+              "Inside the AML case detail view on `{{adminFront}}/aml/cases`, upload `/tmp/uat-aml-dossier.pdf` in the Evidence section.",
               "Wait for antivirus status to reach `ACTIVE`, then click Download and verify the downloaded PDF matches your uploaded file.",
             ],
             command:
@@ -2497,7 +2497,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Open an AML case tied to a held payment and inspect its linked journal entry in `/finance/journal-entries` to confirm funds credited `AML_HOLD` (0.000 LYD credited to `MERCHANT_WALLET`).",
               "In Window A (Maker), click Propose Resolution, verify all four options (`HOLD`, `RELEASE`, `REJECT`, `ESCALATE`) are present, select `RELEASE` with a written rationale, complete `sg-aml-propose-resolution`, and submit (HTTP 202 `AML_CASE`).",
               "Confirm `MERCHANT_WALLET` STILL has not received the funds yet.",
-              "Switch to Window B (independent Checker/MLRO), open `http://localhost:5101/approvals`, approve the `AML_CASE` request, and then confirm a balanced release entry moves the funds from `AML_HOLD` to `MERCHANT_WALLET`.",
+              "Switch to Window B (independent Checker/MLRO), open `{{adminFront}}/approvals`, approve the `AML_CASE` request, and then confirm a balanced release entry moves the funds from `AML_HOLD` to `MERCHANT_WALLET`.",
             ],
             expectedOutcome:
               "Merchant Wallet receives 0.000 LYD while the hold is open; after MLRO four-eyes approval of `RELEASE`, balanced ledger lines move the exact amount from `AML_HOLD` into `MERCHANT_WALLET`.",
@@ -2509,7 +2509,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify parameter validation across all 7 AML monitoring rule types and submit a governed rule proposal.",
             howTo: [
-              "Navigate to Compliance → AML Rules (`http://localhost:5101/aml/rules`) and click New Rule (or Edit Rule).",
+              "Navigate to Compliance → AML Rules (`{{adminFront}}/aml/rules`) and click New Rule (or Edit Rule).",
               "Cycle the Rule Type selector through all 7 types: `SINGLE_AMOUNT`, `CUMULATIVE_WINDOW`, `STRUCTURING`, `RISK_TIER`, `COUNTERPARTY_COUNTRY`, `RAIL`, and `MERCHANT_DIRECT_AMOUNT`, confirming tailored validated inputs appear for each.",
               "Configure a valid `SINGLE_AMOUNT` rule (for example threshold `50000.000 LYD`), complete the AML Rule Change Safeguard Checklist (`sg-aml-rule-change`), and submit.",
             ],
@@ -2523,7 +2523,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Switch to the Reporting Rules tab and confirm promoting a provisional rule queues four-eyes MLRO approval.",
             howTo: [
-              "On `http://localhost:5101/aml/rules`, click the Reporting Rules tab.",
+              "On `{{adminFront}}/aml/rules`, click the Reporting Rules tab.",
               "Find a reporting rule marked `PROVISIONAL` and click Promote to Confirmed.",
               "Confirm the action creates a pending `REPORTING_RULE` approval rather than immediately activating live filing.",
             ],
@@ -2537,9 +2537,9 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Approve your pending AML rule and reporting-rule proposals as the independent Checker/MLRO and verify atomic activation.",
             howTo: [
-              "Switch to Window B (independent Checker/MLRO) and open `http://localhost:5101/approvals`.",
+              "Switch to Window B (independent Checker/MLRO) and open `{{adminFront}}/approvals`.",
               "Approve the pending `AML_RULE` and `REPORTING_RULE` requests you just created.",
-              "Return to `http://localhost:5101/aml/rules` and confirm both rules are now active/confirmed with audit entries in `/audit-logs`.",
+              "Return to `{{adminFront}}/aml/rules` and confirm both rules are now active/confirmed with audit entries in `/audit-logs`.",
             ],
             expectedOutcome:
               "`AML_CASE`, `AML_RULE`, and `REPORTING_RULE` all execute atomically on `core-rs` with full audit records and zero partial state.",
@@ -2576,8 +2576,8 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`). If the 7 baseline schemas do not appear yet, run `cd backend-rs && cargo run -p core-rs -- seed base`.",
-          "Sign in to the Admin Portal (`http://localhost:5101`) as Compliance/MLRO Maker (`dev-admin@payment-gateway.local`) in Window A and independent Checker (`dev-checker@payment-gateway.local`) in Window B.",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and that baseline regulatory schemas were installed during deployment (if the 7 baseline schemas are missing, an operator can run the deployed `core-rs` binary's `seed base` subcommand on `{{serverHost}}`).",
+          "Sign in to the Admin Portal (`{{adminFront}}`) as a provisioned Compliance/MLRO Maker account in Window A and an independent MLRO Checker account in Window B.",
         ],
         glossary: [
           {
@@ -2631,7 +2631,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify every seeded XML, XLSX, and DOCX baseline contract appears with its format badge and `PROVISIONAL` status.",
             howTo: [
-              "In the Admin Portal, open Compliance → Reporting Studio (`http://localhost:5101/aml/reporting-studio`).",
+              "In the Admin Portal, open Compliance → Reporting Studio (`{{adminFront}}/aml/reporting-studio`).",
               "Verify all 7 baseline schemas are listed: `cbl-goaml-str-v1` (XML), `cbl-goaml-ltr-v1` (XML), `cbl-goaml-ltr-xlsx-v1` (XLSX), `cbl-psp-m-v1` (XLSX), `cbl-aml-q-v1` (XLSX), `cbl-aml-a-v1` (XLSX), and `cbl-incident-docx-v1` (DOCX).",
               "Confirm each displays a format badge (`XML`, `XLSX`, or `DOCX`), version number, and `PROVISIONAL` badge.",
             ],
@@ -2687,7 +2687,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Inspect the CBL Incident DOCX baseline's required narrative sections and run a sample simulation preview.",
             howTo: [
-              "Open `cbl-incident-docx-v1` on `http://localhost:5101/aml/reporting-studio`.",
+              "Open `cbl-incident-docx-v1` on `{{adminFront}}/aml/reporting-studio`.",
               "In the Structure tab, inspect the required incident narrative sections and tables.",
               "Switch to the Simulate tab, load the derived sample context, and run Simulate to verify the preview renders cleanly.",
             ],
@@ -2703,7 +2703,7 @@ export const ACTS_09_12: StoryAct[] = [
             howTo: [
               "In Window A (Maker), open the Bindings tab on a schema and propose a rule-to-schema binding (returns HTTP 202 `REPORTING_RULE_SCHEMA_BINDING`).",
               "On the Overview tab of a draft/provisional schema, click Promote to Confirmed, complete the Regulatory Report Safeguard Checklist (`sg-aml-report`), and submit (returns HTTP 202 `REGULATORY_REPORT_SCHEMA`).",
-              "Switch to Window B (independent Checker) at `http://localhost:5101/approvals` and approve both requests to confirm they execute cleanly.",
+              "Switch to Window B (independent Checker) at `{{adminFront}}/approvals` and approve both requests to confirm they execute cleanly.",
             ],
             expectedOutcome:
               "Both binding updates and schema promotions queue HTTP 202 approvals instead of mutating live schemas directly, and execute cleanly when approved by a second admin.",
@@ -2750,8 +2750,8 @@ export const ACTS_09_12: StoryAct[] = [
         requiredAuthorities: ["aml.read_confidential", "aml:read", "aml:write"],
         estimatedMinutes: 35,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and synthetic/showcase data is seeded (`cli-seed-synthetic-compact` / `cli-seed-case-showcase`) so draft reports and incidents exist.",
-          "Open Window A to `http://localhost:5101` signed in as Maker (`dev-admin@payment-gateway.local`) and Window B (private/incognito) signed in as independent Checker/MLRO (`dev-checker@payment-gateway.local`).",
+          "Confirm your target environment is configured in UAT Studio's Run Settings and synthetic/showcase data is seeded (`cli-seed-synthetic-compact` / `cli-seed-case-showcase`) so draft reports and incidents exist.",
+          "Open Window A to `{{adminFront}}` signed in as a provisioned Compliance Maker account and Window B (private/incognito) signed in as an independent MLRO Checker account.",
           "If you promoted a schema to `CONFIRMED` in Scene 12.3, keep its name handy so you can verify both provisional-schema refusal and confirmed-schema filing.",
         ],
         glossary: [
@@ -2807,7 +2807,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm editing narrative text marks prior outputs `STALE` and clicking Generate Output produces a fresh SHA-256-sealed XML/XLSX/DOCX file.",
             howTo: [
-              "In Window A (`http://localhost:5101/aml/reports`), open a draft STR, LTR, or PSP-M report.",
+              "In Window A (`{{adminFront}}/aml/reports`), open a draft STR, LTR, or PSP-M report.",
               "Edit the narrative summary and save — if an older generated output existed, verify its status flips to `STALE`.",
               "Click Generate Output (calling `POST /v1/admin/aml/reports/:id/generate-output`) and wait for the fresh encrypted output with its new SHA-256 fingerprint to appear.",
             ],
@@ -2824,7 +2824,7 @@ export const ACTS_09_12: StoryAct[] = [
               "Click Download on the newly generated output and confirm the XML, XLSX, or DOCX file opens cleanly.",
               "On a report linked to a `PROVISIONAL` schema, attempt to request filing/submit and verify the backend refuses with `REPORT_SCHEMA_NOT_CONFIRMED`.",
               "On a report linked to a `CONFIRMED` schema (promoted in Scene 12.3), click Request Approval, complete the Regulatory Report Safeguard Checklist (`sg-aml-report`), and submit (HTTP 202 `REGULATORY_REPORT`).",
-              "Switch to Window B (independent Checker/MLRO) at `http://localhost:5101/approvals` and approve the `REGULATORY_REPORT` request.",
+              "Switch to Window B (independent Checker/MLRO) at `{{adminFront}}/approvals` and approve the `REGULATORY_REPORT` request.",
             ],
             expectedOutcome:
               "Download streams decrypted output verified against its SHA-256; provisional schemas fail with `REPORT_SCHEMA_NOT_CONFIRMED`; confirmed reports queue 202 approval and transition to `APPROVED` once checked.",
@@ -2836,7 +2836,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Inspect the default Manual adapter, prove private/metadata URLs are blocked by SSRF pinning, and verify auth secrets are never echoed on GET.",
             howTo: [
-              "Navigate to Compliance → Filing Adapters (`http://localhost:5101/filing-adapters`) and confirm the default `MANUAL` adapter is present.",
+              "Navigate to Compliance → Filing Adapters (`{{adminFront}}/filing-adapters`) and confirm the default `MANUAL` adapter is present.",
               "Click New Adapter, choose HTTPS, and first try saving `https://127.0.0.1:8443/submit` and `http://169.254.169.254/latest/meta-data/` — confirm both are blocked by SSRF validation.",
               "Now enter a valid public HTTPS endpoint (for example `https://fiu-sandbox.example.ly/api/v1/filings`) and an auth secret (for example `uat-secret-token-999`), and submit (queues 202 `FILING_ADAPTER` approval).",
               "Inspect the `GET /v1/admin/filing-adapters` response in DevTools Network tab to confirm `uat-secret-token-999` is NEVER returned.",
@@ -2851,7 +2851,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Take an `APPROVED` report through Submit and Acknowledge with safeguard confirmation and receipt reference tracking.",
             howTo: [
-              "Return to `http://localhost:5101/aml/reports` and open your `APPROVED` report.",
+              "Return to `{{adminFront}}/aml/reports` and open your `APPROVED` report.",
               "Complete `sg-aml-report`, select the `MANUAL` adapter (or an approved adapter), and click Submit.",
               "Confirm status transitions to `SUBMITTED`, then click Record Acknowledgement and enter a regulator receipt reference (for example `CBL-FIU-ACK-2026-0042`).",
               "Verify status advances to `ACKNOWLEDGED` and check `/audit-logs` for the immutable filing trail.",
@@ -2866,7 +2866,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Verify Incident Command blocks closing a High/Security incident without a Postmortem and drafts a CBL Incident report linked to `cbl-incident-docx-v1`.",
             howTo: [
-              "Navigate to Compliance/Security → Incidents (`http://localhost:5101/incidents`) and open (or create) a `HIGH` severity security incident.",
+              "Navigate to Compliance/Security → Incidents (`{{adminFront}}/incidents`) and open (or create) a `HIGH` severity security incident.",
               "Try closing the incident BEFORE filling out the Postmortem tab and confirm the backend blocks closure.",
               "Fill in all 6 drawer tabs: Overview, Timeline, Responders, Actions, Communications, and Postmortem (root cause, impact, remediation).",
               "Click Generate Regulatory Report (calling `POST /v1/admin/incidents/:id/report`), then confirm a new CBL `INC` draft linked to `cbl-incident-docx-v1` appears on `/aml/reports`, and verify closing the incident now succeeds.",
@@ -2881,7 +2881,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm `RegulatoryReportWorker` drafts periodic and high-value LTR reports without duplicates and `DeadlineWorker` enforces 3-business-day filing deadlines.",
             howTo: [
-              "Run the regulatory worker test suite command below to verify automatic drafting of PSP-M, AML-Q, AML-A, and `>= 50,000.000 LYD` LTR reports plus `DeadlineWorker` AML case and 3-business-day filing SLAs.",
+              "From your operator workstation / repo checkout, run the regulatory worker test suite command below to verify automatic drafting of PSP-M, AML-Q, AML-A, and `>= 50,000.000 LYD` LTR reports plus `DeadlineWorker` AML case and 3-business-day filing SLAs.",
               "Optionally check `/aml/reports` for auto-drafted periodic or LTR rows from seeded synthetic data.",
             ],
             command:
@@ -2896,11 +2896,11 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Confirm on-demand output generation, worker baseline rendering, Incident Command, and filing approvals all pass end-to-end.",
             howTo: [
-              "Run the route-policy and compliance test command below from the repository root.",
-              "Verify `routes check` exits 0 and all `pg-compliance` tests pass for on-demand output generation, worker baseline rendering, Incident Command, Filing Adapters, and approvals.",
+              "SSH into the deployed server (`ssh <user>@{{serverHost}}`) and run the deployed `core-rs` binary's `routes check` command below to verify route-policy compliance.",
+              "From your operator workstation / repo checkout, run `cd backend-rs && cargo test -p pg-compliance` and verify all tests pass for on-demand output generation, worker baseline rendering, Incident Command, Filing Adapters, and approvals.",
             ],
             command:
-              "cd backend-rs && cargo run -p core-rs -- routes check && cargo test -p pg-compliance",
+              "# 1. On the deployed server (ssh <user>@{{serverHost}}):\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCORE_BIN=$(systemctl cat \"$UNIT\" | sed -n 's/^ExecStart=//p' | tail -n1 | awk '{print $1}')\nsudo \"$CORE_BIN\" routes check\n\n# 2. From your operator workstation / repo checkout:\ncd backend-rs && cargo test -p pg-compliance",
             expectedOutcome:
               "Route policy checks and all `pg-compliance` tests pass on `core-rs` with hash-verified outputs, native approvals, and zero corrupt state.",
           },

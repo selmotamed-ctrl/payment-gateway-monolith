@@ -17,8 +17,8 @@ export const ACTS_05_08: StoryAct[] = [
       "Al-Noor Tech LLC is now an ACTIVE merchant with verified beneficial owners, encrypted KYB documents, cleared sanctions screening, and an auditable two-person activation record. Along the way, we confirmed that fake file uploads and EICAR test malware are quarantined safely without leaking internal security details.",
     personas: [
       "Merchant Founder (Al-Noor Tech)",
-      "Admin Operations Maker (dev-admin@payment-gateway.local)",
-      "Admin Operations Checker (dev-checker@payment-gateway.local)",
+      "Admin Operations Maker",
+      "Admin Operations Checker",
       "KYB / Compliance Reviewer",
     ],
     estimatedMinutes: 75,
@@ -36,16 +36,16 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: [],
         estimatedMinutes: 18,
         beforeYouStart: [
-          "Start the full local stack with `./scripts/codespaces-start.sh start full` and print dev logins with `./scripts/codespaces-start.sh credentials`.",
-          "Open Maildev at `http://127.0.0.1:1080` in a separate browser tab so you can read verification emails, password-reset links, and OTP codes immediately.",
-          "Open an incognito/private browser window at `http://localhost:5102` (Merchant Portal) so no existing session cookie interferes with public landing and signup flows.",
-          "Keep a terminal open ready to run `curl` checks against the Merchant Edge BFF at `http://127.0.0.1:4102`.",
+          "Confirm your target deployed environment (`{{serverHost}}`) is configured in UAT Studio Run Settings and have your provisioned Merchant, Admin (Maker), and Admin (Checker) credentials ready.",
+          "Open your configured email inbox (`{{maildev}}` or your environment's SMTP inbox) in a separate browser tab so you can read verification emails, password-reset links, and OTP codes immediately.",
+          "Open an incognito/private browser window at `{{merchantFront}}` (Merchant Portal) so no existing session cookie interferes with public landing and signup flows.",
+          "Keep a terminal open ready to run `curl` checks against the Merchant Edge BFF at `{{merchantApi}}`.",
         ],
         glossary: [
           {
             term: "Edge BFF (Backend-for-Frontend)",
             meaning:
-              "The public-facing HTTP gateway (`merchant-edge` on `:4102`) that browsers and curl talk to. It enforces cookies, CSRF headers, and rate limits before forwarding requests over encrypted mTLS to the core engine (`:4000`).",
+              "The public-facing HTTP gateway (`merchant-edge` at `{{merchantApi}}`) that browsers and curl talk to. It enforces cookies, CSRF headers, and rate limits before forwarding requests over encrypted mTLS to the core engine (`{{coreLive}}`).",
           },
           {
             term: "Fee Bearer Mode",
@@ -72,7 +72,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Public signup and sign-in pages are the outermost security perimeter of the Merchant Portal. They must explain fees clearly to Libyan businesses while stopping CSRF attacks, password enumeration, and legacy identity-bypass endpoints.",
           underTheHood:
-            "Browser traffic enters through `merchant-edge` (`http://127.0.0.1:4102`), which validates the HttpOnly session cookie and requires `x-pg-csrf: 1` on mutations before proxying over mTLS 1.3 to `core-rs`. The core engine handles bcrypt cost-12 password hashing, cryptographically random verification/MFA tokens, explicit session-expiry clock checks, and Google OAuth exchange verification.",
+            "Browser traffic enters through `merchant-edge` (`{{merchantApi}}`), which validates the HttpOnly session cookie and requires `x-pg-csrf: 1` on mutations before proxying over mTLS 1.3 to `core-rs`. The core engine handles bcrypt cost-12 password hashing, cryptographically random verification/MFA tokens, explicit session-expiry clock checks, and Google OAuth exchange verification.",
           keyInvariants: [
             "Landing-page fee previews compute exact decimal totals (never IEEE-754 floating-point drift like `.0000000001`).",
             "The retired endpoint `POST /api/v1/merchant/auth/verify-identity` permanently returns HTTP `410` with code `IDENTITY_VERIFICATION_RETIRED`.",
@@ -82,7 +82,7 @@ export const ACTS_05_08: StoryAct[] = [
           guideRefs: ["book-1-chapter-1.1", "book-1-chapter-1.2", "book-9-chapter-9.1"],
           academyRefs: ["m1", "m2", "m4"],
           watchOutFor: [
-            "Always send API checks to `http://127.0.0.1:4102` (the Merchant Edge BFF), not directly to `:4000` (which requires internal mTLS certificates from `.local/certs/`).",
+            "Always send API checks to `{{merchantApi}}` (the Merchant Edge BFF), not directly to `{{coreLive}}` (which requires internal server-side mTLS client certificates).",
             "If you toggle platform maintenance mode during check 3, remember to turn it back off before continuing to signup.",
           ],
         },
@@ -94,7 +94,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify the interactive payment flow preview on the Merchant Portal home page switches cleanly across all 5 Libyan payment rails in both English and Arabic.",
             howTo: [
-              "Open `http://localhost:5102/` in an incognito browser window and open DevTools (`F12` → Console tab).",
+              "Open `{{merchantFront}}/` in an incognito browser window and open DevTools (`F12` → Console tab).",
               "Locate the interactive payment rail simulator in the hero section near the top of the page.",
               "Click each of the 5 payment rails one by one: Sadad, Edfali, Moamalat, LYPay, and MobiCash.",
               "Click the language switcher (`EN` / `AR`) in the top navigation bar and repeat clicking through the rails in Arabic (RTL layout).",
@@ -109,7 +109,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify the public fee calculator computes exact Libyan Dinar amounts (3 decimal places, 1 LYD = 1,000 dirhams) with zero floating-point rounding drift.",
             howTo: [
-              "Scroll down on `http://localhost:5102/` to the interactive Fee Calculator section.",
+              "Scroll down on `{{merchantFront}}/` to the interactive Fee Calculator section.",
               "Type `125.750` into the transaction amount field.",
               "Select `MERCHANT_ABSORBS` (Merchant Pays Fee) and note the Payer Total, Gateway Fee, Platform Fee, and Merchant Net amounts.",
               "Switch to `PAYER_SURCHARGE` (Customer Pays Fee), then to `SPLIT` (Shared Fee), verifying the numbers add up cleanly in every mode.",
@@ -124,8 +124,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify the maintenance notice stays hidden during normal operation and displays bilingual advisory text on `/` and `/login` whenever maintenance mode is enabled.",
             howTo: [
-              "On `http://localhost:5102/` and `http://localhost:5102/login`, confirm no maintenance warning banner appears while the platform is operating normally.",
-              "In a second browser window signed into Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`, open System Settings and check (or temporarily toggle) platform maintenance mode if permitted, then reload `http://localhost:5102/` and `/login`.",
+              "On `{{merchantFront}}/` and `{{merchantFront}}/login`, confirm no maintenance warning banner appears while the platform is operating normally.",
+              "In a second browser window signed into Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) account, open System Settings and check (or temporarily toggle) platform maintenance mode if permitted, then reload `{{merchantFront}}/` and `/login`.",
               "Toggle the language switcher (`EN` / `AR`) to inspect both English and Arabic banner copy, then turn maintenance mode back off.",
             ],
             expectedOutcome:
@@ -138,10 +138,10 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Register a brand-new founder account for Al-Noor Tech LLC, test resending the verification email, and confirm the verification link activates the email address.",
             howTo: [
-              "Navigate to `http://localhost:5102/register` and fill in name `Tariq Al-Mansouri`, email `tariq.alnoor@example.ly`, and a strong password (e.g., `AlNoor#2026!Pass`), then click Register.",
-              "Open Maildev at `http://127.0.0.1:1080` and confirm a verification email arrived for `tariq.alnoor@example.ly`.",
+              "Navigate to `{{merchantFront}}/register` and fill in name `Tariq Al-Mansouri`, email `tariq.alnoor@example.ly`, and a strong password (e.g., `AlNoor#2026!Pass`), then click Register.",
+              "Open the configured email inbox (`{{maildev}}` or your environment's SMTP inbox) and confirm a verification email arrived for `tariq.alnoor@example.ly`.",
               "Back on the verification notice screen, click Resend Verification Email (and click it repeatedly to verify rate-limiting protection triggers cleanly).",
-              "Click the newest verification link in Maildev (opens `/verify-email?token=...`) and wait for confirmation.",
+              "Click the newest verification link in the email inbox (opens `/verify-email?token=...`) and wait for confirmation.",
             ],
             expectedOutcome:
               "Registration creates an unverified account, resend delivers a fresh email while honoring rate limits, and visiting the valid verification link marks the email verified.",
@@ -153,9 +153,9 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify wrong passwords do not reveal whether an email exists, valid sign-in completes 2FA cleanly, and password reset replaces the old password.",
             howTo: [
-              "Go to `http://localhost:5102/login` and try signing in as `tariq.alnoor@example.ly` with an intentionally wrong password (`WrongPass!123`), then try an unregistered email (`nobody@example.ly`). Compare both error messages.",
-              "Sign in with the valid password (or with the seeded `dev-merchant@payment-gateway.local` account from `./scripts/codespaces-start.sh credentials`) and complete the 2FA challenge if prompted.",
-              "Sign out, click Forgot Password (`/forgot-password`), submit `tariq.alnoor@example.ly`, and open the reset email in Maildev (`http://127.0.0.1:1080`).",
+              "Go to `{{merchantFront}}/login` and try signing in as `tariq.alnoor@example.ly` with an intentionally wrong password (`WrongPass!123`), then try an unregistered email (`nobody@example.ly`). Compare both error messages.",
+              "Sign in with the valid password (or with your provisioned Merchant account for this environment) and complete the 2FA challenge if prompted.",
+              "Sign out, click Forgot Password (`/forgot-password`), submit `tariq.alnoor@example.ly`, and open the reset email in the configured email inbox (`{{maildev}}` or your SMTP inbox).",
               "Follow the `/reset-password` link, set a new password (`AlNoor#2026!New`), confirm the old password is now rejected, and sign in with the new password.",
             ],
             expectedOutcome:
@@ -168,12 +168,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify the Google OAuth flow initiates cleanly when configured and rejects tampered or replayed exchange codes on `/auth/google/finish`.",
             howTo: [
-              "On `http://localhost:5102/login`, inspect the Continue with Google button (if Google OAuth env vars are configured locally, click it to observe the redirect to `/api/v1/merchant/auth/google/start`).",
-              "Open `http://localhost:5102/auth/google/finish?code=tampered-invalid-code&state=bad-state` directly in the browser.",
+              "On `{{merchantFront}}/login`, inspect the Continue with Google button (if Google OAuth is configured in the target environment, click it to observe the redirect to `/api/v1/merchant/auth/google/start`).",
+              "Open `{{merchantFront}}/auth/google/finish?code=tampered-invalid-code&state=bad-state` directly in the browser.",
               "Also run the curl command below to test submitting a tampered exchange code directly to the Merchant Edge BFF.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4102/api/v1/merchant/auth/google/exchange -H 'Content-Type: application/json' -d '{\"code\":\"tampered-invalid-code\",\"state\":\"bad-state\"}'",
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/merchant/auth/google/exchange\" -H 'Content-Type: application/json' -d '{\"code\":\"tampered-invalid-code\",\"state\":\"bad-state\"}'",
             expectedOutcome:
               "Tampered, expired, or replayed OAuth exchange codes are rejected cleanly with HTTP `400` or `401` and a friendly error screen (never a 500 crash or accidental session).",
           },
@@ -184,11 +184,11 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm the retired legacy identity-verification endpoint can never be abused as an authentication bypass.",
             howTo: [
-              "Run the exact `curl` command below in your terminal against the Merchant Edge BFF (`http://127.0.0.1:4102`).",
+              "Run the exact `curl` command below in your terminal against the Merchant Edge BFF (`{{merchantApi}}`).",
               "Inspect the HTTP status line and JSON error code returned in the response body.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4102/api/v1/merchant/auth/verify-identity -H 'Content-Type: application/json' -H 'x-pg-csrf: 1' -d '{}'",
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/merchant/auth/verify-identity\" -H 'Content-Type: application/json' -H 'x-pg-csrf: 1' -d '{}'",
             expectedOutcome:
               "Returns HTTP `410 Gone` with error code `IDENTITY_VERIFICATION_RETIRED`.",
           },
@@ -199,12 +199,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Prove that authenticating with an HttpOnly session cookie alone cannot perform a state-changing request unless the `x-pg-csrf: 1` header is also present.",
             howTo: [
-              "Get the seeded merchant password by running `./scripts/codespaces-start.sh credentials`.",
-              "Run the command below (replacing `<MERCHANT_PASSWORD>`) to sign in and save the HttpOnly cookie jar to `/tmp/merchant-cookies.txt`, then send a `POST` request first WITHOUT `x-pg-csrf: 1` and second WITH `x-pg-csrf: 1`.",
+              "Have your provisioned Merchant email (`<MERCHANT_EMAIL>`) and password (`<MERCHANT_PASSWORD>`) for the target environment ready.",
+              "Run the command below (replacing `<MERCHANT_EMAIL>` and `<MERCHANT_PASSWORD>`) to sign in and save the HttpOnly cookie jar to `/tmp/merchant-cookies.txt`, then send a `POST` request first WITHOUT `x-pg-csrf: 1` and second WITH `x-pg-csrf: 1`.",
               "Compare the HTTP status codes of both requests.",
             ],
             command:
-              "curl -s -c /tmp/merchant-cookies.txt -X POST http://127.0.0.1:4102/api/v1/merchant/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"dev-merchant@payment-gateway.local\",\"password\":\"<MERCHANT_PASSWORD>\"}' >/dev/null && echo '--- WITHOUT CSRF (expect 403) ---' && curl -s -o /dev/null -w '%{http_code}\\n' -b /tmp/merchant-cookies.txt -X POST http://127.0.0.1:4102/api/v1/merchant/auth/logout && echo '--- WITH CSRF (expect 200/204) ---' && curl -s -o /dev/null -w '%{http_code}\\n' -b /tmp/merchant-cookies.txt -H 'x-pg-csrf: 1' -X POST http://127.0.0.1:4102/api/v1/merchant/auth/logout",
+              "curl -k -s -c /tmp/merchant-cookies.txt -X POST \"{{merchantApi}}/api/v1/merchant/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<MERCHANT_EMAIL>\",\"password\":\"<MERCHANT_PASSWORD>\"}' >/dev/null && echo '--- WITHOUT CSRF (expect 403) ---' && curl -k -s -o /dev/null -w '%{http_code}\\n' -b /tmp/merchant-cookies.txt -X POST \"{{merchantApi}}/api/v1/merchant/auth/logout\" && echo '--- WITH CSRF (expect 200/204) ---' && curl -k -s -o /dev/null -w '%{http_code}\\n' -b /tmp/merchant-cookies.txt -H 'x-pg-csrf: 1' -X POST \"{{merchantApi}}/api/v1/merchant/auth/logout\"",
             expectedOutcome:
               "The `POST` request without `x-pg-csrf: 1` is blocked with HTTP `403` before reaching the core engine; adding `-H 'x-pg-csrf: 1'` succeeds (`200` or `204`).",
           },
@@ -215,12 +215,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify login responses set hardened cookie flags (`HttpOnly`, `SameSite`), check session expiry strictly against the server clock, hash passwords with bcrypt cost 12, and forward explicit `Authorization` headers verbatim.",
             howTo: [
-              "Run the `curl -i` login command below (replacing `<MERCHANT_PASSWORD>`) and inspect the `Set-Cookie` headers and JSON response fields.",
+              "Run the `curl -k -i` login command below (replacing `<MERCHANT_EMAIL>` and `<MERCHANT_PASSWORD>`) and inspect the `Set-Cookie` headers and JSON response fields.",
               "Verify the session cookie includes `HttpOnly` and `SameSite` flags and never echoes the password or raw bcrypt hash.",
               "Check that sending an invalid `Authorization: Bearer invalid-token` header to `/api/v1/merchant/auth/me` is forwarded and rejected cleanly with `401`.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4102/api/v1/merchant/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"dev-merchant@payment-gateway.local\",\"password\":\"<MERCHANT_PASSWORD>\"}' && echo '--- BAD BEARER (expect 401) ---' && curl -s -o /dev/null -w '%{http_code}\\n' -H 'Authorization: Bearer invalid-token' http://127.0.0.1:4102/api/v1/merchant/auth/me",
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/merchant/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<MERCHANT_EMAIL>\",\"password\":\"<MERCHANT_PASSWORD>\"}' && echo '--- BAD BEARER (expect 401) ---' && curl -k -s -o /dev/null -w '%{http_code}\\n' -H 'Authorization: Bearer invalid-token' \"{{merchantApi}}/api/v1/merchant/auth/me\"",
             expectedOutcome:
               "Login sets hardened `HttpOnly` cookies and returns documented user/session JSON; invalid bearer tokens are rejected with HTTP `401`.",
           },
@@ -260,7 +260,7 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["MERCHANT_ONBOARDING_SELF"],
         estimatedMinutes: 18,
         beforeYouStart: [
-          "Keep the newly registered `tariq.alnoor@example.ly` account from Scene 5.1 signed in at `http://localhost:5102` (or register a fresh account if needed; you can clear old onboarding drafts via Data Lab action `Scoped Reset: Onboarding Drafts & KYB Revalidations`).",
+          "Keep the newly registered `tariq.alnoor@example.ly` account from Scene 5.1 signed in at `{{merchantFront}}` (or register a fresh account if needed; you can clear old onboarding drafts via Data Lab action `Scoped Reset: Onboarding Drafts & KYB Revalidations`).",
           "Have a TOTP authenticator app (or `oathtool` / browser extension) handy so you can enroll 2FA in check 1.",
           "Prepare three synthetic test files in `/tmp` using the command in check 4: a valid PDF, a plain text file disguised as `.pdf`, and an 11 MiB oversized file. Never upload real personal IDs.",
         ],
@@ -312,10 +312,10 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm a brand-new merchant user cannot submit a KYB application until they enroll TOTP two-factor authentication.",
             howTo: [
-              "Sign in at `http://localhost:5102` as the newly registered `tariq.alnoor@example.ly` user (before enabling 2FA) and open `http://localhost:5102/portal/onboarding`.",
+              "Sign in at `{{merchantFront}}` as the newly registered `tariq.alnoor@example.ly` user (before enabling 2FA) and open `{{merchantFront}}/portal/onboarding`.",
               "Observe the 2FA requirement gate/banner blocking onboarding submission.",
               "Follow the prompt to enroll TOTP 2FA (scan the QR code or copy the base32 secret into an authenticator app, then enter the 6-digit code).",
-              "Reload `http://localhost:5102/portal/onboarding`.",
+              "Reload `{{merchantFront}}/portal/onboarding`.",
             ],
             expectedOutcome:
               "Before 2FA enrollment, submission is blocked with a clear MFA prompt; once 2FA is verified and the page reloads, all 5 onboarding steps unlock.",
@@ -404,8 +404,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify that when a compliance reviewer asks for a replacement document, the merchant can upload a new version without erasing the original historical file.",
             howTo: [
-              "In Scene 5.4 (or right now using a second tab logged into Admin Portal at `http://localhost:5101/kyb`), open one of Al-Noor Tech's uploaded KYB documents and trigger Request Replacement with a short note.",
-              "Return to `http://localhost:5102/portal/onboarding` (or the KYB notice banner) as Tariq and observe the replacement request prompt.",
+              "In Scene 5.4 (or right now using a second tab logged into Admin Portal at `{{adminFront}}/kyb`), open one of Al-Noor Tech's uploaded KYB documents and trigger Request Replacement with a short note.",
+              "Return to `{{merchantFront}}/portal/onboarding` (or the KYB notice banner) as Tariq and observe the replacement request prompt.",
               "Upload `/tmp/valid-kyb.pdf` as the replacement document.",
             ],
             expectedOutcome:
@@ -464,9 +464,9 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Open two separate browser profiles or windows at `http://localhost:5101` (Admin Portal): sign in to Window A as the Maker (`dev-admin@payment-gateway.local`) and Window B as the Checker (`dev-checker@payment-gateway.local`). Get passwords via `./scripts/codespaces-start.sh credentials`.",
+          "Open two separate browser profiles or windows at `{{adminFront}}` (Admin Portal): sign in to Window A using your provisioned Admin (Maker) account and Window B using a separate provisioned Admin (Checker) account.",
           "Ensure Al-Noor Tech LLC's application from Scene 5.2 is in `SUBMITTED` status (or create a fresh invite in check 1).",
-          "Keep Maildev open at `http://127.0.0.1:1080` to verify merchant notification emails.",
+          "Keep your configured email inbox (`{{maildev}}` or SMTP inbox) open to verify merchant notification emails.",
         ],
         glossary: [
           {
@@ -504,7 +504,7 @@ export const ACTS_05_08: StoryAct[] = [
           guideRefs: ["book-2-chapter-2.2", "book-9-chapter-9.1", "book-9-chapter-9.2"],
           academyRefs: ["m3", "m4", "lab-approval-desk"],
           watchOutFor: [
-            "Never sign in with the same admin email in both windows—use `dev-admin@payment-gateway.local` as Maker and `dev-checker@payment-gateway.local` as Checker.",
+            "Never sign in with the same admin email in both windows—use two distinct provisioned Admin accounts: one as Maker and a separate account as Checker.",
             "Create a throwaway test draft for the Reject check (check 6) so Al-Noor Tech LLC stays available for the Approve check (check 7).",
           ],
         },
@@ -516,7 +516,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Create a new merchant join request from the Admin Portal and verify the one-time invitation token appears only once and never reappears after reload.",
             howTo: [
-              "In Window A (Maker `dev-admin@payment-gateway.local`), open `http://localhost:5101/join-requests` and click New / Admin-Assisted Onboarding (`/join-requests/new`).",
+              "In Window A (Admin Maker), open `{{adminFront}}/join-requests` and click New / Admin-Assisted Onboarding (`/join-requests/new`).",
               "Fill in a test partner business (e.g., `Benghazi Test Branch LLC`, founder email `branch.test@example.ly`) and submit the form.",
               "In the One-Time Invitation Token modal that appears, verify the copy button works and copy the token.",
               "Close the modal, reload the page (`F5`), and open the newly created join request detail view (checking the Network response too).",
@@ -531,13 +531,13 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Filter the Join Requests queue by status, assignee, and search text, then open Al-Noor Tech's detail view and assign it to yourself.",
             howTo: [
-              "In Window A, go to `http://localhost:5101/join-requests`.",
+              "In Window A, go to `{{adminFront}}/join-requests`.",
               "Test filtering by Status (`SUBMITTED`), Assignee (`Unassigned`), and Search (`Al-Noor`).",
               "Click Al-Noor Tech LLC to open `/join-requests/:id`.",
               "Click Assign to me and observe the assignee chip and activity/audit feed.",
             ],
             expectedOutcome:
-              "Queue filters narrow rows accurately; clicking Assign to me assigns the request to `dev-admin@payment-gateway.local` and records an audit entry.",
+              "Queue filters narrow rows accurately; clicking Assign to me assigns the request to your Admin Maker account and records an audit entry.",
           },
           {
             id: "act05-s03-c03",
@@ -576,11 +576,11 @@ export const ACTS_05_08: StoryAct[] = [
             howTo: [
               "Review the 7-point Onboarding Checklist card on `/join-requests/:id` and verify each completed requirement turns green.",
               "Click Request information, enter a clear message (e.g., `Please confirm your Tripoli branch phone number`), and submit.",
-              "Check the status badge, SLA timer indicator, and Maildev (`http://127.0.0.1:1080`) for the merchant notification email.",
-              "Have Tariq reply or re-submit from `http://localhost:5102/portal/onboarding` (or move back to review) so the request is ready for approval in check 7.",
+              "Check the status badge, SLA timer indicator, and your configured email inbox (`{{maildev}}` or SMTP inbox) for the merchant notification email.",
+              "Have Tariq reply or re-submit from `{{merchantFront}}/portal/onboarding` (or move back to review) so the request is ready for approval in check 7.",
             ],
             expectedOutcome:
-              "Status transitions to `INFO_REQUESTED`, the review SLA clock pauses, and Maildev receives a bilingual notice addressed to the merchant.",
+              "Status transitions to `INFO_REQUESTED`, the review SLA clock pauses, and the configured email inbox receives a bilingual notice addressed to the merchant.",
           },
           {
             id: "act05-s03-c06",
@@ -604,9 +604,9 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Propose activating Al-Noor Tech as Maker, verify Maker cannot approve their own proposal, then approve as Checker to provision the live merchant.",
             howTo: [
-              "In Window A (Maker `dev-admin@payment-gateway.local`), open Al-Noor Tech LLC's `/join-requests/:id` page, click Approve, review the Approve Join Request safeguard card, enter reason `All KYB documents verified and screening clear`, and submit.",
+              "In Window A (Admin Maker), open Al-Noor Tech LLC's `/join-requests/:id` page, click Approve, review the Approve Join Request safeguard card, enter reason `All KYB documents verified and screening clear`, and submit.",
               "Confirm the response is HTTP `202` and check that Window A does NOT let you approve your own proposal (any direct self-approve API call returns `403`).",
-              "Switch to Window B (Checker `dev-checker@payment-gateway.local`), open the same `/join-requests/:id` URL, and locate the inline Checker Approve / Reject banner.",
+              "Switch to Window B (Admin Checker), open the same `/join-requests/:id` URL, and locate the inline Checker Approve / Reject banner.",
               "Click Approve as Checker, enter a review note, and confirm. Then open `/merchants` in Window B to find the newly provisioned Al-Noor Tech LLC.",
             ],
             expectedOutcome:
@@ -633,7 +633,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify that Checker approval provisioned the complete Merchant + default LYD Wallet + primary Application bundle atomically and that the expiry worker honors configured IANA timezones.",
             howTo: [
-              "In Admin Portal (`http://localhost:5101/merchants`), open Al-Noor Tech LLC's Merchant 360 page.",
+              "In Admin Portal (`{{adminFront}}/merchants`), open Al-Noor Tech LLC's Merchant 360 page.",
               "Check the Wallets tab and confirm a default `LYD` wallet was created automatically with `0.000 LYD` balance.",
               "Check the Applications tab and confirm a primary application was provisioned automatically alongside the merchant record.",
             ],
@@ -676,9 +676,9 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["KYB_READ", "KYB_REVIEW", "OPERATOR_CASE_READ"],
         estimatedMinutes: 19,
         beforeYouStart: [
-          "Sign in to Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` and open the KYB Documents section (`/kyb`).",
-          "Keep Merchant Portal (`http://localhost:5102/portal/onboarding`) open in another browser window so you can upload duplicate and EICAR test documents.",
-          "Open Maildev (`http://127.0.0.1:1080`) to verify that infected-file notices stay neutral and never leak antivirus engine details.",
+          "Sign in to Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) / Compliance account and open the KYB Documents section (`/kyb`).",
+          "Keep Merchant Portal (`{{merchantFront}}/portal/onboarding`) open in another browser window so you can upload duplicate and EICAR test documents.",
+          "Open your configured email inbox (`{{maildev}}` or SMTP inbox) to verify that infected-file notices stay neutral and never leak antivirus engine details.",
         ],
         glossary: [
           {
@@ -728,7 +728,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify every filter on `/kyb` narrows the server-paginated table accurately with matching badge counts.",
             howTo: [
-              "Open `http://localhost:5101/kyb` in Admin Portal.",
+              "Open `{{adminFront}}/kyb` in Admin Portal.",
               "Exercise each of the 12 filter controls one by one: Status, Scan Verdict, Document Type, Owner vs Entity scope, Merchant, Join Request, Expiry Window, Duplicate Hash Flag, Revalidation Status, Uploaded Date Range, Reviewer, and Free-text Search.",
               "Reset filters between combinations and confirm table rows and total counts update smoothly without console errors.",
             ],
@@ -772,7 +772,7 @@ export const ACTS_05_08: StoryAct[] = [
             howTo: [
               "Ensure `/tmp/valid-kyb.pdf` (from Scene 5.2) is uploaded to Al-Noor Tech's application.",
               "Upload the exact same `/tmp/valid-kyb.pdf` file to a second join request (such as the `Benghazi Test Branch LLC` draft from Scene 5.3).",
-              "Open either document in `http://localhost:5101/kyb/:id` and scroll to the Duplicate SHA-256 Hash Matches panel.",
+              "Open either document in `{{adminFront}}/kyb/:id` and scroll to the Duplicate SHA-256 Hash Matches panel.",
             ],
             expectedOutcome:
               "Both documents display the identical SHA-256 digest and cross-link to each other in the Duplicate Hash Matches panel so reviewers spot reused paperwork immediately.",
@@ -787,10 +787,10 @@ export const ACTS_05_08: StoryAct[] = [
               "On `/kyb/:id` for an accepted or reviewed document, open the Actions menu and select Request Replacement.",
               "Enter a due date (7 days out) and clear instructions (`Please upload updated 2026 registry`), then submit.",
               "On another accepted document, trigger Request Revalidation with a due date and instructions.",
-              "Check Maildev (`http://127.0.0.1:1080`) and the Merchant Portal (`/portal/onboarding`) to confirm both obligations appear without deleting the original historical document.",
+              "Check the configured email inbox (`{{maildev}}` or SMTP inbox) and the Merchant Portal (`/portal/onboarding`) to confirm both obligations appear without deleting the original historical document.",
             ],
             expectedOutcome:
-              "Both replacement and revalidation obligations appear in the merchant portal, bilingual emails arrive in Maildev, and prior verified documents remain intact.",
+              "Both replacement and revalidation obligations appear in the merchant portal, bilingual emails arrive in the email inbox, and prior verified documents remain intact.",
           },
           {
             id: "act05-s04-c06",
@@ -802,7 +802,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Run the command below to generate `/tmp/eicar-test.pdf` containing the standard EICAR antivirus test payload.",
               "Upload `/tmp/eicar-test.pdf` as a KYB document on a test join request (via Merchant Portal `/portal/onboarding` or Admin join-request upload).",
               "Wait a few seconds for `KybScanWorker` to scan the blob, then refresh `/kyb` and `/operator-cases` in Admin Portal.",
-              "Check Maildev (`http://127.0.0.1:1080`) for the notice sent to the merchant, then delete `/tmp/eicar-test.pdf`.",
+              "Check the configured email inbox (`{{maildev}}` or SMTP inbox) for the notice sent to the merchant, then delete `/tmp/eicar-test.pdf`.",
             ],
             command:
               "printf '%%PDF-1.4\\n%s\\n' 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > /tmp/eicar-test.pdf && ls -l /tmp/eicar-test.pdf",
@@ -830,7 +830,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm the antivirus scanner reads document bytes strictly from the encrypted `pgos1` object store, enforces fail-closed quarantine on EICAR, and rejects records missing object-storage references.",
             howTo: [
-              "Open the quarantined EICAR document in `http://localhost:5101/kyb/:id` and confirm its scan verdict is `INFECTED` / `QUARANTINED`.",
+              "Open the quarantined EICAR document in `{{adminFront}}/kyb/:id` and confirm its scan verdict is `INFECTED` / `QUARANTINED`.",
               "Try calling `GET /api/v1/admin/kyb/:id/content` for the quarantined document (from DevTools or UI) and verify preview/download is refused.",
               "Verify the linked P1 case key in `/operator-cases` follows the exact format `kyb-infected:<document-id>`.",
             ],
@@ -874,10 +874,10 @@ export const ACTS_05_08: StoryAct[] = [
     storyEpilogue:
       "Al-Noor Tech's commerce setup is wired across both LIVE and SANDBOX environments with strict token-prefix routing, HMAC-signed webhooks, closed team permissions, and verified admin kill switches. Active frontend bugs (BUG-02, BUG-03, BUG-05) and resolved regression checks (BUG-01) have been clearly verified.",
     personas: [
-      "Merchant Admin (dev-merchant@payment-gateway.local)",
+      "Merchant Admin (Al-Noor Tech)",
       "Merchant Developer (Rami)",
-      "Admin Operations Maker (dev-admin@payment-gateway.local)",
-      "Admin Operations Checker (dev-checker@payment-gateway.local)",
+      "Admin Operations Maker",
+      "Admin Operations Checker",
     ],
     estimatedMinutes: 85,
     steps: [
@@ -899,9 +899,9 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Ensure the stack is running (`./scripts/codespaces-start.sh start full`) and fetch login credentials with `./scripts/codespaces-start.sh credentials`.",
-          "Sign in to Merchant Portal (`http://localhost:5102/login`) as the seeded active merchant `dev-merchant@payment-gateway.local` (or the activated Al-Noor Tech account from Act 5).",
-          "Open Maildev (`http://127.0.0.1:1080`) in another tab so you can accept the cashier team invite in check 5.",
+          "Confirm your target deployed environment (`{{serverHost}}`) is configured in UAT Studio Run Settings and have your provisioned Merchant credentials ready.",
+          "Sign in to Merchant Portal (`{{merchantFront}}/login`) using your provisioned active Merchant account (or the activated Al-Noor Tech account from Act 5).",
+          "Open your configured email inbox (`{{maildev}}` or SMTP inbox) in another tab so you can accept the cashier team invite in check 5.",
           "Open browser DevTools (`F12` → Network tab) before starting check 1 so you can inspect API query parameters and HTTP status codes.",
         ],
         glossary: [
@@ -952,7 +952,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Toggle every timeframe option on the Merchant Dashboard and inspect the backend KPI request to verify or document BUG-03.",
             howTo: [
-              "Open `http://localhost:5102/portal/dashboard` with DevTools (`F12` → Network tab) open.",
+              "Open `{{merchantFront}}/portal/dashboard` with DevTools (`F12` → Network tab) open.",
               "Click the timeframe selector and switch across `Today`, `Last 7 Days`, `Last 30 Days`, and `Last 90 Days`.",
               "Inspect the `GET /api/v1/merchant/dashboard?period=...` request URL, status code, and returned KPI totals for each option.",
             ],
@@ -966,7 +966,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify the Wallets page loads with zero 404 dropdown calls (BUG-01), displays monthly statements, and refreshes live balances on demand.",
             howTo: [
-              "Open `http://localhost:5102/portal/wallets` while watching the DevTools Network tab.",
+              "Open `{{merchantFront}}/portal/wallets` while watching the DevTools Network tab.",
               "Confirm there are no `404` requests (specifically checking that `/options/applications` no longer 404s per BUG-01).",
               "Open a wallet, switch to the Statements tab to verify statement rows load cleanly.",
               "Click Refresh live balance and confirm the balance request returns HTTP `200` with exact 3-decimal LYD figures.",
@@ -981,7 +981,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify safe descriptive edits apply immediately while sensitive policy/rail/callback edits queue for admin approval with HTTP 202.",
             howTo: [
-              "Navigate to `http://localhost:5102/portal/applications` and open your primary application.",
+              "Navigate to `{{merchantFront}}/portal/applications` and open your primary application.",
               "Edit a descriptive field (such as display name or support email) and click Save; confirm HTTP `200` and immediate update.",
               "Next, propose a sensitive edit (such as adding a callback domain, changing allowed rails, or changing fee-bearer mode) and click Save.",
               "Check the Network tab for HTTP `202` and verify the UI displays a Pending Approval badge.",
@@ -996,7 +996,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Save a `MERCHANT_DIRECT` bank credential set and prove the secret can never be read back in the UI or network payload.",
             howTo: [
-              "Open `http://localhost:5102/portal/credentials` and click Add Credential (or Configure Direct Credentials).",
+              "Open `{{merchantFront}}/portal/credentials` and click Add Credential (or Configure Direct Credentials).",
               "Choose a rail/gateway, enter a fake API key (`demo_key_123`) and fake secret (`super_secret_never_show_999`), and click Save.",
               "Reload the page (`F5`) with DevTools Network tab open.",
               "Inspect both the rendered screen and the `GET /api/v1/merchant/credentials` JSON response body for the string `super_secret_never_show_999`.",
@@ -1011,9 +1011,9 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Invite a Staff user and a Cashier restricted to a single application, then sign in as the cashier to confirm strict app isolation.",
             howTo: [
-              "Open `http://localhost:5102/portal/team` and invite a `STAFF` user (`staff.alnoor@example.ly`).",
+              "Open `{{merchantFront}}/portal/team` and invite a `STAFF` user (`staff.alnoor@example.ly`).",
               "Invite a `CASHIER` user (`cashier.alnoor@example.ly`) and assign `appScopeIds` to only ONE application (create a second app first if only one exists).",
-              "Open Maildev (`http://127.0.0.1:1080`), accept the cashier invitation in an incognito browser window, and sign in as the cashier.",
+              "Open your configured email inbox (`{{maildev}}` or SMTP inbox), accept the cashier invitation in an incognito browser window, and sign in as the cashier.",
               "Confirm the cashier sees only their scoped app's POS/links and receives `403 Forbidden` if attempting to view another application's resources.",
             ],
             expectedOutcome:
@@ -1026,12 +1026,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Prove the backend rejects any API request attempting to grant wildcard `*` or unregistered permission codes to a team member.",
             howTo: [
-              "Sign in as `dev-merchant@payment-gateway.local` and save the session cookie jar (or copy the cookie/header from DevTools).",
-              "Run the `curl` command below (replacing `<MERCHANT_PASSWORD>`) to attempt creating a team invite with `\"authorities\":[\"*\"]`.",
+              "Sign in with your provisioned Merchant account (`<MERCHANT_EMAIL>`) and save the session cookie jar (or copy the cookie/header from DevTools).",
+              "Run the `curl` command below (replacing `<MERCHANT_EMAIL>` and `<MERCHANT_PASSWORD>`) to attempt creating a team invite with `\"authorities\":[\"*\"]`.",
               "Inspect the HTTP status code and validation error response.",
             ],
             command:
-              "curl -s -c /tmp/m-auth.txt -X POST http://127.0.0.1:4102/api/v1/merchant/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"dev-merchant@payment-gateway.local\",\"password\":\"<MERCHANT_PASSWORD>\"}' >/dev/null && curl -i -b /tmp/m-auth.txt -X POST http://127.0.0.1:4102/api/v1/merchant/team -H 'Content-Type: application/json' -H 'x-pg-csrf: 1' -d '{\"email\":\"wildcard.test@example.ly\",\"name\":\"Wildcard Test\",\"role\":\"STAFF\",\"authorities\":[\"*\"]}'",
+              "curl -k -s -c /tmp/m-auth.txt -X POST \"{{merchantApi}}/api/v1/merchant/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<MERCHANT_EMAIL>\",\"password\":\"<MERCHANT_PASSWORD>\"}' >/dev/null && curl -k -i -b /tmp/m-auth.txt -X POST \"{{merchantApi}}/api/v1/merchant/team\" -H 'Content-Type: application/json' -H 'x-pg-csrf: 1' -d '{\"email\":\"wildcard.test@example.ly\",\"name\":\"Wildcard Test\",\"role\":\"STAFF\",\"authorities\":[\"*\"]}'",
             expectedOutcome:
               "Server rejects the request with HTTP `400 Bad Request` validation error; wildcard `*` or unknown authority strings can never be stored.",
           },
@@ -1046,7 +1046,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Verify both return clean JSON errors with status `400` or `404` (never `500`).",
             ],
             command:
-              "curl -i -b /tmp/m-auth.txt http://127.0.0.1:4102/api/v1/merchant/wallets/not-a-uuid && echo '' && curl -i -b /tmp/m-auth.txt http://127.0.0.1:4102/api/v1/merchant/applications/not-a-uuid",
+              "curl -k -i -b /tmp/m-auth.txt \"{{merchantApi}}/api/v1/merchant/wallets/not-a-uuid\" && echo '' && curl -k -i -b /tmp/m-auth.txt \"{{merchantApi}}/api/v1/merchant/applications/not-a-uuid\"",
             expectedOutcome:
               "Both endpoints return typed HTTP `400` or `404` JSON errors (never HTTP `500`), while valid IDs return the documented wallet/application payloads.",
           },
@@ -1084,9 +1084,9 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["MERCHANT_API_TOKEN_MANAGE", "MERCHANT_WEBHOOK_MANAGE"],
         estimatedMinutes: 22,
         beforeYouStart: [
-          "Sign in to Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local` and open Developers → API Tokens (`/portal/developers/tokens`).",
+          "Sign in to Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant account and open Developers → API Tokens (`/portal/developers/tokens`).",
           "Keep a scratchpad ready to paste your one-time `pg_live_...`, `pg_test_...`, and `whsec_...` secrets—they are shown only once at creation time.",
-          "For check 3–5 (webhook signature verification), have a local webhook receiver ready (or spin up the one-line Bun listener shown in check 5).",
+          "For check 3–5 (webhook signature verification), have a reachable test webhook receiver endpoint ready (or inspect a sandbox test delivery).",
         ],
         glossary: [
           {
@@ -1114,7 +1114,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Server-to-server integrations must never rely on browser redirects or permanent master keys. Scoped revocable tokens, IP allowlists, and cryptographically signed webhooks keep automated commerce secure.",
           underTheHood:
-            "`merchant-edge` inspects the `pg_live_` / `pg_test_` prefix to route External API requests to Core Live (`:4000`) or Core Sandbox (`:4005`). Tokens are stored only as SHA-256 hashes. `MerchantWebhookWorker` signs each outbound delivery using `HMAC-SHA256(base64Decode(whsec_), \"<id>.<timestamp>.<rawBody>\")`.",
+            "`merchant-edge` inspects the `pg_live_` / `pg_test_` prefix to route External API requests to Core Live (`{{coreLive}}`) or Core Sandbox (`{{coreSandbox}}`). Tokens are stored only as SHA-256 hashes. `MerchantWebhookWorker` signs each outbound delivery using `HMAC-SHA256(base64Decode(whsec_), \"<id>.<timestamp>.<rawBody>\")`.",
           keyInvariants: [
             "Plaintext API tokens (`pg_live_` / `pg_test_`) and webhook secrets (`whsec_`) appear exactly once at creation or rotation.",
             "`pg_test_` tokens can only create/read `sbx_*` sandbox links and `pg_live_` tokens can only create/read `pl_*` live links.",
@@ -1136,7 +1136,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Mint one Live token and one Sandbox token, verify one-time secret display, and check the form for BUG-05 (missing IP allowlist toggle and dot-vs-colon scope hints).",
             howTo: [
-              "Open `http://localhost:5102/portal/developers/tokens` and click Create Token.",
+              "Open `{{merchantFront}}/portal/developers/tokens` and click Create Token.",
               "Inspect the form for BUG-05: check whether an IP Allowlist Enable toggle exists and whether scope hints show dot notation vs colon notation.",
               "Create a LIVE token with link create/read/cancel scopes, copy the `pg_live_...` secret from the one-time modal, and close the modal.",
               "Create a SANDBOX token with the same scopes, copy the `pg_test_...` secret, then reload the page (`F5`) and confirm neither plaintext secret can ever be viewed again.",
@@ -1152,12 +1152,12 @@ export const ACTS_05_08: StoryAct[] = [
               "Attach an IPv4 CIDR allowlist to a test token, verify disallowed caller IPs fail, then revoke the token and verify immediate HTTP 401 rejection.",
             howTo: [
               "Mint a throwaway `pg_test_` token (`$REVOKE_TOKEN`) and copy its token ID (`$TOKEN_ID`).",
-              "Call `PUT /api/v1/merchant/developers/tokens/$TOKEN_ID/ips` (via UI or the curl below) with an allowlist that excludes your loopback IP (e.g., `[\"203.0.113.0/24\"]`) and test calling `/api/v1/external/links` with `$REVOKE_TOKEN`.",
-              "Update the allowlist to include `127.0.0.1/32` (or disable restriction) and confirm the call succeeds.",
+              "Call `PUT /api/v1/merchant/developers/tokens/$TOKEN_ID/ips` (via UI or API) with an allowlist that excludes your current caller IP (e.g., `[\"203.0.113.0/24\"]`) and test calling `/api/v1/external/links` with `$REVOKE_TOKEN`.",
+              "Update the allowlist to include your caller IP (`<YOUR_IP>/32`, or disable restriction) and confirm the call succeeds.",
               "Click Revoke on that token in `/portal/developers/tokens`, then re-run the `GET /api/v1/external/links` curl call.",
             ],
             command:
-              "curl -i -H 'Authorization: Bearer <REVOKE_TOKEN>' http://127.0.0.1:4102/api/v1/external/links",
+              "curl -k -i -H 'Authorization: Bearer <REVOKE_TOKEN>' \"{{merchantApi}}/api/v1/external/links\"",
             expectedOutcome:
               "Requests from disallowed IPs are blocked; revoking the token immediately causes subsequent External API calls to fail with HTTP `401`.",
           },
@@ -1168,9 +1168,9 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Register a webhook endpoint on `/portal/developers/webhooks`, save the one-time `whsec_` signing secret, and verify private/loopback URLs are rejected in live mode.",
             howTo: [
-              "Open `http://localhost:5102/portal/developers/webhooks` and click Add Endpoint.",
+              "Open `{{merchantFront}}/portal/developers/webhooks` and click Add Endpoint.",
               "First try entering a private/loopback URL like `http://127.0.0.1:9999/hook` or `http://169.254.169.254/latest/meta-data` in LIVE mode and verify SSRF protection rejects it.",
-              "Next enter a valid HTTPS webhook URL (e.g., `https://example.com/webhooks/alnoor` or a local tunnel URL), select payment event topics (`payment.succeeded`, `payment.failed`), and click Save.",
+              "Next enter a valid HTTPS webhook URL (e.g., `https://example.com/webhooks/alnoor` or a test webhook collector URL), select payment event topics (`payment.succeeded`, `payment.failed`), and click Save.",
               "Copy the one-time `whsec_...` signing secret from the confirmation modal, reload the page, and confirm the secret is no longer visible.",
             ],
             expectedOutcome:
@@ -1198,7 +1198,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Independently compute the Standard Webhooks HMAC-SHA256 signature on a delivered test event and prove it matches the `webhook-signature` header.",
             howTo: [
-              "Capture the `webhook-id`, `webhook-timestamp`, `webhook-signature`, and exact raw JSON body from a test delivery (either via a local receiver or by inspecting a sandbox test delivery).",
+              "Capture the `webhook-id`, `webhook-timestamp`, `webhook-signature`, and exact raw JSON body from a test delivery (either via your test webhook receiver or by inspecting a sandbox test delivery).",
               "Run the Bun verification one-liner below, substituting your `whsec_...` secret, headers, and raw body.",
               "Compare the computed `v1,<base64>` string against the received `webhook-signature` header.",
             ],
@@ -1219,7 +1219,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Attempt to fetch or cancel the `sbx_*` link key using the `pg_live_` token (and vice versa) and confirm cross-plane lookups return `404`.",
             ],
             command:
-              "curl -s -X POST http://127.0.0.1:4102/api/v1/external/links -H 'Authorization: Bearer <PG_TEST_TOKEN>' -H 'Content-Type: application/json' -d '{\"amount\":\"25.000\",\"currency\":\"LYD\",\"description\":\"UAT S2S Test Link\",\"feeBearer\":\"MERCHANT_ABSORBS\"}' && echo '' && curl -s -H 'Authorization: Bearer <PG_TEST_TOKEN>' http://127.0.0.1:4102/api/v1/external/links",
+              "curl -k -s -X POST \"{{merchantApi}}/api/v1/external/links\" -H 'Authorization: Bearer <PG_TEST_TOKEN>' -H 'Content-Type: application/json' -d '{\"amount\":\"25.000\",\"currency\":\"LYD\",\"description\":\"UAT S2S Test Link\",\"feeBearer\":\"MERCHANT_ABSORBS\"}' && echo '' && curl -k -s -H 'Authorization: Bearer <PG_TEST_TOKEN>' \"{{merchantApi}}/api/v1/external/links\"",
             expectedOutcome:
               "`pg_test_` creates `sbx_*` links and `pg_live_` creates `pl_*` links; listing and cancelling stay strictly isolated per plane, and cross-plane lookups return HTTP `404`.",
           },
@@ -1235,7 +1235,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Inspect the HTTP status code and JSON error code.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4102/api/v1/external/links -H 'Authorization: Bearer <READ_ONLY_TOKEN>' -H 'Content-Type: application/json' -d '{\"amount\":\"10.000\",\"currency\":\"LYD\",\"description\":\"Should Fail Scope\"}'",
+              "curl -k -i -X POST \"{{merchantApi}}/api/v1/external/links\" -H 'Authorization: Bearer <READ_ONLY_TOKEN>' -H 'Content-Type: application/json' -d '{\"amount\":\"10.000\",\"currency\":\"LYD\",\"description\":\"Should Fail Scope\"}'",
             expectedOutcome:
               "The request is rejected immediately with HTTP `403 Forbidden` and error code `API_TOKEN_SCOPE_VIOLATION`.",
           },
@@ -1246,7 +1246,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm newly minted tokens follow the `pg_live_`/`pg_test_` prefix + cryptographically random token format, authenticate cleanly, and produce valid Standard Webhooks signatures.",
             howTo: [
-              "Inspect the prefixes of your minted tokens (`pg_live_` for Live, `pg_test_` for Sandbox) and verify each authenticates cleanly on `GET http://127.0.0.1:4102/api/v1/external/links`.",
+              "Inspect the prefixes of your minted tokens (`pg_live_` for Live, `pg_test_` for Sandbox) and verify each authenticates cleanly on `GET {{merchantApi}}/api/v1/external/links`.",
               "Confirm the verified `v1,<hmac>` signature from check 5 uses base64url/base64 Standard Webhooks formatting (`webhook-id`, `webhook-timestamp`, `webhook-signature`).",
             ],
             expectedOutcome:
@@ -1291,15 +1291,15 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["MERCHANT_SANDBOX_ACCESS"],
         estimatedMinutes: 23,
         beforeYouStart: [
-          "Sign in to Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local`.",
-          "Note your current LIVE wallet balance on `http://localhost:5102/portal/wallets` before entering Sandbox Studio so you can prove zero cross-plane contamination.",
-          "Open Sandbox Studio from the sidebar or visit `http://localhost:5102/portal/sandbox/overview`.",
+          "Sign in to Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant account.",
+          "Note your current LIVE wallet balance on `{{merchantFront}}/portal/wallets` before entering Sandbox Studio so you can prove zero cross-plane contamination.",
+          "Open Sandbox Studio from the sidebar or visit `{{merchantFront}}/portal/sandbox/overview`.",
         ],
         glossary: [
           {
             term: "Execution Plane (`LIVE` vs `SANDBOX`)",
             meaning:
-              "Two physically isolated core instances and databases: Core Live (`:4000`) holds real merchant money, while Core Sandbox (`:4005`) is a safe playground for testing.",
+              "Two physically isolated core instances and databases: Core Live (`{{coreLive}}`) holds real merchant money, while Core Sandbox (`{{coreSandbox}}`) is a safe playground for testing.",
           },
           {
             term: "Sandbox Studio",
@@ -1316,7 +1316,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Merchants must be able to rehearse payments, refunds, chargeback disputes, cash-outs, and webhook handlers freely without ever risking a single dirham in the LIVE ledger.",
           underTheHood:
-            "All `/portal/sandbox/*` traffic routes through `merchant-edge` to Core Sandbox (`:4005`), backed by a separate PostgreSQL sandbox database. Destructive resets require typing the exact phrase `RESET` to prevent accidental fixture wipes.",
+            "All `/portal/sandbox/*` traffic routes through `merchant-edge` to Core Sandbox (`{{coreSandbox}}`), backed by a separate PostgreSQL sandbox database. Destructive resets require typing the exact phrase `RESET` to prevent accidental fixture wipes.",
           keyInvariants: [
             "Resetting sandbox data requires typing the exact uppercase confirmation word `RESET`.",
             "Every sandbox wallet mutation (Credit, Debit, Set Exact, Freeze, Simulate Cash-out) is strictly confined to the Sandbox database and never alters LIVE balances.",
@@ -1337,7 +1337,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Seed demo data and 20-payment history on `/portal/sandbox/overview`, then prove the Reset dialog blocks mismatched text and succeeds only when typing `RESET`.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/overview`.",
+              "Open `{{merchantFront}}/portal/sandbox/overview`.",
               "Click Seed Demo and wait for wallets, apps, and sample links to populate.",
               "Click Seed 20 History and verify 20 historical sandbox payments appear.",
               "Click Reset Sandbox: first type `reset` (lowercase) or `CLEAR` and confirm the confirm button remains disabled; then type exact uppercase `RESET` and confirm.",
@@ -1353,10 +1353,10 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Exercise all five sandbox wallet controls and confirm your LIVE wallet balance remains completely unchanged.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/wallets` and click a sandbox LYD wallet to open `/portal/sandbox/wallets/:id`.",
+              "Open `{{merchantFront}}/portal/sandbox/wallets` and click a sandbox LYD wallet to open `/portal/sandbox/wallets/:id`.",
               "Run Credit (`+500.000 LYD`), Debit (`-100.000 LYD`), Set Exact (`1250.500 LYD`), Simulate Cash-out (`250.000 LYD`), and toggle Freeze then Unfreeze.",
               "Verify each action updates the sandbox balance and adds a balanced ledger entry in wallet history.",
-              "Briefly check `http://localhost:5102/portal/wallets` (LIVE) and confirm the LIVE balance did not change.",
+              "Briefly check `{{merchantFront}}/portal/wallets` (LIVE) and confirm the LIVE balance did not change.",
             ],
             expectedOutcome:
               "All 5 sandbox wallet mutations update sandbox balances and journal entries cleanly while leaving LIVE wallets 100% untouched.",
@@ -1368,9 +1368,9 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Create and edit a sandbox application and a sandbox payment link, confirming `sbx_*` prefix and exact fee preview.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/applications`, create or edit a sandbox app (e.g., `Al-Noor Sandbox Web`), and save.",
-              "Open `http://localhost:5102/portal/sandbox/links`, create a payment link for `75.500 LYD`, and inspect the generated URL prefix and fee breakdown.",
-              "Verify the new link does NOT appear on LIVE `http://localhost:5102/portal/links`.",
+              "Open `{{merchantFront}}/portal/sandbox/applications`, create or edit a sandbox app (e.g., `Al-Noor Sandbox Web`), and save.",
+              "Open `{{merchantFront}}/portal/sandbox/links`, create a payment link for `75.500 LYD`, and inspect the generated URL prefix and fee breakdown.",
+              "Verify the new link does NOT appear on LIVE `{{merchantFront}}/portal/links`.",
             ],
             expectedOutcome:
               "Sandbox applications save cleanly, links receive the `sbx_*` prefix with accurate decimal fee math, and nothing leaks into the LIVE portal.",
@@ -1382,7 +1382,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Inspect all 6 detail tabs on a succeeded sandbox payment, then run a refund and a full dispute-to-won simulation.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/payments` and click a `SUCCEEDED` payment to open `/portal/sandbox/payments/:id`.",
+              "Open `{{merchantFront}}/portal/sandbox/payments` and click a `SUCCEEDED` payment to open `/portal/sandbox/payments/:id`.",
               "Click through all 6 tabs: Summary, Timeline/Steps, Ledger, Webhooks, Refunds, and Disputes.",
               "Trigger a partial Refund (e.g., `10.000 LYD`) on one succeeded payment and verify the Ledger and Refunds tabs update.",
               "On another succeeded payment, click Simulate Dispute, then click Resolve Won and verify the dispute status and balanced ledger entries.",
@@ -1397,7 +1397,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Inspect the simulated Libyan customer accounts (normal, low balance, daily limit, frozen) and view their movement history.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/accounts`.",
+              "Open `{{merchantFront}}/portal/sandbox/accounts`.",
               "Locate seeded test payer accounts (including funded phone `0910000001`, low-balance, daily-limit, and frozen test accounts).",
               "Click Inspect on an account to open the slide-over Inspect Drawer and review its balance, daily limit, status, and recent movements.",
             ],
@@ -1411,7 +1411,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify a `pg_test_` token on `/portal/sandbox/tokens` can ping the Sandbox plane directly from the UI.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/tokens`.",
+              "Open `{{merchantFront}}/portal/sandbox/tokens`.",
               "Select an existing `pg_test_` token (or create one if none exists).",
               "Click the Test Ping button and inspect the confirmation response.",
             ],
@@ -1472,7 +1472,7 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Core Sandbox runs natively on port `:4005` behind `merchant-edge` (`:4102`) with complete database isolation and the full Sandbox Studio simulation API.",
+          note: "Core Sandbox runs natively at `{{coreSandbox}}` behind `merchant-edge` (`{{merchantApi}}`) with complete database isolation and the full Sandbox Studio simulation API.",
           deviationIds: ["DEV-025", "DEV-033"],
         },
         knownBugIds: ["BUG-02"],
@@ -1498,9 +1498,9 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Keep two Admin Portal (`http://localhost:5101`) windows open: Window A signed in as Maker (`dev-admin@payment-gateway.local`) and Window B signed in as Checker (`dev-checker@payment-gateway.local`).",
-          "Ensure at least one active merchant with wallets, links, and an application exists (Al-Noor Tech from Act 5 or the seeded dev merchant).",
-          "Keep Checkout Portal (`http://localhost:5103`) handy to verify blocked-intake checks in check 7.",
+          "Keep two Admin Portal (`{{adminFront}}`) windows open: Window A signed in using your provisioned Admin (Maker) account and Window B signed in using a separate Admin (Checker) account.",
+          "Ensure at least one active merchant with wallets, links, and an application exists (Al-Noor Tech from Act 5 or a provisioned active merchant).",
+          "Keep Checkout Portal (`{{checkoutFront}}`) handy to verify blocked-intake checks in check 7.",
         ],
         glossary: [
           {
@@ -1545,7 +1545,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Search for Al-Noor Tech on `/merchants`, open `/merchants/:id`, and confirm all 8 tabs load consistent real data.",
             howTo: [
-              "In Window A (`http://localhost:5101/merchants`), search for `Al-Noor` (or the seeded merchant) and click the row to open `/merchants/:id`.",
+              "In Window A (`{{adminFront}}/merchants`), search for `Al-Noor` (or a provisioned active merchant) and click the row to open `/merchants/:id`.",
               "Click through all 8 tabs in order: Overview, Wallets, Applications, Transactions, KYB & Owners, Risk/Velocity, Pending Changes, and Audit.",
               "Verify currency totals format cleanly in LYD and zero console or network errors appear.",
             ],
@@ -1562,7 +1562,7 @@ export const ACTS_05_08: StoryAct[] = [
               "On `/merchants/:id`, edit a descriptive field (e.g., support phone) and save; confirm immediate HTTP `200` update.",
               "Next, propose a sensitive edit (such as a commission override or settlement IBAN) via the Edit Sensitive Merchant Details safeguard card, supply a reason, and submit.",
               "Confirm HTTP `202`, open the Pending Changes tab, and click Detail Changes to inspect the before/after field diff drawer.",
-              "Click Withdraw as the Maker (`dev-admin@payment-gateway.local`) and confirm the proposal cancels cleanly without changing the live merchant record.",
+              "Click Withdraw as the Admin Maker and confirm the proposal cancels cleanly without changing the live merchant record.",
             ],
             expectedOutcome:
               "Descriptive edit commits immediately; sensitive edit creates a `202` proposal with an exact before/after diff; Withdraw cancels the proposal cleanly.",
@@ -1575,8 +1575,8 @@ export const ACTS_05_08: StoryAct[] = [
               "Test suspending a merchant, proving live checkout blocks immediately, reinstating via four-eyes approval, and confirming Close refuses merchants with remaining balances or open disputes.",
             howTo: [
               "On a test merchant's `/merchants/:id` page in Window A (Maker), click Suspend, complete the Suspend Merchant safeguard card with a reason, and submit.",
-              "Try opening one of that merchant's live payment links on `http://localhost:5103/pay/<linkKey>` and confirm checkout is blocked.",
-              "In Window A, click Reinstate, complete the Reinstate Merchant safeguard card (`202` pending proposal), then switch to Window B (Checker `dev-checker@payment-gateway.local`) and approve the reinstatement.",
+              "Try opening one of that merchant's live payment links on `{{checkoutFront}}/pay/<linkKey>` and confirm checkout is blocked.",
+              "In Window A, click Reinstate, complete the Reinstate Merchant safeguard card (`202` pending proposal), then switch to Window B (Admin Checker) and approve the reinstatement.",
               "If the merchant has a non-zero wallet balance (or open dispute), attempt Close Merchant and confirm the backend refuses it.",
             ],
             expectedOutcome:
@@ -1589,7 +1589,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Inspect all 4 tabs of an admin wallet view, verify shard balances sum exactly to the wallet total, and open the backing GL Account drawer.",
             howTo: [
-              "Open `http://localhost:5101/wallets` and click a wallet to open `/wallets/:id`.",
+              "Open `{{adminFront}}/wallets` and click a wallet to open `/wallets/:id`.",
               "Click through all 4 tabs: Overview/Shards, Ledger Movements, Cash-outs, and Holds/Adjustments.",
               "Add up the individual shard balances shown on the Overview/Shards tab and verify their sum matches the headline wallet total to exact decimal places.",
               "Click the linked GL Account button to open the GL Account slide-over drawer and inspect its metadata and recent journal lines.",
@@ -1604,10 +1604,10 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Prove a single operator can freeze a wallet immediately in an emergency, while unfreezing requires a second Checker.",
             howTo: [
-              "In Window A (Maker), open a test wallet at `http://localhost:5101/wallets/:id` and click Freeze with reason `UAT emergency freeze drill`.",
+              "In Window A (Maker), open a test wallet at `{{adminFront}}/wallets/:id` and click Freeze with reason `UAT emergency freeze drill`.",
               "Confirm the wallet badge immediately switches to `FROZEN` and an `EMERGENCY_RATIFICATION` audit record appears.",
               "Click Unfreeze as Maker and observe HTTP `202` (wallet stays `FROZEN` while pending approval).",
-              "Switch to Window B (Checker `dev-checker@payment-gateway.local`), approve the pending Unfreeze proposal, and verify the wallet returns to `ACTIVE`.",
+              "Switch to Window B (Admin Checker), approve the pending Unfreeze proposal, and verify the wallet returns to `ACTIVE`.",
             ],
             expectedOutcome:
               "Freeze takes effect immediately; Unfreeze returns HTTP `202` and lifts the freeze only after Checker approval.",
@@ -1619,7 +1619,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Exercise all 4 tabs on `/applications`: application policy modal, token revocation, link cancellation, and POS terminal blocking.",
             howTo: [
-              "Open `http://localhost:5101/applications` in Window A.",
+              "Open `{{adminFront}}/applications` in Window A.",
               "Tab 1 (Applications): open the Policy Modal on a test application, inspect/update policy fields, and save.",
               "Tab 2 (API Tokens): locate a throwaway API token and click Revoke.",
               "Tab 3 (Payment Links): locate a test payment link and click Cancel.",
@@ -1636,11 +1636,11 @@ export const ACTS_05_08: StoryAct[] = [
               "Prove that initiating checkout against a cancelled payment link, blocked application, or deactivated POS terminal fails immediately before contacting any bank gateway.",
             howTo: [
               "Take the `<CANCELLED_LINK_KEY>` you cancelled in check 6 (and optionally a link belonging to a blocked application).",
-              "Open `http://localhost:5103/pay/<CANCELLED_LINK_KEY>` in the browser AND run the `curl` command below against Checkout Edge (`http://127.0.0.1:4103`).",
-              "Verify Fake Rails (`http://localhost:5104`) received zero outbound bank calls for the rejected attempt.",
+              "Open `{{checkoutFront}}/pay/<CANCELLED_LINK_KEY>` in the browser AND run the `curl` command below against Checkout Edge (`{{checkoutApi}}`).",
+              "Verify Fake Rails (`{{fakeRailsFront}}`) received zero outbound bank calls for the rejected attempt.",
             ],
             command:
-              "curl -i http://127.0.0.1:4103/api/v1/pay/<CANCELLED_LINK_KEY>",
+              "curl -k -i \"{{checkoutApi}}/api/v1/pay/<CANCELLED_LINK_KEY>\"",
             expectedOutcome:
               "Checkout refuses the cancelled link / blocked app / deactivated POS deterministically (`403`, `409`, or `410`) without ever calling an external bank gateway.",
           },
@@ -1651,7 +1651,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm merchant sensitive edits, wallet unfreeze, and application/POS governance approvals execute cleanly end-to-end with strict Maker ≠ Checker enforcement.",
             howTo: [
-              "Open `http://localhost:5101/approvals` (Approvals Desk) in Window B (Checker) and filter for your recently completed commerce proposals (merchant reinstate, wallet unfreeze).",
+              "Open `{{adminFront}}/approvals` (Approvals Desk) in Window B (Checker) and filter for your recently completed commerce proposals (merchant reinstate, wallet unfreeze).",
               "Open one completed proposal and verify it records distinct Maker ID, Checker ID, decision timestamps, and final `EXECUTED` status.",
             ],
             expectedOutcome:
@@ -1706,8 +1706,8 @@ export const ACTS_05_08: StoryAct[] = [
     storyEpilogue:
       "Dinars are flowing cleanly across all 9 collection modes without a single client-supplied price or raw card number ever being trusted by the gateway. The Sandbox Checkout Inspector verified insufficient funds, daily limits, frozen accounts, `+0.0500 LYD` amount mismatches, and duplicate/tampered webhooks while the Live Plane Fence rejected every inspector call against live `pl_*` links with `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
     personas: [
-      "Merchant Cashier / Admin (dev-merchant@payment-gateway.local)",
-      "Retail Payer (Checkout Portal http://localhost:5103)",
+      "Merchant Cashier / Admin",
+      "Retail Payer (Checkout Portal {{checkoutFront}})",
       "Sandbox Integration Engineer (Rami)",
     ],
     estimatedMinutes: 95,
@@ -1725,8 +1725,8 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["MERCHANT_LINK_MANAGE", "MERCHANT_POS_MANAGE"],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Sign in to Merchant Portal (`http://localhost:5102`) as `dev-merchant@payment-gateway.local` (passwords via `./scripts/codespaces-start.sh credentials`).",
-          "Make sure Fake Rails is seeded and running (`http://localhost:5104`, login `tester_admin`) so you can pay a POS QR code in check 4.",
+          "Sign in to Merchant Portal (`{{merchantFront}}`) using your provisioned Merchant account.",
+          "Make sure Fake Rails is seeded and running (`{{fakeRailsFront}}`, signed in with your provisioned Fake Rails admin account) so you can pay a POS QR code in check 4.",
           "Open browser DevTools (`F12` → Network tab) to inspect the live payment-link request payload (BUG-04) and the live SSE event stream.",
         ],
         glossary: [
@@ -1771,7 +1771,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Create a live payment link (`pl_*`) on `/portal/links` while inspecting the Network request payload to check for BUG-04 field mismatches.",
             howTo: [
-              "Open `http://localhost:5102/portal/links` with DevTools (`F12` → Network tab) open.",
+              "Open `{{merchantFront}}/portal/links` with DevTools (`F12` → Network tab) open.",
               "Click Create Payment Link, enter Title `Laptop Charger`, Amount `45.000`, Max Uses `1`, select allowed rails, and click Create.",
               "Inspect the `POST /api/v1/merchant/links` request body and response in DevTools: check whether `title`, `maxUses`, or `allowedRails` are rejected or dropped compared to `useCount`, `redirectUrl`, and `railWhitelist`.",
               "Record the exact behavior (created `pl_*` link or BUG-04 schema mismatch details).",
@@ -1786,8 +1786,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Exercise the full payment link lifecycle inside `/portal/sandbox/links`, including QR download, attempt inspection, and link cancellation.",
             howTo: [
-              "Open `http://localhost:5102/portal/sandbox/links` and click Create Link for `60.000 LYD` (single-use).",
-              "Click Copy URL and confirm it points to `http://localhost:5103/pay/sbx_...`.",
+              "Open `{{merchantFront}}/portal/sandbox/links` and click Create Link for `60.000 LYD` (single-use).",
+              "Click Copy URL and confirm it points to `{{checkoutFront}}/pay/sbx_...`.",
               "Click the QR Code button to open the QR modal, verify the QR renders crisply and encodes only `/pay/sbx_...`, and test the Download button.",
               "Open the Attempts Inspector drawer to verify attempt history renders cleanly, then create a second throwaway link and click Cancel—confirming opening that cancelled link in Checkout refuses payment.",
             ],
@@ -1801,7 +1801,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Create an in-store POS terminal and bind both a Cashier screen and a Customer screen using single-use pairing codes.",
             howTo: [
-              "Open `http://localhost:5102/portal/pos` and click Create Terminal named `Tripoli Showroom Counter 1`.",
+              "Open `{{merchantFront}}/portal/pos` and click Create Terminal named `Tripoli Showroom Counter 1`.",
               "Generate a `CASHIER` pairing code, open it in Browser Tab A, and confirm Cashier controls appear.",
               "Generate a `CUSTOMER` pairing code, open it in Browser Tab B (`/portal/pos/screen/:code`), and confirm only customer-safe display chrome appears (no merchant admin menus).",
               "Try reusing the consumed pairing code in a third tab and confirm reuse is rejected.",
@@ -1836,7 +1836,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Watch the Network tab show bounded exponential reconnect attempts followed by a fresh connected `events` stream.",
             ],
             command:
-              "curl -i -N http://127.0.0.1:4102/api/v1/merchant/pos/screen/INVALID-CODE-999/events",
+              "curl -k -i -N \"{{merchantApi}}/api/v1/merchant/pos/screen/INVALID-CODE-999/events\"",
             expectedOutcome:
               "Unauthenticated/invalid SSE requests return HTTP `401` or `403`; the active screen reconnects cleanly with exponential backoff and resyncs terminal state once online.",
           },
@@ -1880,7 +1880,7 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 7.2 · Zero-Trust Checkout Guards & Visible Rails",
         title: "Hosted Checkout Zero-Trust Guards, Visible Rails & Fee Bearers",
         narrative:
-          "A shopper opens Al-Noor Tech's hosted checkout page (`http://localhost:5103/pay/:linkKey`). Before entering payment details, you prove the browser is never trusted: tampering with amounts returns `400 AMOUNT_NOT_ACCEPTED`, submitting a raw card number returns `400 PAN_NOT_ACCEPTED`, all 3 fee-bearer breakdowns compute exact server-side LYD totals, all 9 Visible Rails rules filter routes deterministically, Arabic digits normalize cleanly, reloading resumes in-flight attempts, and BUG-08's 404 routing behavior is verified.",
+          "A shopper opens Al-Noor Tech's hosted checkout page (`{{checkoutFront}}/pay/:linkKey`). Before entering payment details, you prove the browser is never trusted: tampering with amounts returns `400 AMOUNT_NOT_ACCEPTED`, submitting a raw card number returns `400 PAN_NOT_ACCEPTED`, all 3 fee-bearer breakdowns compute exact server-side LYD totals, all 9 Visible Rails rules filter routes deterministically, Arabic digits normalize cleanly, reloading resumes in-flight attempts, and BUG-08's 404 routing behavior is verified.",
         portal: "checkout-front",
         routePath: "/pay/:linkKey",
         persona: "Retail Payer (Checkout)",
@@ -1889,7 +1889,7 @@ export const ACTS_05_08: StoryAct[] = [
         beforeYouStart: [
           "Have at least one active sandbox link key (`sbx_...`) ready from Scene 7.1 (or create three `sbx_*` links in `/portal/sandbox/links`—one each for `MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, and `SPLIT` fee bearers).",
           "Make sure Fake Payment Rails gateways & routes are seeded (Data Lab action `Seed Fake Payment Rails Gateways & Routes` if rails don't appear).",
-          "Keep a terminal open ready to send security-guard `curl` tests to Checkout Edge at `http://127.0.0.1:4103`.",
+          "Keep a terminal open ready to send security-guard `curl` tests to Checkout Edge at `{{checkoutApi}}`.",
         ],
         glossary: [
           {
@@ -1917,7 +1917,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Anyone can edit HTML or replay fetch requests in DevTools. Zero-trust edge guards guarantee a malicious shopper can never change a `125.000 LYD` order into `0.010 LYD`, leak a raw card PAN into server logs, or pay over a broken/disabled rail.",
           underTheHood:
-            "`checkout-edge` (`:4103`) inspects every initiate/confirm JSON payload for forbidden monetary keys (`amount`, `fee`, `total`, `currency`) and Luhn-valid PAN sequences before forwarding to `core-rs`. The checkout rail resolver filters active routes through 9 predicates and sorts them using the configured routing policy (`EFFECTIVE_COST`, `STRICT_PRIORITY`, or `WEIGHTED`).",
+            "`checkout-edge` (`{{checkoutApi}}`) inspects every initiate/confirm JSON payload for forbidden monetary keys (`amount`, `fee`, `total`, `currency`) and Luhn-valid PAN sequences before forwarding to `core-rs`. The checkout rail resolver filters active routes through 9 predicates and sorts them using the configured routing policy (`EFFECTIVE_COST`, `STRICT_PRIORITY`, or `WEIGHTED`).",
           keyInvariants: [
             "Any checkout payload containing monetary fields (`amount`, `fee`, `total`, `currency`) fails immediately with HTTP `400` and code `AMOUNT_NOT_ACCEPTED`.",
             "Any payload containing a raw Luhn-valid card number fails immediately with HTTP `400` and code `PAN_NOT_ACCEPTED` with zero PAN digits logged.",
@@ -1939,7 +1939,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Open a hosted checkout link in both English (LTR) and Arabic (RTL) and inspect the bootstrap JSON response.",
             howTo: [
-              "Open `http://localhost:5103/pay/<SBX_LINK_KEY>` in your browser with DevTools (`F12` → Network tab) open.",
+              "Open `{{checkoutFront}}/pay/<SBX_LINK_KEY>` in your browser with DevTools (`F12` → Network tab) open.",
               "Inspect the `GET /api/v1/pay/<SBX_LINK_KEY>` JSON payload: confirm it returns merchant name, authoritative LYD amount, fee breakdown, and visible rails, while omitting internal wallet/credential/secret IDs.",
               "Toggle the language button between English (`EN` / LTR) and Arabic (`AR` / RTL) and verify layout mirroring and translations.",
             ],
@@ -1957,7 +1957,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Inspect the HTTP status code and error code in the response.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4103/api/v1/pay/<SBX_LINK_KEY>/initiate -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"amount\":\"0.010\",\"fee\":\"0.000\",\"fields\":{\"phone\":\"0910000001\"}}'",
+              "curl -k -i -X POST \"{{checkoutApi}}/api/v1/pay/<SBX_LINK_KEY>/initiate\" -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"amount\":\"0.010\",\"fee\":\"0.000\",\"fields\":{\"phone\":\"0910000001\"}}'",
             expectedOutcome:
               "Checkout Edge rejects the request immediately with HTTP `400 Bad Request` and error code `AMOUNT_NOT_ACCEPTED` before contacting `core-rs`.",
           },
@@ -1968,12 +1968,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Prove Checkout Edge blocks any payload containing a Luhn-valid 16-digit card number and never prints the digits to logs.",
             howTo: [
-              "Run the `curl` command below submitting the standard fake test Visa number `4111111111111111` inside a checkout field.",
+              "Run the command below submitting the standard fake test Visa number `4111111111111111` inside a checkout field and then inspecting the running `pg-core-back*` systemd logs on `{{serverHost}}` via `sudo journalctl` (repeat for the checkout-edge unit as well).",
               "Inspect the HTTP status code and error code.",
-              "Check recent `checkout-edge` terminal logs (e.g., `grep 4111111111111111` on your stack log) to confirm zero digits of the card number were logged.",
+              "Confirm zero digits of `4111111111111111` appear in either the checkout-edge or core-back journal logs.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4103/api/v1/pay/<SBX_LINK_KEY>/initiate -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"fields\":{\"phone\":\"4111111111111111\"}}'",
+              "# 1. Send the test PAN to Checkout Edge (expect HTTP 400 PAN_NOT_ACCEPTED):\ncurl -k -i -X POST \"{{checkoutApi}}/api/v1/pay/<SBX_LINK_KEY>/initiate\" -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"fields\":{\"phone\":\"4111111111111111\"}}'\n\n# 2. Then SSH into {{serverHost}} and confirm zero digits were logged:\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager | grep 4111111111111111 || echo \"Clean: zero PAN matches\"",
             expectedOutcome:
               "Checkout Edge returns HTTP `400 Bad Request` with error code `PAN_NOT_ACCEPTED`, and zero digits of `4111111111111111` appear in server logs.",
           },
@@ -1985,7 +1985,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Open three checkout links configured with each fee-bearer mode and confirm exact Subtotal, Service Fee, and Total Payable display.",
             howTo: [
               "In `/portal/sandbox/links`, create three `100.000 LYD` links: Link A (`MERCHANT_ABSORBS`), Link B (`PAYER_SURCHARGE`), and Link C (`SPLIT`).",
-              "Open each link in `http://localhost:5103/pay/<linkKey>` and inspect the price summary card.",
+              "Open each link in `{{checkoutFront}}/pay/<linkKey>` and inspect the price summary card.",
               "Compare Subtotal, Service Fee, and Total Payable across all three links.",
             ],
             expectedOutcome:
@@ -2012,7 +2012,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Select each visible payment rail in Checkout and switch between English and Arabic to verify rail-specific customer instructions.",
             howTo: [
-              "Open an unrestricted `sbx_*` checkout link in `http://localhost:5103/pay/<SBX_LINK_KEY>`.",
+              "Open an unrestricted `sbx_*` checkout link in `{{checkoutFront}}/pay/<SBX_LINK_KEY>`.",
               "Click through each available Libyan payment rail (Sadad, Edfali, Moamalat, LYPay, OnePay, MobiCash, Tlync, MyPay, etc.).",
               "Inspect the instructions banner shown above the input form in both English (`EN`) and Arabic (`AR`).",
             ],
@@ -2026,7 +2026,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm shoppers typing with an Arabic keyboard or international `+218` prefix are accepted seamlessly.",
             howTo: [
-              "On `http://localhost:5103/pay/<SBX_LINK_KEY>`, select Sadad or Edfali.",
+              "On `{{checkoutFront}}/pay/<SBX_LINK_KEY>`, select Sadad or Edfali.",
               "Paste or type Arabic-Indic digits `٠٩١٠٠٠٠٠٠١` into the mobile number field (and Arabic-Indic birth year like `١٩٩٠` if prompted).",
               "Also test entering `+218910000001` into the mobile field and inspect the normalized field value / submitted JSON payload in DevTools.",
             ],
@@ -2040,7 +2040,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Prove refreshing the page mid-payment restores the active OTP/QR step instead of creating a duplicate payment attempt.",
             howTo: [
-              "On `http://localhost:5103/pay/<SBX_LINK_KEY>`, select Sadad, enter funded test phone `0910000001` (and birth year `1990` if required), and click Pay / Continue to reach the OTP entry screen.",
+              "On `{{checkoutFront}}/pay/<SBX_LINK_KEY>`, select Sadad, enter funded test phone `0910000001` (and birth year `1990` if required), and click Pay / Continue to reach the OTP entry screen.",
               "Open DevTools → Application → Session Storage and note the saved attempt token.",
               "Press `F5` to refresh the browser tab and check the Network tab.",
             ],
@@ -2054,8 +2054,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Visit a nonexistent payment link and an unknown Checkout URL to test or document BUG-08's redirect-loop behavior.",
             howTo: [
-              "Navigate to `http://localhost:5103/pay/nonexistent-link-404` and note what screen displays.",
-              "Navigate to `http://localhost:5103/unknown-checkout-route` and watch the browser address bar and DevTools Console.",
+              "Navigate to `{{checkoutFront}}/pay/nonexistent-link-404` and note what screen displays.",
+              "Navigate to `{{checkoutFront}}/unknown-checkout-route` and watch the browser address bar and DevTools Console.",
               "Record whether Checkout shows a clean bilingual 404 screen or enters a redirect loop toward a missing `Dashboard` route (BUG-08).",
             ],
             expectedOutcome:
@@ -2092,9 +2092,9 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: [],
         estimatedMinutes: 30,
         beforeYouStart: [
-          "Ensure Fake Rails is running (`http://localhost:5104`, login `tester_admin` via `./scripts/codespaces-start.sh credentials`) and reset Fake Rails accounts via Data Lab (`Reset Fake Rails Simulated Customer Accounts`) so funded payer `0910000001` has plenty of balance.",
-          "Create a multi-use sandbox link (e.g., `maxUses = 20`, `25.000 LYD`, all rails allowed) or several single-use `sbx_*` links on `http://localhost:5102/portal/sandbox/links` so you can pay across all 5 screen renderers cleanly.",
-          "Keep the Fake Rails Tester Portal (`http://localhost:5104`) open in a second tab to read live OTP codes and approve QR/Push requests.",
+          "Ensure Fake Rails is running (`{{fakeRailsFront}}`, signed in with your provisioned Fake Rails admin account) and reset Fake Rails accounts via Data Lab (`Reset Fake Rails Simulated Customer Accounts`) so funded payer `0910000001` has plenty of balance.",
+          "Create a multi-use sandbox link (e.g., `maxUses = 20`, `25.000 LYD`, all rails allowed) or several single-use `sbx_*` links on `{{merchantFront}}/portal/sandbox/links` so you can pay across all 5 screen renderers cleanly.",
+          "Keep the Fake Rails Tester Portal (`{{fakeRailsFront}}`) open in a second tab to read live OTP codes and approve QR/Push requests.",
         ],
         glossary: [
           {
@@ -2145,8 +2145,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Complete one Edfali payment and one Sadad payment using funded payer `0910000001`, verifying OTP input length, auto-advance, and wallet credit.",
             howTo: [
-              "Open a `sbx_*` checkout link (`http://localhost:5103/pay/<SBX_LINK_KEY>`), choose Edfali, enter phone `0910000001`, and initiate.",
-              "Verify the OTP screen displays 4 digit boxes; read the live OTP from the Sandbox Checkout Inspector drawer (or Fake Rails `http://localhost:5104`), enter it, and confirm.",
+              "Open a `sbx_*` checkout link (`{{checkoutFront}}/pay/<SBX_LINK_KEY>`), choose Edfali, enter phone `0910000001`, and initiate.",
+              "Verify the OTP screen displays 4 digit boxes; read the live OTP from the Sandbox Checkout Inspector drawer (or Fake Rails `{{fakeRailsFront}}`), enter it, and confirm.",
               "Repeat on a new link choosing Sadad with phone `0910000001`: verify 6 digit boxes with auto-advance, enter the live 6-digit OTP, and confirm.",
               "Check `/portal/sandbox/wallets` to confirm the merchant wallet balance increased accurately.",
             ],
@@ -2175,7 +2175,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Complete a redirect-based payment and prove tampering with `?status=success` on the return URL has zero effect without server verification.",
             howTo: [
-              "Start a Tlync or MyPay payment on a `sbx_*` link and confirm the browser redirects only to the gateway's allowlisted Fake Rails hosted page (`http://localhost:5104/...`).",
+              "Start a Tlync or MyPay payment on a `sbx_*` link and confirm the browser redirects only to the gateway's allowlisted Fake Rails hosted page (`{{fakeRailsFront}}/...`).",
               "On the first attempt, do NOT approve on the bank page—instead manually edit the browser URL back to `/pay/<SBX_LINK_KEY>/return/<attemptToken>?status=success&paid=true` and confirm Checkout still queries the server and does NOT mark it paid.",
               "On a second attempt, click Approve on the Fake Rails hosted page and let it redirect back naturally.",
             ],
@@ -2191,7 +2191,7 @@ export const ACTS_05_08: StoryAct[] = [
             howTo: [
               "Start a Moamalat Lightbox or MPGS Hosted Session payment on a `sbx_*` link with DevTools (`F12` → Elements and Network tabs) open.",
               "Inspect the injected `<script>` tag in Elements for its `integrity=\"sha384-...\"` Subresource Integrity attribute (where configured) and confirm card inputs live strictly inside the provider iframe.",
-              "Complete the test card flow inside the Fake Rails lightbox/iframe and verify the Network tab shows zero card digits sent to `http://127.0.0.1:4103`.",
+              "Complete the test card flow inside the Fake Rails lightbox/iframe and verify the Network tab shows zero card digits sent to `{{checkoutApi}}`.",
             ],
             expectedOutcome:
               "Card fields stay strictly inside the provider iframe, completion `postMessage` verifies origin and triggers server-side settlement, and zero PANs ever hit `checkout-edge`.",
@@ -2205,7 +2205,7 @@ export const ACTS_05_08: StoryAct[] = [
             howTo: [
               "On a `sbx_*` link, select OnePay, MobiCash, or LyPay and initiate the attempt.",
               "Verify the screen renders a crisp QR PNG image, a one-click Copy Pay Code button, and a mobile deep-link anchor in both EN and AR.",
-              "Switch to Fake Rails (`http://localhost:5104`) or the Sandbox Inspector drawer and click Approve on the pending QR attempt.",
+              "Switch to Fake Rails (`{{fakeRailsFront}}`) or the Sandbox Inspector drawer and click Approve on the pending QR attempt.",
               "Return to Checkout and watch live polling transition automatically to `SUCCEEDED`.",
             ],
             expectedOutcome:
@@ -2247,7 +2247,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Confirm a single-use link allows at most one `SUCCEEDED` payment, step cursors persist cleanly per attempt, and rapid return-URL refreshes honor the 10-second inquiry cooldown.",
             howTo: [
               "Try reopening a single-use `sbx_*` link that already reached `SUCCEEDED` in check 1 and confirm it displays Paid / Already Completed and blocks new attempts.",
-              "On a redirect attempt returning to `/return/:attemptToken`, refresh twice within 2 seconds and inspect the Fake Rails request log (`http://localhost:5104`) to confirm the 10-second cooldown prevents hammering the bank with duplicate inquiry calls.",
+              "On a redirect attempt returning to `/return/:attemptToken`, refresh twice within 2 seconds and inspect the Fake Rails request log (`{{fakeRailsFront}}`) to confirm the 10-second cooldown prevents hammering the bank with duplicate inquiry calls.",
             ],
             expectedOutcome:
               "Completed single-use links refuse duplicate payments deterministically, attempt step history is complete, and rapid return refreshes are throttled by the 10-second inquiry cooldown.",
@@ -2286,9 +2286,9 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: [],
         estimatedMinutes: 23,
         beforeYouStart: [
-          "Run Data Lab action `Reset Fake Rails Simulated Customer Accounts` (or `POST http://127.0.0.1:4104/portal-api/accounts/reset`) so the 5 LYD low-balance, 45/50 LYD daily-limit, and Frozen test accounts start in their clean default states.",
+          "Run Data Lab action `Reset Fake Rails Simulated Customer Accounts` (or `POST {{fakeRailsApi}}/portal-api/accounts/reset`) so the 5 LYD low-balance, 45/50 LYD daily-limit, and Frozen test accounts start in their clean default states.",
           "Have ONE active Sandbox link (`sbx_*`, e.g., `20.000 LYD`) AND ONE active Live link (`pl_*`) ready so you can test the Live Plane Fence in check 5.",
-          "Open your `sbx_*` link at `http://localhost:5103/pay/<SBX_LINK_KEY>` and locate the floating Sandbox Inspector button.",
+          "Open your `sbx_*` link at `{{checkoutFront}}/pay/<SBX_LINK_KEY>` and locate the floating Sandbox Inspector button.",
         ],
         glossary: [
           {
@@ -2333,7 +2333,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Trigger all three bank-side decline scenarios on a `20.000 LYD` sandbox checkout link using the Inspector's Test Accounts tab.",
             howTo: [
-              "Open a `20.000 LYD` `sbx_*` link at `http://localhost:5103/pay/<SBX_LINK_KEY>` and click the Sandbox Inspector button.",
+              "Open a `20.000 LYD` `sbx_*` link at `{{checkoutFront}}/pay/<SBX_LINK_KEY>` and click the Sandbox Inspector button.",
               "Open the Test Accounts tab and copy the phone number of the 5 LYD low-balance account; attempt a Sadad/Edfali payment and observe the insufficient-funds decline.",
               "Repeat with the 45/50 LYD daily-limit account (only 5 LYD remaining today) and observe the daily-limit decline.",
               "Repeat with the Frozen test account and observe the account-frozen decline.",
@@ -2392,12 +2392,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Prove the Inspector UI is hidden on live `pl_*` links AND direct API requests to sandbox inspector endpoints using a live `pl_*` key return HTTP 403.",
             howTo: [
-              "Open a LIVE `pl_*` link at `http://localhost:5103/pay/<LIVE_PL_LINK_KEY>` and verify the Sandbox Inspector button does NOT appear anywhere on the page.",
-              "Run the `curl` command below against Checkout Edge (`http://127.0.0.1:4103`) substituting your live `<LIVE_PL_LINK_KEY>`.",
+              "Open a LIVE `pl_*` link at `{{checkoutFront}}/pay/<LIVE_PL_LINK_KEY>` and verify the Sandbox Inspector button does NOT appear anywhere on the page.",
+              "Run the `curl` command below against Checkout Edge (`{{checkoutApi}}`) substituting your live `<LIVE_PL_LINK_KEY>`.",
               "Inspect the HTTP status code and exact JSON error code.",
             ],
             command:
-              "curl -i http://127.0.0.1:4103/api/v1/pay/<LIVE_PL_LINK_KEY>/sandbox-accounts",
+              "curl -k -i \"{{checkoutApi}}/api/v1/pay/<LIVE_PL_LINK_KEY>/sandbox-accounts\"",
             expectedOutcome:
               "UI hides the Inspector completely on `pl_*` links, and the API unconditionally returns HTTP `403 Forbidden` with error code `SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK`.",
           },
@@ -2482,10 +2482,10 @@ export const ACTS_05_08: StoryAct[] = [
     storyEpilogue:
       "Every chaos scenario was absorbed without a single double-posted dirham or stranded payment link. `UNKNOWN` attempts stayed locked and un-retried until authoritative bank truth arrived; all 17 operator case types were triaged and resolved under maker-checker governance; and Late Success, Amount Mismatch, Outbox Relay read-model projections, Webhook parking, Consistency Audit, and 6-pass Housekeeping workers all ran cleanly.",
     personas: [
-      "Operations Analyst (dev-admin@payment-gateway.local)",
-      "Operations Checker (dev-checker@payment-gateway.local)",
+      "Operations Analyst (Admin Maker)",
+      "Operations Checker (Admin Checker)",
       "Support Agent (SUPPORT role)",
-      "Fake Rails Chaos Engineer (tester_admin on http://localhost:5104)",
+      "Fake Rails Chaos Engineer ({{fakeRailsFront}})",
     ],
     estimatedMinutes: 90,
     steps: [
@@ -2502,9 +2502,9 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["TRANSACTION_READ", "INBOUND_WEBHOOK_READ"],
         estimatedMinutes: 18,
         beforeYouStart: [
-          "Sign in to Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` and open Transactions (`/transactions`).",
+          "Sign in to Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) account and open Transactions (`/transactions`).",
           "Ensure there are completed transactions and inbound webhooks to inspect (from Act 7 payments, or run Data Lab action `Run Multi-Year Synthetic Seeder (COMPACT)`).",
-          "Keep a terminal ready to send inbound webhook `curl` tests to Checkout Edge (`http://127.0.0.1:4103/api/v1/inbound/...`) and Admin Edge (`http://127.0.0.1:4101/api/v1/admin/...`).",
+          "Keep a terminal ready to send inbound webhook `curl` tests to Checkout Edge (`{{checkoutApi}}/api/v1/inbound/...`) and Admin Edge (`{{adminApi}}/api/v1/admin/...`).",
           "For check 6, have a `SUPPORT`-role admin user account available (or create one in Admin → Staff with `SUPPORT` role).",
         ],
         glossary: [
@@ -2554,7 +2554,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Exercise every filter control on `/transactions` Payment Attempts tab and confirm accurate server pagination and sorting.",
             howTo: [
-              "Open `http://localhost:5101/transactions` on the Payment Attempts tab.",
+              "Open `{{adminFront}}/transactions` on the Payment Attempts tab.",
               "Exercise all 8 filters individually and in combination: Merchant, Status, Rail, Route, Currency (`LYD`), Date Range, Amount Range, and Reference/ID Search.",
               "Verify row counts, pagination controls, and clear/reset behavior work cleanly without console errors.",
             ],
@@ -2568,7 +2568,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Switch to the Inbound Webhooks tab, test all 4 filters, and inspect a received webhook inside the detail drawer.",
             howTo: [
-              "On `http://localhost:5101/transactions`, click the Inbound Webhooks tab.",
+              "On `{{adminFront}}/transactions`, click the Inbound Webhooks tab.",
               "Test all 4 filters: Gateway, Status/Verdict, Date Range, and Reference/Hash Search.",
               "Click any inbound webhook row to open the Inbound Event slide-over drawer and inspect its signature verdict, raw-body SHA-256 hash, redacted headers, processing timeline, and linked attempt link.",
             ],
@@ -2596,8 +2596,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Send the exact same signed inbound webhook body twice and prove the second delivery deduplicates safely without double-processing.",
             howTo: [
-              "Either click `Replay Duplicate Webhook` from the Sandbox Inspector (Act 7 Scene 7.4) or resend an exact signed Fake Rails webhook payload twice to Checkout Edge (`http://127.0.0.1:4103/api/v1/inbound/<gateway>/sandbox/<pathToken>`).",
-              "Refresh `http://localhost:5101/transactions` → Inbound Webhooks tab and locate the duplicate event.",
+              "Either click `Replay Duplicate Webhook` from the Sandbox Inspector (Act 7 Scene 7.4) or resend an exact signed Fake Rails webhook payload twice to Checkout Edge (`{{checkoutApi}}/api/v1/inbound/<gateway>/sandbox/<pathToken>`).",
+              "Refresh `{{adminFront}}/transactions` → Inbound Webhooks tab and locate the duplicate event.",
               "Verify both deliveries share the identical raw-body SHA-256 digest and the merchant wallet was credited only ONCE.",
             ],
             expectedOutcome:
@@ -2610,11 +2610,11 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "POST inbound webhooks to an unknown gateway slug and to an unknown path token and confirm both return the exact same collapsed 404 response.",
             howTo: [
-              "Run the `curl` command below against Checkout Edge (`http://127.0.0.1:4103`) hitting both a nonexistent gateway slug and a real gateway slug with a nonexistent path token.",
+              "Run the `curl` command below against Checkout Edge (`{{checkoutApi}}`) hitting both a nonexistent gateway slug and a real gateway slug with a nonexistent path token.",
               "Compare the HTTP status code and JSON body of both responses.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4103/api/v1/inbound/nonexistent-gw/live/faketoken12345 -H 'Content-Type: application/json' -d '{\"event\":\"test\"}' && echo '' && curl -i -X POST http://127.0.0.1:4103/api/v1/inbound/sadad/live/wrongtoken99999 -H 'Content-Type: application/json' -d '{\"event\":\"test\"}'",
+              "curl -k -i -X POST \"{{checkoutApi}}/api/v1/inbound/nonexistent-gw/live/faketoken12345\" -H 'Content-Type: application/json' -d '{\"event\":\"test\"}' && echo '' && curl -k -i -X POST \"{{checkoutApi}}/api/v1/inbound/sadad/live/wrongtoken99999\" -H 'Content-Type: application/json' -d '{\"event\":\"test\"}'",
             expectedOutcome:
               "Both calls return the exact same collapsed HTTP `404` with error code `INBOUND_NOT_FOUND`, revealing zero information about whether the gateway or token exists.",
           },
@@ -2625,8 +2625,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Sign in with a `SUPPORT`-role staff account and prove monetary LYD amounts are redacted in the raw API JSON response itself.",
             howTo: [
-              "Sign into Admin Portal (`http://localhost:5101`) in an incognito window as a `SUPPORT`-role user (create one via Admin → Staff if not already seeded).",
-              "Open DevTools (`F12` → Network tab) and navigate to `http://localhost:5101/transactions`.",
+              "Sign into Admin Portal (`{{adminFront}}`) in an incognito window as a `SUPPORT`-role user (create one via Admin → Staff if not already seeded).",
+              "Open DevTools (`F12` → Network tab) and navigate to `{{adminFront}}/transactions`.",
               "Inspect the raw JSON response of `GET /api/v1/admin/transactions` and open one Transaction Detail dialog.",
             ],
             expectedOutcome:
@@ -2639,11 +2639,11 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify requesting a malformed transaction or inbound-webhook UUID from Admin Edge returns a clean typed 400/404 response.",
             howTo: [
-              "Sign in as `dev-admin@payment-gateway.local` and run the `curl` command below (or paste the URL in an authenticated browser tab) requesting `/transactions/not-a-uuid` and `/inbound-webhooks/not-a-uuid`.",
+              "Using your provisioned Admin account (`<ADMIN_EMAIL>` / `<ADMIN_PASSWORD>`), run the `curl` command below (or paste the URL in an authenticated browser tab) requesting `/transactions/not-a-uuid` and `/inbound-webhooks/not-a-uuid`.",
               "Verify both return structured HTTP `400` or `404` JSON errors rather than HTTP `500`.",
             ],
             command:
-              "curl -s -c /tmp/admin-auth.txt -X POST http://127.0.0.1:4101/api/v1/admin/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"dev-admin@payment-gateway.local\",\"password\":\"<ADMIN_PASSWORD>\"}' >/dev/null && curl -i -b /tmp/admin-auth.txt http://127.0.0.1:4101/api/v1/admin/transactions/not-a-uuid",
+              "curl -k -s -c /tmp/admin-auth.txt -X POST \"{{adminApi}}/api/v1/admin/auth/login\" -H 'Content-Type: application/json' -d '{\"identifier\":\"<ADMIN_EMAIL>\",\"password\":\"<ADMIN_PASSWORD>\"}' >/dev/null && curl -k -i -b /tmp/admin-auth.txt \"{{adminApi}}/api/v1/admin/transactions/not-a-uuid\"",
             expectedOutcome:
               "Malformed UUIDs return typed HTTP `400`/`404` JSON responses (never HTTP `500`), while valid transaction lookups match the documented 4-tab contract.",
           },
@@ -2680,8 +2680,8 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["FAKE_RAILS_ADMIN", "TRANSACTION_READ", "OPERATOR_CASE_READ"],
         estimatedMinutes: 24,
         beforeYouStart: [
-          "Open Fake Rails Tester Portal at `http://localhost:5104` and sign in as `tester_admin` (password via `./scripts/codespaces-start.sh credentials`).",
-          "Navigate to the Chaos page (`http://localhost:5104/chaos`) in Tab A, keep Admin Portal (`http://localhost:5101/transactions` and `/operator-cases`) open in Tab B, and have 2–3 fresh single-use `sbx_*` payment links ready in Tab C.",
+          "Open Fake Rails Tester Portal at `{{fakeRailsFront}}` and sign in using your provisioned Fake Rails admin account.",
+          "Navigate to the Chaos page (`{{fakeRailsFront}}/chaos`) in Tab A, keep Admin Portal (`{{adminFront}}/transactions` and `/operator-cases`) open in Tab B, and have 2–3 fresh single-use `sbx_*` payment links ready in Tab C.",
           "Remember: reset Fake Rails chaos back to `NONE` (healthy) when you finish Scene 8.2 or before running ad-hoc bank inquiry in Scene 8.3.",
         ],
         glossary: [
@@ -2733,9 +2733,9 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Enable confirm-timeout chaos in Fake Rails for Sadad/Edfali, submit an OTP confirm (`pointOfNoReturn=true`), and verify the attempt moves to `UNKNOWN` with exactly ONE outbound confirm call.",
             howTo: [
-              "In Fake Rails (`http://localhost:5104/chaos`), enable the `timeout_confirm` preset for `sadad` (or `edfali`) and save.",
-              "Open a fresh single-use `sbx_*` checkout link (`http://localhost:5103/pay/<SBX_LINK_KEY>`), start a Sadad attempt with funded phone `0910000001`, enter the live OTP, and click Confirm.",
-              "Wait for the timeout to trigger, then open `http://localhost:5101/transactions` and open the attempt's Step Logs tab.",
+              "In Fake Rails (`{{fakeRailsFront}}/chaos`), enable the `timeout_confirm` preset for `sadad` (or `edfali`) and save.",
+              "Open a fresh single-use `sbx_*` checkout link (`{{checkoutFront}}/pay/<SBX_LINK_KEY>`), start a Sadad attempt with funded phone `0910000001`, enter the live OTP, and click Confirm.",
+              "Wait for the timeout to trigger, then open `{{adminFront}}/transactions` and open the attempt's Step Logs tab.",
               "Count the number of outbound `confirm` calls and verify the merchant sandbox wallet balance did NOT change.",
             ],
             expectedOutcome:
@@ -2748,7 +2748,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Repeat the post-`pointOfNoReturn` fault test with both HTTP 500 and truncated/garbled HTTP 200 responses from Fake Rails.",
             howTo: [
-              "On `http://localhost:5104/chaos`, switch the confirm fault preset to `http_500` and run a fresh `sbx_*` Sadad OTP confirm with phone `0910000001`.",
+              "On `{{fakeRailsFront}}/chaos`, switch the confirm fault preset to `http_500` and run a fresh `sbx_*` Sadad OTP confirm with phone `0910000001`.",
               "Inspect the attempt in `/transactions`: confirm status is `UNKNOWN`, `moneyUncertain=true`, and only ONE confirm request was sent.",
               "Switch the confirm fault preset to malformed/truncated HTTP 200 JSON (or `SOCKET_RESET`), run another `sbx_*` confirm, and verify the exact same `UNKNOWN` + zero-retry behavior.",
             ],
@@ -2763,11 +2763,11 @@ export const ACTS_05_08: StoryAct[] = [
               "Try starting a second checkout payment on the exact same single-use link while its first attempt is in `UNKNOWN` status.",
             howTo: [
               "Take the `<SBX_LINK_KEY>` from check 1 whose attempt is currently `UNKNOWN`.",
-              "Open `http://localhost:5103/pay/<SBX_LINK_KEY>` in a fresh incognito tab AND run the `curl` command below attempting to initiate a new payment on that link.",
+              "Open `{{checkoutFront}}/pay/<SBX_LINK_KEY>` in a fresh incognito tab AND run the `curl` command below attempting to initiate a new payment on that link.",
               "Verify the response refuses creating a second payment while the slot is reserved.",
             ],
             command:
-              "curl -i -X POST http://127.0.0.1:4103/api/v1/pay/<SBX_LINK_KEY>/initiate -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"fields\":{\"phone\":\"0910000001\"}}'",
+              "curl -k -i -X POST \"{{checkoutApi}}/api/v1/pay/<SBX_LINK_KEY>/initiate\" -H 'Content-Type: application/json' -d '{\"railCode\":\"sadad\",\"fields\":{\"phone\":\"0910000001\"}}'",
             expectedOutcome:
               "Core refuses the second attempt with HTTP `409` (slot reservation held) so the customer cannot double-pay while the bank outcome is uncertain.",
           },
@@ -2792,7 +2792,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify the automatic inquiry schedule executes read-only status checks along the `[5, 15, 30, 60, 120, 300]`s ladder and opens P1 case `attempt.unknown:<id>` if chaos persists.",
             howTo: [
-              "Keep Fake Rails inquiry chaos active temporarily, then open `http://localhost:5101/operator-cases/inquiries`.",
+              "Keep Fake Rails inquiry chaos active temporarily, then open `{{adminFront}}/operator-cases/inquiries`.",
               "Locate the inquiry schedule created for your `UNKNOWN` attempt and inspect its attempt count and backoff schedule (`5s, 15s, 30s, 60s, 120s, 300s`).",
               "Verify each scheduled tick fires read-only `INQUIRE` requests (never a second `confirm` debit) and that exhausting the ladder creates a single deduplicated P1 case `attempt.unknown:<attempt-id>` in `/operator-cases`.",
             ],
@@ -2821,7 +2821,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Confirm Fake Rails chaos modes (including real TCP reset on `SOCKET_RESET`), pre-checked group slot locks (`409`), and per-step cursor persistence all behave cleanly end-to-end.",
             howTo: [
               "Confirm your check 1–5 results: zero debit auto-retries after `pointOfNoReturn=true`, deterministic `409` conflict on locked link slots, and deduplicated P1 `attempt.unknown:<id>` escalation.",
-              "Now return to `http://localhost:5104/chaos` and reset all chaos presets back to `NONE` (healthy) so Scene 8.3 ad-hoc bank inquiries succeed.",
+              "Now return to `{{fakeRailsFront}}/chaos` and reset all chaos presets back to `NONE` (healthy) so Scene 8.3 ad-hoc bank inquiries succeed.",
             ],
             expectedOutcome:
               "All chaos modes, slot reservation locks (`409`), and `UNKNOWN` P1 escalations behave deterministically with zero double debits, and Fake Rails is reset to healthy for Scene 8.3.",
@@ -2862,9 +2862,9 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         estimatedMinutes: 24,
         beforeYouStart: [
-          "Make sure Fake Rails chaos (`http://localhost:5104/chaos`) has been reset back to `NONE` (healthy) so bank inquiries succeed in checks 5–6.",
-          "Open two Admin Portal (`http://localhost:5101`) windows: Window A as Maker (`dev-admin@payment-gateway.local`) and Window B as Checker (`dev-checker@payment-gateway.local`).",
-          "Seed all 17 operator case types using the command in check 1 (or Data Lab action `Backfill Operator Cases`).",
+          "Make sure Fake Rails chaos (`{{fakeRailsFront}}/chaos`) has been reset back to `NONE` (healthy) so bank inquiries succeed in checks 5–6.",
+          "Open two Admin Portal (`{{adminFront}}`) windows: Window A signed in using your provisioned Admin (Maker) account and Window B signed in using a separate Admin (Checker) account.",
+          "Seed all 17 operator case types using the deployed binary command in check 1 (or Data Lab action `Backfill Operator Cases`).",
         ],
         glossary: [
           {
@@ -2914,12 +2914,13 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Run the showcase backfill command, filter `/operator-cases` by priority/state/type, and open representative cases across all 17 types.",
             howTo: [
-              "Run the CLI command below (or click Data Lab action `Backfill Operator Cases`) to ensure operator cases are populated.",
-              "Open `http://localhost:5101/operator-cases` in Window A (`dev-admin@payment-gateway.local`).",
+              "SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the command below (which discovers the deployed `core-rs` binary and `DATABASE_URL` from `systemd`) — or trigger **Backfill Operator Cases** from UAT Studio Data Lab.",
+              "Open `{{adminFront}}/operator-cases` in Window A (Admin Maker).",
               "Test filtering by Priority (`P1`, `P2`, `P3`), State (`OPEN`, `ACKNOWLEDGED`, `RESOLVED`), and Case Type.",
               "Click through representative cases across the seeded types to open `/operator-cases/:id` and verify each renders its type-specific evidence card, deduplication key, SLA timer, runbook (`RB-01`–`RB-05`), and entity deep link.",
             ],
-            command: "cd backend-rs && cargo run -p core-rs -- cases backfill",
+            command:
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCORE_BIN=$(systemctl cat \"$UNIT\" | sed -n 's/^ExecStart=//p' | tail -n1 | awk '{print $1}')\nDB_CRED=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=DATABASE_URL://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nDB_URL=$([ -n \"$DB_CRED\" ] && sudo cat \"$DB_CRED\" || sudo grep -h '^DATABASE_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nDB_CA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-ca://p' | tail -n1)\nDB_CERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-cert://p' | tail -n1)\nDB_KEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=db-client-key://p' | tail -n1)\nsudo env DATABASE_URL=\"$DB_URL\" ${DB_CA:+PGSSLROOTCERT=\"$DB_CA\"} ${DB_CERT:+PGSSLCERT=\"$DB_CERT\"} ${DB_KEY:+PGSSLKEY=\"$DB_KEY\"} \"$CORE_BIN\" cases backfill",
             expectedOutcome:
               "Every populated case type opens cleanly with tailored context panels, deduplication keys, SLA countdowns, and working deep links (no raw JSON dumps or crashes).",
           },
@@ -2930,8 +2931,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Select multiple open cases on `/operator-cases` and run all three bulk toolbar actions, confirming the Bulk Inquire safeguard warning.",
             howTo: [
-              "On `http://localhost:5101/operator-cases`, check the selection boxes next to 2–3 open cases.",
-              "Click Bulk Assign in the floating bulk toolbar, assign them to `dev-admin@payment-gateway.local`, and verify the succeeded/skipped summary toast.",
+              "On `{{adminFront}}/operator-cases`, check the selection boxes next to 2–3 open cases.",
+              "Click Bulk Assign in the floating bulk toolbar, assign them to your Admin Maker account, and verify the succeeded/skipped summary toast.",
               "Click Bulk Change State to transition eligible cases cleanly.",
               "Select 2 payment-related cases and click Bulk Inquire Gateway: inspect the Bulk Inquire safeguard card warning about bank rate-limiting, confirm, and check the result summary.",
             ],
@@ -2945,7 +2946,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm an operator can acknowledge an open case immediately in one step without needing a second Checker.",
             howTo: [
-              "In Window A (`dev-admin@payment-gateway.local`), open an `OPEN` case at `http://localhost:5101/operator-cases/:id`.",
+              "In Window A (Admin Maker), open an `OPEN` case at `{{adminFront}}/operator-cases/:id`.",
               "Click Acknowledge and watch the status badge and audit timeline.",
             ],
             expectedOutcome:
@@ -2958,10 +2959,10 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Propose resolving an `attempt.unknown:<id>` case as Maker, verify Maker self-approval is blocked, then approve as Checker to execute resolution.",
             howTo: [
-              "In Window A (Maker `dev-admin@payment-gateway.local`), open your `attempt.unknown:<id>` case from Scene 8.2.",
+              "In Window A (Admin Maker), open your `attempt.unknown:<id>` case from Scene 8.2.",
               "Click Resolve, pick the verified bank verdict (`SUCCEEDED` or `FAILED`), enter bank evidence notes (`Verified in bank settlement portal ref #8821`), confirm the Resolve Unknown safeguard card, and submit.",
               "Verify DevTools Network shows HTTP `202` creating a pending `OPERATOR_CASE` approval, and confirm Window A cannot self-approve it.",
-              "Switch to Window B (Checker `dev-checker@payment-gateway.local`), open the same `/operator-cases/:id` (or `/approvals`), approve the proposal, and verify the attempt status, ledger posting (if `SUCCEEDED`), and case `RESOLVED` state.",
+              "Switch to Window B (Admin Checker), open the same `/operator-cases/:id` (or `/approvals`), approve the proposal, and verify the attempt status, ledger posting (if `SUCCEEDED`), and case `RESOLVED` state.",
             ],
             expectedOutcome:
               "Maker gets HTTP `202` and cannot self-approve (`403`); Checker approval executes the attempt resolution, posts balanced ledger entries if `SUCCEEDED`, and closes the case.",
@@ -2973,7 +2974,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Steer active, exhausted, and superseded gateway inquiry schedules directly from `/operator-cases/inquiries`.",
             howTo: [
-              "Open `http://localhost:5101/operator-cases/inquiries` in Window A.",
+              "Open `{{adminFront}}/operator-cases/inquiries` in Window A.",
               "On a pending inquiry schedule, click Run Now and confirm an immediate read-only inquiry executes.",
               "On an exhausted schedule, click Retry and confirm the backoff schedule re-arms cleanly.",
               "On a superseded/unneeded test schedule, click Cancel and confirm polling stops cleanly.",
@@ -2988,13 +2989,13 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "With Fake Rails healthy again, trigger a synchronous read-only bank inquiry on a remaining `UNKNOWN` attempt to resolve it automatically.",
             howTo: [
-              "Ensure Fake Rails chaos (`http://localhost:5104/chaos`) is set to `NONE`.",
+              "Ensure Fake Rails chaos (`{{fakeRailsFront}}/chaos`) is set to `NONE`.",
               "Grab the UUID (`<UNKNOWN_ATTEMPT_ID>`) of a remaining `UNKNOWN` attempt from Scene 8.2.",
-              "Either click Inquire Gateway on its `/transactions` or `/operator-cases` page, OR run the `curl` command below against Admin Edge (`http://127.0.0.1:4101`).",
+              "Either click Inquire Gateway on its `/transactions` or `/operator-cases` page, OR run the `curl` command below against Admin Edge (`{{adminApi}}`).",
               "Refresh the attempt and its payment link to confirm the attempt transitioned out of `UNKNOWN` and unlocked/committed the link slot.",
             ],
             command:
-              "curl -i -b /tmp/admin-auth.txt -H 'x-pg-csrf: 1' -X POST http://127.0.0.1:4101/api/v1/admin/attempts/<UNKNOWN_ATTEMPT_ID>/inquire -H 'Content-Type: application/json' -d '{}'",
+              "curl -k -i -b /tmp/admin-auth.txt -H 'x-pg-csrf: 1' -X POST \"{{adminApi}}/api/v1/admin/attempts/<UNKNOWN_ATTEMPT_ID>/inquire\" -H 'Content-Type: application/json' -d '{}'",
             expectedOutcome:
               "Core synchronously queries Fake Rails, receives the authoritative verdict, transitions the attempt out of `UNKNOWN`, and unlocks or commits the payment-link slot cleanly.",
           },
@@ -3019,7 +3020,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm the Checker-approved `OPERATOR_CASE` resolution from check 4 updated attempt state, double-entry ledger journals, and audit logs atomically.",
             howTo: [
-              "Open the resolved attempt from check 4 in `http://localhost:5101/transactions`.",
+              "Open the resolved attempt from check 4 in `{{adminFront}}/transactions`.",
               "Verify the attempt status matches the Checker-approved verdict (`SUCCEEDED` or `FAILED`).",
               "If resolved as `SUCCEEDED`, check the merchant's wallet movements on `/wallets` to confirm exactly one balanced ledger journal posted; if `FAILED`, confirm zero ledger posting and link slot release.",
             ],
@@ -3063,9 +3064,9 @@ export const ACTS_05_08: StoryAct[] = [
         requiredAuthorities: ["OPERATOR_CASE_READ", "SYSTEM_WORKER_READ", "TRANSACTION_READ"],
         estimatedMinutes: 24,
         beforeYouStart: [
-          "Sign in to Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` and open `/operator-cases` in Tab A and System → Workers (`/system/workers`) in Tab B.",
-          "Sign in to Merchant Portal (`http://localhost:5102/portal/developers/webhooks`) in Tab C so you can watch webhook delivery retries and parking in check 6.",
-          "Keep Fake Rails (`http://localhost:5104`) open in Tab D for Late Success and `+0.0500 LYD` amount-mismatch simulation.",
+          "Sign in to Admin Portal (`{{adminFront}}`) using your provisioned Admin (Maker) account and open `/operator-cases` in Tab A and System → Workers (`/system/workers`) in Tab B.",
+          "Sign in to Merchant Portal (`{{merchantFront}}/portal/developers/webhooks`) in Tab C so you can watch webhook delivery retries and parking in check 6.",
+          "Keep Fake Rails (`{{fakeRailsFront}}`) open in Tab D for Late Success and `+0.0500 LYD` amount-mismatch simulation.",
         ],
         glossary: [
           {
@@ -3121,7 +3122,7 @@ export const ACTS_05_08: StoryAct[] = [
               "Confirm that when a bank reports a late settlement on an already failed/expired attempt, the ledger posts cleanly once and a P2 `LATE_SUCCESS` case opens.",
             howTo: [
               "Start a sandbox attempt on a `sbx_*` link and let it reach `FAILED` (e.g., via Reject or wrong OTP lockout) or `EXPIRED`.",
-              "From Fake Rails (`http://localhost:5104`) or the Sandbox Inspector, deliver an authoritative signed bank confirmation webhook proving the funds actually settled for that attempt.",
+              "From Fake Rails (`{{fakeRailsFront}}`) or the Sandbox Inspector, deliver an authoritative signed bank confirmation webhook proving the funds actually settled for that attempt.",
               "Check `/transactions` (confirm status is now `SUCCEEDED` with one balanced ledger entry) and `/operator-cases` (filter for `LATE_SUCCESS`).",
             ],
             expectedOutcome:
@@ -3136,7 +3137,7 @@ export const ACTS_05_08: StoryAct[] = [
             howTo: [
               "Start a fresh `sbx_*` checkout attempt (e.g., `20.000 LYD`) and note the merchant sandbox wallet balance.",
               "Trigger `Approve +0.0500` in the Sandbox Checkout Inspector (or send a signed Fake Rails webhook reporting `20.0500 LYD`).",
-              "Verify the wallet balance did NOT increase, then open `http://localhost:5101/operator-cases` to inspect the discrepancy case showing exact expected (`20.0000`) vs reported (`20.0500`) decimal figures.",
+              "Verify the wallet balance did NOT increase, then open `{{adminFront}}/operator-cases` to inspect the discrepancy case showing exact expected (`20.0000`) vs reported (`20.0500`) decimal figures.",
             ],
             expectedOutcome:
               "Engine rejects auto-settlement, posts zero mismatched ledger entries, and opens an operator discrepancy case showing exact expected vs reported decimal LYD amounts.",
@@ -3148,8 +3149,8 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Complete a payment and verify `OutboxRelayWorker` updates both merchant/route daily stats and queues the outbound merchant webhook delivery within seconds.",
             howTo: [
-              "Note the current totals on Merchant Portal Dashboard (`http://localhost:5102/portal/dashboard`) and Admin Portal route volumes.",
-              "Complete one `25.000 LYD` payment via Checkout (`http://localhost:5103/pay/<SBX_LINK_KEY>`).",
+              "Note the current totals on Merchant Portal Dashboard (`{{merchantFront}}/portal/dashboard`) and Admin Portal route volumes.",
+              "Complete one `25.000 LYD` payment via Checkout (`{{checkoutFront}}/pay/<SBX_LINK_KEY>`).",
               "Within 5 seconds, refresh the Merchant Dashboard, Admin route stats, and `/portal/developers/webhooks` → Deliveries log.",
             ],
             expectedOutcome:
@@ -3175,7 +3176,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Confirm an unprocessable outbox event exceeding max relay retries moves to `PARKED` without blocking healthy events and creates `outbox.parked:<topic>`.",
             howTo: [
-              "Open `http://localhost:5101/operator-cases` and search/filter for `outbox.parked` (populated via `cases backfill` or a simulated poison outbox event).",
+              "Open `{{adminFront}}/operator-cases` and search/filter for `outbox.parked` (populated via `cases backfill` or a simulated poison outbox event).",
               "Verify the case key follows `outbox.parked:<topic>` and displays the failed topic, retry count, and diagnostic context.",
               "Complete a normal payment afterward to confirm healthy outbox topics continue relaying unaffected.",
             ],
@@ -3189,7 +3190,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Point a sandbox webhook endpoint at an HTTP 500 receiver and verify exponential retry tracking, parking after 8 attempts, manual Redeliver eligibility, and 5-day auto-disable behavior.",
             howTo: [
-              "In Merchant Portal (`http://localhost:5102/portal/developers/webhooks`), add a sandbox webhook endpoint pointing to an unreachable or HTTP 500 test URL and click Send Test Event.",
+              "In Merchant Portal (`{{merchantFront}}/portal/developers/webhooks`), add a sandbox webhook endpoint pointing to an unreachable or HTTP 500 test URL and click Send Test Event.",
               "Open the Deliveries tab and observe `MerchantWebhookWorker` recording failure status, HTTP error details, and increasing exponential backoff retry timestamps.",
               "Verify the worker configuration/status in Admin → System → Workers confirms parking after 8 retries (`PARKED`, still eligible for manual Redeliver) and automatic endpoint disable after 5 continuous days of failure with merchant notice.",
             ],
@@ -3216,11 +3217,12 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Verify `ExpiryHousekeepingWorker` runs all 6 bounded cleanup passes (OTP/MFA challenges, stale invites, expired links, expired POS pairings, expired sessions/idempotency keys, expired approval proposals) while never deleting financial or audit rows.",
             howTo: [
-              "Open Admin Portal → System → Workers (`http://localhost:5101/system/workers`) and locate `ExpiryHousekeepingWorker`.",
+              "Open Admin Portal → System → Workers (`{{adminFront}}/system/workers`) and locate `ExpiryHousekeepingWorker`.",
               "Confirm it reports healthy ticks with bounded batch metrics and zero lock-timeout errors.",
-              "Optionally run the release-binary live-shadow smoke check below to verify end-to-end worker and stack health.",
+              "Optionally SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the `journalctl` command below to confirm clean worker execution.",
             ],
-            command: "bun backend-rs/tools/live/run.ts",
+            command:
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager -n 100",
             expectedOutcome:
               "All 6 bounded cleanup passes run cleanly with IANA timezone awareness, zero lock contention, and zero mutations to financial ledger or immutable audit tables.",
           },

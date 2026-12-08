@@ -3,6 +3,7 @@ import {
   esc,
   flattenSteps,
   formatRichText,
+  resolveRunText,
   type CheckKind,
   type RunProgress,
   type StepVerdict,
@@ -212,6 +213,8 @@ export function renderStoryView(params: StoryViewParams): string {
     activeCheckKind === "ALL" ? step.checks : step.checks.filter((c) => c.kind === activeCheckKind);
 
   // Learning Brief body
+  const urls = run.serviceUrls;
+  const rt = (v: unknown) => formatRichText(v, urls);
   const glossaryItems = step.glossary ?? [];
   const effectiveLearningTab: LearningTab =
     activeLearningTab === "glossary" && glossaryItems.length === 0 ? "why" : activeLearningTab;
@@ -222,11 +225,11 @@ export function renderStoryView(params: StoryViewParams): string {
       <div style="display: grid; gap: 14px;">
         <div>
           <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); margin-bottom: 4px;">Why This Matters (Plain English)</div>
-          <p class="brief-prose">${formatRichText(step.learning.whyItExists)}</p>
+          <p class="brief-prose">${rt(step.learning.whyItExists)}</p>
         </div>
         <div>
           <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--pass); margin-bottom: 4px;">How It Works Behind the Scenes</div>
-          <p class="brief-prose">${formatRichText(step.learning.underTheHood)}</p>
+          <p class="brief-prose">${rt(step.learning.underTheHood)}</p>
         </div>
       </div>
     `;
@@ -238,7 +241,7 @@ export function renderStoryView(params: StoryViewParams): string {
             (g) => `
           <div class="glossary-item">
             <div class="glossary-term">${esc(g.term)}</div>
-            <div class="glossary-meaning">${formatRichText(g.meaning)}</div>
+            <div class="glossary-meaning">${rt(g.meaning)}</div>
           </div>
         `,
           )
@@ -248,13 +251,13 @@ export function renderStoryView(params: StoryViewParams): string {
   } else if (effectiveLearningTab === "invariants") {
     learningBodyHtml =
       step.learning.keyInvariants.length > 0
-        ? `<ul class="brief-list">${step.learning.keyInvariants.map((inv) => `<li>${formatRichText(inv)}</li>`).join("")}</ul>`
+        ? `<ul class="brief-list">${step.learning.keyInvariants.map((inv) => `<li>${rt(inv)}</li>`).join("")}</ul>`
         : `<p class="brief-prose">No special rules listed for this scene.</p>`;
   } else if (effectiveLearningTab === "watch") {
     const items = step.learning.watchOutFor ?? [];
     learningBodyHtml =
       items.length > 0
-        ? `<ul class="brief-list">${items.map((w) => `<li>${formatRichText(w)}</li>`).join("")}</ul>`
+        ? `<ul class="brief-list">${items.map((w) => `<li>${rt(w)}</li>`).join("")}</ul>`
         : `<p class="brief-prose">No special gotchas flagged for this scene — verify standard error messages and audit logs.</p>`;
   } else {
     learningBodyHtml = `
@@ -322,7 +325,7 @@ export function renderStoryView(params: StoryViewParams): string {
           <div class="prologue-banner">
             <div class="banner-eyebrow">ACT ${esc(String(currentAct.number).padStart(2, "0"))} · ${esc(t(locale, "actPrologue"))} — ${esc(currentAct.chapterTag)}</div>
             <div style="font-weight: 700; font-size: 15px; margin-bottom: 4px;">${esc(currentAct.title)} — ${esc(currentAct.subtitle)}</div>
-            <div style="font-size: 13.5px; color: var(--text-secondary);">${formatRichText(currentAct.storyPrologue)}</div>
+            <div style="font-size: 13.5px; color: var(--text-secondary);">${rt(currentAct.storyPrologue)}</div>
           </div>
         `
             : ""
@@ -362,7 +365,7 @@ export function renderStoryView(params: StoryViewParams): string {
             step.rustParity.note
               ? `
             <div class="rust-callout">
-              <strong>Platform Note (${esc(step.rustParity.status)}):</strong> ${formatRichText(step.rustParity.note)}
+              <strong>Platform Note (${esc(step.rustParity.status)}):</strong> ${rt(step.rustParity.note)}
               ${
                 step.rustParity.deviationIds && step.rustParity.deviationIds.length > 0
                   ? `<span style="margin-inline-start: 8px;">${step.rustParity.deviationIds
@@ -385,7 +388,7 @@ export function renderStoryView(params: StoryViewParams): string {
                 <span class="pill pill-muted">${esc(bug.affectsStacks)}</span>
                 <span style="font-size: 12px; color: var(--text-muted);">${esc(bug.area)}</span>
               </div>
-              <div style="font-size: 13px; color: var(--text);">${formatRichText(bug.summary)}</div>
+              <div style="font-size: 13px; color: var(--text);">${rt(bug.summary)}</div>
             </div>
           `,
             )
@@ -397,7 +400,7 @@ export function renderStoryView(params: StoryViewParams): string {
           <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); margin-bottom: 6px;">
             ${esc(t(locale, "storyContext"))}
           </div>
-          ${formatRichText(step.narrative)}
+          ${rt(step.narrative)}
         </section>
 
         <!-- Before You Start Prerequisites -->
@@ -407,7 +410,7 @@ export function renderStoryView(params: StoryViewParams): string {
           <section class="prereq-card">
             <div class="prereq-eyebrow">🚦 ${esc(t(locale, "beforeYouStartTitle"))}</div>
             <ul class="prereq-list">
-              ${step.beforeYouStart.map((item) => `<li>${formatRichText(item)}</li>`).join("")}
+              ${step.beforeYouStart.map((item) => `<li>${rt(item)}</li>`).join("")}
             </ul>
           </section>
         `
@@ -465,6 +468,7 @@ export function renderStoryView(params: StoryViewParams): string {
               .map((chk) => {
                 const isChecked = Boolean(stepState.checks[chk.id]);
                 const inputId = `chk-${step.id}-${chk.id}`;
+                const resolvedCommand = chk.command ? resolveRunText(chk.command, urls) : "";
                 return `
                   <div class="check-row ${isChecked ? "checked" : ""}">
                     <input
@@ -479,35 +483,35 @@ export function renderStoryView(params: StoryViewParams): string {
                     <div class="check-body">
                       <label class="check-head" for="${esc(inputId)}" style="cursor: pointer;">
                         <span class="pill ${checkKindPillClass(chk.kind)} mono">${esc(chk.kind)}</span>
-                        <span class="check-label">${formatRichText(chk.label)}</span>
+                        <span class="check-label">${rt(chk.label)}</span>
                       </label>
-                      <div class="check-detail">${formatRichText(chk.detail)}</div>
+                      <div class="check-detail">${rt(chk.detail)}</div>
                       ${
                         chk.howTo && chk.howTo.length > 0
                           ? `
                         <div class="check-howto">
                           <div class="check-howto-title">${esc(t(locale, "howToTitle"))}</div>
                           <ol class="check-steps">
-                            ${chk.howTo.map((line) => `<li>${formatRichText(line)}</li>`).join("")}
+                            ${chk.howTo.map((line) => `<li>${rt(line)}</li>`).join("")}
                           </ol>
                         </div>
                       `
                           : ""
                       }
                       ${
-                        chk.command
+                        resolvedCommand
                           ? `
                         <div class="cmd-block">
                           <div class="cmd-head">
                             <span>Command to run</span>
-                            <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="${esc(chk.command)}">📋 ${esc(t(locale, "copyCommand"))}</button>
+                            <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="${esc(resolvedCommand)}">📋 ${esc(t(locale, "copyCommand"))}</button>
                           </div>
-                          <pre class="cmd-pre">${esc(chk.command)}</pre>
+                          <pre class="cmd-pre">${esc(resolvedCommand)}</pre>
                         </div>
                       `
                           : ""
                       }
-                      <div class="check-expected"><strong>${esc(t(locale, "expectedOutcome"))}:</strong> ${formatRichText(chk.expectedOutcome)}</div>
+                      <div class="check-expected"><strong>${esc(t(locale, "expectedOutcome"))}:</strong> ${rt(chk.expectedOutcome)}</div>
                     </div>
                   </div>
                 `;
@@ -698,7 +702,7 @@ export function renderStoryView(params: StoryViewParams): string {
             ? `
           <div class="epilogue-banner">
             <div class="banner-eyebrow">ACT ${esc(String(currentAct.number).padStart(2, "0"))} · ${esc(t(locale, "actEpilogue"))}</div>
-            <div style="font-size: 13.5px; color: var(--text);">${formatRichText(currentAct.storyEpilogue)}</div>
+            <div style="font-size: 13.5px; color: var(--text);">${rt(currentAct.storyEpilogue)}</div>
           </div>
         `
             : ""

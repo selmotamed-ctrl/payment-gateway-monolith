@@ -3,6 +3,7 @@ import {
   computeRunStats,
   esc,
   formatRichText,
+  resolveRunText,
   type ProbeReport,
   type RunProgress,
   type UatCatalog,
@@ -312,70 +313,60 @@ export function renderDashboardView(params: DashboardViewParams): string {
           <summary class="orientation-summary">
             <div>
               <h2 class="section-title">🧭 New to This System? Start Here (5-Minute Orientation)</h2>
-              <p class="section-sub">Never touched this codebase before? Read this once before opening Act 1 — everything you need to boot the stack, find passwords, and understand how the services talk.</p>
+              <p class="section-sub">Never worked on this payment gateway before? Read this once before Act 1 — every URL and command in this guide adapts automatically to your active <strong>Run Settings</strong>.</p>
             </div>
-            <span class="pill pill-accent">Quick Start</span>
+            <span class="pill pill-accent">Deployed UAT Guide</span>
           </summary>
 
           <div class="orientation-body">
             <div class="orientation-grid">
               <div class="card-subtle">
-                <div class="orientation-heading">1. How the System Is Laid Out</div>
+                <div class="orientation-heading">1. How the Deployed System Is Laid Out</div>
                 <p class="brief-prose" style="margin-bottom: 8px;">
-                  You never talk to the database or Core directly from a browser. Traffic always flows through three layers:
+                  Browsers never talk to Core or PostgreSQL directly. Every request flows through three isolated layers on your deployed environment:
                 </p>
                 <div class="arch-flow mono">
-                  Browser Portals (:5101–:5104)<br/>
-                  &nbsp;&nbsp;↓ HTTP (/api)<br/>
-                  Edge BFFs (:4101–:4103) — public/LAN front doors<br/>
-                  &nbsp;&nbsp;↓ mTLS 1.3 (requires a trusted client certificate!)<br/>
-                  Core Live (:4000) &amp; Core Sandbox (:4005) — sole DB owner<br/>
+                  Web Portals (Admin · Merchant · Checkout · Fake Rails)<br/>
+                  &nbsp;&nbsp;↓ HTTPS / HTTP (/api)<br/>
+                  Edge BFFs (admin-edge · merchant-edge · checkout-edge) — no DB access<br/>
+                  &nbsp;&nbsp;↓ mTLS 1.3 (requires a trusted service client certificate)<br/>
+                  Core Live &amp; Core Sandbox — sole database &amp; KMS owner<br/>
                   &nbsp;&nbsp;↓<br/>
-                  PostgreSQL 18 (:5432) · Redis (:6379) · Fake Rails (:4104) · Maildev (:1080)
+                  PostgreSQL 18 · Redis · Object Vault · Backup Daemon · Fake Rails
                 </div>
                 <p class="brief-prose" style="margin-top: 8px;">
-                  <strong>Why you cannot open <code class="inline-code">https://127.0.0.1:4000/health</code> in a browser:</strong> Core enforces mutual TLS (mTLS) so only trusted Edge BFFs with a signed client certificate from <code class="inline-code">.local/certs/</code> can connect. Every CLI step in this guide gives you the exact copy-pasteable command with certificate flags.
+                  <strong>Why you cannot open Core (<code class="inline-code">${esc(urls.coreLive)}</code>) in a browser:</strong> Core enforces mutual TLS (mTLS) so only trusted Edge BFFs presenting a signed client certificate can connect. For server-side checks, SSH into the deployed host (<code class="inline-code">ssh &lt;user&gt;@${esc(resolveRunText("{{serverHost}}", urls))}</code>) — every server command in this guide discovers the live certificate paths, config files, and binaries directly from <code class="inline-code">systemd</code> without guessing where files are stored.
                 </p>
               </div>
 
               <div class="card-subtle">
-                <div class="orientation-heading">2. Start the Stack &amp; Get Your Passwords</div>
+                <div class="orientation-heading">2. Active Target Environment (from Run Settings)</div>
                 <p class="brief-prose" style="margin-bottom: 8px;">
-                  Run these two commands from the repository root before starting Act 1:
+                  All links, walkthrough steps, and <code class="inline-code">curl</code> commands across Acts 1–17 use the endpoints configured on this UAT run. Click <strong>Run Settings</strong> above to point at a different server at any time.
                 </p>
-                <div class="cmd-block" style="margin-bottom: 8px;">
-                  <div class="cmd-head">
-                    <span>Start all services, databases, certs &amp; portals</span>
-                    <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="./scripts/codespaces-start.sh start full">Copy</button>
-                  </div>
-                  <pre class="cmd-pre">./scripts/codespaces-start.sh start full</pre>
-                </div>
-                <div class="cmd-block" style="margin-bottom: 8px;">
-                  <div class="cmd-head">
-                    <span>Print your generated dev logins &amp; passwords</span>
-                    <button class="btn btn-xs" type="button" data-action="copy-text" data-copy="./scripts/codespaces-start.sh credentials">Copy</button>
-                  </div>
-                  <pre class="cmd-pre">./scripts/codespaces-start.sh credentials</pre>
-                </div>
-                <ul class="brief-list" style="font-size: 12.5px;">
-                  <li><strong>Admin (Maker):</strong> <code class="inline-code">dev-admin@payment-gateway.local</code> (proposes sensitive changes)</li>
-                  <li><strong>Admin (Checker):</strong> <code class="inline-code">dev-checker@payment-gateway.local</code> (second pair of eyes to approve)</li>
-                  <li><strong>Merchant:</strong> <code class="inline-code">dev-merchant@payment-gateway.local</code></li>
-                  <li><strong>Fake Rails UI:</strong> <code class="inline-code">tester_admin</code> (use <code class="inline-code">http://localhost:5104</code>)</li>
-                  <li><strong>Emails &amp; OTP Codes:</strong> Open <strong>Maildev Inbox</strong> (<code class="inline-code">http://127.0.0.1:1080</code>) to read invite links, reset emails, and MFA codes.</li>
+                <ul class="brief-list" style="font-size: 12.5px; margin-bottom: 10px;">
+                  <li><strong>Admin Portal / API:</strong> <code class="inline-code">${esc(urls.adminFront)}</code> · <code class="inline-code">${esc(urls.adminApi)}</code></li>
+                  <li><strong>Merchant Portal / API:</strong> <code class="inline-code">${esc(urls.merchantFront)}</code> · <code class="inline-code">${esc(urls.merchantApi)}</code></li>
+                  <li><strong>Checkout Portal / API:</strong> <code class="inline-code">${esc(urls.checkoutFront)}</code> · <code class="inline-code">${esc(urls.checkoutApi)}</code></li>
+                  <li><strong>Fake Rails UI / API:</strong> <code class="inline-code">${esc(urls.fakeRailsFront)}</code> · <code class="inline-code">${esc(urls.fakeRailsApi)}</code></li>
+                  <li><strong>Core Live / Sandbox (mTLS):</strong> <code class="inline-code">${esc(urls.coreLive)}</code> · <code class="inline-code">${esc(urls.coreSandbox)}</code></li>
+                  <li><strong>Mail Inbox (invites, resets, OTPs):</strong> <code class="inline-code">${esc(urls.maildev)}</code> (or your environment's configured SMTP inbox)</li>
                 </ul>
+                <p class="brief-prose" style="font-size: 12.5px;">
+                  <strong>Accounts you will need:</strong> Two separate Admin accounts (a <em>Maker</em> and a <em>Checker</em> for four-eyes approvals), one Merchant account, and Fake Rails Tester access — provisioned for your target environment by your deployment team.
+                </p>
               </div>
             </div>
 
             <div class="orientation-concepts">
               <div class="concept-chip">
-                <strong>Maker-Checker (Four-Eyes):</strong> One admin proposes a risky change (like approving a merchant or fee change), and a <em>different</em> admin must approve it. The server blocks you from approving your own request.
+                <strong>Maker-Checker (Four-Eyes):</strong> One admin proposes a risky change (approving a merchant, changing fees, editing staff roles), and a <em>different</em> admin must approve it. The server blocks self-approval.
               </div>
               <div class="concept-chip">
-                <strong>Live vs. Sandbox Planes:</strong> Sandbox (<code class="inline-code">:4005</code>) is a separate process and database so test payments (<code class="inline-code">sbx_*</code> links) can never contaminate real money on Live (<code class="inline-code">:4000</code>).
+                <strong>Live vs. Sandbox Planes:</strong> Sandbox runs as its own isolated Core process and database so test payments (<code class="inline-code">sbx_*</code> links) can never contaminate real Live money.
               </div>
               <div class="concept-chip">
-                <strong>Fake Rails (<code class="inline-code">:4104</code> / <code class="inline-code">:5104</code>):</strong> A built-in simulator for 20 Libyan &amp; card payment rails. Use test phone <code class="inline-code">0910000001</code> for a funded payer wallet, or <code class="inline-code">0919999999</code> for an unknown payer.
+                <strong>Fake Rails:</strong> A built-in simulator for 20 Libyan &amp; card payment rails. Use test phone <code class="inline-code">0910000001</code> for a funded payer wallet, or <code class="inline-code">0919999999</code> for an unknown payer.
               </div>
               <div class="concept-chip">
                 <strong>Libyan Dinar (LYD) Precision:</strong> 1 LYD = 1,000 dirhams (3 decimal places, e.g. <code class="inline-code">125.750 LYD</code>). All money math uses exact decimals, never floating-point numbers.

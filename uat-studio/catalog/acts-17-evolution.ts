@@ -66,9 +66,8 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         requiredAuthorities: ["settings:read", "settings:write"],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Ensure the full local stack is running: run `./scripts/codespaces-start.sh start full` in a terminal if you have not started it yet.",
-          "Print your generated dev passwords by running `./scripts/codespaces-start.sh credentials`.",
-          "Sign in to the Admin Portal at http://localhost:5101 using the seeded Admin (Maker) account `dev-admin@payment-gateway.local`.",
+          "Confirm your target deployment is running and its Admin Portal (`{{adminFront}}`) and Admin Edge API (`{{adminApi}}`) URLs are configured in UAT Studio Run Settings.",
+          "Sign in to the Admin Portal at {{adminFront}} using the Admin (Maker) account provisioned for your target environment.",
           "Have a second browser tab (or DevTools Network tab) ready for the stale-version conflict test, and copy any existing merchant UUID from the Merchants page so you can scope an override to it.",
         ],
         glossary: [
@@ -97,7 +96,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           whyItExists:
             "Changing runtime behavior via environment variables requires restarts, offers no per-merchant overrides, and leaves no rollback history. Config Registry v1 validates every change against a strict schema, applies overrides at the right scope, and records every version forever.",
           underTheHood:
-            "The Admin Portal sends requests to the Admin Edge BFF at http://127.0.0.1:4101 (`/v1/admin/config/v1/*`), which relays them over internal mutual TLS to the core payment engine (`core-rs`). The core engine validates types, bounds, and scope rules, resolves effective values from most-specific to broadest scope, appends a new version row on every write, and enforces maker-checker approval on sensitive keys.",
+            "The Admin Portal sends requests to the Admin Edge BFF at {{adminApi}} (`/v1/admin/config/v1/*`), which relays them over internal mutual TLS to the core payment engine (`core-rs`). The core engine validates types, bounds, and scope rules, resolves effective values from most-specific to broadest scope, appends a new version row on every write, and enforces maker-checker approval on sensitive keys.",
           keyInvariants: [
             "Every value is validated against its declared schema, type, and numeric/string bounds server-side before anything is saved.",
             "Version history is strictly append-only; rolling back creates a new version rather than deleting or mutating earlier versions.",
@@ -107,7 +106,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           guideRefs: [...EVOLUTION_DESIGN_REFS, "/guide/book/evolution"],
           academyRefs: ["academy/evolution/config-registry"],
           watchOutFor: [
-            "Do not test direct saves on a key that shows a maker-checker approval requirement unless you plan to switch to the Checker account (`dev-checker@payment-gateway.local`) to approve it — use a standard key like `checkout.support_config` for the immediate save-and-rollback checks.",
+            "Do not test direct saves on a key that shows a maker-checker approval requirement unless you plan to switch to the Admin (Checker) account provisioned for your target environment to approve it — use a standard key like `checkout.support_config` for the immediate save-and-rollback checks.",
             "When previewing a merchant override in the Scope preview bar, make sure you select `MERCHANT` and paste the exact same merchant UUID you used when saving, then click Resolve.",
           ],
         },
@@ -118,7 +117,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Open the Dynamic Configuration tab",
             "Open Platform Settings in the Admin Portal and switch to the Dynamic Configuration tab.",
             [
-              "In the Admin Portal (http://localhost:5101), open Platform Settings from the left navigation sidebar or go directly to http://localhost:5101/settings/platform.",
+              "In the Admin Portal ({{adminFront}}), open Platform Settings from the left navigation sidebar or go directly to {{adminFront}}/settings/platform.",
               "Click the segmented tab labeled Dynamic Configuration at the top of the page.",
               "Confirm the info banner explaining the scope hierarchy (`APPLICATION -> MERCHANT -> RAIL -> GATEWAY -> JURISDICTION -> PLATFORM`), the Scope preview card, and the Configuration registry table all render cleanly.",
             ],
@@ -131,7 +130,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify that the configuration definitions endpoint returns the full typed catalog with defaults, schemas, and allowed scopes.",
             [
               "Open your browser DevTools Network tab (F12 -> Network) and click Resolve in the Scope preview card (or refresh the page).",
-              "Locate the `GET /v1/admin/config/v1/definitions` request sent to the Admin Edge BFF (`http://127.0.0.1:4101`).",
+              "Locate the `GET /v1/admin/config/v1/definitions` request sent to the Admin Edge BFF (`{{adminApi}}`).",
               "Inspect the JSON response body and confirm entries such as `checkout.support_config` include `schemaJson`, `defaultJson`, `scopes`, and `requiresApproval`.",
             ],
             "HTTP 200 response containing a `definitions` array where every setting declares its validation schema, default value, allowed scopes, and approval metadata.",
@@ -143,7 +142,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Create an override scoped to a single merchant and verify the resolved effective value updates for that merchant without changing the platform default.",
             [
               "Find a definition that allows the `MERCHANT` scope (for example, `checkout.support_config`) and click its Edit button.",
-              "In the edit dialog, change Scope to `MERCHANT`, paste a valid merchant UUID into Scope ID, and enter a distinct value (for example, `support_email: \"merchant-uat@payment-gateway.local\"`).",
+              "In the edit dialog, change Scope to `MERCHANT`, paste a valid merchant UUID into Scope ID, and enter a distinct value (for example, `support_email: \"merchant-uat@example.com\"`).",
               "Click Save and wait for the success toast (`Configuration updated`).",
               "In the Scope preview card at the top of the page, select Scope = `MERCHANT`, paste the same merchant UUID into Scope ID, and click Resolve.",
             ],
@@ -191,9 +190,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify stale version conflict protection",
             "Confirm that submitting an update based on an outdated version number is rejected with a conflict rather than silently overwriting a newer edit.",
             [
-              "Run the automated Evolution end-to-end verification suite or replay a `PUT /v1/admin/config/v1/values` request (using DevTools Copy as cURL or a second browser tab) carrying an older `baseVersion` after saving a newer version in Tab 1.",
-              "If testing with two browser tabs: load the same setting in Tab A and Tab B, save an edit in Tab A first, then submit a conflicting edit from Tab B (or pass the stale `baseVersion` field in a replayed request).",
-              "Optionally run the automated backend suite below to verify the full Config Registry scope-resolution and rollback flow against PostgreSQL 18.",
+              "Replay a `PUT /v1/admin/config/v1/values` request (using DevTools Copy as cURL or a second browser tab) carrying an older `baseVersion` after saving a newer version in Tab 1.",
+              "If testing with two browser tabs: load the same setting in Tab A and Tab B, save an edit in Tab A first, then submit a conflicting edit from Tab B (or pass the stale `baseVersion` field in a replayed `curl -k` request to `{{adminApi}}/api/v1/admin/config/v1/values`).",
+              "Optionally run the automated `evolution_e2e` backend suite below from an operator/CI repository checkout against a test database (or via UAT Studio Data Lab) to verify the full Config Registry scope-resolution and rollback flow.",
             ],
             "A write carrying a stale `baseVersion` is rejected with HTTP 409 Conflict, leaving the newer saved value intact; the automated test suite passes without errors.",
             "cd backend-rs && cargo test -p core-rs --test evolution_e2e jwks_and_config_v1_scope_resolution_and_rollback_work",
@@ -228,7 +227,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         requiredAuthorities: ["settings:read", "settings:write"],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Keep the local stack running (`./scripts/codespaces-start.sh start full`) and stay signed in at http://localhost:5101 as `dev-admin@payment-gateway.local`.",
+          "Confirm your target deployment is configured in UAT Studio Run Settings and stay signed in to the Admin Portal at {{adminFront}} using the Admin (Maker) account provisioned for your target environment.",
           "Have a merchant UUID handy if you want to test per-merchant flag rollout preview in the Feature flag preview card.",
           "Keep DevTools Network open (F12 -> Network) to inspect API status codes and payloads cleanly.",
         ],
@@ -279,7 +278,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Open the Flags & Policies tab",
             "Switch to the Flags & Policies section inside Platform Settings and confirm all governance tables load.",
             [
-              "Go to http://localhost:5101/settings/platform (or stay on Platform Settings from Scene 1).",
+              "Go to {{adminFront}}/settings/platform (or stay on Platform Settings from Scene 1).",
               "Click the segmented tab labeled Flags & Policies.",
               "Scroll through the page and confirm you see Feature flag preview, Feature flags, Retry policies, Regional calendar overrides, SLA policies, Jurisdictions, and Regulator profiles.",
             ],
@@ -341,9 +340,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify every flag and policy change wrote an audit trail entry",
             "Confirm that the Audit Log recorded your feature flag, retry policy, and calendar updates with actor and change metadata.",
             [
-              "In the Admin Portal sidebar, open Audit Log (or navigate to http://localhost:5101/audit).",
-              "Filter or sort by the most recent entries created by `dev-admin@payment-gateway.local`.",
-              "Verify there are audit rows corresponding to your feature flag update, retry policy update, and calendar override, or run the automated Evolution integration test below.",
+              "In the Admin Portal sidebar, open Audit Log (or navigate to {{adminFront}}/audit).",
+              "Filter or sort by the most recent entries created by your Admin (Maker) account.",
+              "Verify there are audit rows corresponding to your feature flag update, retry policy update, and calendar override, or run the automated `evolution_e2e` suite below from an operator/CI repository checkout against a test database (or via UAT Studio Data Lab).",
             ],
             "Audit entries exist for each change showing the acting admin user, timestamp, target resource, and before/after or change payload details.",
             "cd backend-rs && cargo test -p core-rs --test evolution_e2e workers_money_critical_approval_flags_policies_and_sandbox_sync_work",
@@ -378,9 +377,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         requiredAuthorities: ["system:read", "system:write"],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Ensure the local stack is running (`./scripts/codespaces-start.sh start full`).",
-          "Sign in to the Admin Portal at http://localhost:5101 as `dev-admin@payment-gateway.local`.",
-          "Open System -> Jobs & Outbox from the left navigation sidebar, or navigate directly to http://localhost:5101/system/jobs-outbox?tab=workers.",
+          "Confirm your target deployment is running and its Admin Portal URL (`{{adminFront}}`) is configured in UAT Studio Run Settings.",
+          "Sign in to the Admin Portal at {{adminFront}} using the Admin (Maker) account provisioned for your target environment.",
+          "Open System -> Jobs & Outbox from the left navigation sidebar, or navigate directly to {{adminFront}}/system/jobs-outbox?tab=workers.",
         ],
         glossary: [
           {
@@ -428,7 +427,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Open the Workers & Ops Health tab",
             "Navigate to the Workers & Ops Health view under System -> Jobs & Outbox.",
             [
-              "In the Admin Portal (http://localhost:5101), open http://localhost:5101/system/jobs-outbox?tab=workers (or click System -> Jobs & Outbox and select the Workers & Ops Health tab).",
+              "In the Admin Portal ({{adminFront}}), open {{adminFront}}/system/jobs-outbox?tab=workers (or click System -> Jobs & Outbox and select the Workers & Ops Health tab).",
               "Confirm the top metric strip (Active workers, Outbox pending, Jobs queued, Jobs failed, Inbound pending) and the Runtime worker controls table render.",
             ],
             "The Runtime worker controls table displays every worker's name, optional `Money critical` badge, State (Enabled/Paused), Interval (ms), Batch size, Concurrency, Dry run, Paused until, and Configure button.",
@@ -488,7 +487,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify the operations metrics endpoint returns worker counts, queue depths, replica lag status, and certificate expiry warnings.",
             [
               "In DevTools Network on the Workers & Ops Health page, click the `GET /v1/admin/operations/metrics` request.",
-              "Inspect the `summary` and `queues` objects in the JSON response (or run the automated integration test command below to verify metrics plus money-critical worker approval enforcement).",
+              "Inspect the `summary` and `queues` objects in the JSON response (or run the automated `evolution_e2e` suite below from an operator/CI repository checkout against a test database, or via UAT Studio Data Lab, to verify metrics plus money-critical worker approval enforcement).",
             ],
             "HTTP 200 containing `summary` (total/running/failing workers, degraded flag, replica lag status, and certificate expiry warnings) and `queues` (outboxPending, jobsQueued, jobsFailed, inboundPending, failedNotifications).",
             "cd backend-rs && cargo test -p core-rs --test evolution_e2e workers_money_critical_approval_flags_policies_and_sandbox_sync_work",
@@ -521,10 +520,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         requiredAuthorities: ["sandbox:read", "sandbox:write"],
         estimatedMinutes: 20,
         beforeYouStart: [
-          "Ensure both LIVE and SANDBOX PostgreSQL databases and the local stack are running (`./scripts/codespaces-start.sh start full`).",
-          "Open a terminal at the repository root.",
-          "Make sure `LIVE_DATABASE_URL` and `SANDBOX_DATABASE_URL` are set in your shell (or pass `--live-url` and `--sandbox-url` explicitly when executing). You can also trigger the dry-run preview from UAT Studio's Data Lab (`Plan Sandbox Reference Sync`).",
-          "Keep the Admin Portal open at http://localhost:5101/system/jobs-outbox?tab=workers so you can view the Sandbox sync history table.",
+          "Confirm both the LIVE and SANDBOX PostgreSQL databases for your target environment (hosted at `{{postgresHost}}:{{postgresPort}}`) are reachable and configured in UAT Studio Run Settings.",
+          "Open a terminal with the `pgctl` binary available — either on the deployed host (`ssh <user>@{{serverHost}}`) or on an operator workstation with `pgctl` installed — and export `LIVE_DATABASE_URL` and `SANDBOX_DATABASE_URL` for the target environment (or pass `--live-url` and `--sandbox-url` explicitly). You can also trigger the dry-run preview from UAT Studio's Data Lab (`Plan Sandbox Reference Sync`).",
+          "Keep the Admin Portal open at {{adminFront}}/system/jobs-outbox?tab=workers so you can view the Sandbox sync history table.",
         ],
         glossary: [
           {
@@ -573,11 +571,11 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Run the default dry-run sync plan",
             "Execute `pgctl sandbox sync` without `--execute` to preview the reference tables that will be synced.",
             [
-              "In a terminal at the repository root, run the copy-pasteable command below (or trigger 'Plan Sandbox Reference Sync' in UAT Studio Data Lab).",
-              "Wait for Cargo to build/run `pgctl` and read the printed dry-run plan.",
+              "In a terminal with the `pgctl` binary available (on `ssh <user>@{{serverHost}}` or your operator workstation — or via 'Plan Sandbox Reference Sync' in UAT Studio Data Lab), run the copy-pasteable command below.",
+              "Read the printed dry-run plan and confirm zero database writes occur.",
             ],
             "Command exits with status 0 and prints the planned safe reference tables while clearly indicating dry-run mode (zero database writes).",
-            "cd backend-rs && cargo run -p pgctl -- sandbox sync",
+            "pgctl sandbox sync",
           ),
           check(
             "c2",
@@ -589,7 +587,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
               "Run the command below explicitly asking to sync `payments` (a forbidden transactional table) and inspect the output.",
             ],
             "None of the sensitive PII, token, payment, or ledger tables appear in the safe allowlist, and explicitly requesting `payments` flags it as rejected/skipped rather than allowed.",
-            "cd backend-rs && cargo run -p pgctl -- sandbox sync --tables payments",
+            "pgctl sandbox sync --tables payments",
           ),
           check(
             "c3",
@@ -601,20 +599,20 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
               "Inspect the printed `allowed_tables` list.",
             ],
             "Command exits 0 and lists only `currencies` and `feature_flags` in the planned table set.",
-            "cd backend-rs && cargo run -p pgctl -- sandbox sync --tables currencies,feature_flags",
+            "pgctl sandbox sync --tables currencies,feature_flags",
           ),
           check(
             "c4",
             "WORKER",
             "Execute the LIVE -> SANDBOX reference sync",
-            "Run `pgctl sandbox sync --execute` against your local LIVE and SANDBOX databases to merge reference rows into SANDBOX.",
+            "Run `pgctl sandbox sync --execute` against the target environment's LIVE and SANDBOX databases to merge reference rows into SANDBOX.",
             [
-              "Verify `LIVE_DATABASE_URL` points to your local LIVE PostgreSQL database and `SANDBOX_DATABASE_URL` points to your local SANDBOX PostgreSQL database (or append `--live-url <LIVE_URL> --sandbox-url <SANDBOX_URL>`).",
+              "Verify `LIVE_DATABASE_URL` points to the target environment's LIVE PostgreSQL database and `SANDBOX_DATABASE_URL` points to its SANDBOX PostgreSQL database on `{{postgresHost}}:{{postgresPort}}` (or append `--live-url <LIVE_URL> --sandbox-url <SANDBOX_URL>`).",
               "Run the copy-pasteable command below and wait for the merge summary.",
               "Review the per-table merged row counts and updated `blueprint_revision`.",
             ],
             "Command exits 0, merges reference rows into SANDBOX using upsert (`ON CONFLICT DO UPDATE`), increments the sandbox sync revision, and leaves the LIVE database completely untouched.",
-            "cd backend-rs && cargo run -p pgctl -- sandbox sync --execute",
+            "pgctl sandbox sync --execute",
           ),
           check(
             "c5",
@@ -622,7 +620,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify the sync run appears in Admin sync history",
             "Confirm that the Admin Portal and `GET /v1/admin/sandbox/sync` record the executed sync run with summary details and cursor pagination.",
             [
-              "Open http://localhost:5101/system/jobs-outbox?tab=workers in the Admin Portal and scroll down to the Sandbox sync history table.",
+              "Open {{adminFront}}/system/jobs-outbox?tab=workers in the Admin Portal and scroll down to the Sandbox sync history table.",
               "Open DevTools Network (F12 -> Network), refresh the page, and inspect the `GET /v1/admin/sandbox/sync` response.",
               "Confirm the response returns `safeTables`, `audits` (listing your recent run with type, actor/summary, and timestamp), and `nextCursor` when older pages exist.",
             ],
@@ -634,9 +632,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify the plane fence refuses a LIVE database target",
             "Confirm that attempting to sync into a LIVE-plane database (or syncing LIVE onto itself) is blocked before any data is written.",
             [
-              "In your local test environment ONLY, run `pgctl sandbox sync --execute` with both `--live-url` and `--sandbox-url` set to the same LIVE database URL (or swap the LIVE and SANDBOX URLs).",
+              "In a non-production/test environment ONLY, run `pgctl sandbox sync --execute` with both `--live-url` and `--sandbox-url` set to the same LIVE database URL (or swap the LIVE and SANDBOX URLs).",
               "Read the error output printed by `pgctl`.",
-              "Also run the automated Evolution integration test below to confirm the API-level sandbox sync guardrails pass.",
+              "Optionally run the automated `evolution_e2e` suite below from an operator/CI repository checkout against a test database (or via UAT Studio Data Lab) to confirm the API-level sandbox sync guardrails pass.",
             ],
             "`pgctl` exits non-zero immediately with an explicit plane/same-database refusal error (for example, refusing to sync a database onto itself or refusing target plane `LIVE`), writing zero rows.",
             "cd backend-rs && cargo test -p core-rs --test evolution_e2e workers_money_critical_approval_flags_policies_and_sandbox_sync_work",
@@ -665,10 +663,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         requiredAuthorities: ["token:manage", "event:read"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Ensure the full local stack is running (`./scripts/codespaces-start.sh start full`).",
-          "Run `./scripts/codespaces-start.sh credentials` to get the password for the seeded Merchant account `dev-merchant@payment-gateway.local`.",
-          "Sign in to the Merchant Portal at http://localhost:5102 using `dev-merchant@payment-gateway.local`.",
-          "Open a terminal so you can run `curl` against the Merchant Edge BFF (`http://127.0.0.1:4102`) using the v2 token you create in Check 2.",
+          "Confirm your target deployment's Merchant Portal (`{{merchantFront}}`) and Merchant Edge API (`{{merchantApi}}`) are configured in UAT Studio Run Settings.",
+          "Sign in to the Merchant Portal at {{merchantFront}} using the Merchant account provisioned for your target environment.",
+          "Open a terminal so you can run `curl -k` against the Merchant Edge BFF (`{{merchantApi}}`) using the v2 token you create in Check 2, and note your workstation's outbound IP address for the IP allowlist check.",
         ],
         glossary: [
           {
@@ -684,7 +681,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           {
             term: "IP Allowlist (CIDR)",
             meaning:
-              "A list of permitted client IP ranges (for example `127.0.0.1/32` for local testing or `203.0.113.0/24` for a merchant's server). Requests arriving from any IP outside those ranges are rejected even if the bearer token is valid.",
+              "A list of permitted client IP ranges (for example your workstation's outbound IP as `<your-ip>/32` or `203.0.113.0/24` for a merchant's server). Requests arriving from any IP outside those ranges are rejected even if the bearer token is valid.",
           },
           {
             term: "Event Schema Catalog",
@@ -696,7 +693,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           whyItExists:
             "Push webhooks alone are fragile if a merchant's server goes offline. Offering a resumable, cursor-ordered event feed paired with tightly scoped v2 tokens (application-bound + IP-allowlisted) gives integrators rock-solid reconciliation while minimizing the blast radius of a leaked key.",
           underTheHood:
-            "Merchant Portal traffic hits Merchant Edge at http://127.0.0.1:4102, which relays portal session calls (`/api/v1/merchant/tokens`, `/api/v1/merchant/events`) and external bearer-token calls (`/api/v1/external/events`, `/api/v1/external/events/schema`, `/api/v1/external/openapi.json`) over mTLS to the core engine. Token secrets are shown once at creation; only a hash and display prefix are stored.",
+            "Merchant Portal traffic hits Merchant Edge at {{merchantApi}}, which relays portal session calls (`/api/v1/merchant/tokens`, `/api/v1/merchant/events`) and external bearer-token calls (`/api/v1/external/events`, `/api/v1/external/events/schema`, `/api/v1/external/openapi.json`) over mTLS to the core engine. Token secrets are shown once at creation; only a hash and display prefix are stored.",
           keyInvariants: [
             "The raw v2 token secret is returned exactly once on creation and can never be retrieved again from the list API.",
             "The event feed is deterministically ordered and resumable via `nextCursor` with zero duplicates across pages.",
@@ -708,7 +705,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           watchOutFor: [
             "When creating your v2 token in Check 2, make sure you include `event:read` in the Scopes field — otherwise calling `/api/v1/external/events` will fail with a missing-scope 403 error!",
             "Copy the one-time token secret immediately into a shell variable (`export PG_V2_TOKEN='pg_live_...'`) before navigating away from the Tokens page, because it will disappear on reload.",
-            "For Check 4 (succeeding from your machine), include `127.0.0.1/32` in the IP allowlist first; then in Check 6, edit the token's IP allowlist to a non-matching CIDR like `203.0.113.1/32` to test rejection cleanly from localhost.",
+            "For Check 4 (succeeding from your workstation), include your workstation's outbound IP CIDR (for example `<your-ip>/32`) in the IP allowlist first; then in Check 6, edit the token's IP allowlist to a non-matching CIDR like `203.0.113.1/32` to test rejection cleanly.",
           ],
         },
         checks: [
@@ -718,7 +715,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Open Developers -> Events & OpenAPI in the Merchant Portal",
             "Navigate to the Events & OpenAPI screen and confirm the event replay table and schema tabs render.",
             [
-              "In the Merchant Portal (http://localhost:5102), open Developers -> Events from the sidebar or visit http://localhost:5102/portal/developers/events.",
+              "In the Merchant Portal ({{merchantFront}}), open Developers -> Events from the sidebar or visit {{merchantFront}}/portal/developers/events.",
               "Verify the three tabs render: Event Replay, Event Schemas, and OpenAPI Contract.",
               "Inspect the Event Replay table columns (Event ID, Event Type, Version, Payload, Created) and confirm the Refresh / Load more controls are visible.",
             ],
@@ -730,9 +727,9 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Create a scoped v2 API token with an IP allowlist",
             "Mint a v2 token bound to an application with `event:read` scope and an IP allowlist, and verify the secret is shown only once.",
             [
-              "Navigate to http://localhost:5102/portal/developers/tokens and click Create Token.",
+              "Navigate to {{merchantFront}}/portal/developers/tokens and click Create Token.",
               "Fill in Token Name (for example `uat-events-v2`), select an Application, keep Token Format set to `v2 — Scoped Public ID + HMAC (Recommended)`, and ensure `event:read` is selected in Scopes.",
-              "Toggle Enable IP allowlist on, enter `127.0.0.1/32` in IP Whitelist, and click Create Token.",
+              "Toggle Enable IP allowlist on, enter your workstation's outbound IP CIDR (for example `<your-ip>/32`) in IP Whitelist, and click Create Token.",
               "Copy the one-time secret shown in the banner (`This secret is shown once. Store it securely.`) into your terminal: `export PG_V2_TOKEN='<paste-token-here>'`.",
               "Refresh the browser page and check the Developer Tokens table.",
             ],
@@ -744,7 +741,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Page through the portal event feed using a cursor",
             "Verify that `GET /api/v1/merchant/events` supports cursor-based paging without returning duplicate events.",
             [
-              "Return to http://localhost:5102/portal/developers/events and open DevTools Network (F12 -> Network).",
+              "Return to {{merchantFront}}/portal/developers/events and open DevTools Network (F12 -> Network).",
               "Refresh the page and inspect the `GET /api/v1/merchant/events?limit=50` response, noting `events`, `hasMore`, and `nextCursor`.",
               "If `hasMore` is true, click Load more (or replay the request with `limit=1` and then pass the returned `cursor=<nextCursor>` query parameter) to fetch the second page.",
             ],
@@ -754,13 +751,13 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "c4",
             "API",
             "Pull the external event feed using your v2 bearer token",
-            "Call `/api/v1/external/events` on Merchant Edge (`http://127.0.0.1:4102`) with your `PG_V2_TOKEN` and confirm tenant-scoped events return.",
+            "Call `/api/v1/external/events` on Merchant Edge (`{{merchantApi}}`) with your `PG_V2_TOKEN` and confirm tenant-scoped events return.",
             [
-              "In your terminal where `PG_V2_TOKEN` is exported, run the `curl` command below against Merchant Edge (`http://127.0.0.1:4102`).",
+              "In your terminal where `PG_V2_TOKEN` is exported, run the `curl -k` command below against Merchant Edge (`{{merchantApi}}`).",
               "Inspect the JSON response and compare the returned events with what you saw in the Merchant Portal.",
             ],
             "HTTP 200 returning the `events` array belonging strictly to your merchant/application (never another merchant's events), along with `hasMore` and `nextCursor`.",
-            "curl -sf -H \"Authorization: Bearer $PG_V2_TOKEN\" \"http://127.0.0.1:4102/api/v1/external/events?limit=10\"",
+            "curl -ksf -H \"Authorization: Bearer $PG_V2_TOKEN\" \"{{merchantApi}}/api/v1/external/events?limit=10\"",
           ),
           check(
             "c5",
@@ -772,21 +769,21 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
               "Verify the returned JSON lists published event types, schema versions, required fields, and property definitions.",
             ],
             "HTTP 200 returning the published event schema catalog describing supported merchant event types and their schemas.",
-            "curl -sf \"http://127.0.0.1:4102/api/v1/external/events/schema\"",
+            "curl -ksf \"{{merchantApi}}/api/v1/external/events/schema\"",
           ),
           check(
             "c6",
             "INVARIANT",
             "Verify IP allowlist enforcement blocks non-allowlisted callers",
-            "Change your v2 token's IP allowlist so `127.0.0.1` is excluded, repeat the external feed call, and confirm it is denied.",
+            "Change your v2 token's IP allowlist so your workstation's IP is excluded, repeat the external feed call, and confirm it is denied.",
             [
-              "In the Merchant Portal at http://localhost:5102/portal/developers/tokens, open the IP allowlist editor on your `uat-events-v2` token.",
-              "Replace `127.0.0.1/32` with an unreachable documentation IP CIDR (`203.0.113.1/32`) and click Save.",
-              "Re-run the `curl` command below from localhost and inspect the HTTP status code and error body.",
-              "Optionally run the automated backend suite (`cargo test -p core-rs --test evolution_e2e merchant_api_token_v2_and_external_event_feed_work`) to verify full v2 token + OpenAPI 3.1 coverage.",
+              "In the Merchant Portal at {{merchantFront}}/portal/developers/tokens, open the IP allowlist editor on your `uat-events-v2` token.",
+              "Replace your workstation's CIDR with an unreachable documentation IP CIDR (`203.0.113.1/32`) and click Save.",
+              "Re-run the `curl -k` command below against `{{merchantApi}}` and inspect the HTTP status code and error body.",
+              "Optionally run the automated `evolution_e2e` backend suite from an operator/CI repository checkout against a test database (or via UAT Studio Data Lab) (`cd backend-rs && cargo test -p core-rs --test evolution_e2e merchant_api_token_v2_and_external_event_feed_work`) to verify full v2 token + OpenAPI 3.1 coverage.",
             ],
             "The server refuses the request with HTTP 403 (IP not allowlisted) and returns zero event data.",
-            "curl -i -H \"Authorization: Bearer $PG_V2_TOKEN\" \"http://127.0.0.1:4102/api/v1/external/events?limit=10\"",
+            "curl -ki -H \"Authorization: Bearer $PG_V2_TOKEN\" \"{{merchantApi}}/api/v1/external/events?limit=10\"",
           ),
         ],
         apis: [
@@ -818,10 +815,10 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         requiredAuthorities: ["reconciliation:read", "reconciliation:write"],
         estimatedMinutes: 25,
         beforeYouStart: [
-          "Ensure the local stack is running (`./scripts/codespaces-start.sh start full`).",
-          "Sign in to the Admin Portal at http://localhost:5101 as `dev-admin@payment-gateway.local` (which has full reconciliation read/write authority in dev).",
-          "Open Reconciliation from the left sidebar or navigate directly to http://localhost:5101/reconciliation.",
-          "Create two tiny sample statement files in `/tmp` using the copy-pasteable shell commands in Checks 2 and 3 so you can upload them directly from the file picker.",
+          "Confirm your target deployment is running and its Admin Portal (`{{adminFront}}`) and Admin Edge API (`{{adminApi}}`) URLs are configured in UAT Studio Run Settings.",
+          "Sign in to the Admin Portal at {{adminFront}} using an Admin or Finance account provisioned for your target environment with reconciliation read/write authority.",
+          "Open Reconciliation from the left sidebar or navigate directly to {{adminFront}}/reconciliation.",
+          "Create two tiny sample statement files in `/tmp` on your workstation using the copy-pasteable shell commands in Checks 2 and 3 so you can upload them directly from the file picker.",
         ],
         glossary: [
           {
@@ -869,7 +866,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Create an MT940 statement source",
             "Open Statement Sources on the Reconciliation page and create a new source configured for MT940 uploads.",
             [
-              "On http://localhost:5101/reconciliation, click the segmented tab labeled Statement Sources.",
+              "On {{adminFront}}/reconciliation, click the segmented tab labeled Statement Sources.",
               "Click Create source (or New source), enter a Name such as `Jumhouria Bank MT940 UAT`, choose an available Gateway, keep Type as `UPLOAD`, select `MT940` as the statement format, and complete any required checklist boxes.",
               "Click Save, confirm the safeguard dialog if prompted, and inspect `POST /v1/admin/reconciliation/sources` in DevTools Network.",
             ],
@@ -958,16 +955,16 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         sceneTitle: "Scene 7 · Ed25519 JWKS & Internal mTLS Verification",
         title: "Fetch the internal Ed25519 JWKS over mTLS and verify session signatures",
         narrative:
-          "Salma (Security Admin / Checker) audits how session tokens are signed and verified across the zero-trust boundary. She fetches `/internal/auth/jwks.json` directly from Core Live (`https://127.0.0.1:4000`) using a trusted edge mTLS client certificate, confirms only Ed25519 public key material (`kty: OKP`, `crv: Ed25519`, `kid`, `x` — never private `d`) is published, verifies the endpoint is NOT exposed on any public edge BFF, proves callers without an mTLS client certificate are refused, and confirms session signatures verify cleanly against the matching `kid`.",
+          "Salma (Security Admin / Checker) audits how session tokens are signed and verified across the zero-trust boundary. She connects via SSH to the deployed host (`{{serverHost}}`), discovers the running edge service's internal mTLS credentials from `systemd`, fetches `/internal/auth/jwks.json` directly from Core Live (`{{coreLive}}`), confirms only Ed25519 public key material (`kty: OKP`, `crv: Ed25519`, `kid`, `x` — never private `d`) is published, verifies the endpoint is NOT exposed on any public edge BFF, proves callers without an mTLS client certificate are refused, and confirms session signatures verify cleanly against the matching `kid`.",
         portal: "cli-backend",
         routePath: "GET /internal/auth/jwks.json",
         persona: "Salma (SECURITY_ADMIN, checker)",
         requiredAuthorities: [],
         estimatedMinutes: 10,
         beforeYouStart: [
-          "Ensure the full local stack is running (`./scripts/codespaces-start.sh start full`), which brings up Core Live on `https://127.0.0.1:4000` (mTLS only) and generates local certificates in `.local/certs/`.",
-          "Open a terminal at the repository root so relative paths like `.local/certs/internal-ca.crt` resolve directly.",
-          "Verify the local mTLS certificate files exist with `ls -l .local/certs/internal-ca.crt .local/certs/admin-back-client.crt .local/certs/admin-back-client.key`.",
+          "Confirm your target deployment's server host (`{{serverHost}}`), Core Live URL (`{{coreLive}}`), Admin Edge API (`{{adminApi}}`), and Merchant Edge API (`{{merchantApi}}`) are configured in UAT Studio Run Settings.",
+          "Open an SSH session to the deployed host (`ssh <user>@{{serverHost}}`) using an account with `sudo` access to read `systemd` credentials and service environment configuration.",
+          "Verify an Admin Edge `systemd` service unit is running on `{{serverHost}}` (`systemctl list-units --type=service --state=running 'pg-admin-back*' --no-legend`).",
         ],
         glossary: [
           {
@@ -983,7 +980,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           {
             term: "mTLS (Mutual TLS)",
             meaning:
-              "Two-way TLS authentication where both the server (`core-rs :4000`) AND the caller present certificates signed by the internal CA (`.local/certs/internal-ca.crt`). Requests without a valid client certificate are rejected at the TLS layer.",
+              "Two-way TLS authentication where both the server (`core-rs` at `{{coreLive}}`) AND the caller present certificates signed by the internal CA provisioned via `systemd` credentials. Requests without a valid client certificate are rejected at the TLS layer.",
           },
           {
             term: "Key ID (`kid`)",
@@ -995,18 +992,18 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           whyItExists:
             "Sharing a symmetric signing secret across every service increases compromise risk and makes key rotation painful. Publishing Ed25519 public keys on an internal mTLS-only JWKS endpoint keeps the private signing key locked inside the core engine while letting trusted internal services verify tokens independently.",
           underTheHood:
-            "Core Live (`https://127.0.0.1:4000`) serves `GET /internal/auth/jwks.json` exclusively on its internal mutual-TLS listener. Every key in `keys` is an Ed25519 public key (`kty: \"OKP\"`, `crv: \"Ed25519\"`, `kid`, `x`). Public-facing edges (`admin-edge :4101`, `merchant-edge :4102`, `checkout-edge :4103`) intentionally do not expose `/internal/auth/jwks.json`.",
+            "Core Live (`{{coreLive}}`) serves `GET /internal/auth/jwks.json` exclusively on its internal mutual-TLS listener. Every key in `keys` is an Ed25519 public key (`kty: \"OKP\"`, `crv: \"Ed25519\"`, `kid`, `x`). Public-facing edges (`{{adminApi}}`, `{{merchantApi}}`, `{{checkoutApi}}`) intentionally do not expose `/internal/auth/jwks.json`.",
           keyInvariants: [
             "Only public key material (`x`) is published in the JWKS response; the private key parameter (`d`) is never exposed.",
-            "Core Live (`https://127.0.0.1:4000`) requires a valid internal mTLS client certificate; unauthenticated callers without a client cert are refused.",
+            "Core Live (`{{coreLive}}`) requires a valid internal mTLS client certificate; unauthenticated callers without a client cert are refused.",
             "Public edge BFFs never route `/internal/auth/jwks.json` to external callers (HTTP 404).",
             "Every active session token carries a `kid` header that matches a published Ed25519 key in the JWKS, and tampering with any byte of the payload breaks verification.",
           ],
           guideRefs: ["project-design/parts/01-core-back/00-foundations.md"],
           academyRefs: ["academy/evolution/jwks"],
           watchOutFor: [
-            "Core Live listens on HTTPS (`https://127.0.0.1:4000`), NOT plain HTTP, and enforces mutual TLS. Always pass `--cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key` when calling Core directly.",
-            "Run all `curl` commands from the repository root so `.local/certs/*` paths resolve properly.",
+            "Core Live (`{{coreLive}}`) listens strictly on internal HTTPS with mutual TLS, NOT plain HTTP. Always run the internal mTLS checks on `{{serverHost}}` (`ssh <user>@{{serverHost}}`) using dynamic `systemd` credential discovery so you never hardcode certificate file paths.",
+            "Ensure your SSH user on `{{serverHost}}` has `sudo` access to read the `LoadCredential` paths and `config.env` referenced by the running `pg-admin-back*` service unit.",
           ],
         },
         checks: [
@@ -1014,13 +1011,13 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "c1",
             "API",
             "Fetch the internal JWKS document over mTLS",
-            "Call `GET /internal/auth/jwks.json` on Core Live (`https://127.0.0.1:4000`) using the trusted Admin Edge mTLS client certificate.",
+            "Call `GET /internal/auth/jwks.json` on Core Live (`{{coreLive}}`) from `{{serverHost}}` using the trusted Admin Edge mTLS client certificate discovered from `systemd`.",
             [
-              "From the repository root, run the exact mTLS `curl` command below.",
+              "SSH into the deployed host (`ssh <user>@{{serverHost}}`) and run the dynamic `systemd` discovery and mTLS `curl` command below.",
               "Verify the response succeeds with HTTP 200 and prints a JSON object containing a non-empty `keys` array.",
             ],
             "HTTP 200 response returning valid JSON with a top-level `keys` array.",
-            "curl -sf --cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key https://127.0.0.1:4000/internal/auth/jwks.json",
+            "UNIT=$(systemctl list-units --type=service --state=running 'pg-admin-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-client-cert://p' | tail -n1)\nKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nLIVE_URL=$(sudo grep -h '^CORE_BACK_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nsudo curl -sf --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \"${LIVE_URL:-{{coreLive}}}/internal/auth/jwks.json\"",
           ),
           check(
             "c2",
@@ -1028,11 +1025,11 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify every key is an Ed25519 OKP public key",
             "Inspect each entry in `keys` and confirm it declares `kty: \"OKP\"`, `crv: \"Ed25519\"`, a `kid`, and a base64url public key `x`.",
             [
-              "Run the command below to pretty-print the JWKS payload returned over mTLS.",
+              "On `{{serverHost}}` (`ssh <user>@{{serverHost}}`), run the command below to pretty-print the JWKS payload returned over mTLS.",
               "Inspect every object inside `keys` and confirm `kty` is `OKP`, `crv` is `Ed25519`, `kid` is a non-empty string, and `x` is present.",
             ],
             "Every key entry reports `\"kty\": \"OKP\"`, `\"crv\": \"Ed25519\"`, a stable `kid`, and the public key coordinate `x`.",
-            "curl -sf --cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key https://127.0.0.1:4000/internal/auth/jwks.json | python3 -m json.tool",
+            "UNIT=$(systemctl list-units --type=service --state=running 'pg-admin-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-client-cert://p' | tail -n1)\nKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nLIVE_URL=$(sudo grep -h '^CORE_BACK_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nsudo curl -sf --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \"${LIVE_URL:-{{coreLive}}}/internal/auth/jwks.json\" | python3 -m json.tool",
           ),
           check(
             "c3",
@@ -1040,31 +1037,31 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Confirm zero private key material is published",
             "Check the JWKS JSON payload to ensure no private key field (`\"d\"`) appears anywhere in the document.",
             [
-              "Run the command below to inspect the JWKS response for any `\"d\"` private-key property.",
-              "Verify the command confirms `OK: no private key field 'd' present`.",
+              "On `{{serverHost}}` (`ssh <user>@{{serverHost}}`), run the command below to inspect the JWKS response for any `\"d\"` private-key property.",
+              "Verify the command confirms `OK: no private key field d present`.",
             ],
             "Zero entries contain a `\"d\"` field; only public verification parameters are exposed.",
-            "curl -sf --cacert .local/certs/internal-ca.crt --cert .local/certs/admin-back-client.crt --key .local/certs/admin-back-client.key https://127.0.0.1:4000/internal/auth/jwks.json | python3 -c \"import json,sys; keys=json.load(sys.stdin)['keys']; assert keys and all('d' not in k for k in keys); print('OK: no private key field d present')\"",
+            "UNIT=$(systemctl list-units --type=service --state=running 'pg-admin-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-client-cert://p' | tail -n1)\nKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nLIVE_URL=$(sudo grep -h '^CORE_BACK_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nsudo curl -sf --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \"${LIVE_URL:-{{coreLive}}}/internal/auth/jwks.json\" | python3 -c \"import json,sys; keys=json.load(sys.stdin)['keys']; assert keys and all('d' not in k for k in keys); print('OK: no private key field d present')\"",
           ),
           check(
             "c4",
             "ROUTE",
             "Confirm `/internal/auth/jwks.json` is not exposed on public edge BFFs",
-            "Request `/internal/auth/jwks.json` against Admin Edge (`:4101`) and Merchant Edge (`:4102`) and verify neither routes it.",
+            "Request `/internal/auth/jwks.json` against Admin Edge (`{{adminApi}}`) and Merchant Edge (`{{merchantApi}}`) and verify neither routes it.",
             [
-              "Run the copy-pasteable `curl` command below against both Admin Edge (`http://127.0.0.1:4101`) and Merchant Edge (`http://127.0.0.1:4102`).",
+              "From your workstation terminal, run the copy-pasteable `curl -k` command below against both Admin Edge (`{{adminApi}}`) and Merchant Edge (`{{merchantApi}}`).",
               "Inspect the returned HTTP status codes.",
             ],
             "Both public edge BFFs return HTTP 404 Not Found — the internal JWKS endpoint is strictly isolated to the internal mTLS core network.",
-            "curl -s -o /dev/null -w \"admin-edge=%{http_code}\\n\" http://127.0.0.1:4101/internal/auth/jwks.json && curl -s -o /dev/null -w \"merchant-edge=%{http_code}\\n\" http://127.0.0.1:4102/internal/auth/jwks.json",
+            "curl -sk -o /dev/null -w \"admin-edge=%{http_code}\\n\" \"{{adminApi}}/internal/auth/jwks.json\" && curl -sk -o /dev/null -w \"merchant-edge=%{http_code}\\n\" \"{{merchantApi}}/internal/auth/jwks.json\"",
           ),
           check(
             "c5",
             "PARITY",
             "Verify session token signatures against the published JWKS",
-            "Run the automated Evolution end-to-end verification test confirming JWKS publication and Ed25519 signature verification (and rejection of tampered tokens).",
+            "Run the automated `evolution_e2e` verification suite confirming JWKS publication and Ed25519 signature verification (and rejection of tampered tokens).",
             [
-              "Run the copy-pasteable `cargo test` command below from the repository root.",
+              "From an operator/CI repository checkout configured against a test database (or via UAT Studio Data Lab), run the automated `evolution_e2e` command below.",
               "Confirm the `jwks_and_config_v1_scope_resolution_and_rollback_work` test executes and passes.",
             ],
             "The test suite exits 0 with `test jwks_and_config_v1_scope_resolution_and_rollback_work ... ok`, proving genuine session tokens verify against the matching `kid` while tampered payloads fail.",
@@ -1074,13 +1071,13 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "c6",
             "API",
             "Confirm calls without an mTLS client certificate are refused",
-            "Attempt to call Core Live's `/internal/auth/jwks.json` over HTTPS without presenting `--cert` and `--key`, and verify the connection is rejected.",
+            "Attempt to call Core Live's `/internal/auth/jwks.json` over HTTPS from `{{serverHost}}` without presenting `--cert` and `--key`, and verify the connection is rejected.",
             [
-              "Run the copy-pasteable `curl` command below, which trusts the internal CA but omits the client certificate and private key.",
+              "On the deployed host (`ssh <user>@{{serverHost}}`), run the command below, which discovers Core Live's URL from `systemd` and calls `/internal/auth/jwks.json` without a client certificate or private key.",
               "Observe the TLS handshake failure or HTTP rejection printed by `curl`.",
             ],
             "Core Live refuses the unauthenticated request during the TLS handshake (curl exits non-zero with a TLS alert/certificate-required error) and returns no JWKS data.",
-            "curl -v --cacert .local/certs/internal-ca.crt https://127.0.0.1:4000/internal/auth/jwks.json",
+            "UNIT=$(systemctl list-units --type=service --state=running 'pg-admin-back*' --no-legend | awk '{print $1; exit}')\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nLIVE_URL=$(sudo grep -h '^CORE_BACK_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\ncurl -k --max-time 5 \"${LIVE_URL:-{{coreLive}}}/internal/auth/jwks.json\"",
           ),
         ],
         apis: ["GET /internal/auth/jwks.json"],

@@ -33,9 +33,9 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: ["report_engine:run", "finance:read"],
         estimatedMinutes: 14,
         beforeYouStart: [
-          "Ensure the full stack is running via `./scripts/codespaces-start.sh start full` and print your generated local passwords via `./scripts/codespaces-start.sh credentials`.",
-          "Sign in to the Admin Portal at `http://localhost:5101` using the seeded admin account `dev-admin@payment-gateway.local`.",
-          "Optional for richer report rows: run the Data Lab action **Run Multi-Year Synthetic Seeder (COMPACT)** so financial charts and tables show realistic multi-year volume.",
+          "Confirm your target environment URLs are configured in UAT Studio's **Run Settings** and that the deployed Admin Portal (`{{adminFront}}`) is reachable.",
+          "Sign in to the Admin Portal at `{{adminFront}}` using an Admin account provisioned for your target environment with `report_engine:run` and `finance:read` authorities.",
+          "Optional (non-production / staging environments only) for richer report rows: run the Data Lab action **Run Multi-Year Synthetic Seeder (COMPACT)** so financial charts and tables show realistic multi-year volume.",
           "In the left sidebar, expand **Reporting** and click **Report Catalog** (`/reports/catalog`).",
         ],
         glossary: [
@@ -94,7 +94,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the catalog audience tabs cleanly separate internal back-office reports from merchant-facing reports.",
             howTo: [
-              "Open `http://localhost:5101/reports/catalog` (left sidebar: **Reporting → Report Catalog**).",
+              "Open `{{adminFront}}/reports/catalog` (left sidebar: **Reporting → Report Catalog**).",
               "Locate the Audience filter tabs at the top of the catalog (**All**, **Back-Office Internal**, and **Merchant-Facing**).",
               "Click **All** and note the total count of published reports.",
               "Click **Back-Office Internal** and confirm merchant-only templates disappear, then click **Merchant-Facing** and confirm only merchant-eligible templates remain.",
@@ -109,7 +109,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that starting a bilingual report prompts for output language and renders the 720px Run Drawer in the chosen locale.",
             howTo: [
-              "On `http://localhost:5101/reports/catalog`, pick any published bilingual report card and click **Run**.",
+              "On `{{adminFront}}/reports/catalog`, pick any published bilingual report card and click **Run**.",
               "When the language prompt dialog appears, first select **English (EN)** and inspect the 720px Run Drawer that slides open on the right.",
               "Close the drawer, click **Run** on the same report again, and this time choose **Arabic (AR)**.",
             ],
@@ -128,7 +128,7 @@ export const ACTS_13_16: StoryAct[] = [
               "Confirm each source returns HTTP 200 with a JSON array of `{ value, label }` items and zero 500 errors.",
             ],
             command:
-              "for src in merchants applications payment_links pos_terminals gateways payment_rails gl_accounts currencies; do echo \"=== $src ===\"; curl -sS -b cookies.txt \"http://127.0.0.1:4101/api/v1/report-engine/autocomplete/$src?q=a\" | head -c 200; echo; done",
+              "for src in merchants applications payment_links pos_terminals gateways payment_rails gl_accounts currencies; do echo \"=== $src ===\"; curl -k -sS -b cookies.txt \"{{adminApi}}/api/v1/admin/report-engine/autocomplete/$src?q=a\" | head -c 200; echo; done",
             expectedOutcome:
               "Every one of the 8 autocomplete sources returns HTTP 200 with scoped `{ value, label }` candidates using parameterized search and zero server errors.",
           },
@@ -196,12 +196,12 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify the fail-closed contract when a caller requests `renderMode: 'SERVER_PDF'` instead of client-side Paged.js printing.",
             howTo: [
-              "With an authenticated Admin session cookie saved to `cookies.txt` (or using `fetch` inside the browser DevTools Console on `http://localhost:5101`), send a `POST /api/v1/report-engine/execute` request with `renderMode` set to `SERVER_PDF`.",
+              "With an authenticated Admin session cookie saved to `cookies.txt` (or using `fetch` inside the browser DevTools Console on `{{adminFront}}`), send a `POST /api/v1/report-engine/execute` request with `renderMode` set to `SERVER_PDF`.",
               "Use any published template code from the catalog (replace `<TEMPLATE_CODE>` below).",
               "Inspect the HTTP status code and JSON error body.",
             ],
             command:
-              "curl -i -sS -b cookies.txt -X POST http://127.0.0.1:4101/api/v1/report-engine/execute -H 'Content-Type: application/json' -d '{\"templateCode\":\"<TEMPLATE_CODE>\",\"locale\":\"en\",\"inputs\":{},\"renderMode\":\"SERVER_PDF\"}'",
+              "curl -k -i -sS -b cookies.txt -X POST \"{{adminApi}}/api/v1/admin/report-engine/execute\" -H 'Content-Type: application/json' -d '{\"templateCode\":\"<TEMPLATE_CODE>\",\"locale\":\"en\",\"inputs\":{},\"renderMode\":\"SERVER_PDF\"}'",
             expectedOutcome:
               "The server responds with HTTP 501 and error code `SERVER_PDF_NOT_CONFIGURED`, confirming server-side PDF rendering fails closed by design in favor of browser Paged.js vector PDF.",
           },
@@ -241,9 +241,9 @@ export const ACTS_13_16: StoryAct[] = [
         ],
         estimatedMinutes: 16,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and run `./scripts/codespaces-start.sh credentials` to get both admin passwords.",
-          "Sign in to the Admin Portal (`http://localhost:5101`) as Maker `dev-admin@payment-gateway.local`.",
-          "Open a second browser window (Incognito/Private) and sign in as Checker `dev-checker@payment-gateway.local` so you can test two-person AML bypass approval.",
+          "Confirm your target environment URLs are configured in UAT Studio's **Run Settings** and have credentials ready for two distinct admin users provisioned in your target environment: an Admin (Maker) with Security Admin / Report Author authorities and an Admin (Checker) with `compliance:approve`.",
+          "Sign in to the Admin Portal (`{{adminFront}}`) as your Admin (Maker) account.",
+          "Open a second browser window (Incognito/Private) and sign in to `{{adminFront}}` as your Admin (Checker) account so you can test two-person AML bypass approval.",
           "In the Maker window, navigate to **Reporting → Report Studio** (`/reports/studio`).",
         ],
         glossary: [
@@ -302,7 +302,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that Admin Report Studio downloads deterministic v1.1 Markdown transcripts for both full schemas and filtered domain/model subsets.",
             howTo: [
-              "Open `http://localhost:5101/reports/studio` and locate the **AI Transcript / Download Transcript** controls.",
+              "Open `{{adminFront}}/reports/studio` and locate the **AI Transcript / Download Transcript** controls.",
               "Download the full staff Report transcript (Markdown) and confirm the header specifies transcript version `1.1`.",
               "Select a subset of domains or specific models (and toggle brief-only or Chrome transcript mode) and download again.",
               "Open the downloaded `.md` files and confirm they list allowed models in deterministic order, query optimization rules, and forbidden columns.",
@@ -359,7 +359,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that a Security Admin can adjust the inferred permissions on a verified draft and that the change is recorded in the immutable audit log.",
             howTo: [
-              "While signed in as `dev-admin@payment-gateway.local` (Security Admin), open a verified draft in Report Studio.",
+              "While signed in as your Admin (Maker) account (Security Admin), open a verified draft in Report Studio.",
               "Click **Override Authorities** to open the authority override dialog.",
               "Modify the required authority list, enter a clear audit justification note (try submitting blank first to verify justification is required), and click **Save Override**.",
               "Navigate to **Governance → Audit Log** (`/audit-logs`) and verify the override entry shows both the before and after authority lists.",
@@ -374,9 +374,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that a report mixing confidential AML tables with non-AML tables cannot be self-approved by its author and requires a second compliance checker.",
             howTo: [
-              "As Maker (`dev-admin@payment-gateway.local`), verify/save a draft that queries both a confidential AML model (e.g., `aml_cases`) and a non-AML model (e.g., `merchants`) so Layer 3 creates a **Pending AML Bypass** request.",
-              "Attempt to approve your own bypass request as `dev-admin@payment-gateway.local` and confirm the backend rejects it with HTTP 409 (maker cannot equal checker).",
-              "Switch to your second browser window signed in as Checker (`dev-checker@payment-gateway.local`), open Report Studio's Pending AML Bypass queue, and test **Reject** (draft stays blocked) and/or **Approve** (draft becomes publishable).",
+              "As your Admin (Maker) account, verify/save a draft that queries both a confidential AML model (e.g., `aml_cases`) and a non-AML model (e.g., `merchants`) so Layer 3 creates a **Pending AML Bypass** request.",
+              "Attempt to approve your own bypass request as the same Admin (Maker) account and confirm the backend rejects it with HTTP 409 (maker cannot equal checker).",
+              "Switch to your second browser window signed in as your Admin (Checker) account, open Report Studio's Pending AML Bypass queue, and test **Reject** (draft stays blocked) and/or **Approve** (draft becomes publishable).",
             ],
             expectedOutcome:
               "Self-approval fails closed with HTTP 409; a distinct compliance checker rejecting keeps publishing blocked, while approving unblocks publishing cleanly.",
@@ -431,9 +431,9 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: ["report_engine:author", "report_engine:publish", "merchant:write"],
         estimatedMinutes: 13,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
+          "Confirm the deployed Admin Portal (`{{adminFront}}`) is configured in UAT Studio's **Run Settings** and sign in as your Admin (Maker) account with `report_engine:author`, `report_engine:publish`, and `merchant:write` authorities.",
           "In the left sidebar under **Reporting**, note the three pages you will visit: **Report Headers & Footers** (`/reports/chrome`), **Needs Migration** (`/reports/needs-migration`), and **Merchant Reports** (`/reports/merchant-reports`).",
-          "Start by opening **Reporting → Report Headers & Footers** (`http://localhost:5101/reports/chrome`).",
+          "Start by opening **Reporting → Report Headers & Footers** (`{{adminFront}}/reports/chrome`).",
         ],
         glossary: [
           {
@@ -485,7 +485,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that both baseline CBL letterhead templates are present, published, and configured with exact A4 margin heights.",
             howTo: [
-              "Open `http://localhost:5101/reports/chrome` (sidebar: **Reporting → Report Headers & Footers**).",
+              "Open `{{adminFront}}/reports/chrome` (sidebar: **Reporting → Report Headers & Footers**).",
               "Locate `cbl-institutional-header-v1` and `cbl-institutional-footer-v1` in the template list.",
               "Check their status badges, slot types (Header vs Footer), and declared heights (`22mm` for header, `16mm` for footer).",
             ],
@@ -499,7 +499,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the preview drawer renders realistic A4 top/bottom margin boxes with dynamic variables in both English and Arabic.",
             howTo: [
-              "On `http://localhost:5101/reports/chrome`, click **Preview** on `cbl-institutional-header-v1`.",
+              "On `{{adminFront}}/reports/chrome`, click **Preview** on `cbl-institutional-header-v1`.",
               "Inspect the A4 Preview Drawer that slides open, checking placeholder rendering (report title, generation timestamp, page/total pages, verification hash) and switching between English and Arabic.",
               "Close the drawer and repeat for `cbl-institutional-footer-v1`.",
             ],
@@ -513,7 +513,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that moving the platform default is atomic (never creating duplicate defaults) and that Reconcile Defaults restores baseline defaults cleanly.",
             howTo: [
-              "On `http://localhost:5101/reports/chrome`, clone or create a secondary header chrome variant and publish it.",
+              "On `{{adminFront}}/reports/chrome`, clone or create a secondary header chrome variant and publish it.",
               "Click **Set Default** on the new variant and confirm the Default badge moves off the previous default atomically.",
               "Restore the baseline CBL header as default, then click **Archive** on your test variant.",
               "Click **Reconcile Defaults** and inspect the confirmation toast/summary.",
@@ -528,9 +528,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that both migration queue routes load cleanly and display compatibility diagnostics for any template lagging behind SDK v1.1.",
             howTo: [
-              "Click **Reporting → Needs Migration** in the sidebar (`http://localhost:5101/reports/needs-migration`).",
+              "Click **Reporting → Needs Migration** in the sidebar (`{{adminFront}}/reports/needs-migration`).",
               "Inspect the compatibility table (or empty healthy state if all templates are already on SDK v1.1) and any listed issue breakdowns.",
-              "Navigate directly to `http://localhost:5101/reports/chrome/needs-migration` to inspect the companion Chrome migration queue.",
+              "Navigate directly to `{{adminFront}}/reports/chrome/needs-migration` to inspect the companion Chrome migration queue.",
             ],
             expectedOutcome:
               "Both migration routes load with zero errors and display per-template schema version and compatibility diagnostics for any legacy specs.",
@@ -543,7 +543,7 @@ export const ACTS_13_16: StoryAct[] = [
               "Verify that migration prompt generation works from the UI (when a legacy spec is queued) and matches all 6 committed golden prompt files byte-for-byte.",
             howTo: [
               "If a template is listed in `/reports/needs-migration` or `/reports/chrome/needs-migration`, click **Copy Migration Prompt** and **Download Migration Prompt** to verify the Markdown output.",
-              "Run the automated transcript and migration prompt verification suite from the repo root to validate all 6 golden prompt scenarios (report, merchant-report, chrome, no-issues, empty-target-version, and full-transcript).",
+              "From your operator workstation / repo checkout, run the automated transcript and migration prompt verification suite below to validate all 6 golden prompt scenarios (report, merchant-report, chrome, no-issues, empty-target-version, and full-transcript).",
             ],
             command:
               "cd backend-rs && cargo test -p core-rs --test report_transcripts",
@@ -557,7 +557,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that operations staff can inspect merchant-authored templates, temporarily suspend and resume a merchant's Report Studio, and export the merchant execution audit log.",
             howTo: [
-              "In the left sidebar, click **Reporting → Merchant Reports** (`http://localhost:5101/reports/merchant-reports`).",
+              "In the left sidebar, click **Reporting → Merchant Reports** (`{{adminFront}}/reports/merchant-reports`).",
               "Inspect the list of merchants, their authored templates, and hourly quota usage.",
               "Pick a test merchant and click **Suspend** (confirming the merchant's Studio status flips to Suspended, which blocks merchant verify/publish/execute with HTTP 403/409).",
               "Click **Resume** to restore the merchant's access so Scene 13.4 is unblocked, then click **Export Executions** to download the `.xlsx` audit workbook.",
@@ -608,8 +608,8 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: ["report_engine:run", "report_engine:author"],
         estimatedMinutes: 12,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and run `./scripts/codespaces-start.sh credentials` to obtain the merchant login password.",
-          "Sign in to the Merchant Portal at `http://localhost:5102` as `dev-merchant@payment-gateway.local`.",
+          "Confirm your target environment's Merchant Portal (`{{merchantFront}}`) is configured in UAT Studio's **Run Settings** and have credentials ready for a Merchant account provisioned in your target environment.",
+          "Sign in to the Merchant Portal at `{{merchantFront}}` using your target environment's Merchant account.",
           "Make sure the merchant's Report Studio was resumed at the end of Scene 13.3 (not left suspended).",
           "In the Merchant Portal sidebar under **Developer**, open **Reports** (`/portal/reports`).",
         ],
@@ -665,12 +665,12 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that a merchant can run platform-published merchant-facing reports and sees only their own tenant's data.",
             howTo: [
-              "Open `http://localhost:5102/portal/reports` (sidebar: **Developer → Reports**).",
+              "Open `{{merchantFront}}/portal/reports` (sidebar: **Developer → Reports**).",
               "Select any published merchant-facing report template and click **Run**.",
               "Pick a date range, click **Run Report**, and inspect the returned rows and totals.",
             ],
             expectedOutcome:
-              "The report executes cleanly in read-only mode and displays only rows belonging to the signed-in merchant (`dev-merchant@payment-gateway.local`).",
+              "The report executes cleanly in read-only mode and displays only rows belonging to the signed-in merchant account.",
           },
           {
             id: "act13-s04-c2",
@@ -679,8 +679,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that a merchant can clone a platform template into their own private Studio, edit it, and pass all 5 verification layers.",
             howTo: [
-              "On `http://localhost:5102/portal/reports`, click **Clone Template** on a published merchant-facing report.",
-              "Open **Developer → Report Studio** (`http://localhost:5102/portal/reports/studio`) and open your cloned draft.",
+              "On `{{merchantFront}}/portal/reports`, click **Clone Template** on a published merchant-facing report.",
+              "Open **Developer → Report Studio** (`{{merchantFront}}/portal/reports/studio`) and open your cloned draft.",
               "Edit a display title or KPI label in the spec JSON and click **Verify**.",
             ],
             expectedOutcome:
@@ -693,7 +693,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that attempting to query a forbidden platform table from Merchant Studio is rejected deterministically at Layer 2 with zero SQL executed.",
             howTo: [
-              "In Merchant Report Studio (`http://localhost:5102/portal/reports/studio`), edit a dataset's `model` field in your draft JSON to a forbidden internal table such as `audit_log`, `aml_cases`, or `gl_accounts`.",
+              "In Merchant Report Studio (`{{merchantFront}}/portal/reports/studio`), edit a dataset's `model` field in your draft JSON to a forbidden internal table such as `audit_log`, `aml_cases`, or `gl_accounts`.",
               "Click **Verify**.",
               "Inspect the Layer 2 failure diagnostics, then revert the model back to one of the 6 allowed models (`merchants`, `applications`, `wallets`, `payment_attempts`, `cashout_requests`, `rm_merchant_daily_stats`).",
             ],
@@ -707,7 +707,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that Merchant Studio displays and increments the per-merchant hourly quota counters and rejects excess calls with HTTP 429.",
             howTo: [
-              "In Merchant Report Studio (`http://localhost:5102/portal/reports/studio`), inspect the quota indicator (or the response payload from `POST /api/v1/merchant/report-engine/studio/verify` in DevTools → Network).",
+              "In Merchant Report Studio (`{{merchantFront}}/portal/reports/studio`), inspect the quota indicator (or the response payload from `POST /api/v1/merchant/report-engine/studio/verify` in DevTools → Network).",
               "Run **Verify** once and observe the verification quota usage increment against the `30 / hour` limit.",
               "Run a report once on `/portal/reports` and confirm the execution quota increments against the `60 / hour` limit.",
             ],
@@ -721,8 +721,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that all three merchant chrome/migration pages load cleanly and that reports fall back to platform CBL branding when no custom merchant default is set.",
             howTo: [
-              "Click **Developer → Report Branding** (`http://localhost:5102/portal/reports/chrome`) and confirm the page loads cleanly.",
-              "Click **Developer → Needs Migration** (`http://localhost:5102/portal/reports/needs-migration`) and also visit `http://localhost:5102/portal/reports/chrome/needs-migration`.",
+              "Click **Developer → Report Branding** (`{{merchantFront}}/portal/reports/chrome`) and confirm the page loads cleanly.",
+              "Click **Developer → Needs Migration** (`{{merchantFront}}/portal/reports/needs-migration`) and also visit `{{merchantFront}}/portal/reports/chrome/needs-migration`.",
               "With no custom merchant default header/footer set, run a report on `/portal/reports` and inspect its A4 header and footer.",
             ],
             expectedOutcome:
@@ -735,7 +735,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the merchant transcript downloads list only the 6 allowed models, preserve exact section ordering, and toggle asset bundle instructions accurately.",
             howTo: [
-              "In Merchant Report Studio (`http://localhost:5102/portal/reports/studio`), click **Download Transcript** for the standard merchant report transcript.",
+              "In Merchant Report Studio (`{{merchantFront}}/portal/reports/studio`), click **Download Transcript** for the standard merchant report transcript.",
               "Download the merchant chrome transcript from **Report Branding** (`/portal/reports/chrome`).",
               "Open the downloaded Markdown files and confirm only the 6 merchant models appear (never `gl_accounts`, `users`, `aml_cases`, or `audit_log`).",
             ],
@@ -749,7 +749,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Run the Rust integration test (or Data Lab action **Verify 31 Report & Chrome Transcript Artefacts**) to prove every released transcript and migration prompt is reproduced byte-for-byte.",
             howTo: [
-              "Open a terminal at the repository root (or trigger **Verify 31 Report & Chrome Transcript Artefacts** in UAT Studio's Data Lab).",
+              "From your operator workstation / repo checkout, open a terminal at the repository root (or trigger **Verify 31 Report & Chrome Transcript Artefacts** in UAT Studio's Data Lab).",
               "Run the command below.",
               "Confirm every test case passes with zero diff and zero modified snapshot files.",
             ],
@@ -791,7 +791,7 @@ export const ACTS_13_16: StoryAct[] = [
       "mTLS backup orchestration, 4-invariant scratch PITR restore drills, encrypted pgos1 object vault maintenance, all 14 autonomous platform checks, and the 5-layer synthetic seeder safety gate",
     chapterTag: "Chapter XIV · Infrastructure & SRE",
     storyPrologue:
-      "A payment gateway is only as trustworthy as its disaster recovery, encrypted evidence vault, and autonomous self-monitoring. In this act you operate the mTLS backup daemon (`https://127.0.0.1:4090`) through full/delta backups, 4-invariant scratch PITR restore drills, and maker-checker backup policy updates; manage the encrypted `pgos1` object storage vault (`https://127.0.0.1:4095`) across all 6 maintenance jobs and legal holds; validate all 14 autonomous Platform Monitor health checks auto-opening and auto-clearing operator cases; and verify the 5-layer production safety gate protecting the multi-year synthetic seeder.",
+      "A payment gateway is only as trustworthy as its disaster recovery, encrypted evidence vault, and autonomous self-monitoring. In this act you operate the mTLS backup daemon (`{{backupDaemon}}`) through full/delta backups, 4-invariant scratch PITR restore drills, and maker-checker backup policy updates; manage the encrypted `pgos1` object storage vault (`{{objectStorage}}`) across all 6 maintenance jobs and legal holds; validate all 14 autonomous Platform Monitor health checks auto-opening and auto-clearing operator cases; and verify the 5-layer production safety gate protecting the multi-year synthetic seeder.",
     storyEpilogue:
       "You have verified end-to-end operational resilience: automated PITR restore drills with 0.0000 ledger drift, immutable encrypted `pgos1` object custody guarded by database triggers, autonomous 14-check incident detection and self-healing, and a fail-closed production kill-switch around synthetic test seeding.",
     personas: [
@@ -807,23 +807,23 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 14.1 — Backup Daemon, WAL Archive Health & 4-Invariant PITR Drills",
         title: "Backups, WAL Lag & 4-Invariant Scratch PITR Restore Drills",
         narrative:
-          "Inspect the mTLS backup daemon (`https://127.0.0.1:4090`) health and PostgreSQL Write-Ahead Log (WAL) archive lag on `/system/backups`, trigger an idempotent Full or Delta backup, execute a 4-invariant Scratch Restore Drill proving recoverability with zero ledger drift, submit a Backup Policy schedule change through two-person maker-checker approval, and confirm remote destination and continuous WAL streaming capabilities.",
+          "Inspect the mTLS backup daemon (`{{backupDaemon}}`) health and PostgreSQL Write-Ahead Log (WAL) archive lag on `/system/backups`, trigger an idempotent Full or Delta backup, execute a 4-invariant Scratch Restore Drill proving recoverability with zero ledger drift, submit a Backup Policy schedule change through two-person maker-checker approval, and confirm remote destination and continuous WAL streaming capabilities.",
         portal: "admin-front",
         routePath: "/system/backups",
         persona: "SECURITY_ADMIN (Maker) + SECURITY_ADMIN_CHECKER (approval:check)",
         requiredAuthorities: ["security:read", "gateway:read", "security:write", "approval:check"],
         estimatedMinutes: 15,
         beforeYouStart: [
-          "Ensure the full stack is running via `./scripts/codespaces-start.sh start full` (this starts the mTLS Backup Daemon on `https://127.0.0.1:4090`).",
-          "Run `./scripts/codespaces-start.sh credentials` to get passwords for both Maker (`dev-admin@payment-gateway.local`) and Checker (`dev-checker@payment-gateway.local`).",
-          "Sign in to the Admin Portal (`http://localhost:5101`) as Maker in one browser window and Checker in an Incognito/Private window.",
+          "Confirm your deployed Admin Portal (`{{adminFront}}`) and Backup Daemon (`{{backupDaemon}}`) endpoints are configured in UAT Studio's **Run Settings**.",
+          "Have credentials ready for two distinct admin users provisioned in your target environment: an Admin (Maker) with `security:write` and an Admin (Checker) with `approval:check`.",
+          "Sign in to the Admin Portal (`{{adminFront}}`) as Maker in one browser window and Checker in an Incognito/Private window.",
           "In the Maker window, click **Operations → Backups** (`/system/backups`).",
         ],
         glossary: [
           {
             term: "mTLS (Mutual TLS)",
             meaning:
-              "Two-way TLS 1.3 authentication where both client (`core-rs`) and server (`backup-daemon-rs` on `https://127.0.0.1:4090`) present cryptographic certificates issued by the internal CA; plain HTTP or missing client certs are rejected.",
+              "Two-way TLS 1.3 authentication where both client (`core-rs`) and server (`backup-daemon-rs` at `{{backupDaemon}}`) present cryptographic certificates issued by the internal CA; plain HTTP or missing client certs are rejected.",
           },
           {
             term: "WAL (Write-Ahead Log) & LSN",
@@ -850,7 +850,7 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Automates point-in-time recovery for PostgreSQL 18 core, the dedicated audit database, Redis, and object storage—and proves recoverability with automated scratch restore drills instead of trusting untested backups.",
           underTheHood:
-            "`core-rs` communicates with `backup-daemon-rs` on `https://127.0.0.1:4090` over TLS 1.3 mTLS and syncs run and drill catalog history into PostgreSQL. A Scratch Restore Drill restores the latest base backup and archived WAL into temporary scratch instances and checks double-entry balance (0.0000 drift), ledger shard parity, audit hash-chain continuity, and object storage parity. Backup policy edits return HTTP 202 and require a distinct checker to approve before the daemon reloads its schedule.",
+            "`core-rs` communicates with `backup-daemon-rs` at `{{backupDaemon}}` over TLS 1.3 mTLS and syncs run and drill catalog history into PostgreSQL. A Scratch Restore Drill restores the latest base backup and archived WAL into temporary scratch instances and checks double-entry balance (0.0000 drift), ledger shard parity, audit hash-chain continuity, and object storage parity. Backup policy edits return HTTP 202 and require a distinct checker to approve before the daemon reloads its schedule.",
           keyInvariants: [
             "`walArchiveHealthy` is true only when the backup daemon is reachable AND WAL archive lag is within the configured alert threshold.",
             "Backup trigger requests honor `Idempotency-Key` and run asynchronously for `all`, `postgres_core`, `audit_db`, or `redis` without blocking API threads.",
@@ -876,12 +876,15 @@ export const ACTS_13_16: StoryAct[] = [
             kind: "ROUTE",
             label: "Inspect mTLS backup daemon health, WAL archive lag, and target status cards",
             detail:
-              "Verify that the Backups dashboard connects to the mTLS backup daemon (`https://127.0.0.1:4090`) and reports live WAL archive lag and storage targets.",
+              "Verify that the Backups dashboard connects to the mTLS backup daemon (`{{backupDaemon}}`) and reports live WAL archive lag and storage targets.",
             howTo: [
-              "Open `http://localhost:5101/system/backups` (sidebar: **Operations → Backups**).",
+              "Open `{{adminFront}}/system/backups` (sidebar: **Operations → Backups**).",
               "Inspect the top health summary cards: daemon reachability, active backup engine mode, WAL archive health badge, current WAL lag (seconds and LSN), and configured backup targets.",
               "Open DevTools → **Network** and inspect `GET /api/v1/system/backups/overview` to confirm no storage credentials or secret keys appear in the JSON payload.",
+              "Optional deployed-daemon check: SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the command below to verify the Backup Daemon `/health` endpoint directly over mTLS using credentials and URL discovered dynamically from the running `pg-core-back*` `systemd` unit.",
             ],
+            command:
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=backup-client-cert://p' | tail -n1)\nKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=backup-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nBACKUP_URL=$(sudo grep -h '^BACKUP_DAEMON_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nsudo curl -sf --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \"${BACKUP_URL:-{{backupDaemon}}}/health\" && echo \"\"",
             expectedOutcome:
               "The page loads cleanly showing reachable mTLS daemon health, WAL archive status, merged run/drill history, and zero leaked credentials.",
           },
@@ -892,7 +895,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that triggering a backup shows the `sg-trigger-backup` safeguard checklist, queues the run with HTTP 202, and honors `Idempotency-Key` on replay.",
             howTo: [
-              "On `http://localhost:5101/system/backups`, click **Trigger Backup**.",
+              "On `{{adminFront}}/system/backups`, click **Trigger Backup**.",
               "Review and acknowledge the inline Safeguard Checklist (`sg-trigger-backup`), choose **Delta** (or **Full**) and target `postgres_core` (or `all`), and submit.",
               "In DevTools → **Network**, verify `POST /api/v1/system/backups/trigger` returned HTTP 202 with a `QUEUED` run ID and an `Idempotency-Key` request header.",
               "Optional API check: replay the exact same request with the same `Idempotency-Key` and confirm it returns the existing run rather than spawning a second backup.",
@@ -907,9 +910,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that launching a scratch restore drill displays the `sg-run-restore-drill` checklist and proves all four data-integrity invariants.",
             howTo: [
-              "On `http://localhost:5101/system/backups`, click **Run Restore Drill**.",
+              "On `{{adminFront}}/system/backups`, click **Run Restore Drill**.",
               "Review and acknowledge the inline Safeguard Checklist (`sg-run-restore-drill`) and confirm to start the drill.",
-              "Watch the **Restore Drills** table refresh until the drill completes (usually 15–60 seconds on a local stack).",
+              "Watch the **Restore Drills** table refresh until the drill completes (typically 15–60 seconds depending on database size).",
               "Click the completed drill row to inspect the signed drill verification summary.",
             ],
             expectedOutcome:
@@ -922,7 +925,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that changing backup schedules or retention rules does not apply immediately, instead creating a pending `BACKUP_POLICY` approval request.",
             howTo: [
-              "On `http://localhost:5101/system/backups`, click **Edit Backup Policy**.",
+              "On `{{adminFront}}/system/backups`, click **Edit Backup Policy**.",
               "Review the Safeguard Checklist (`sg-update-backup-policy`), make a minor safe change (for example, adjust `alertLagSeconds` or one of the 3 UTC cron schedules), and click **Submit Change**.",
               "Verify in DevTools → **Network** that `PUT /api/v1/system/backups/policy` returns HTTP 202 with `checkerRequired: true`.",
             ],
@@ -936,8 +939,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the Maker cannot self-approve the backup policy change, while a distinct Checker approving updates the daemon live and writes an audit entry.",
             howTo: [
-              "As Maker (`dev-admin@payment-gateway.local`), open **Governance → Approvals** (`http://localhost:5101/approvals`), open the pending `BACKUP_POLICY` request, and confirm self-approval is blocked (or returns HTTP 409 `APPROVAL_MAKER_EQUALS_CHECKER` via API).",
-              "Switch to your Checker browser window (`dev-checker@payment-gateway.local`), open **Governance → Approvals**, select the `BACKUP_POLICY` request, and click **Approve**.",
+              "As your Admin (Maker) account, open **Governance → Approvals** (`{{adminFront}}/approvals`), open the pending `BACKUP_POLICY` request, and confirm self-approval is blocked (or returns HTTP 409 `APPROVAL_MAKER_EQUALS_CHECKER` via API).",
+              "Switch to your Checker browser window (signed in as your Admin Checker account), open **Governance → Approvals**, select the `BACKUP_POLICY` request, and click **Approve**.",
               "Open **Governance → Audit Log** (`/audit-logs`) and verify a `BACKUP_POLICY_UPDATED` entry was written.",
             ],
             expectedOutcome:
@@ -950,7 +953,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `backup-daemon-rs` exposes continuous `pg_receivewal` status, supports configured S3/SSH tiers, and fails closed cleanly for unconfigured remote destinations.",
             howTo: [
-              "On `http://localhost:5101/system/backups`, inspect the **Storage Destinations** / **WAL Streaming** panel.",
+              "On `{{adminFront}}/system/backups`, inspect the **Storage Destinations** / **WAL Streaming** panel.",
               "Confirm that local storage is active, continuous WAL streaming (`pg_receivewal`) status and object-storage blob copy / KEK escrow indicators are reported accurately.",
               "Check that any unconfigured `s3://` or `ssh://` remote tier is clearly marked unconfigured and fails closed with a typed error rather than silently succeeding.",
             ],
@@ -980,22 +983,22 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 14.2 — pgos1 Encrypted Vault, 6 Maintenance Jobs & Legal Holds",
         title: "Shared Object & Asset Storage Vault — pgos1 Framing, 6 Maintenance Jobs & Legal Holds",
         narrative:
-          "Operate the shared encrypted object storage vault (`https://127.0.0.1:4095`) across all four tabs on `/system/object-storage`: verify mTLS cluster health and manually run all 6 maintenance jobs (`gc`, `sweep`, `scrub`, `reconcile-locks`, `rewrap`, `av-scan`), browse encrypted `pgos1` objects and their append-only lock ledgers, inspect the Quarantine & AV Queue, confirm the append-only Access Audit Trail, and test immediate Place Legal Hold versus two-person maker-checker Lift Legal Hold.",
+          "Operate the shared encrypted object storage vault (`{{objectStorage}}`) across all four tabs on `/system/object-storage`: verify mTLS cluster health and manually run all 6 maintenance jobs (`gc`, `sweep`, `scrub`, `reconcile-locks`, `rewrap`, `av-scan`), browse encrypted `pgos1` objects and their append-only lock ledgers, inspect the Quarantine & AV Queue, confirm the append-only Access Audit Trail, and test immediate Place Legal Hold versus two-person maker-checker Lift Legal Hold.",
         portal: "admin-front",
         routePath: "/system/object-storage",
         persona: "SECURITY_ADMIN (Maker) + APPROVAL_CHECKER (Legal Hold Lift Checker)",
         requiredAuthorities: ["security:read", "security:write", "approval:check"],
         estimatedMinutes: 15,
         beforeYouStart: [
-          "Ensure the full stack is running via `./scripts/codespaces-start.sh start full` (this starts the mTLS Object Storage Daemon on `https://127.0.0.1:4095`).",
-          "Have Maker (`dev-admin@payment-gateway.local`) signed in on one browser window and Checker (`dev-checker@payment-gateway.local`) signed in on an Incognito window.",
-          "In the Maker window, click **Operations → Object & Asset Storage** (`http://localhost:5101/system/object-storage`).",
+          "Confirm your deployed Admin Portal (`{{adminFront}}`) and Object Storage Daemon (`{{objectStorage}}`) endpoints are configured in UAT Studio's **Run Settings**.",
+          "Have your Admin (Maker) account signed in on one browser window and a distinct Admin (Checker) account signed in on an Incognito window.",
+          "In the Maker window, click **Operations → Object & Asset Storage** (`{{adminFront}}/system/object-storage`).",
         ],
         glossary: [
           {
             term: "Object Storage Vault (`pgos1`)",
             meaning:
-              "A dedicated mTLS-only file vault (`https://127.0.0.1:4095`) that stores KYB documents, bank statements, and report assets in encrypted 64 KiB AES-256-GCM chunks using the `pgos1` binary wire format.",
+              "A dedicated mTLS-only file vault (`{{objectStorage}}`) that stores KYB documents, bank statements, and report assets in encrypted 64 KiB AES-256-GCM chunks using the `pgos1` binary wire format.",
           },
           {
             term: "DEK / KEK Envelope Encryption",
@@ -1042,16 +1045,19 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act14-s02-c1",
             kind: "ROUTE",
-            label: "Inspect Cluster Health tab and mTLS vault connectivity (:4095)",
+            label: "Inspect Cluster Health tab and mTLS vault connectivity",
             detail:
-              "Verify that Tab 1 reports healthy mTLS connectivity to `object-storage-daemon-rs` on `https://127.0.0.1:4095`, active KEK version, and per-namespace storage counts.",
+              "Verify that Tab 1 reports healthy mTLS connectivity to `object-storage-daemon-rs` at `{{objectStorage}}`, active KEK version, and per-namespace storage counts.",
             howTo: [
-              "Open `http://localhost:5101/system/object-storage` (sidebar: **Operations → Object & Asset Storage**).",
+              "Open `{{adminFront}}/system/object-storage` (sidebar: **Operations → Object & Asset Storage**).",
               "Stay on **Tab 1: Cluster Health**.",
               "Verify the mTLS vault status shows healthy/reachable, inspect the active KEK version badge, per-namespace object and lock counts, and maintenance worker heartbeat.",
+              "Optional deployed-daemon check: SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the command below to verify the Object Storage Daemon `/v1/health` endpoint directly over mTLS using credentials and URL discovered dynamically from the running `pg-core-back*` `systemd` unit.",
             ],
+            command:
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=obj-client-cert://p' | tail -n1)\nKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=obj-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nOBJ_URL=$(sudo grep -h '^OBJECT_STORAGE_DAEMON_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nsudo curl -sf --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \"${OBJ_URL:-{{objectStorage}}}/v1/health\" && echo \"\"",
             expectedOutcome:
-              "Cluster Health displays a reachable mTLS vault on `:4095`, active KEK version, namespace usage metrics, and healthy maintenance worker status.",
+              "Cluster Health displays a reachable mTLS vault at `{{objectStorage}}`, active KEK version, namespace usage metrics, and healthy maintenance worker status.",
           },
           {
             id: "act14-s02-c2",
@@ -1119,7 +1125,7 @@ export const ACTS_13_16: StoryAct[] = [
               "On **Tab 2: Object Explorer**, open an active object and click **Place Legal Hold**.",
               "Review and confirm the Safeguard Checklist (`sg-place-legal-hold`), enter a reason, and submit—confirming the Legal Hold badge activates immediately.",
               "Now click **Lift Legal Hold** on the same object and verify the API returns HTTP 202 (`STORAGE_LEGAL_HOLD` approval pending) while the hold remains active.",
-              "Switch to your Checker browser window (`dev-checker@payment-gateway.local`), open **Governance → Approvals** (`/approvals`), approve the `STORAGE_LEGAL_HOLD` request, and confirm the legal hold clears on `/system/object-storage`.",
+              "Switch to your Checker browser window (signed in as your Admin Checker account), open **Governance → Approvals** (`/approvals`), approve the `STORAGE_LEGAL_HOLD` request, and confirm the legal hold clears on `/system/object-storage`.",
             ],
             expectedOutcome:
               "Place Legal Hold activates immediately and protects the object from GC; Lift Legal Hold queues a 202 maker-checker request and clears the hold natively once approved by a distinct checker.",
@@ -1131,7 +1137,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `ObjectStorageMaintenanceWorker` holds its leader lease and ticks cleanly on **Operations → Jobs & Outbox**.",
             howTo: [
-              "Navigate to **Operations → Jobs & Outbox** (`http://localhost:5101/system/jobs-outbox`) and open the **Runtime Workers** tab.",
+              "Navigate to **Operations → Jobs & Outbox** (`{{adminFront}}/system/jobs-outbox`) and open the **Runtime Workers** tab.",
               "Locate `ObjectStorageMaintenanceWorker` (and `KybScanWorker`) in the worker list.",
               "Check the active leader status, last tick timestamp, and error count.",
             ],
@@ -1159,7 +1165,7 @@ export const ACTS_13_16: StoryAct[] = [
         dataActionIds: [],
         rustParity: {
           status: "EXACT",
-          note: "The Rust object storage daemon (`object-storage-daemon-rs` on `:4095`), `pgos1` encryption framing, all 6 maintenance jobs, immediate Place Legal Hold, and maker-checker `STORAGE_LEGAL_HOLD` lift execution are all natively implemented.",
+          note: "The Rust object storage daemon (`object-storage-daemon-rs` at `{{objectStorage}}`), `pgos1` encryption framing, all 6 maintenance jobs, immediate Place Legal Hold, and maker-checker `STORAGE_LEGAL_HOLD` lift execution are all natively implemented.",
         },
       },
       {
@@ -1175,9 +1181,9 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: ["operator_case:read", "operator_case:write", "security:read"],
         estimatedMinutes: 13,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
-          "Optional: run the Data Lab action **Backfill Operator Cases** (`cd backend-rs && cargo run -p core-rs -- cases backfill`) if you want curated showcase cases visible alongside live monitor cases.",
-          "Keep two Admin Portal tabs open: **Operations → Operator Cases** (`/operator-cases`) and **Operations → Jobs & Outbox** (`/system/jobs-outbox`).",
+          "Confirm your deployed Admin Portal (`{{adminFront}}`) is configured in UAT Studio's **Run Settings** and sign in using an Admin account provisioned for your target environment with `operator_case:read`, `operator_case:write`, and `security:read` authorities.",
+          "Optional (non-production / staging environments only): run the Data Lab action **Backfill Operator Cases** (or run `cases backfill` via the deployed `core-rs` binary on `{{serverHost}}`) if you want curated showcase cases visible alongside live monitor cases.",
+          "Keep two Admin Portal tabs open: **Operations → Operator Cases** (`{{adminFront}}/operator-cases`) and **Operations → Jobs & Outbox** (`{{adminFront}}/system/jobs-outbox`).",
         ],
         glossary: [
           {
@@ -1235,7 +1241,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `PlatformMonitorWorker` is registered, holds the cluster advisory lease, and completes 60-second ticks without errors.",
             howTo: [
-              "Open **Operations → Jobs & Outbox** (`http://localhost:5101/system/jobs-outbox`) and click the **Runtime Workers** tab.",
+              "Open **Operations → Jobs & Outbox** (`{{adminFront}}/system/jobs-outbox`) and click the **Runtime Workers** tab.",
               "Find `PlatformMonitorWorker` in the table and note its cadence (60s), leader status, and last tick timestamp.",
               "Wait 60 seconds and refresh to confirm the last tick timestamp advances cleanly.",
             ],
@@ -1249,9 +1255,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the 6 throughput and queue health checks (`worker_stale`, `checkpoint_stale`, `outbox_age`, `audit_outbox_age`, `background_job_age`, `kyb_scan_backlog`) evaluate cleanly.",
             howTo: [
-              "Open **Operations → Operator Cases** (`http://localhost:5101/operator-cases`) and filter by source or key prefix `platform.`.",
-              "Confirm none of `worker_stale`, `checkpoint_stale`, `outbox_age`, `audit_outbox_age`, `background_job_age`, or `kyb_scan_backlog` are spuriously firing on a healthy stack.",
-              "Run the worker crate unit tests below to confirm the threshold-tripping logic for these 6 checks is verified automatically.",
+              "Open **Operations → Operator Cases** (`{{adminFront}}/operator-cases`) and filter by source or key prefix `platform.`.",
+              "Confirm none of `worker_stale`, `checkpoint_stale`, `outbox_age`, `audit_outbox_age`, `background_job_age`, or `kyb_scan_backlog` are spuriously firing on a healthy deployed environment.",
+              "From your operator workstation / repo checkout, run the worker crate unit tests below to confirm the threshold-tripping logic for these 6 checks is verified automatically.",
             ],
             command:
               "cd backend-rs && cargo test -p pg-workers platform_monitor",
@@ -1265,7 +1271,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `journal_default_rows`, `cert_expiry`, `redis_unreachable`, `object_storage`, and `backup` evaluate accurately.",
             howTo: [
-              "On `http://localhost:5101/operator-cases`, confirm none of those 5 infrastructure checks have open false-positive cases while the full stack is healthy.",
+              "On `{{adminFront}}/operator-cases`, confirm none of those 5 infrastructure checks have open false-positive cases while the deployed environment is healthy.",
               "Cross-check `/system/backups` and `/system/object-storage` to confirm both mTLS daemons report healthy.",
               "Inspect the `pg-workers` monitor test output from Check 2 to verify failure detection for partition spillover, expiring certificates, unreachable Redis, and unhealthy daemons.",
             ],
@@ -1279,7 +1285,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `stale_unknown`, `refund_unscheduled`, and `communication` catch stuck payment attempts, unscheduled approved refunds, and broken notification transports.",
             howTo: [
-              "On `http://localhost:5101/operator-cases`, inspect any seeded or live cases tied to aged `UNKNOWN` payment attempts, unscheduled refunds, or notification transport health.",
+              "On `{{adminFront}}/operator-cases`, inspect any seeded or live cases tied to aged `UNKNOWN` payment attempts, unscheduled refunds, or notification transport health.",
               "If you ran Data Lab's **Backfill Operator Cases**, verify the showcased `UNKNOWN` / reconciliation cases appear with structured context and action buttons.",
               "Verify that the `pg-workers` platform monitor test suite covers `stale_unknown`, `refund_unscheduled`, and `communication` alerts.",
             ],
@@ -1293,9 +1299,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that a fault opens exactly one case per key (never duplicating on subsequent ticks) and auto-resolves as soon as health is restored.",
             howTo: [
-              "Trigger a safe, reversible condition—for example, temporarily stop the secondary backup or object-storage daemon (or inspect an injected fault in the automated `platform_monitor` test).",
-              "Wait one 60-second monitor tick and refresh `http://localhost:5101/operator-cases` to confirm exactly ONE open case appears for that `platform.<check>` key.",
-              "Wait a second 60-second tick to prove no duplicate case is created, then restart the daemon and wait one more tick.",
+              "On a non-production staging target, trigger a safe, reversible condition—for example, temporarily stop a secondary backup or object-storage `systemd` service on `{{serverHost}}` (or inspect an injected fault in the automated `platform_monitor` test from your operator workstation / repo checkout).",
+              "Wait one 60-second monitor tick and refresh `{{adminFront}}/operator-cases` to confirm exactly ONE open case appears for that `platform.<check>` key.",
+              "Wait a second 60-second tick to prove no duplicate case is created, then restart the `systemd` service on `{{serverHost}}` and wait one more tick.",
               "Refresh `/operator-cases` (including Resolved cases) and inspect the case timeline.",
             ],
             expectedOutcome:
@@ -1308,7 +1314,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that 3 consecutive exceptions inside one check open a meta operator case without crashing the monitor worker or starving the other 13 checks.",
             howTo: [
-              "Run the targeted Platform Monitor failure-isolation unit tests in `pg-workers` from the repository root.",
+              "From your operator workstation / repo checkout, run the targeted Platform Monitor failure-isolation unit tests in `pg-workers`.",
               "Confirm the test exercises 3 consecutive probe errors and asserts that `platform.monitor_check_failed:<id>` is raised while other checks continue ticking.",
             ],
             command:
@@ -1323,8 +1329,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the in-process log sink flushes logs asynchronously without blocking HTTP traffic and that replica-safe read routes use the replica-aware read pool.",
             howTo: [
-              "Open `http://localhost:5101/merchants` (sidebar: **Onboarding → Merchants**) with DevTools → **Network** open.",
-              "Inspect the response headers on `GET /api/v1/merchants` for replica-routing metadata (`x-pg-served-by` when a read replica is configured, or primary fallback when running single-node locally).",
+              "Open `{{adminFront}}/merchants` (sidebar: **Onboarding → Merchants**) with DevTools → **Network** open.",
+              "Inspect the response headers on `GET /api/v1/merchants` for replica-routing metadata (`x-pg-served-by` when a read replica is configured, or primary fallback when running single-node).",
               "Test sending a malformed UUID to a read endpoint (e.g., `/api/v1/merchants/not-a-uuid`) to confirm it returns a clean typed 400/404 rather than a generic 500.",
             ],
             expectedOutcome:
@@ -1359,13 +1365,13 @@ export const ACTS_13_16: StoryAct[] = [
           "Audit the 5-layer production safety gate protecting the synthetic data seeder, run the deterministic `COMPACT` multi-year profile (65 merchants, 15,000 payment attempts across 3.5 years of Libyan market seasonality), verify all 50 writable database tables load cleanly across 78 foreign-key edges, read the post-seed audit proving 0 violations and exact `0.0000` ledger drift, and confirm re-running with the same seed key skips cleanly via the completion marker.",
         portal: "cli-backend",
         routePath: "backend-rs/bins/core-rs/src/synthetic_seed",
-        persona: "PLATFORM_SRE / QA_LEAD (Local CLI)",
+        persona: "PLATFORM_SRE / QA_LEAD (Staging Operator CLI)",
         requiredAuthorities: ["CLI_LOCAL_OPERATOR"],
         estimatedMinutes: 12,
         beforeYouStart: [
-          "Ensure the full local stack is running (`./scripts/codespaces-start.sh start full`) so PostgreSQL 18, Fake Rails (`http://127.0.0.1:4104`), and the Object Storage Vault (`https://127.0.0.1:4095`) are up.",
-          "Open a terminal at the repository root.",
-          "Double-check your `DATABASE_URL` points strictly to your local/sandbox PostgreSQL database (never a production database).",
+          "Confirm your non-production staging target is configured in UAT Studio's **Run Settings** and that PostgreSQL 18 (`{{postgresHost}}:{{postgresPort}}`), Fake Rails (`{{fakeRailsApi}}`), and the Object Storage Vault (`{{objectStorage}}`) are reachable.",
+          "Open a terminal on your operator workstation / repo checkout (or SSH into `{{serverHost}}` to invoke the deployed `core-rs` binary discovered via `systemd`).",
+          "Double-check your `DATABASE_URL` points strictly to your non-production / staging PostgreSQL database at `{{postgresHost}}:{{postgresPort}}` (NEVER a production database).",
         ],
         glossary: [
           {
@@ -1410,7 +1416,7 @@ export const ACTS_13_16: StoryAct[] = [
           ],
           academyRefs: ["track-platform-ops"],
           watchOutFor: [
-            "The 5-layer safety gate inspects test flags and gateway host allow-lists rather than the PostgreSQL hostname itself—always verify your `DATABASE_URL` before running locally.",
+            "The 5-layer safety gate inspects test flags and gateway host allow-lists rather than the PostgreSQL hostname itself—always verify your `DATABASE_URL` before running.",
             "Bulk inserts span 50 tables outside a single giant transaction; always use a clean test database or a fresh `SYNTHETIC_SEED_KEY`.",
           ],
         },
@@ -1422,7 +1428,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that missing or misconfigured safety flags abort the seeder immediately with a typed error before writing a single database row.",
             howTo: [
-              "From the repository root, run the synthetic seeder with `IS_TEST_SERVER=false` using the command below.",
+              "From your operator workstation / repo checkout (with `DATABASE_URL` pointed at `{{postgresHost}}:{{postgresPort}}`), run the synthetic seeder with `IS_TEST_SERVER=false` using the command below.",
               "Observe the immediate typed rejection (`SEEDER_BLOCKED_NOT_TEST_SERVER`) before any database writes occur.",
               "Optionally repeat with `FAKE_RAILS_ENABLED=false` (expect `SEEDER_BLOCKED_FAKE_RAILS_DISABLED`) or run the safety-gate unit tests via `cargo test -p core-rs synthetic_seed`.",
             ],
@@ -1438,7 +1444,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Execute the COMPACT profile (65 merchants, 8,500 payment links, 15,000 payment attempts over 3.5 years) via CLI or Data Lab.",
             howTo: [
-              "Run the COMPACT synthetic seeder command below from the repo root (or trigger **Run Multi-Year Synthetic Seeder (COMPACT)** in UAT Studio's Data Lab).",
+              "From your operator workstation / repo checkout (with `DATABASE_URL` targeting your staging PostgreSQL at `{{postgresHost}}:{{postgresPort}}`, or by triggering **Run Multi-Year Synthetic Seeder (COMPACT)** in UAT Studio's Data Lab), run the COMPACT synthetic seeder command below.",
               "Ensure Fake Rails gateways are seeded first if starting from a brand-new database.",
               "Watch the progress log step through all 9 chronological generators (`01_adminAndStaff` through `09_operatorCases`), Fake Rails sync, and encrypted Vault uploads.",
             ],
@@ -1469,7 +1475,7 @@ export const ACTS_13_16: StoryAct[] = [
             howTo: [
               "Read the final **Post-Seed Audit** section printed by the seeder run from Check 2.",
               "Confirm it reports `0` invariant violations, `0` database violations, maker ≠ checker on all seeded approvals, and exact `0.0000` double-entry ledger drift.",
-              "Optionally open **Finance → Ledger Audit & Invariant** (`http://localhost:5101/invariant`) in the Admin Portal to confirm the UI also shows `0.0000` drift.",
+              "Optionally open **Finance → Ledger Audit & Invariant** (`{{adminFront}}/invariant`) in the Admin Portal to confirm the UI also shows `0.0000` drift.",
             ],
             expectedOutcome:
               "Post-seed audit reports 0 invariant violations, 0 DB violations, 100% maker ≠ checker compliance, and exact `0.0000` ledger drift across all 19 audited tables.",
@@ -1481,8 +1487,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that generated transaction timestamps accurately reflect Libyan seasonality (Ramadan peaks, Eid troughs, Friday prayer dip, and salary-day spikes).",
             howTo: [
-              "Open the Admin Portal at `http://localhost:5101/reports/catalog` or **Finance → Profitability** and inspect the multi-year transaction volume trend.",
-              "Or inspect the seeder unit tests covering profile definitions (`COMPACT`, `STANDARD`, `STRESS`) and Tripoli seasonality curves (Ramadan 1.8x, Eid 0.55x, Friday 11:30–14:30 Tripoli window, salary spikes 1.35x).",
+              "Open the Admin Portal at `{{adminFront}}/reports/catalog` or **Finance → Profitability** and inspect the multi-year transaction volume trend.",
+              "Or, from your operator workstation / repo checkout, run the seeder unit tests below covering profile definitions (`COMPACT`, `STANDARD`, `STRESS`) and Tripoli seasonality curves (Ramadan 1.8x, Eid 0.55x, Friday 11:30–14:30 Tripoli window, salary spikes 1.35x).",
             ],
             command:
               "cd backend-rs && cargo test -p core-rs synthetic_seed",
@@ -1496,7 +1502,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that running the seeder a second time with the exact same `SYNTHETIC_SEED_KEY` skips cleanly without duplicating any rows.",
             howTo: [
-              "Re-run the exact same COMPACT seeder command with the same `SYNTHETIC_SEED_KEY=uat-studio-compact-v1`.",
+              "From your operator workstation / repo checkout, re-run the exact same COMPACT seeder command with the same `SYNTHETIC_SEED_KEY=uat-studio-compact-v1`.",
               "Observe the startup output detecting the completion marker in `platform_settings`.",
             ],
             command:
@@ -1552,7 +1558,7 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: [],
         estimatedMinutes: 12,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Admin Portal at `http://localhost:5101` as `dev-admin@payment-gateway.local`.",
+          "Confirm the deployed Admin Portal (`{{adminFront}}`) is configured in UAT Studio's **Run Settings** and sign in using an Admin staff account provisioned for your target environment.",
           "In the left sidebar under **Learning**, click **Interactive Guide** (`/guide`).",
         ],
         glossary: [
@@ -1608,7 +1614,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the Interactive Guide home, book views, and article pages render cleanly, show inline glossary popovers, and persist read completion.",
             howTo: [
-              "Open `http://localhost:5101/guide` (sidebar: **Learning → Interactive Guide**) and count the 14 listed books.",
+              "Open `{{adminFront}}/guide` (sidebar: **Learning → Interactive Guide**) and count the 14 listed books.",
               "Click into any book (`/guide/book/:bookId`) and open an article (`/guide/a/:articleId`).",
               "Hover or click an underlined glossary term inside the article body to confirm the inline definition popover opens.",
               "Mark the article as read (or scroll to completion), refresh the page, and confirm the read checkmark persists.",
@@ -1623,7 +1629,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify instant filtering across the 154-term glossary and direct deep-linking to individual definitions.",
             howTo: [
-              "Navigate to `http://localhost:5101/guide/glossary` from the Guide navigation bar.",
+              "Navigate to `{{adminFront}}/guide/glossary` from the Guide navigation bar.",
               "Confirm 154 glossary terms are indexed, then type a search keyword (such as `idempotency` or `maker`) and filter by category.",
               "Click a term's permalink (`/guide/glossary/:slug`) and reload that URL directly.",
             ],
@@ -1637,7 +1643,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that all 32 situation playbooks display decision steps, required staff permissions, and deep links to portal screens.",
             howTo: [
-              "Navigate to `http://localhost:5101/guide/playbook`.",
+              "Navigate to `{{adminFront}}/guide/playbook`.",
               "Confirm 32 operational playbooks are listed and open at least two (e.g., an incident or reconciliation playbook).",
               "Verify each playbook shows clear step-by-step actions, required authorities, and clickable portal route links.",
             ],
@@ -1651,7 +1657,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that all 25 pre-action safeguard cards render with their severity badges and individual checklist items.",
             howTo: [
-              "Navigate to `http://localhost:5101/guide/cards`.",
+              "Navigate to `{{adminFront}}/guide/cards`.",
               "Confirm 25 safeguard cards are displayed (spanning from `sg-approve-request` through `sg-place-legal-hold`, totaling 111 checks).",
               "Open two cards (such as `sg-trigger-backup` and `sg-place-legal-hold`) and inspect their severity badges and checklist copy.",
             ],
@@ -1665,7 +1671,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the edge-case encyclopedia filters cleanly across all 9 categories (concurrency, ledger, AML, webhooks, expiry, and more).",
             howTo: [
-              "Navigate to `http://localhost:5101/guide/edge-cases`.",
+              "Navigate to `{{adminFront}}/guide/edge-cases`.",
               "Confirm 140 edge cases are cataloged.",
               "Click through category filters A through I and open an entry to inspect its invariant explanation and expected failure handling.",
             ],
@@ -1679,7 +1685,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the Transform Sandbox evaluates exact decimal/string/date chains and the Crypto Lab produces deterministic HMAC and SHA-256 signatures.",
             howTo: [
-              "Navigate to `http://localhost:5101/guide/tools`.",
+              "Navigate to `{{adminFront}}/guide/tools`.",
               "Open the **Transform Sandbox** tool, enter a decimal amount (such as `125.755`) and apply a transform chain (e.g., decimal scaling/rounding or string/date formatting), then inspect the exact output.",
               "Open the **Crypto Lab** tool, enter a sample payload and signing secret, and compute the canonical HMAC-SHA256 / SHA-256 digest.",
             ],
@@ -1693,7 +1699,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify the remaining three browser simulators: double-entry balancing, checkout route filtering explanations, and payment-attempt state transitions.",
             howTo: [
-              "On `http://localhost:5101/guide/tools`, open the **Ledger Explorer** and simulate a payment posting—confirm Debits equal Credits to 4 decimal places (`0.0000` drift).",
+              "On `{{adminFront}}/guide/tools`, open the **Ledger Explorer** and simulate a payment posting—confirm Debits equal Credits to 4 decimal places (`0.0000` drift).",
               "Open the **Visible Rails Explainer**, toggle route health, limits, or canary weights, and confirm it explains exactly why each rail is shown or hidden at checkout.",
               "Open the **Attempt State Explorer** and test both legal and illegal state transitions, including the point-of-no-return boundary.",
             ],
@@ -1727,8 +1733,8 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: [],
         estimatedMinutes: 16,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local`.",
-          "If you want to start from a clean 0% learner state (or clear a 30-minute exam cooldown during testing), run the Data Lab action **Scoped Reset: Academy Progress, Exams & Certificates**.",
+          "Confirm the deployed Admin Portal (`{{adminFront}}`) is configured in UAT Studio's **Run Settings** and sign in using an Admin staff account provisioned for your target environment.",
+          "If you want to start from a clean 0% learner state (or clear a 30-minute exam cooldown during testing on a non-production environment), run the Data Lab action **Scoped Reset: Academy Progress, Exams & Certificates**.",
           "In the left sidebar under **Learning**, click **Employee Academy** (`/academy`).",
         ],
         glossary: [
@@ -1788,7 +1794,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the full Academy curriculum hierarchy loads cleanly and updates completion percentages as you answer lesson checks.",
             howTo: [
-              "Open `http://localhost:5101/academy` (sidebar: **Learning → Employee Academy**) and click **Tracks** (`/academy/tracks`).",
+              "Open `{{adminFront}}/academy` (sidebar: **Learning → Employee Academy**) and click **Tracks** (`/academy/tracks`).",
               "Verify all 8 tracks are listed, open a track (`/academy/track/:trackId`), open a module (`/academy/module/:moduleId`), and open a lesson (`/academy/lesson/:lessonId`).",
               "Answer the embedded knowledge checks at the bottom of the lesson and confirm the track completion percentage updates.",
             ],
@@ -1858,7 +1864,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the Academy Help & Drills page renders all 11 hands-on staging practice drills.",
             howTo: [
-              "Navigate to `http://localhost:5101/academy/help`.",
+              "Navigate to `{{adminFront}}/academy/help`.",
               "Scroll through the catalog of 11 live staging drills and expand at least two drills.",
             ],
             expectedOutcome:
@@ -1887,16 +1893,16 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 15.3 — Public Certificate Verification & Team Governance",
         title: "Public Certificate Verification & Security Admin Team Governance",
         narrative:
-          "Inspect an earned printable certificate on `/academy/certificate/:badgeId`, verify its opaque `publicId` anonymously on the Checkout Portal (`http://localhost:5103/verify/certificate/:publicId`) with zero authentication or staff PII exposure, then open the Security Admin Team Governance console (`/academy/team`) to export the team compliance roster and revoke a certificate—confirming an instant flip from `valid` to `revoked` on the public verifier.",
+          "Inspect an earned printable certificate on `/academy/certificate/:badgeId`, verify its opaque `publicId` anonymously on the Checkout Portal (`{{checkoutFront}}/verify/certificate/:publicId`) with zero authentication or staff PII exposure, then open the Security Admin Team Governance console (`/academy/team`) to export the team compliance roster and revoke a certificate—confirming an instant flip from `valid` to `revoked` on the public verifier.",
         portal: "admin-front",
         routePath: "/academy/team",
         persona: "SECURITY_ADMIN + Unauthenticated Public Verifier",
         requiredAuthorities: ["security:read", "security:write"],
         estimatedMinutes: 10,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`), including the Checkout Portal at `http://localhost:5103`.",
+          "Confirm both the Admin Portal (`{{adminFront}}`) and Checkout Portal (`{{checkoutFront}}`) are configured in UAT Studio's **Run Settings** and reachable.",
           "Have at least one earned certification badge from Scene 15.2 (note its `badgeId` and opaque `publicId`).",
-          "Sign in to the Admin Portal (`http://localhost:5101`) as `dev-admin@payment-gateway.local` (Security Admin), and keep a separate logged-out Incognito window ready for anonymous public verification.",
+          "Sign in to the Admin Portal (`{{adminFront}}`) using a Security Admin account provisioned for your target environment, and keep a separate logged-out Incognito window ready for anonymous public verification.",
         ],
         glossary: [
           {
@@ -1907,7 +1913,7 @@ export const ACTS_13_16: StoryAct[] = [
           {
             term: "Public Certificate Verifier",
             meaning:
-              "An unauthenticated page hosted on the Checkout Portal (`http://localhost:5103/verify/certificate/:publicId`) that returns only certificate status (`valid`, `expired`, or `revoked`), holder name, track title, and issue/expiry dates.",
+              "An unauthenticated page hosted on the Checkout Portal (`{{checkoutFront}}/verify/certificate/:publicId`) that returns only certificate status (`valid`, `expired`, or `revoked`), holder name, track title, and issue/expiry dates.",
           },
           {
             term: "Team Governance Console (`/academy/team`)",
@@ -1948,7 +1954,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that an earned badge renders a formal printable A4 certificate displaying holder name, track title, badge ID, opaque `publicId`, and issue/expiry dates.",
             howTo: [
-              "From `http://localhost:5101/academy`, click one of your earned certification badges to open `/academy/certificate/:badgeId`.",
+              "From `{{adminFront}}/academy`, click one of your earned certification badges to open `/academy/certificate/:badgeId`.",
               "Verify that holder name, track title, badge ID, opaque `publicId`, and issued/expiry timestamps all display accurately.",
               "Copy the `publicId` (or click the verification link) and open browser Print Preview briefly to verify clean A4 certificate layout.",
             ],
@@ -1960,11 +1966,11 @@ export const ACTS_13_16: StoryAct[] = [
             kind: "ROUTE",
             label: "Verify the opaque publicId anonymously on Checkout Portal",
             detail:
-              "Verify that an unauthenticated browser can confirm certificate validity on `http://localhost:5103/verify/certificate/:publicId` without logging in.",
+              "Verify that an unauthenticated browser can confirm certificate validity on `{{checkoutFront}}/verify/certificate/:publicId` without logging in.",
             howTo: [
               "Open a logged-out Incognito/Private browser window.",
-              "Navigate to `http://localhost:5103/verify/certificate/<YOUR_PUBLIC_ID>` (replacing `<YOUR_PUBLIC_ID>` with the `publicId` copied in Check 1).",
-              "Also test a bogus ID such as `http://localhost:5103/verify/certificate/nonexistent-test-id` to confirm safe not-found handling.",
+              "Navigate to `{{checkoutFront}}/verify/certificate/<YOUR_PUBLIC_ID>` (replacing `<YOUR_PUBLIC_ID>` with the `publicId` copied in Check 1).",
+              "Also test a bogus ID such as `{{checkoutFront}}/verify/certificate/nonexistent-test-id` to confirm safe not-found handling.",
             ],
             expectedOutcome:
               "The valid `publicId` displays status `valid` with holder name, track title, and dates (zero login prompts); an unknown ID displays a clean not-found state.",
@@ -1976,8 +1982,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that non-Security-Admin staff are denied access (HTTP 403) while Security Admins load the full team compliance roster.",
             howTo: [
-              "In your Security Admin browser (`dev-admin@payment-gateway.local`), open `http://localhost:5101/academy/team` and confirm the staff certification matrix loads cleanly.",
-              "If you have a non-Security-Admin staff account (or test via API with a non-Security-Admin token), attempt to open `/academy/team` or `GET /api/v1/academy/team`.",
+              "In your Security Admin browser, open `{{adminFront}}/academy/team` and confirm the staff certification matrix loads cleanly.",
+              "If you have a non-Security-Admin staff account provisioned in your target environment (or test via API with a non-Security-Admin token), attempt to open `/academy/team` or `GET /api/v1/academy/team`.",
             ],
             expectedOutcome:
               "Non-Security-Admin accounts receive HTTP 403 / access denied; Security Admins see the complete staff certification matrix.",
@@ -1989,7 +1995,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that clicking Export on `/academy/team` downloads a valid compliance spreadsheet with staff progress and certificate expiry dates.",
             howTo: [
-              "On `http://localhost:5101/academy/team`, click **Export** (choose CSV or Excel `.xlsx`).",
+              "On `{{adminFront}}/academy/team`, click **Export** (choose CSV or Excel `.xlsx`).",
               "Wait for the file to download and open it to inspect the columns.",
             ],
             expectedOutcome:
@@ -2002,9 +2008,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that revoking an active certificate flips the anonymous public verifier immediately from `valid` to `revoked`.",
             howTo: [
-              "On `http://localhost:5101/academy/team`, locate your test certificate and click **Revoke**.",
+              "On `{{adminFront}}/academy/team`, locate your test certificate and click **Revoke**.",
               "Enter a revocation reason in the confirmation dialog and submit (`POST /api/v1/academy/certificates/:identifier/revoke`).",
-              "Switch to your Incognito window at `http://localhost:5103/verify/certificate/<YOUR_PUBLIC_ID>` and reload the page.",
+              "Switch to your Incognito window at `{{checkoutFront}}/verify/certificate/<YOUR_PUBLIC_ID>` and reload the page.",
             ],
             expectedOutcome:
               "Revocation succeeds immediately, and reloading the public verifier flips the status badge from `valid` to `revoked` with zero cache delay.",
@@ -2016,11 +2022,11 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that revocation is recorded immutably in `/audit-logs` and that the raw public verification JSON omits all internal staff PII.",
             howTo: [
-              "Open **Governance → Audit Log** (`http://localhost:5101/audit-logs`) and verify an audit entry shows the revoking Security Admin, certificate identifier, and revocation reason.",
+              "Open **Governance → Audit Log** (`{{adminFront}}/audit-logs`) and verify an audit entry shows the revoking Security Admin, certificate identifier, and revocation reason.",
               "Run the `curl` command below (replacing `<YOUR_PUBLIC_ID>`) and inspect every JSON field returned by the public verifier endpoint.",
             ],
             command:
-              "curl -sS http://127.0.0.1:4103/api/v1/academy/verify/<YOUR_PUBLIC_ID>",
+              "curl -k -sS \"{{checkoutApi}}/api/v1/verify/certificate/<YOUR_PUBLIC_ID>\"",
             expectedOutcome:
               "An immutable audit row records the revocation details, and the public API JSON contains ONLY public certificate summary fields (zero `email`, `userId`, or `roles` fields).",
           },
@@ -2054,9 +2060,9 @@ export const ACTS_13_16: StoryAct[] = [
         requiredAuthorities: [],
         estimatedMinutes: 12,
         beforeYouStart: [
-          "Ensure the full stack is running (`./scripts/codespaces-start.sh start full`) and sign in to the Merchant Portal at `http://localhost:5102` as `dev-merchant@payment-gateway.local`.",
+          "Confirm the deployed Merchant Portal (`{{merchantFront}}`) is configured in UAT Studio's **Run Settings** and sign in using a Merchant account provisioned for your target environment.",
           "In the Merchant Portal sidebar under **Overview**, notice **Merchant Guide** (`/portal/guide`) and **Developer API Guide** (`/portal/guide/developers`).",
-          "Keep a terminal open at the repository root to run the `companion-app` snapshot integrity, typecheck, test, and build gate.",
+          "Keep a terminal open on your operator workstation / repo checkout to run the `companion-app` snapshot integrity, typecheck, test, and build release gate.",
         ],
         glossary: [
           {
@@ -2111,7 +2117,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the Merchant Guide displays the First-5 checklist and all 10 merchant operations chapters cleanly in English and Arabic.",
             howTo: [
-              "Open `http://localhost:5102/portal/guide` (sidebar: **Overview → Merchant Guide**).",
+              "Open `{{merchantFront}}/portal/guide` (sidebar: **Overview → Merchant Guide**).",
               "Inspect the **First-5** onboarding checklist at the top of the page.",
               "Click through the 10 operations chapters (**M-01** through **M-10**) and toggle the portal language between English and Arabic to verify bilingual layout and deep links.",
             ],
@@ -2125,7 +2131,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `/portal/guide/developers` documents API authentication, payment link creation, webhooks, idempotency, and sandbox testing.",
             howTo: [
-              "Click **Overview → Developer API Guide** (`http://localhost:5102/portal/guide/developers`).",
+              "Click **Overview → Developer API Guide** (`{{merchantFront}}/portal/guide/developers`).",
               "Inspect all 5 developer chapters (**D-01** through **D-05**).",
               "Verify endpoint paths, required headers (`Authorization: Bearer ...`, `Idempotency-Key`), and JSON error envelopes match the Merchant Edge API.",
             ],
@@ -2153,7 +2159,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the Developer API Studio generates copy-pasteable request snippets across TypeScript, PHP, Python, and cURL.",
             howTo: [
-              "On `http://localhost:5102/portal/guide/developers`, open the **Code Generator** workbench.",
+              "On `{{merchantFront}}/portal/guide/developers`, open the **Code Generator** workbench.",
               "Select an endpoint (such as Create Payment Link) and click through the **TypeScript**, **PHP**, **Python**, and **cURL** tabs.",
               "Click **Copy** on one snippet and inspect that it includes proper `Authorization: Bearer` and `Idempotency-Key` headers.",
             ],
@@ -2167,7 +2173,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that the interactive webhook verifier passes valid signed payloads and pinpoints the exact failed check on tampered bodies or expired timestamps.",
             howTo: [
-              "On `http://localhost:5102/portal/guide/developers`, open the **Standard Webhooks Workbench**.",
+              "On `{{merchantFront}}/portal/guide/developers`, open the **Standard Webhooks Workbench**.",
               "Load the sample valid payload (or paste a real `whsec_` secret, `webhook-id`, `webhook-timestamp`, and `webhook-signature`) and click **Verify**—confirm all 6 checks turn green.",
               "Modify a single character in the JSON body and re-verify (confirm the HMAC signature check fails).",
               "Change `webhook-timestamp` to an old timestamp (> 5 minutes old) and re-verify (confirm the timestamp skew check fails).",
@@ -2182,7 +2188,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Execute the `companion-app` verification gate to confirm canonical snapshot parity, zero leakage of the 224-question official exam bank, and a clean production build.",
             howTo: [
-              "Open a terminal at the repository root (or run **Verify Companion App Snapshot & Zero Exam Leak** in Data Lab).",
+              "From your operator workstation / repo checkout, open a terminal at the repository root (or run **Verify Companion App Snapshot & Zero Exam Leak** in Data Lab).",
               "Run the complete `companion-app` verification command below.",
               "Confirm `content:check`, `typecheck`, `bun test`, and `bun run build` all pass with exit code 0.",
             ],
@@ -2227,16 +2233,16 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 16.1 — Automated Codegen, Route Policy & Golden Vector Gates",
         title: "Automated Codegen, Route Policy, Migration Lint & 148 Golden Vector Gates",
         narrative:
-          "Run the full suite of deterministic CI verification gates from your terminal or Data Lab: live PostgreSQL 18 schema codegen check, route-policy coverage check, SQL migration linter, SHA-256 golden-vector manifest verification, byte-exact 31-artefact report transcript tests, Rust workspace formatting/clippy/tests, and canonical `project-design` documentation checks.",
+          "Run the full suite of deterministic release verification gates from your operator workstation / repo checkout (and verify route-policy and migration lint directly against the deployed binary on `{{serverHost}}`): live PostgreSQL 18 schema codegen check, route-policy coverage check, SQL migration linter, SHA-256 golden-vector manifest verification, byte-exact 31-artefact report transcript tests, Rust workspace formatting/clippy/tests, and canonical `project-design` documentation checks.",
         portal: "cli-backend",
         routePath: "backend-rs/tools",
-        persona: "PRINCIPAL_ENGINEER (Local CLI)",
+        persona: "PRINCIPAL_ENGINEER (Workstation CI / Deployed Server Audit)",
         requiredAuthorities: ["CLI_LOCAL_OPERATOR"],
         estimatedMinutes: 15,
         beforeYouStart: [
-          "Ensure PostgreSQL 18 and Redis are running with migrations applied (`./scripts/codespaces-start.sh start full` starts and migrates everything automatically).",
-          "Open a terminal at the repository root.",
-          "Confirm `cargo`, `sha256sum`, and `bun` are available on your PATH.",
+          "These release-gate checks run from your operator workstation / repo checkout (with `cargo`, `sha256sum`, and `bun` installed on your PATH) and against the deployed binary on `{{serverHost}}`.",
+          "Ensure your workstation's `DATABASE_URL` and `REDIS_URL` can reach PostgreSQL 18 (`{{postgresHost}}:{{postgresPort}}`) and Redis (`{{redisHost}}:{{redisPort}}`) with migrations applied for DB-backed checks (`schema codegen --check` and DB-gated tests).",
+          "Open a terminal at the repository root on your operator workstation.",
         ],
         glossary: [
           {
@@ -2290,7 +2296,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that generated Rust database models, enums, metadata, and report catalogs are 100% in sync with the live migrated schema.",
             howTo: [
-              "From the repository root (or via Data Lab **Verify Rust Codegen Against Live PostgreSQL**), run the command below.",
+              "From your operator workstation / repo checkout (with `DATABASE_URL` pointing to PostgreSQL 18 at `{{postgresHost}}:{{postgresPort}}`, or via Data Lab **Verify Rust Codegen Against Live PostgreSQL**), run the command below.",
               "Confirm it exits 0 with zero drift reported.",
             ],
             command:
@@ -2305,11 +2311,11 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that every mounted `core-rs` route has an explicit security policy in `routes-policy.json` and that all PostgreSQL migrations pass linting.",
             howTo: [
-              "From the repository root (or via Data Lab **Verify Core & Edge Route Policy**), run both `routes check` and `migrate lint` using the command below.",
-              "Confirm both checks exit 0 with zero uncovered routes or migration lint violations.",
+              "To verify the exact `core-rs` binary deployed on `{{serverHost}}`, SSH into `{{serverHost}}` (`ssh <user>@{{serverHost}}`) and run the command below (which discovers the deployed binary path dynamically via `systemd`), or from your operator workstation / repo checkout run `cd backend-rs && cargo run -p core-rs -- routes check && cargo run -p core-rs -- migrate lint` (or Data Lab **Verify Core & Edge Route Policy**).",
+              "Confirm both `routes check` and `migrate lint` exit 0 with zero uncovered routes or migration lint violations.",
             ],
             command:
-              "cd backend-rs && cargo run -p core-rs -- routes check && cargo run -p core-rs -- migrate lint",
+              "# Run after: ssh <user>@{{serverHost}}\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCORE_BIN=$(systemctl cat \"$UNIT\" | sed -n 's/^ExecStart=//p' | tail -n1 | awk '{print $1}')\nsudo \"$CORE_BIN\" routes check && sudo \"$CORE_BIN\" migrate lint",
             expectedOutcome:
               "Both commands exit 0, proving 100% route-policy coverage (authority, guard, audit class) and clean PostgreSQL migrations.",
           },
@@ -2320,7 +2326,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that none of the frozen cryptographic, money-rounding, webhook, vault, `pgos1`, cursor, or audit-hash golden vector files were tampered with.",
             howTo: [
-              "From the repository root (or via Data Lab **Verify All Frozen Golden Vectors & Snapshots**), run the `sha256sum` manifest check below.",
+              "From your operator workstation / repo checkout (or via Data Lab **Verify All Frozen Golden Vectors & Snapshots**), run the `sha256sum` manifest check below.",
               "Confirm every line prints `: OK` and the command exits 0.",
             ],
             command:
@@ -2335,7 +2341,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that all 31 frozen report transcripts, chrome transcripts, schema catalogs, and migration prompt fixtures reproduce byte-for-byte.",
             howTo: [
-              "From the repository root (or via Data Lab **Verify 31 Report & Chrome Transcript Artefacts**), run the command below.",
+              "From your operator workstation / repo checkout (or via Data Lab **Verify 31 Report & Chrome Transcript Artefacts**), run the command below.",
               "Confirm every test passes with exit code 0.",
             ],
             command:
@@ -2350,8 +2356,8 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify zero formatting diffs, zero Clippy warnings across all targets, and 100% passing unit and integration tests across the entire workspace.",
             howTo: [
-              "From the repository root, run the full Rust quality gate command below.",
-              "Note any DB-gated suites that require PostgreSQL 18 and Redis (which execute automatically when `DATABASE_URL` and `REDIS_URL` are reachable).",
+              "From your operator workstation / repo checkout, run the full Rust quality gate command below.",
+              "Note any DB-gated suites that require PostgreSQL 18 (`{{postgresHost}}:{{postgresPort}}`) and Redis (`{{redisHost}}:{{redisPort}}`), which execute automatically when `DATABASE_URL` and `REDIS_URL` are reachable.",
             ],
             command:
               "cd backend-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
@@ -2365,7 +2371,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Confirm generated canonical design docs and appendices are completely up to date and pass link/schema validation.",
             howTo: [
-              "From the repository root, run the `project-design` build and check scripts below.",
+              "From your operator workstation / repo checkout, run the `project-design` build and check scripts below.",
               "Confirm both exit 0 with zero stale generated files.",
             ],
             command:
@@ -2401,17 +2407,17 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 16.2 — pgctl Deployment, Worker Controls & Live-Shadow Smoke",
         title: "pgctl Deployment, Worker Pause Controls & Release Live-Shadow Smoke",
         narrative:
-          "Verify the `pgctl` release-management CLI (`config validate`, signed release bundle workflow, and local smoke checks), test runtime worker controls (`WORKER_DISABLED` at boot plus pause/resume in the Admin Portal), run the live-shadow smoke runner (`bun backend-rs/tools/live/run.ts`) against release binaries on isolated scratch PostgreSQL 18 + Redis databases, inspect post-smoke ledger invariants, and confirm mTLS and secret-redaction boundaries.",
+          "Verify the deployed fleet on `{{serverHost}}` and the `pgctl` release-management CLI (`pgctl status`, `config validate`, and signed release bundle workflow), test runtime worker controls (`WORKER_DISABLED` at boot plus pause/resume in the Admin Portal), run the live-shadow smoke runner (`bun backend-rs/tools/live/run.ts`) from your operator workstation / repo checkout against release binaries on isolated scratch PostgreSQL 18 + Redis databases, inspect post-smoke ledger invariants, and confirm mTLS and secret-redaction boundaries.",
         portal: "cli-backend",
         routePath: "backend-rs/tools/live/run.ts",
-        persona: "PRINCIPAL_ENGINEER (Local CLI)",
+        persona: "PRINCIPAL_ENGINEER (Deployed Server + Workstation CI)",
         requiredAuthorities: ["CLI_LOCAL_OPERATOR"],
         estimatedMinutes: 15,
         beforeYouStart: [
-          "Ensure PostgreSQL 18, Redis, and the local stack are running (`./scripts/codespaces-start.sh start full`).",
-          "Open a terminal at the repository root.",
-          "For Check 4 (live-shadow smoke against release binaries), make sure release binaries are compiled (`cd backend-rs && cargo build --release`) if not already built.",
-          "Have the Admin Portal (`http://localhost:5101/system/jobs-outbox`) open as `dev-admin@payment-gateway.local` for testing Runtime Workers pause/resume.",
+          "Confirm your deployed target environment endpoints (`{{adminFront}}`, `{{adminApi}}`, `{{merchantApi}}`, `{{checkoutApi}}`, `{{fakeRailsApi}}`, `{{coreLive}}`, `{{coreSandbox}}`, `{{backupDaemon}}`, `{{objectStorage}}`, and `{{serverHost}}`) are configured in UAT Studio's **Run Settings**.",
+          "Have SSH access to `{{serverHost}}` and the path to your environment's `pgctl.toml` for deployed service and config checks.",
+          "For Checks 4–6 (live-shadow smoke against compiled release binaries), use your operator workstation / repo checkout with release binaries built (`cd backend-rs && cargo build --release`) if not already built.",
+          "Have the Admin Portal (`{{adminFront}}/system/jobs-outbox`) open using an Admin account provisioned for your target environment for testing Runtime Workers pause/resume.",
         ],
         glossary: [
           {
@@ -2444,9 +2450,9 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Proves that the exact release binaries—not just dev builds—boot cleanly from validated config, honor runtime worker controls, enforce mTLS boundaries, and preserve 0.0000 ledger balance under real end-to-end traffic.",
           underTheHood:
-            "`pgctl` renders runtime configuration from `pgctl.toml`, packages/signs/verifies `.tar.zst` releases, and supervises `core-rs` (Live `:4000` / Sandbox `:4005`), the 3 edge services (`:4101`/`:4102`/`:4103`), `fake-rails-rs` (`:4104`), `backup-daemon-rs` (`:4090`), and `object-storage-daemon-rs` (`:4095`). `backend-rs/tools/live/run.ts` spins up isolated `pgw_shadow*` databases and tests the release binaries end-to-end over real mTLS channels.",
+            "`pgctl` renders runtime configuration from `pgctl.toml`, packages/signs/verifies `.tar.zst` releases, and supervises `core-rs` (Live `{{coreLive}}` / Sandbox `{{coreSandbox}}`), the 3 edge services (`{{adminApi}}`, `{{merchantApi}}`, `{{checkoutApi}}`), `fake-rails-rs` (`{{fakeRailsApi}}`), `backup-daemon-rs` (`{{backupDaemon}}`), and `object-storage-daemon-rs` (`{{objectStorage}}`). `backend-rs/tools/live/run.ts` spins up isolated `pgw_shadow*` databases and tests the release binaries end-to-end over real mTLS channels.",
           keyInvariants: [
-            "Dedicated `core-rs` planes run on Live `:4000` and Sandbox `:4005`, with edge BFFs on `:4101` (Admin), `:4102` (Merchant), and `:4103` (Checkout).",
+            "Dedicated `core-rs` planes serve Live (`{{coreLive}}`) and Sandbox (`{{coreSandbox}}`), with edge BFFs at `{{adminApi}}` (Admin), `{{merchantApi}}` (Merchant), and `{{checkoutApi}}` (Checkout).",
             "`WORKER_DISABLED` removes listed workers from `/health` at boot, while singleton advisory leases ensure background jobs drain exactly once across nodes.",
             "Live-shadow smoke requests match every documented status code, error envelope, and exact 4-decimal money string.",
             "Post-smoke scratch databases maintain 0.0000 drift across ledger shards and balanced journal totals.",
@@ -2461,18 +2467,17 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act16-s02-c1",
             kind: "PARITY",
-            label: "Verify stack smoke health and pgctl CLI availability",
+            label: "Verify deployed fleet health across systemd units, edges, daemons, and pgctl status",
             detail:
-              "Verify that every core, edge, Fake Rails, backup, and object-storage listener is healthy and that `pgctl` responds cleanly.",
+              "Verify that every deployed `systemd` unit on `{{serverHost}}` and every core, edge, Fake Rails, backup, and object-storage endpoint reports healthy, and that `pgctl` status succeeds.",
             howTo: [
-              "Run the local stack smoke check and `pgctl --help` from the repository root using the command below.",
-              "Verify every service listener (Core `:4000`/`:4005`, Edges `:4101`/`:4102`/`:4103`, Fake Rails `:4104`, Backup `:4090`, Object Storage `:4095`) reports healthy.",
-              "If testing `pgctl`'s standalone local profile directly, you can also run `cd backend-rs && cargo run -p pgctl -- local smoke`.",
+              "Run the SSH health check below against `{{serverHost}}` to list all running `pg-*` `systemd` services and probe the deployed edge endpoints (`{{adminApi}}`, `{{merchantApi}}`, `{{checkoutApi}}`, `{{fakeRailsApi}}`) plus the mTLS Backup (`{{backupDaemon}}`) and Object Storage (`{{objectStorage}}`) daemons using credentials discovered dynamically from `systemd`.",
+              "From your operator workstation / repo checkout (with your environment's `pgctl.toml`), also run `pgctl status --config <path/to/pgctl.toml>` (or `cd backend-rs && cargo run -p pgctl -- status --config <path/to/pgctl.toml>`) to verify fleet status.",
             ],
             command:
-              "./scripts/codespaces-start.sh smoke && cd backend-rs && cargo run -p pgctl -- --help",
+              "# Run after: ssh <user>@{{serverHost}}\nsystemctl list-units --type=service 'pg-*' --no-pager\nfor url in \"{{adminApi}}/health\" \"{{merchantApi}}/health\" \"{{checkoutApi}}/health\" \"{{fakeRailsApi}}/health\"; do\n  echo \"=== $url ===\"\n  curl -k -sf \"$url\" && echo \"\"\ndone\nUNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nBCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=backup-client-cert://p' | tail -n1)\nBKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=backup-client-key://p' | tail -n1)\nOCERT=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=obj-client-cert://p' | tail -n1)\nOKEY=$(systemctl cat \"$UNIT\" | sed -n 's/^LoadCredential=obj-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nBACKUP_URL=$(sudo grep -h '^BACKUP_DAEMON_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nOBJ_URL=$(sudo grep -h '^OBJECT_STORAGE_DAEMON_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nsudo curl -sf --cacert \"$CA\" --cert \"$BCERT\" --key \"$BKEY\" \"${BACKUP_URL:-{{backupDaemon}}}/health\" && echo \"\"\nsudo curl -sf --cacert \"$CA\" --cert \"$OCERT\" --key \"$OKEY\" \"${OBJ_URL:-{{objectStorage}}}/v1/health\" && echo \"\"",
             expectedOutcome:
-              "The smoke script exits 0 with all service listeners answering healthy, and `pgctl --help` prints all config, release, and local management subcommands.",
+              "Every deployed `pg-*` `systemd` unit is active/running, all edge and mTLS daemon health probes return HTTP 200 healthy, and `pgctl status` reports the fleet online.",
           },
           {
             id: "act16-s02-c2",
@@ -2481,11 +2486,11 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `pgctl config validate` passes with zero errors and confirm the release build, sign, and verify commands.",
             howTo: [
-              "Run `pgctl config validate` (or inspect `pgctl release --help`) using the command below.",
-              "When building a full release artefact in a release environment, run `cargo run -p pgctl -- release build --out /tmp/pg-release`, followed by `release sign` and `release verify` against the generated `.tar.zst` archive.",
+              "From your operator workstation / repo checkout, validate your environment's `pgctl.toml` with `pgctl config validate --file <path/to/pgctl.toml>` and inspect `pgctl release --help` using the command below.",
+              "When cutting a release artefact from your operator workstation / CI pipeline, run `cargo run -p pgctl -- release build --out /tmp/pg-release`, followed by `release sign` and `release verify` against the generated `.tar.zst` archive.",
             ],
             command:
-              "cd backend-rs && cargo run -p pgctl -- config validate && cargo run -p pgctl -- release --help",
+              "cd backend-rs && cargo run -p pgctl -- config validate --file \"${PGCTL_CONFIG:-pgctl.toml}\" && cargo run -p pgctl -- release --help",
             expectedOutcome:
               "`config validate` reports zero configuration errors, and the release pipeline builds, signs, and verifies the archive, manifest, SBOM, and minisign signature cleanly.",
           },
@@ -2496,9 +2501,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that operators can disable a worker at boot via `WORKER_DISABLED` and temporarily pause/resume a running worker from the Admin Portal.",
             howTo: [
-              "Open **Operations → Jobs & Outbox** (`http://localhost:5101/system/jobs-outbox`) and click the **Runtime Workers** tab.",
+              "Open **Operations → Jobs & Outbox** (`{{adminFront}}/system/jobs-outbox`) and click the **Runtime Workers** tab.",
               "Pick a non-critical worker (or `BackgroundJobWorker`), click **Pause** for a short duration (`pausedUntil`), confirm its status badge shows Paused, and then click **Resume** to restore normal ticking.",
-              "Optional CLI check: when starting a secondary `core-rs` process with `WORKER_DISABLED=BackgroundJobWorker`, confirm `/health` omits `BackgroundJobWorker` on that node while the remaining node drains jobs exactly once.",
+              "Optional deployed-unit check: SSH into `{{serverHost}}` and inspect `systemctl cat` on your running `pg-core-back*` unit to verify environment configuration; when starting a secondary `core-rs` node with `WORKER_DISABLED=BackgroundJobWorker`, confirm `/health` omits `BackgroundJobWorker` on that node while the remaining node drains jobs exactly once.",
             ],
             expectedOutcome:
               "Paused workers halt ticking until `pausedUntil` or manual Resume, and `WORKER_DISABLED` omits the named worker cleanly from `/health` without double-processing jobs across nodes.",
@@ -2510,7 +2515,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Execute the end-to-end live-shadow smoke runner against compiled release binaries on isolated scratch databases.",
             howTo: [
-              "Ensure release binaries exist under `backend-rs/target/release` (build first with `cd backend-rs && cargo build --release` if needed).",
+              "From your operator workstation / repo checkout, ensure release binaries exist under `backend-rs/target/release` (build first with `cd backend-rs && cargo build --release` if needed).",
               "Run the live-shadow smoke command below from the repository root (or via Data Lab **Run Rust Live-Shadow Smoke (Release Binaries)**).",
               "Wait for the runner to bootstrap scratch `pgw_shadow*` databases, mint internal mTLS certs, drive the full request matrix, and print the summary.",
             ],
@@ -2525,7 +2530,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Confirm that after the live-shadow smoke completes, the scratch databases maintain exact 0.0000 ledger balance and valid outbox event envelopes.",
             howTo: [
-              "Run the live-shadow smoke with `--keep-db` using the command below so the scratch `pgw_shadow*` databases stay available for inspection.",
+              "From your operator workstation / repo checkout, run the live-shadow smoke with `--keep-db` using the command below so the scratch `pgw_shadow*` databases stay available for inspection.",
               "Inspect `gl_account_shards`, `journal_entries` / `journal_lines`, and `outbox_events` in the printed scratch database (or review the post-run invariant checks in `report.md`).",
               "Drop the temporary `pgw_shadow*` databases when finished.",
             ],
@@ -2540,9 +2545,9 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Verify that `core-rs` rejects unauthenticated or wrong-CN mTLS callers with HTTP 403 and never leaks card PANs, CVVs, or secrets in error bodies or logs.",
             howTo: [
-              "Inspect the `guards` section of the live-shadow smoke report from Check 4 (or run `bun backend-rs/tools/live/run.ts --only guards`).",
+              "From your operator workstation / repo checkout, inspect the `guards` section of the live-shadow smoke report from Check 4 (or run `bun backend-rs/tools/live/run.ts --only guards`).",
               "Verify that calling an internal `core-rs` route without a valid client certificate—or using the wrong service certificate CN—returns HTTP 403.",
-              "Verify that malformed or failed payment requests never echo card PAN, CVV, KMS keys, or raw database URLs in HTTP error envelopes or service logs.",
+              "Verify against the deployed services on `{{serverHost}}` (using `journalctl -u` on running `pg-*` units) and error responses from `{{adminApi}}`, `{{merchantApi}}`, and `{{checkoutApi}}` that malformed or failed payment requests never echo card PAN, CVV, KMS keys, or raw database URLs.",
             ],
             command: "bun backend-rs/tools/live/run.ts --only guards",
             expectedOutcome:
@@ -2559,7 +2564,7 @@ export const ACTS_13_16: StoryAct[] = [
         dataActionIds: ["cli-live-shadow-smoke"],
         rustParity: {
           status: "CLI_GATE",
-          note: "Verified by `./scripts/codespaces-start.sh smoke`, `pgctl config validate`, and the live-shadow smoke runner `bun backend-rs/tools/live/run.ts` against release binaries.",
+          note: "Verified by deployed `systemd`/`pgctl status` fleet health checks on `{{serverHost}}`, `pgctl config validate`, and the live-shadow smoke runner `bun backend-rs/tools/live/run.ts` against compiled release binaries.",
         },
       },
       {
@@ -2677,7 +2682,7 @@ export const ACTS_13_16: StoryAct[] = [
               "Confirm that every governance approval subject executes atomically with maker ≠ checker and that unknown subject types fail closed with HTTP 409.",
             howTo: [
               "Review your approved maker-checker items across prior acts (commerce, finance, compliance, backup policy, storage legal-hold lift, gateway, and Evolution v2 controls).",
-              "Run the governance executor tests below from the repository root to verify atomic execution across every subject family and confirm unknown subjects return HTTP 409 `NO_EXECUTABLE_SUBJECT` with zero state mutation.",
+              "From your operator workstation / repo checkout, run the governance executor tests below to verify atomic execution across every subject family and confirm unknown subjects return HTTP 409 `NO_EXECUTABLE_SUBJECT` with zero state mutation.",
             ],
             command: "cd backend-rs && cargo test -p pg-gov-exec",
             expectedOutcome:
