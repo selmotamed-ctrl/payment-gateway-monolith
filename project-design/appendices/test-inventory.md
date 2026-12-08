@@ -54,7 +54,7 @@
 | `backend-rs/crates/pg-db/tests/golden_cursor.rs` | 128 | 2 |
 | `backend-rs/crates/pg-db/tests/live_pg.rs` | 650 | 9 |
 | `backend-rs/crates/pg-db/tests/require_live_services.rs` | 46 | 1 |
-| `backend-rs/crates/pg-deploy-config/src/import_env.rs` | 4629 | 24 |
+| `backend-rs/crates/pg-deploy-config/src/import_env.rs` | 4649 | 25 |
 | `backend-rs/crates/pg-deploy-config/src/lib.rs` | 257 | 5 |
 | `backend-rs/crates/pg-deploy-config/src/model.rs` | 2765 | 13 |
 | `backend-rs/crates/pg-deploy-config/src/ports.rs` | 180 | 3 |
@@ -992,4 +992,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **986**
-- Total literal test declarations: **6445**
+- Total literal test declarations: **6446**
