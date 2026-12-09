@@ -89,7 +89,7 @@ A host that terminates public vhosts should set `public_ip`; the verification pl
 - `url` for an external database (a secret reference, it carries a password);
 - `pgbouncer` and its port/pool limits. The transaction pool serves application traffic and the session alias `pgw_session` serves leader election and migrations;
 - `leader_election_url`, an explicit session-safe endpoint for an external pooler;
-- `tls` (a managed cluster is `hostssl`-only, so it must be true), `pg_version` (18), `pg_data_dir`, `pg_audit_data_dir`, `pg_io_method`, `pg_ram_gb`, `pg_replica_rebuild`.
+- `tls` (a managed cluster is `hostssl`-only, so it must be true), `pg_version` (18), `pg_data_dir`, `pg_audit_data_dir`, `pg_io_method`, `pg_ram_gb`, `pg_replica_rebuild`. `.env` `PG_RAM_GB` sets both the resource-plan RAM hint and `storage.postgres.ram_gb`, so it sizes the generated `postgresql.conf` (on a 4 GiB single box use `PG_RAM_GB=4`, `PG_MAX_CONNECTIONS=150`, `PG_WORK_MEM_MB=8`).
 
 `[audit_database]` and `[log_database]` each carry `manage_via_ssh`, `name`, `user`, `password` and SSH defaults; the log database also carries `retention_months`. `[redis]` carries `enabled`, `host`, `port`, `db`, `tls`, `password`, `manage_via_ssh`, `maxmemory` and SSH defaults. A production Redis link must use TLS (`REDIS_TLS_REQUIRED_IN_PRODUCTION`).
 

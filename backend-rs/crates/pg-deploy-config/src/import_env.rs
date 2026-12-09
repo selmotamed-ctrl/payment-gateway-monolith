@@ -1811,7 +1811,11 @@ fn import_database(
         };
     }
     if let Some(value) = take_u16(reader, "PG_RAM_GB", problems) {
+        // One knob sizes both the resource plan and the generated `postgresql.conf`. Without the
+        // storage override the provisioner falls back to its 32 GB reference profile (8 GB
+        // shared_buffers) on a small box, which is unsafe.
         config.database.pg_ram_gb = Some(value);
+        config.storage.postgres.ram_gb = Some(u32::from(value));
     }
     if let Some(value) = take_bool(reader, "PG_REPLICA_REBUILD", problems) {
         config.database.pg_replica_rebuild = value;
@@ -4502,6 +4506,22 @@ EMPTY=
         assert!(!serde_json::to_string(config)
             .expect("serialisable")
             .contains("s3cret"));
+    }
+
+    #[test]
+    fn pg_ram_gb_sizes_the_generated_postgresql_conf() {
+        let outcome = import_env_detailed(&env(&[("PG_RAM_GB", "4")]));
+        assert_eq!(outcome.config.database.pg_ram_gb, Some(4));
+        assert_eq!(outcome.config.storage.postgres.ram_gb, Some(4));
+        assert!(
+            !crate::problem::has_errors(&outcome.problems),
+            "{:?}",
+            outcome.problems
+        );
+
+        // The default (unset) keeps the provisioner's reference-profile fallback.
+        let default = import_env_detailed(&env(&[]));
+        assert_eq!(default.config.storage.postgres.ram_gb, None);
     }
 
     #[test]
