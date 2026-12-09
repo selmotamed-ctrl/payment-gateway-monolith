@@ -17,19 +17,19 @@ Mode: QUICK CHANGE
 ### What QUICK CHANGE skips
 
 - broad unit/integration/e2e suites, `cargo test --workspace`, Vitest/Playwright runs;
-- `cargo clippy`, full typechecks, lint gates, UI audit and icon gates;
+- `cargo clippy`, full workspace typechecks, lint gates, UI audit and icon gates;
 - benchmarks, stress runs and benchmark reports;
-- `project-design` regeneration, parts edits and `TRACKER.md` entries, unless the user asks;
-- full release verification beyond what the deploy engine already performs.
+- `project-design` regeneration, `project-design/parts/**` edits and `project-design/TRACKER.md` entries, unless the user asks;
+- committing (`git commit`) and deploying (`deploy.sh` / `pgctl`), unless the user explicitly instructs it.
 
 ### What QUICK CHANGE still does
 
-- read the relevant code and make the requested change;
-- keep the non-negotiable invariants (money precision, maker-checker, authorities, atomic ledger/outbox/audit, no secrets in logs, English/Arabic text for new UI strings);
-- run only the smallest command needed to make the change compile or the deploy succeed (for example one `cargo check` for the touched crate, or the portal build the deploy needs);
-- commit the change;
-- deploy to the requested environment and report the deploy result plus one health check;
-- list the checks that were deferred so they can be run later in the full batch.
+- read only the relevant code and make a focused, safe, production-grade change (no shortcuts that weaken security, validation, error handling, or data integrity);
+- keep all non-negotiable invariants and `@pg/ui` rules in `AGENTS.md` (PostgreSQL 18 only, `Decimal`/`rust_decimal`/`NUMERIC(18,4)` money, server-side maker-checker, `core-rs` authority enforcement, edge isolation, atomic ledger/outbox/audit writes, no secrets/ciphertext/AML-confidential data in logs, English/Arabic text for new UI strings, shared XLSX pipeline, no forbidden raw HTML controls);
+- run only the smallest compile/build check needed for the touched crate/package to verify it builds cleanly;
+- document the change as quick by appending a concise one-line entry to `.opencode/quick-changes.md` (date, summary, files, build check run, deferred checks/docs) so the next `/full` sweep covers further tests and checks;
+- **do not commit or deploy unless explicitly instructed** — if the user instructs a commit and/or deploy, carry it out (and report the deploy result plus one health check);
+- end concisely with what changed, the compile/build check result, and the deferred checks for the later `/full` batch.
 
 FULL mode resumes when the user says "full mode", "do the full checks", or runs `/full`; a new session without one of the QUICK triggers is also FULL.
 

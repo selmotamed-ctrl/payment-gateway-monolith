@@ -4494,7 +4494,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-07 · **Verified against:** `campaign-v2-r1-2026-12-07`
+> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `pg-dev-schema-49-2026-12-09`
 
 # Data Schema and Migrations
 
@@ -4504,8 +4504,8 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 
 As-built:
 
-- **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **74 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **schema version 49** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
+- **76 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -4544,14 +4544,14 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 
 ### 3.2 Schema version and boot gate
 
-`REQUIRED_SCHEMA_VERSION = 48`. `schema_versions` is a single row (`id = 1`), updated by the migration that introduces a schema change. The boot gate (`pg_db::assert_schema_compatible`) accepts `[47, 48]`:
+`REQUIRED_SCHEMA_VERSION = 49`. `schema_versions` is a single row (`id = 1`), updated by the migration that introduces a schema change. The boot gate (`pg_db::assert_schema_compatible`) accepts `[48, 49]`:
 
 - N−1 is the rolling-deploy window: the new binary may run while the previous schema is still applied;
-- older/newer versions are refused with `SCHEMA_VERSION_INCOMPATIBLE have=X need=[47,48]` (or `have=missing`);
+- older/newer versions are refused with `SCHEMA_VERSION_INCOMPATIBLE have=X need=[48,49]` (or `have=missing`);
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Migrations 56–60 (system finalization and the checkout hot-path indexes/projection shards) add objects inside the 48 window and do not bump the version; the release window is therefore still 47–48.
+Migrations 56–74 add objects inside the 48 window and do not bump the version; migration 75 (`20261210000000_access_roles_and_direct_authorities`) introduces the access-role schema and migration 76 (`20261210010000_schema_version_49`) updates `schema_versions.version` to `49`.
 
 ### 3.3 Migration history in phases
 
@@ -4572,6 +4572,7 @@ The history is generated in the migration catalog; the phases are:
 | Checkout hot-path indexes (schema 48) | `20261206150000_ledger_projection_shards_and_hot_indexes` | shards `rm_ledger_daily_balances` by `shard_id` + summary view, `merchant_events` dedupe index, AML covering indexes |
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
 | Campaign v2 hot paths (schema 48) | `20261207010000_r1_ledger_shards_trigger_hot_indexes` … `20261207080000_r9_outbox_autovacuum_and_index`, `20261207120000_v2_r1_created_keyset_index`, `20261207121000_v2_r1_merchant_read_indexes`, `20261207122000_v2_r1_search_recency_indexes` | ledger/shard trigger + route/AML/reporting-rules indexes, outbox autovacuum; `payment_attempts (created_at DESC, id DESC)` for the admin list/search recency window, `payment_attempts (merchant_id, rail_id)` and `adjustments (source_attempt_id)`, ordered-scan indexes for the secondary search providers; index-only 20k search window (covering index, replaces the plain created/id index); grace-expiry partial index; unused `created_at_tz` index dropped |
+| Access roles & schema 49 | `20261209120000_approval_single_open_subject`, `20261210000000_access_roles_and_direct_authorities`, `20261210010000_schema_version_49` | single-open-approval integrity index (schema 48); `access_roles`, `access_role_authorities`, `user_access_roles`, `users.{direct,denied}_authorities` + lossless backfill; forward `schema_versions.version = 49` bump |
 
 ### 3.4 Constraints and triggers
 
@@ -4780,6 +4781,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
 
 - 2026-12-09 — additive migration 74 (`20261209120000_approval_single_open_subject`): expires duplicate open approvals, expires stale USER activation requests for active accounts, and installs the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `DRAFT`/`PENDING_REVIEW`/`APPROVED`. `-- pgw:no-transaction` with `CREATE UNIQUE INDEX CONCURRENTLY`; no schema-version bump. The SQL-only allowlist gained the index fingerprint (527).
+- 2026-12-09 — migrations 75–76 and schema 49: migration 75 (`20261210000000_access_roles_and_direct_authorities`) added `access_roles`, `access_role_authorities`, `user_access_roles`, and `users.{direct,denied}_authorities` with lossless backfill while `meta.rs` bumped `REQUIRED_SCHEMA_VERSION = 49`; migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to `49` without modifying the immutable migration 75 script.
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 
 ---

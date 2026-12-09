@@ -452,8 +452,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            74,
-            "74 migrations imported (60 baseline + 8 Campaign 1 + 5 Campaign v2 R1/R2/R4 indexes + 1 approval integrity index)"
+            76,
+            "76 migrations imported (60 baseline + 8 Campaign 1 + 5 Campaign v2 R1/R2/R4 indexes + 1 approval integrity index + 1 access roles + 1 schema version 49)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -461,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261209120000_approval_single_open_subject")
+            Some("20261210010000_schema_version_49")
         );
         let mut names = history.names();
         let sorted = {

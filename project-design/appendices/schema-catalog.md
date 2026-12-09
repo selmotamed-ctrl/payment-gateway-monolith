@@ -4,8 +4,8 @@
 
 - Models: **153**
 - Enums: **131**
-- Schema version: **48**
-- Migrations: **74**
+- Schema version: **49**
+- Migrations: **76**
 
 ## Models
 
@@ -373,3 +373,5 @@
 - `20261207124000_v2_r2_grace_expiry_index`
 - `20261207125000_v2_r4_drop_unused_tz_index`
 - `20261209120000_approval_single_open_subject`
+- `20261210000000_access_roles_and_direct_authorities`
+- `20261210010000_schema_version_49`

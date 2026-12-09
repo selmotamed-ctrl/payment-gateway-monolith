@@ -4,9 +4,9 @@
 
 The default mode is **FULL**. **QUICK CHANGE** is active when the user says "quick change"/"quick mode"/"fast mode", runs `/quick`, or selects the **Quick Change** agent.
 
-When QUICK CHANGE is active, every response starts with `Mode: QUICK CHANGE`. The agent does the code change, the smallest compile/build check it needs, commits, and deploys; it skips broad tests, full typechecks, lint gates, UI audits, benchmarks, Playwright, project-design regeneration and TRACKER/parts edits unless the user asks. The non-negotiable invariants below still apply. The agent ends with the deploy result, one health check, and the deferred checks for the later full batch.
+When QUICK CHANGE is active, every response starts with `Mode: QUICK CHANGE`. The agent writes safe, invariant-compliant code as fast as possible, runs only the smallest compile/build check it needs, and logs the change in `.opencode/quick-changes.md` for a later `/full` sweep; it skips broad tests, full typechecks, lint gates, UI audits, benchmarks, Playwright, project-design regeneration and TRACKER/parts edits unless the user asks. It does not commit or deploy unless explicitly instructed. The non-negotiable invariants and UI governance rules below still apply. The agent ends concisely with what changed, the build check result, and the deferred checks for the later `/full` batch (or the deploy result and one health check if a deploy was requested).
 
-Full details: `.opencode/quick-mode.md`. Commands: `/quick`.
+Full details: `.opencode/quick-mode.md`. Commands: `/quick`, `/full`.
 
 ## Start here
 
