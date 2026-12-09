@@ -149,6 +149,7 @@ pub enum ApprovalSubjectType {
     RouteHealthOverride,
     // SECURITY
     User,
+    AccessRole,
     BackupPolicy,
     StorageLegalHold,
     // SETTINGS
@@ -188,6 +189,7 @@ impl ApprovalSubjectType {
         Self::CredentialSet,
         Self::RouteHealthOverride,
         Self::User,
+        Self::AccessRole,
         Self::BackupPolicy,
         Self::StorageLegalHold,
         Self::PlatformSetting,
@@ -225,6 +227,7 @@ impl ApprovalSubjectType {
             Self::CredentialSet => "CREDENTIAL_SET",
             Self::RouteHealthOverride => "ROUTE_HEALTH_OVERRIDE",
             Self::User => "USER",
+            Self::AccessRole => "ACCESS_ROLE",
             Self::BackupPolicy => "BACKUP_POLICY",
             Self::StorageLegalHold => "STORAGE_LEGAL_HOLD",
             Self::PlatformSetting => "PLATFORM_SETTING",
@@ -260,7 +263,9 @@ impl ApprovalSubjectType {
             | Self::Gateway
             | Self::CredentialSet
             | Self::RouteHealthOverride => ApprovalDomain::Gateway,
-            Self::User | Self::BackupPolicy | Self::StorageLegalHold => ApprovalDomain::Security,
+            Self::User | Self::AccessRole | Self::BackupPolicy | Self::StorageLegalHold => {
+                ApprovalDomain::Security
+            }
             Self::PlatformSetting | Self::FeatureFlag | Self::ConfigDefinitionOverride => {
                 ApprovalDomain::Settings
             }
@@ -302,7 +307,7 @@ impl ApprovalSubjectType {
             Self::Application | Self::PosTerminal => {
                 Some(&[Role::Operator, Role::Compliance, Role::Finance])
             }
-            Self::User | Self::GatewayVersion | Self::RouteHealthOverride => {
+            Self::User | Self::AccessRole | Self::GatewayVersion | Self::RouteHealthOverride => {
                 Some(&[Role::SecurityAdmin])
             }
             Self::StorageLegalHold => Some(&[Role::SecurityAdmin, Role::Compliance]),
@@ -348,6 +353,7 @@ impl ApprovalSubjectType {
                 | Self::Application
                 | Self::PosTerminal
                 | Self::User
+                | Self::AccessRole
                 | Self::StorageLegalHold
                 | Self::RouteHealthOverride
                 | Self::GatewayVersion
@@ -373,6 +379,7 @@ const SUBJECT_ALIASES: &[(&str, &str)] = &[
     ("WORKERCONTROL", "WORKER_CONTROL"),
     ("FEATUREFLAG", "FEATURE_FLAG"),
     ("CONFIGDEFINITIONOVERRIDE", "CONFIG_DEFINITION_OVERRIDE"),
+    ("ACCESSROLE", "ACCESS_ROLE"),
     ("GATEWAYVERSION", "GATEWAY_VERSION"),
     ("AMLCASE", "AML_CASE"),
     ("AMLRULE", "AML_RULE"),
@@ -555,7 +562,7 @@ mod tests {
             let subject = ApprovalSubjectType::from_wire(wire).expect("catalogue subject");
             assert_eq!(subject.domain(), domain, "{wire}");
         }
-        assert_eq!(ApprovalSubjectType::ALL.len(), 32);
+        assert_eq!(ApprovalSubjectType::ALL.len(), 33);
     }
 
     #[test]

@@ -103,6 +103,7 @@ export { PgTextField, VTextField } from "./inputs/PgTextField";
 export { PgTextarea, VTextarea } from "./inputs/PgTextarea";
 export { PgSearchInput } from "./inputs/PgSearchInput";
 export { PgAutocomplete, Autocomplete, VAutocomplete, VCombobox, VSelect } from "./inputs/PgAutocomplete";
+export { PgAuthorityMatrix, type PgAuthorityGroup, type PgAuthorityItem, type PgAuthorityLevel, type PgAuthoritySource, type PgSodWarning } from "./inputs/PgAuthorityMatrix";
 export { PgApiAutocomplete, ApiAutocomplete } from "./inputs/PgApiAutocomplete";
 export { PgCodeEditor } from "./inputs/PgCodeEditor";
 export { PgDateInput, PgDateRangeInput, DateInput, VDateInput, VDateRangeInput } from "./inputs/PgDateInput";
@@ -239,6 +240,7 @@ export { PgField, Field, type PgFieldItem, type PgFieldItem as FieldProps } from
 export { PgFieldsSection, PgSectionFields, FieldsSections, SectionFields, type PgFieldSection } from "./data/PgFieldsSection";
 export { PgFormChecklist, FormChecklist, type PgChecklistItem, type PgChecklistItem as ChecklistItem } from "./data/PgFormChecklist";
 export { PgSummaryExportCard, SummaryExportCard } from "./data/PgSummaryExportCard";
+export { PgAuthorityDiff, type PgAuthorityDiffProps, type PgAuthorityDiffRole } from "./data/PgAuthorityDiff";
 export * from "./data/json/jsonDiffModel";
 export { JsonDiffViewer } from "./data/json/JsonDiffViewer";
 export { JsonValueCell } from "./data/json/JsonValueCell";

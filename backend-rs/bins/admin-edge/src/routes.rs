@@ -188,6 +188,13 @@ pub const G_VELOCITY: Guard = rw(
 pub const G_FINANCE: Guard = rw(&["finance:read"], &["finance:write"], &[]);
 /// Staff inquiries that only read finance data but are POSTed (no state change).
 pub const G_FINANCE_READ: Guard = rw(&["finance:read"], &["finance:read"], &[]);
+/// Access-role management: reads are open to the staff read floor, writes need the RBAC write
+/// authority (or the legacy security write).
+pub const G_ROLES: Guard = rw(
+    &["role:read", "security:read", "user:read"],
+    &["role:write", "security:write"],
+    &[],
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Local {
@@ -389,6 +396,7 @@ fn auth_routes(routes: &mut Vec<Route>) {
 fn protected_routes(routes: &mut Vec<Route>) {
     search_and_academy(routes);
     users(routes);
+    roles(routes);
     join_requests(routes);
     merchants(routes);
     merchant_operations(routes);
@@ -557,6 +565,37 @@ fn users(routes: &mut Vec<Route>) {
     );
     routes.push(get("/users/summary/export", G_USERS).query(schemas::summary_export_query()));
     routes.push(get("/users/:id", G_USERS).params(schemas::user_id_params()));
+}
+
+fn roles(routes: &mut Vec<Route>) {
+    routes.push(get("/roles/authority-catalog", G_ROLES));
+    routes.push(get("/roles", G_ROLES).query(schemas::list_query()));
+    routes.push(get("/roles/summary", G_ROLES));
+    routes.push(get("/roles/export", G_ROLES));
+    routes.push(get("/roles/:id", G_ROLES).params(schemas::role_id_params()));
+    routes.push(
+        post("/roles", G_ROLES)
+            .body(schemas::role_create())
+            .relay(),
+    );
+    routes.push(
+        patch("/roles/:id", G_ROLES)
+            .params(schemas::role_id_params())
+            .body(schemas::role_patch())
+            .relay(),
+    );
+    routes.push(
+        post("/roles/:id/archive", G_ROLES)
+            .params(schemas::role_id_params())
+            .body(schemas::role_archive())
+            .relay(),
+    );
+    routes.push(
+        delete("/roles/:id", G_ROLES).params(schemas::role_id_params()),
+    );
+    routes.push(
+        get("/authorities/:key/holders", G_ROLES).params(schemas::authority_key_params()),
+    );
 }
 
 fn join_requests(routes: &mut Vec<Route>) {

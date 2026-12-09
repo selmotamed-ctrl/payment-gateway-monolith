@@ -340,6 +340,9 @@ pub fn user_create() -> Schema {
         .req("role", admin_role())
         .opt("locale", enumeration(&["ar", "en"]))
         .opt("authorities", authorities_map())
+        .opt("roleIds", array_sized(text(2, 64), 0, 20))
+        .opt("directAuthorities", array_sized(text(2, 64), 0, 80))
+        .opt("deniedAuthorities", array_sized(text(2, 64), 0, 80))
         .opt("checklist", user_checklist())
         .strict()
         .build()
@@ -355,6 +358,9 @@ pub fn user_patch() -> Schema {
             enumeration(&["INVITED", "ACTIVE", "SUSPENDED", "DISABLED", "LOCKED"]),
         )
         .opt("authorities", authorities_map())
+        .opt("roleIds", array_sized(text(2, 64), 0, 20))
+        .opt("directAuthorities", array_sized(text(2, 64), 0, 80))
+        .opt("deniedAuthorities", array_sized(text(2, 64), 0, 80))
         .opt("isMaker", boolean())
         .opt("isChecker", boolean())
         .opt("mfaRequired", boolean())
@@ -3230,4 +3236,68 @@ pub fn report_reject_body() -> Schema {
 
 pub fn report_empty_body() -> Schema {
     object().strict().build()
+}
+
+/* ----------------------------------------------------------------------- access roles */
+
+fn role_checklist() -> Schema {
+    array_sized(
+        enumeration(&[
+            "SCOPE_VERIFIED",
+            "LEAST_PRIVILEGE_REVIEWED",
+            "SOD_WARNINGS_REVIEWED",
+            "AUTHORITY_CONFIRMED",
+        ]),
+        0,
+        10,
+    )
+}
+
+pub fn role_create() -> Schema {
+    object()
+        .req("name", text(2, 120))
+        .opt("slug", pattern(2, 64, "^[a-z0-9][a-z0-9_-]{1,63}$"))
+        .opt("description", text(0, 1000))
+        .opt("governanceTrack", admin_role())
+        .opt("defaultIsMaker", boolean())
+        .opt("defaultIsChecker", boolean())
+        .opt("status", enumeration(&["ACTIVE", "ARCHIVED"]))
+        .opt("authorities", array_sized(text(2, 64), 0, 100))
+        .req("reason", text(3, 500))
+        .opt("checklist", role_checklist())
+        .strict()
+        .build()
+}
+
+pub fn role_patch() -> Schema {
+    object()
+        .opt("name", text(2, 120))
+        .opt("description", text(0, 1000))
+        .opt("governanceTrack", admin_role())
+        .opt("defaultIsMaker", boolean())
+        .opt("defaultIsChecker", boolean())
+        .opt("status", enumeration(&["ACTIVE", "ARCHIVED"]))
+        .opt("authorities", array_sized(text(2, 64), 0, 100))
+        .req("reason", text(3, 500))
+        .opt("baseVersion", base_version())
+        .opt("checklist", role_checklist())
+        .strict()
+        .build()
+}
+
+pub fn role_archive() -> Schema {
+    object()
+        .opt("action", enumeration(&["ARCHIVE", "UNARCHIVE"]))
+        .req("reason", text(3, 500))
+        .opt("checklist", role_checklist())
+        .strict()
+        .build()
+}
+
+pub fn role_id_params() -> Schema {
+    object().req("id", uuid()).strict().build()
+}
+
+pub fn authority_key_params() -> Schema {
+    object().req("key", text(1, 64)).strict().build()
 }

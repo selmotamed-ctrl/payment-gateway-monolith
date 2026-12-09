@@ -10,6 +10,7 @@ import {ThemedView} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {statusTone} from "@pg/ui";
 import {JsonDiffViewer} from "@pg/ui";
+import { AuthorityApprovalDiff } from "./AuthorityApprovalDiff";
 import {humanizeKey} from "@pg/ui";
 import {ApiTable} from "@pg/ui";
 import {TableRowActions} from "@pg/ui";
@@ -78,6 +79,9 @@ const HISTORY_STATES = ["APPROVED", "EXECUTED", "REJECTED", "EXPIRED"];
 const subjectTypeLabel = (value: string): string => humanizeKey(value);
 
 const kindLabel = (value: string): string => value.replaceAll("_", " ");
+
+const strings = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 
 /** The approval `payloadDiff` as a plain record (never an array or a scalar). */
 const payloadRecord = (value: unknown): Record<string, unknown> =>
@@ -400,6 +404,8 @@ const ApprovalsPage = dc(() => {
                 return { name: "Adjustments", query: { open: row.subjectId } };
             case "USER":
                 return { name: "AdminUserDetail", params: { id: row.subjectId } };
+            case "ACCESS_ROLE":
+                return { name: "AdminRoleDetail", params: { id: row.subjectId } };
             case "AML_CASE":
                 return { name: "AmlCases", query: { open: row.subjectId } };
             case "AML_RULE":
@@ -752,6 +758,16 @@ const ApprovalsPage = dc(() => {
                 push(t("Created"), when(context.createdAt));
                 push(t("Updated"), when(context.updatedAt));
                 break;
+            case "ACCESS_ROLE": {
+                const payload = payloadRecord(detail.payloadDiff);
+                push(t("Role"), payload.name);
+                push(t("Slug"), payload.slug);
+                push(t("Governance track"), payload.governanceTrack);
+                push(t("Affected users"), payload.affectedUserCount);
+                push(t("Authorities"), `${strings(payload.authorities).length} ${t("keys")}`);
+                push(t("Action"), payload.action);
+                break;
+            }
             case "WORKER_CONTROL":
                 push(t("Worker name"), context.workerName ?? asRecord(context.worker)?.name ?? context.name);
                 push(t("Enabled"), yesNo(context.enabled));
@@ -1334,7 +1350,11 @@ const ApprovalsPage = dc(() => {
                                         { label: t("Payload fields"), value: String(Object.keys(payloadRecord(selected.value.payloadDiff)).length) },
                                     ]}
                                 />
-                                <JsonDiffViewer diff={selected.value.payloadDiff} />
+                                {selected.value.subjectType === "ACCESS_ROLE" || selected.value.subjectType === "USER" ? (
+                                    <AuthorityApprovalDiff approval={selected.value} />
+                                ) : (
+                                    <JsonDiffViewer diff={selected.value.payloadDiff} />
+                                )}
                             </div>
                         </details>
                     </>

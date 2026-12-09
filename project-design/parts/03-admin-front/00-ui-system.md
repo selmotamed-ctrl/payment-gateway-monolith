@@ -54,6 +54,7 @@ design_sources:
   - design/06-ui/portal_ui_implementation_plan.md
   - design/06-ui/fintech_2026_vapor_ui_architecture_and_remediation_plan.md
   - design/06-ui/pg_ui_complete_component_blueprint_and_revision_plan.md
+  - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
   - packages/ui/test/core.test.ts
   - packages/ui/test/governanceAudit.test.ts

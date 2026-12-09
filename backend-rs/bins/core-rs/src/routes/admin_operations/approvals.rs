@@ -660,6 +660,13 @@ fn check_blocked_reason(
 /// The UUID-keyed subject contexts (`subject_id` is a UUID).
 fn uuid_context_sql(subject: &str) -> Option<&'static str> {
     match subject {
+        "ACCESS_ROLE" => Some(
+            "SELECT jsonb_build_object('contextType','ACCESS_ROLE','id',ar.id,'name',ar.name,
+                    'slug',ar.slug,'status',ar.status,'isSystem',ar.is_system,
+                    'governanceTrack',ar.governance_track::text,'version',ar.version,
+                    'lockVersion',ar.version) AS data
+             FROM access_roles ar WHERE ar.id = $1",
+        ),
         "MERCHANT" => Some(
             "SELECT jsonb_build_object('contextType','MERCHANT','id',id,'legalName',legal_name,
                     'tradeName',trade_name,'displayName',display_name,'status',status::text,

@@ -56,6 +56,7 @@
 
 mod dashboard;
 mod helpers;
+mod roles;
 mod settings;
 mod storage;
 mod system;
@@ -112,7 +113,8 @@ fn route(
 /// Routes owned by this module.
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    let mut routes = vec![
+    let mut routes = roles::routes();
+    routes.extend(vec![
         route(
             "GET",
             "/internal/admin/stats/recent-activity",
@@ -267,7 +269,7 @@ pub fn routes() -> Vec<MountedRoute> {
             STORAGE_AUTHORITIES,
             Handler::Custom(storage::access_logs_handler),
         ),
-    ];
+    ]);
     routes.extend(writes::routes());
     routes
 }

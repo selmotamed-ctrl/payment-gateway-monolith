@@ -3962,6 +3962,7 @@ dependencies = [
  "chrono",
  "pg-crypto",
  "pg-db",
+ "pg-domain-auth",
  "pg-domain-gov",
  "pg-domain-ledger",
  "pg-ledger",

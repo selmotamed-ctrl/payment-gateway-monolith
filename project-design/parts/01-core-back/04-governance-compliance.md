@@ -27,6 +27,7 @@ design_sources:
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#20
   - design/10-fixes/_0001_operator_cases.md
   - design/11-automation/declarative_regulatory_reporting_engine_final_design.md
+  - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/tests/cashout_netting_live.rs

@@ -1423,6 +1423,16 @@ pub fn to_core_user_create(body: &Value) -> EdgeResult<Value> {
     if !authorities.is_empty() {
         put(&mut result, "authoritiesMap", Value::Array(authorities));
     }
+    for key in ["roleIds", "directAuthorities", "deniedAuthorities"] {
+        if let Some(Value::Array(items)) = body.get(key) {
+            let list: Vec<Value> = items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(|item| value_string(item.to_owned()))
+                .collect();
+            put(&mut result, key, Value::Array(list));
+        }
+    }
     if let Some(full_name) = s(body, "fullName")
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
@@ -1457,6 +1467,16 @@ pub fn to_core_user_update(body: &Value) -> EdgeResult<Value> {
             .collect();
         // An explicit empty list clears every authority; omitting the key leaves them untouched.
         put(&mut result, "authoritiesMap", Value::Array(authorities));
+    }
+    for key in ["roleIds", "directAuthorities", "deniedAuthorities"] {
+        if let Some(Value::Array(items)) = body.get(key) {
+            let list: Vec<Value> = items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(|item| value_string(item.to_owned()))
+                .collect();
+            put(&mut result, key, Value::Array(list));
+        }
     }
     if let Some(value) = body.get("isMaker").and_then(Value::as_bool) {
         put(&mut result, "isMaker", Value::Bool(value));

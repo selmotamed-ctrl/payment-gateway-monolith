@@ -36,6 +36,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admin_authorities;
 pub mod api_token;
 pub mod authorities;
 pub mod b64url;
@@ -53,6 +54,13 @@ pub use api_token::{
     ip_allowed, ip_within_cidr, is_api_token, plane_mismatch_error, token_matches_plane, ApiToken,
     ApiTokenV2, ExecutionPlane, API_TOKEN_BYTES, API_TOKEN_PAYLOAD_LEN, API_TOKEN_V2_PUBLIC_ID_LEN,
     LIVE_TOKEN_PREFIX, SANDBOX_TOKEN_PREFIX,
+};
+pub use admin_authorities::{
+    assert_known_admin_authorities, catalogue_keys as admin_authority_catalogue_keys,
+    diff_keys as admin_authority_diff_keys, is_known_admin_authority,
+    non_grantable_admin_authorities, sod_warnings, unknown_admin_authorities, AdminAuthority,
+    AdminAuthorityGroup, AdminAuthorityLevel, AdminSodRule, ADMIN_AUTHORITY_CATALOGUE,
+    ADMIN_AUTHORITY_GROUPS, ADMIN_SOD_RULES,
 };
 pub use authorities::{
     assert_authority, assert_grantable_authorities, assert_grantable_role,

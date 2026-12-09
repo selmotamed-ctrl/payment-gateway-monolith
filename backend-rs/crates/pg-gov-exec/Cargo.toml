@@ -16,6 +16,7 @@ rust_decimal.workspace = true
 sqlx.workspace = true
 tracing.workspace = true
 pg-db.workspace = true
+pg-domain-auth.workspace = true
 pg-domain-gov.workspace = true
 pg-domain-ledger.workspace = true
 pg-ledger.workspace = true

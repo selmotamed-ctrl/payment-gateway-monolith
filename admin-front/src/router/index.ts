@@ -325,6 +325,23 @@ const router = createRouter({
                     meta: { parentName: "AdminUsers" },
                 },
                 {
+                    path: "roles",
+                    name: "AdminRoles",
+                    component: () => import("@/pages/roles/index"),
+                },
+                {
+                    path: "roles/new",
+                    name: "AdminRoleCreate",
+                    component: () => import("@/pages/roles/new"),
+                    meta: { parentName: "AdminRoles" },
+                },
+                {
+                    path: "roles/:id",
+                    name: "AdminRoleDetail",
+                    component: () => import("@/pages/roles/[id]"),
+                    meta: { parentName: "AdminRoles" },
+                },
+                {
                     path: "audit-logs",
                     name: "AuditLog",
                     component: () => import("@/pages/audit-logs/index"),

@@ -1479,6 +1479,79 @@ pub fn user_state_version(
     folded.max(1)
 }
 
+/// The governed-state fingerprint including the two access layers.
+///
+/// The role ids, direct grants and deny overrides are sorted before hashing so the version does
+/// not depend on insertion or query order.
+#[must_use]
+pub fn user_state_version_with_roles(
+    role: &str,
+    status: &str,
+    authorities_map: &Value,
+    is_maker: bool,
+    is_checker: bool,
+    mfa_required: bool,
+    role_ids: &[String],
+    direct_authorities: &[String],
+    denied_authorities: &[String],
+) -> i32 {
+    let mut text = String::new();
+    text.push_str(role);
+    text.push('|');
+    text.push_str(status);
+    text.push('|');
+    canonical_json(authorities_map, &mut text);
+    text.push('|');
+    text.push(if is_maker { '1' } else { '0' });
+    text.push(if is_checker { '1' } else { '0' });
+    text.push('|');
+    text.push(if mfa_required { '1' } else { '0' });
+    for (label, list) in [
+        ("|roles|", role_ids),
+        ("|direct|", direct_authorities),
+        ("|denied|", denied_authorities),
+    ] {
+        text.push_str(label);
+        let mut sorted = list.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        text.push_str(&sorted.join(","));
+    }
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in text.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    let folded = i32::try_from(hash & 0x7fff_ffff).unwrap_or(i32::MAX);
+    folded.max(1)
+}
+
+fn payload_string_list(
+    payload: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<String>>, GovExecError> {
+    let Some(value) = payload.get(key) else {
+        return Ok(None);
+    };
+    let Value::Array(items) = value else {
+        return Err(GovExecError::conflict(
+            "USER_APPROVAL_INVALID",
+            format!("'{key}' must be an array of strings"),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(GovExecError::conflict(
+                "USER_APPROVAL_INVALID",
+                format!("'{key}' must be an array of strings"),
+            ));
+        };
+        out.push(text.to_owned());
+    }
+    Ok(Some(out))
+}
+
 /// `409 USER_VERSION_CONFLICT` when the approval carries a base version that no longer matches.
 pub fn assert_user_version(current: i32, base_version: Option<i32>) -> Result<(), GovExecError> {
     let Some(expected) = base_version else {
@@ -1521,7 +1594,11 @@ async fn execute_user(
             .fetch_optional(&mut *connection)
             .await?
             .flatten();
-    let current_version = user_state_version(
+    let role_uuids = crate::access_roles::assigned_role_ids(connection, user_id).await?;
+    let role_ids: Vec<String> = role_uuids.iter().map(Uuid::to_string).collect();
+    let (direct_authorities, denied_authorities) =
+        crate::access_roles::direct_and_denied(connection, user_id).await?;
+    let current_version = user_state_version_with_roles(
         &row.try_get::<String, _>("role")?,
         &row.try_get::<String, _>("status")?,
         &row.try_get::<Option<Value>, _>("authorities_map")?
@@ -1529,9 +1606,49 @@ async fn execute_user(
         row.try_get::<bool, _>("is_maker")?,
         row.try_get::<bool, _>("is_checker")?,
         row.try_get::<bool, _>("mfa_required")?,
+        &role_ids,
+        &direct_authorities,
+        &denied_authorities,
     );
     assert_user_version(current_version, base_version)?;
     let payload = as_record(&input.approval.payload_diff_json);
+    let has_rbac = payload.contains_key("roleIds")
+        || payload.contains_key("directAuthorities")
+        || payload.contains_key("deniedAuthorities");
+    if has_rbac {
+        if let Some(role_ids) = payload_string_list(payload, "roleIds")? {
+            let mut parsed = Vec::with_capacity(role_ids.len());
+            for role_id in &role_ids {
+                parsed.push(Uuid::parse_str(role_id).map_err(|_| {
+                    GovExecError::conflict(
+                        "USER_APPROVAL_INVALID",
+                        "Every assigned role id must be a UUID",
+                    )
+                    .with_details(json!({ "roleId": role_id }))
+                })?);
+            }
+            crate::access_roles::replace_user_roles(
+                connection,
+                user_id,
+                &parsed,
+                Some(input.checker_uuid()?),
+                input.now,
+            )
+            .await?;
+        }
+        let direct = payload_string_list(payload, "directAuthorities")?;
+        let denied = payload_string_list(payload, "deniedAuthorities")?;
+        if direct.is_some() || denied.is_some() {
+            crate::access_roles::set_overrides(
+                connection,
+                user_id,
+                direct.as_deref(),
+                denied.as_deref(),
+                input.now,
+            )
+            .await?;
+        }
+    }
     let authorities = payload
         .get("authoritiesMap")
         .or_else(|| payload.get("authorities_map"));
@@ -1566,10 +1683,12 @@ async fn execute_user(
     );
 
     if let Some(authorities) = authorities {
-        assignments.push((
-            "authorities_map",
-            BoundValue::Json(Some(authorities.clone())),
-        ));
+        if !has_rbac {
+            assignments.push((
+                "authorities_map",
+                BoundValue::Json(Some(authorities.clone())),
+            ));
+        }
     }
     if let Some(role) = role.and_then(Value::as_str) {
         assignments.push(("role", BoundValue::Enum(Some(role.to_owned()), "UserRole")));
@@ -1625,6 +1744,9 @@ async fn execute_user(
     builder.push(" WHERE id = ");
     builder.push_bind(user_id);
     builder.build().execute(&mut *connection).await?;
+    if has_rbac {
+        crate::access_roles::materialize_user(connection, user_id, input.now).await?;
+    }
 
     let updated = sqlx::query(
         "SELECT role::text AS role, authorities_map, is_maker, is_checker, status::text AS status,

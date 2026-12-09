@@ -415,6 +415,7 @@ pub async fn execute_approval_subject(
         | "BENEFICIAL_OWNER" | "COMMISSION_PROFILE" | "VELOCITY_RULE" => {
             crate::commerce::execute(connection, input, &normalized).await
         }
+        "ACCESS_ROLE" => crate::access_roles::execute(connection, input, &normalized).await,
         "ADJUSTMENT"
         | "AML_CASE"
         | "OPERATOR_CASE"

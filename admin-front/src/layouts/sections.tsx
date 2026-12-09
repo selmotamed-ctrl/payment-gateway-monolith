@@ -155,6 +155,12 @@ export const useSections = () => {
                     if: () => canOpenRoute("AdminUsers"),
                 },
                 {
+                    label: t("Roles"),
+                    name: "AdminRoles",
+                    icon: "mdi-shield-key-outline",
+                    if: () => canOpenRoute("AdminRoles"),
+                },
+                {
                     label: t("AML Cases"),
                     name: "AmlCases",
                     icon: "mdi-scale-balance",

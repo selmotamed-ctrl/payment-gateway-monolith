@@ -33,6 +33,28 @@
   --pg-focus-ring: 0 0 0 3px rgba(15, 23, 42, 0.08);
   --pg-focus-ring-danger: 0 0 0 3px rgba(220, 38, 38, 0.14);
 
+  /* === Authority domain accents (role & authority matrix) === */
+  --pg-cat-onboarding: #0284c7;
+  --pg-cat-onboarding-bg: rgba(2, 132, 199, 0.08);
+  --pg-cat-operations: #4f46e5;
+  --pg-cat-operations-bg: rgba(79, 70, 229, 0.08);
+  --pg-cat-finance: #059669;
+  --pg-cat-finance-bg: rgba(5, 150, 105, 0.08);
+  --pg-cat-compliance: #d97706;
+  --pg-cat-compliance-bg: rgba(217, 119, 6, 0.09);
+  --pg-cat-reporting: #7c3aed;
+  --pg-cat-reporting-bg: rgba(124, 58, 237, 0.08);
+  --pg-cat-gateways: #0d9488;
+  --pg-cat-gateways-bg: rgba(13, 148, 136, 0.08);
+  --pg-cat-governance: #2563eb;
+  --pg-cat-governance-bg: rgba(37, 99, 235, 0.08);
+  --pg-cat-identity: #9333ea;
+  --pg-cat-identity-bg: rgba(147, 51, 234, 0.08);
+  --pg-cat-security: #dc2626;
+  --pg-cat-security-bg: rgba(220, 38, 38, 0.08);
+  --pg-cat-settings: #475569;
+  --pg-cat-settings-bg: rgba(71, 85, 105, 0.08);
+
   /* === Brand & primary action accents === */
   --pg-accent-primary: #0f172a;
   --pg-accent-primary-hover: #1e293b;
@@ -167,6 +189,26 @@
 
 [data-theme="dark"],
 .v-theme--dark {
+  --pg-cat-onboarding: #38bdf8;
+  --pg-cat-onboarding-bg: rgba(56, 189, 248, 0.14);
+  --pg-cat-operations: #818cf8;
+  --pg-cat-operations-bg: rgba(129, 140, 248, 0.14);
+  --pg-cat-finance: #34d399;
+  --pg-cat-finance-bg: rgba(52, 211, 153, 0.14);
+  --pg-cat-compliance: #fbbf24;
+  --pg-cat-compliance-bg: rgba(251, 191, 36, 0.14);
+  --pg-cat-reporting: #a78bfa;
+  --pg-cat-reporting-bg: rgba(167, 139, 250, 0.14);
+  --pg-cat-gateways: #2dd4bf;
+  --pg-cat-gateways-bg: rgba(45, 212, 191, 0.14);
+  --pg-cat-governance: #60a5fa;
+  --pg-cat-governance-bg: rgba(96, 165, 250, 0.14);
+  --pg-cat-identity: #c084fc;
+  --pg-cat-identity-bg: rgba(192, 132, 252, 0.14);
+  --pg-cat-security: #f87171;
+  --pg-cat-security-bg: rgba(248, 113, 113, 0.14);
+  --pg-cat-settings: #94a3b8;
+  --pg-cat-settings-bg: rgba(148, 163, 184, 0.14);
   --pg-bg-canvas: #09090b;
   --pg-bg-surface: #111114;
   --pg-bg-surface-subtle: #18181d;

@@ -23,6 +23,7 @@ design_sources:
   - design/06-ui/portal_ui_implementation_plan.md
   - design/07-guides-and-academy/guide_system_design_and_content.md
   - design/15-system-finalization/00_full_system_finalization_plan.md
+  - design/06-ui/role_and_authority_management_redesign_plan.md
 tests:
   - tests/unit/guide-content.test.ts
   - tests/unit/guide-screen-resolution.test.ts

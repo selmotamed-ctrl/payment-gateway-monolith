@@ -203,7 +203,7 @@ pub async fn list_users(state: &AppState, request: &HttpRequest) -> Result<Value
         .map_err(crate::auth::db_error)?;
     let mut users = Vec::with_capacity(rows.len());
     for row in &rows {
-        users.push(user_row(row)?);
+        users.push(enrich_user_access(state, user_row(row)?).await?);
     }
     let source = source_rows(&built, &users);
     Ok(list_response(
@@ -462,6 +462,8 @@ fn staff_capabilities(principal: Option<&Principal>) -> Value {
             "manageSecurity": false,
             "viewSecurity": false,
             "viewApprovals": false,
+            "assignRoles": false,
+            "manageRoles": false,
         });
     };
     let has = |required: &[&str]| require_authorities(principal, required).is_ok();
@@ -474,7 +476,98 @@ fn staff_capabilities(principal: Option<&Principal>) -> Value {
         "manageSecurity": manage_security,
         "viewSecurity": view_security,
         "viewApprovals": view_approvals,
+        "assignRoles": has(&["role:assign", "user:write", "security:write"]),
+        "manageRoles": has(&["role:write", "security:write"]),
     })
+}
+
+fn gov_error(error: pg_gov_exec::GovExecError) -> ApiError {
+    let mut api = ApiError::new(error.status, &error.code, &error.message);
+    if let Some(details) = error.details {
+        api = api.with_details(details);
+    }
+    api
+}
+
+/// Decorate a user projection with the access-role layer, direct overrides, provenance, SoD
+/// warnings and the access-layer-aware optimistic version.
+async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, ApiError> {
+    let Some(id) = user
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
+        return Ok(user);
+    };
+    let mut connection = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let (roles, provenance, denied) =
+        pg_gov_exec::access_roles::authority_provenance(&mut connection, id)
+            .await
+            .map_err(gov_error)?;
+    let role_uuids = pg_gov_exec::access_roles::assigned_role_ids(&mut connection, id)
+        .await
+        .map_err(gov_error)?;
+    let (direct, _) = pg_gov_exec::access_roles::direct_and_denied(&mut connection, id)
+        .await
+        .map_err(gov_error)?;
+    drop(connection);
+    let authorities_map = user.get("authoritiesMap").cloned().unwrap_or(Value::Null);
+    let effective: Vec<String> = match &authorities_map {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        Value::Object(map) => map
+            .iter()
+            .filter(|(_, value)| value.as_bool() == Some(true))
+            .map(|(key, _)| key.clone())
+            .collect(),
+        _ => provenance
+            .iter()
+            .filter(|(_, entry)| entry.get("state").and_then(Value::as_str) != Some("DIRECT_DENY"))
+            .map(|(key, _)| key.clone())
+            .collect(),
+    };
+    let role_ids: Vec<String> = role_uuids.iter().map(Uuid::to_string).collect();
+    if let Some(object) = user.as_object_mut() {
+        let role = object
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let status = object
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("INVITED")
+            .to_owned();
+        object.insert("assignedRoles".to_owned(), Value::Array(roles));
+        object.insert("directAuthorities".to_owned(), json!(direct));
+        object.insert("deniedAuthorities".to_owned(), json!(denied));
+        object.insert("effectiveAuthorities".to_owned(), json!(effective.clone()));
+        object.insert("authorityProvenance".to_owned(), Value::Object(provenance));
+        object.insert(
+            "sodWarnings".to_owned(),
+            Value::Array(pg_domain_auth::sod_warnings(&effective)),
+        );
+        let version = pg_gov_exec::commerce::user_state_version_with_roles(
+            &role,
+            &status,
+            &authorities_map,
+            object.get("isMaker").and_then(Value::as_bool).unwrap_or(false),
+            object.get("isChecker").and_then(Value::as_bool).unwrap_or(false),
+            object.get("mfaRequired").and_then(Value::as_bool).unwrap_or(false),
+            &role_ids,
+            &direct,
+            &denied,
+        );
+        object.insert("version".to_owned(), json!(version));
+    }
+    Ok(user)
 }
 
 /// `GET /internal/admin/users/:id`.
@@ -829,6 +922,7 @@ pub async fn user_detail(
             }))
         })
         .transpose()?;
+    let user = enrich_user_access(state, user).await?;
     Ok(json!({
         "user": user,
         "capabilities": capabilities,

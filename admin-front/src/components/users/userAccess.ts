@@ -4,10 +4,24 @@ import { ADMIN_ROLES } from "@/utils/authorities";
 export type UserAccessDraft = {
     role: string;
     status: string;
+    /** @deprecated kept for legacy payloads; the matrix uses direct/denied. */
     authorities: string;
+    roleIds: string[];
+    directAuthorities: string[];
+    deniedAuthorities: string[];
     isMaker: boolean;
     isChecker: boolean;
     mfaRequired: boolean;
+};
+
+export type AssignedRole = {
+    id: string;
+    slug?: string;
+    name: string;
+    isSystem?: boolean;
+    status?: string;
+    authorityCount?: number;
+    authorityKeys?: string[];
 };
 
 export type UserAccessCapabilities = {
@@ -21,6 +35,10 @@ export type UserAccessSource = {
     role: string;
     status: string;
     authoritiesMap: unknown;
+    assignedRoles?: AssignedRole[];
+    directAuthorities?: string[];
+    deniedAuthorities?: string[];
+    effectiveAuthorities?: string[];
     isMaker: boolean;
     isChecker: boolean;
     mfaRequired: boolean;
@@ -100,7 +118,10 @@ export const userAccessCapabilities = (map: unknown): UserAccessCapabilities => 
 export const buildUserAccessDraft = (user: UserAccessSource): UserAccessDraft => ({
     role: user.role,
     status: user.status,
-    authorities: authorityKeys(user.authoritiesMap).join(", "),
+    authorities: (user.effectiveAuthorities ?? authorityKeys(user.authoritiesMap)).join(", "),
+    roleIds: (user.assignedRoles ?? []).map((role) => role.id),
+    directAuthorities: user.directAuthorities ?? [],
+    deniedAuthorities: user.deniedAuthorities ?? [],
     isMaker: Boolean(user.isMaker),
     isChecker: Boolean(user.isChecker),
     mfaRequired: Boolean(user.mfaRequired),
@@ -110,18 +131,29 @@ export type UserAccessChanges = {
     role: boolean;
     status: boolean;
     authorities: boolean;
+    roles: boolean;
+    direct: boolean;
+    denied: boolean;
     isMaker: boolean;
     isChecker: boolean;
     mfaRequired: boolean;
     changed: boolean;
 };
 
+const sameSet = (left: string[], right: string[]): boolean => {
+    const a = [...left].sort();
+    const b = [...right].sort();
+    return a.length === b.length && a.every((value, index) => value === b[index]);
+};
+
 export const userAccessChanges = (user: UserAccessSource, draft: UserAccessDraft): UserAccessChanges => {
-    const nextAuthorities = parseAuthorities(draft.authorities);
     const role = draft.role !== user.role;
     const status = draft.status !== user.status;
-    const authorities =
-        nextAuthorities.slice().sort().join("|") !== authorityKeys(user.authoritiesMap).slice().sort().join("|");
+    const nextAuthorities = parseAuthorities(draft.authorities);
+    const authorities = !sameSet(nextAuthorities, authorityKeys(user.authoritiesMap));
+    const roles = !sameSet(draft.roleIds ?? [], (user.assignedRoles ?? []).map((entry) => entry.id));
+    const direct = !sameSet(draft.directAuthorities ?? [], user.directAuthorities ?? []);
+    const denied = !sameSet(draft.deniedAuthorities ?? [], user.deniedAuthorities ?? []);
     const isMaker = draft.isMaker !== Boolean(user.isMaker);
     const isChecker = draft.isChecker !== Boolean(user.isChecker);
     const mfaRequired = draft.mfaRequired !== Boolean(user.mfaRequired);
@@ -129,10 +161,13 @@ export const userAccessChanges = (user: UserAccessSource, draft: UserAccessDraft
         role,
         status,
         authorities,
+        roles,
+        direct,
+        denied,
         isMaker,
         isChecker,
         mfaRequired,
-        changed: role || status || authorities || isMaker || isChecker || mfaRequired,
+        changed: role || status || roles || direct || denied || isMaker || isChecker || mfaRequired,
     };
 };
 
@@ -153,7 +188,9 @@ export const userAccessPayload = (
         payload: {
             ...(changes.role ? { role: draft.role } : {}),
             ...(changes.status ? { status: draft.status } : {}),
-            ...(changes.authorities ? { authorities: authorityRecord(parseAuthorities(draft.authorities)) } : {}),
+            ...(changes.roles ? { roleIds: draft.roleIds } : {}),
+            ...(changes.direct ? { directAuthorities: draft.directAuthorities } : {}),
+            ...(changes.denied ? { deniedAuthorities: draft.deniedAuthorities } : {}),
             ...(changes.isMaker ? { isMaker: draft.isMaker } : {}),
             ...(changes.isChecker ? { isChecker: draft.isChecker } : {}),
             ...(changes.mfaRequired ? { mfaRequired: draft.mfaRequired } : {}),

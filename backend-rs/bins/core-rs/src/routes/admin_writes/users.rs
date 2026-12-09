@@ -344,13 +344,14 @@ fn assert_grantable_authorities(held: &[String], requested: &[String]) -> Result
 /// and applies immediately (still audited).
 fn requires_user_approval(
     authorities_map: bool,
+    rbac: bool,
     role: bool,
     is_maker: bool,
     is_checker: bool,
     status_active: bool,
     mfa_disabled: bool,
 ) -> bool {
-    authorities_map || role || is_maker || is_checker || status_active || mfa_disabled
+    authorities_map || rbac || role || is_maker || is_checker || status_active || mfa_disabled
 }
 
 /// `assertStaffInvitationCompleted`: activation needs a password and a deliverable e-mail.
@@ -373,6 +374,9 @@ fn assert_staff_invitation_completed(user: &AuthUser) -> Result<(), ApiError> {
 /// common duplicate-activation case: an earlier checker already activated the account, or a second
 /// maker clicks **Request activation** after the first request was submitted.
 fn user_patch_changes_anything(user: &AuthUser, body: &UserPatchBody) -> bool {
+    if has_rbac_fields(&body.role_ids, &body.direct_authorities, &body.denied_authorities) {
+        return true;
+    }
     if let Some(role) = &body.role {
         if role != &user.role {
             return true;
@@ -571,6 +575,9 @@ struct UserCreateBody {
     email: String,
     role: String,
     authorities_map: Vec<String>,
+    role_ids: Vec<String>,
+    direct_authorities: Vec<String>,
+    denied_authorities: Vec<String>,
     is_maker: bool,
     is_checker: bool,
     checklist: Vec<String>,
@@ -624,6 +631,66 @@ fn optional_base_version(map: &Map<String, Value>, issues: &mut Issues) -> Optio
     }
 }
 
+/// True when the request carries any access-role or direct override field.
+fn has_rbac_fields(
+    role_ids: &Option<Vec<String>>,
+    direct: &Option<Vec<String>>,
+    denied: &Option<Vec<String>>,
+) -> bool {
+    role_ids.is_some() || direct.is_some() || denied.is_some()
+}
+
+/// The authorities a proposed role set would grant, for the anti-escalation check.
+async fn role_set_authorities(
+    state: &AppState,
+    role_ids: &[String],
+) -> Result<Vec<String>, ApiError> {
+    let mut parsed = Vec::with_capacity(role_ids.len());
+    for role_id in role_ids {
+        parsed.push(Uuid::parse_str(role_id).map_err(|_| {
+            ApiError::new(400, "INVALID_BODY", "Every role id must be a UUID")
+                .with_details(json!([{ "path": ["roleIds"], "code": "invalid_format",
+                                      "message": "Invalid UUID" }]))
+        })?);
+    }
+    if parsed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT DISTINCT ara.authority_key
+           FROM access_role_authorities ara
+           JOIN access_roles ar ON ar.id = ara.role_id
+          WHERE ar.id = ANY($1::uuid[]) AND ar.status = 'ACTIVE'",
+    )
+    .bind(&parsed)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    Ok(rows
+        .iter()
+        .map(|row| row.try_get::<String, _>("authority_key"))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::routes::common::database_error)?)
+}
+
+fn assert_no_grant_deny_overlap(
+    direct: &Option<Vec<String>>,
+    denied: &Option<Vec<String>>,
+) -> Result<(), ApiError> {
+    let (Some(direct), Some(denied)) = (direct, denied) else {
+        return Ok(());
+    };
+    if let Some(overlap) = direct.iter().find(|key| denied.iter().any(|deny| deny == *key)) {
+        return Err(ApiError::new(
+            400,
+            "AUTHORITY_GRANT_DENY_OVERLAP",
+            "A direct grant and a direct deny cannot name the same authority",
+        )
+        .with_details(json!({ "authority": overlap })));
+    }
+    Ok(())
+}
+
 /// The optimistic-concurrency version of a staff user (see `pg_gov_exec::commerce`).
 pub(crate) fn staff_user_version(user: &AuthUser) -> i32 {
     pg_gov_exec::commerce::user_state_version(
@@ -636,12 +703,54 @@ pub(crate) fn staff_user_version(user: &AuthUser) -> i32 {
     )
 }
 
+/// The same fingerprint including the access-role and direct override layers.
+pub(crate) async fn staff_user_version_async(
+    state: &AppState,
+    user: &AuthUser,
+) -> Result<i32, ApiError> {
+    let mut connection = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let roles = pg_gov_exec::access_roles::assigned_role_ids(&mut connection, user.id)
+        .await
+        .map_err(gov_error)?;
+    let (direct, denied) = pg_gov_exec::access_roles::direct_and_denied(&mut connection, user.id)
+        .await
+        .map_err(gov_error)?;
+    drop(connection);
+    let role_ids: Vec<String> = roles.iter().map(Uuid::to_string).collect();
+    Ok(pg_gov_exec::commerce::user_state_version_with_roles(
+        &user.role,
+        &user.status,
+        &user.authorities_map,
+        user.is_maker,
+        user.is_checker,
+        user.mfa_required,
+        &role_ids,
+        &direct,
+        &denied,
+    ))
+}
+
+fn gov_error(error: pg_gov_exec::GovExecError) -> ApiError {
+    let mut api = ApiError::new(error.status, &error.code, &error.message);
+    if let Some(details) = error.details {
+        api = api.with_details(details);
+    }
+    api
+}
+
 /// `409 USER_VERSION_CONFLICT` when the form was opened on an older version of the user.
-fn assert_staff_user_version(user: &AuthUser, base_version: Option<i32>) -> Result<(), ApiError> {
+fn assert_staff_user_version_value(
+    current: i32,
+    base_version: Option<i32>,
+) -> Result<(), ApiError> {
     let Some(expected) = base_version else {
         return Ok(());
     };
-    let current = staff_user_version(user);
     if expected != current {
         return Err(ApiError::new(
             409,
@@ -653,11 +762,19 @@ fn assert_staff_user_version(user: &AuthUser, base_version: Option<i32>) -> Resu
     Ok(())
 }
 
+/// Legacy synchronous version check (fields outside the two access layers).
+fn assert_staff_user_version(user: &AuthUser, base_version: Option<i32>) -> Result<(), ApiError> {
+    assert_staff_user_version_value(staff_user_version(user), base_version)
+}
+
 fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
     let mut issues = Issues::default();
     let mut email = None;
     let mut role = None;
     let mut authorities_map = Vec::new();
+    let mut role_ids = Vec::new();
+    let mut direct_authorities = Vec::new();
+    let mut denied_authorities = Vec::new();
     let mut is_maker = false;
     let mut is_checker = false;
     let mut checklist = Vec::new();
@@ -670,6 +787,9 @@ fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
                 "email",
                 "role",
                 "authoritiesMap",
+                "roleIds",
+                "directAuthorities",
+                "deniedAuthorities",
                 "isMaker",
                 "isChecker",
                 "checklist",
@@ -704,7 +824,25 @@ fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
                 "Invalid option: expected one of \"GATEWAY_ADMIN\"|\"SECURITY_ADMIN\"|\"FINANCE\"|\"OPERATOR\"|\"COMPLIANCE\"|\"MLRO\"|\"SUPPORT\"",
             ),
         }
-        authorities_map = string_array(map, "authoritiesMap", 60, &mut issues).unwrap_or_default();
+        authorities_map = string_array(map, "authoritiesMap", 80, &mut issues).unwrap_or_default();
+        role_ids = string_array(map, "roleIds", 20, &mut issues).unwrap_or_default();
+        direct_authorities =
+            string_array(map, "directAuthorities", 80, &mut issues).unwrap_or_default();
+        denied_authorities =
+            string_array(map, "deniedAuthorities", 80, &mut issues).unwrap_or_default();
+        for (name, list) in [
+            ("authoritiesMap", &authorities_map),
+            ("directAuthorities", &direct_authorities),
+            ("deniedAuthorities", &denied_authorities),
+        ] {
+            for unknown in pg_domain_auth::unknown_admin_authorities(list) {
+                issues.at(
+                    &[name],
+                    "invalid_value",
+                    format!("'{unknown}' is not in the closed admin authority catalogue"),
+                );
+            }
+        }
         is_maker = optional_bool(map, "isMaker", false, &mut issues);
         is_checker = optional_bool(map, "isChecker", false, &mut issues);
         checklist = enum_array(map, "checklist", &USER_CREATE_CHECKLIST, 10, &mut issues)
@@ -716,6 +854,9 @@ fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
             email,
             role,
             authorities_map,
+            role_ids,
+            direct_authorities,
+            denied_authorities,
             is_maker,
             is_checker,
             checklist,
@@ -758,6 +899,9 @@ fn parse_user_invite(body: Option<&Value>) -> Result<UserInviteBody, ApiError> {
 struct UserPatchBody {
     id: Option<String>,
     authorities_map: Option<Vec<String>>,
+    role_ids: Option<Vec<String>>,
+    direct_authorities: Option<Vec<String>>,
+    denied_authorities: Option<Vec<String>>,
     role: Option<String>,
     status: Option<String>,
     is_maker: Option<bool>,
@@ -780,6 +924,9 @@ fn parse_user_patch(
     let mut issues = Issues::default();
     let mut id = None;
     let mut authorities_map = None;
+    let mut role_ids = None;
+    let mut direct_authorities = None;
+    let mut denied_authorities = None;
     let mut role = None;
     let mut status = None;
     let mut is_maker = None;
@@ -793,6 +940,9 @@ fn parse_user_patch(
         checklist_present = map.contains_key("checklist");
         let mut allowed = vec![
             "authoritiesMap",
+            "roleIds",
+            "directAuthorities",
+            "deniedAuthorities",
             "role",
             "status",
             "checklist",
@@ -812,7 +962,23 @@ fn parse_user_patch(
             id = required_string(map, "id", &mut issues)
                 .filter(|value| string_len(value, "id", Some(1), Some(64), &mut issues));
         }
-        authorities_map = string_array(map, "authoritiesMap", 60, &mut issues);
+        authorities_map = string_array(map, "authoritiesMap", 80, &mut issues);
+        role_ids = string_array(map, "roleIds", 20, &mut issues);
+        direct_authorities = string_array(map, "directAuthorities", 80, &mut issues);
+        denied_authorities = string_array(map, "deniedAuthorities", 80, &mut issues);
+        for (name, list) in [
+            ("authoritiesMap", authorities_map.as_deref().unwrap_or(&[])),
+            ("directAuthorities", direct_authorities.as_deref().unwrap_or(&[])),
+            ("deniedAuthorities", denied_authorities.as_deref().unwrap_or(&[])),
+        ] {
+            for unknown in pg_domain_auth::unknown_admin_authorities(list) {
+                issues.at(
+                    &[name],
+                    "invalid_value",
+                    format!("'{unknown}' is not in the closed admin authority catalogue"),
+                );
+            }
+        }
         role = map.get("role").and_then(Value::as_str).map(str::to_owned);
         match map.get("role") {
             None => {}
@@ -865,6 +1031,15 @@ fn parse_user_patch(
     if let Some(authorities) = &authorities_map {
         payload.insert("authoritiesMap".to_owned(), json!(authorities));
     }
+    if let Some(role_ids) = &role_ids {
+        payload.insert("roleIds".to_owned(), json!(role_ids));
+    }
+    if let Some(direct) = &direct_authorities {
+        payload.insert("directAuthorities".to_owned(), json!(direct));
+    }
+    if let Some(denied) = &denied_authorities {
+        payload.insert("deniedAuthorities".to_owned(), json!(denied));
+    }
     if let Some(role) = &role {
         payload.insert("role".to_owned(), Value::String(role.clone()));
     }
@@ -897,6 +1072,9 @@ fn parse_user_patch(
     Ok(UserPatchBody {
         id,
         authorities_map,
+        role_ids,
+        direct_authorities,
+        denied_authorities,
         role,
         status,
         is_maker,
@@ -1693,6 +1871,26 @@ async fn create_user(
     let body = parse_user_create(body.as_ref())?;
     assert_grantable_staff_role(principal.role.as_deref(), &body.role)?;
     assert_grantable_authorities(&principal.authorities, &body.authorities_map)?;
+    assert_grantable_authorities(&principal.authorities, &body.direct_authorities)?;
+    assert_no_grant_deny_overlap(&Some(body.direct_authorities.clone()), &Some(body.denied_authorities.clone()))?;
+    let role_grants = role_set_authorities(state, &body.role_ids).await?;
+    assert_grantable_authorities(&principal.authorities, &role_grants)?;
+    let has_rbac = !body.role_ids.is_empty()
+        || !body.direct_authorities.is_empty()
+        || !body.denied_authorities.is_empty();
+    let effective_authorities: Vec<String> = if has_rbac {
+        let mut effective: Vec<String> = role_grants
+            .iter()
+            .chain(body.direct_authorities.iter())
+            .filter(|key| !body.denied_authorities.iter().any(|deny| deny == *key))
+            .cloned()
+            .collect();
+        effective.sort();
+        effective.dedup();
+        effective
+    } else {
+        body.authorities_map.clone()
+    };
     let (actor_id, actor_role) = approval_actor(principal)?;
     let email = normalize_email(&body.email);
     let now = Utc::now();
@@ -1715,11 +1913,40 @@ async fn create_user(
     .bind(now.naive_utc())
     .bind(&email)
     .bind(&body.role)
-    .bind(json!(body.authorities_map))
+    .bind(json!(effective_authorities))
     .bind(actor_id)
     .execute(&mut *tx)
     .await
     .map_err(crate::routes::common::database_error)?;
+    if has_rbac {
+        let mut parsed_roles = Vec::with_capacity(body.role_ids.len());
+        for role_id in &body.role_ids {
+            parsed_roles.push(Uuid::parse_str(role_id).map_err(|_| {
+                ApiError::new(400, "INVALID_BODY", "Every role id must be a UUID")
+            })?);
+        }
+        pg_gov_exec::access_roles::replace_user_roles(
+            &mut tx,
+            user_id,
+            &parsed_roles,
+            Some(actor_id),
+            now,
+        )
+        .await
+        .map_err(gov_error)?;
+        pg_gov_exec::access_roles::set_overrides(
+            &mut tx,
+            user_id,
+            Some(&body.direct_authorities),
+            Some(&body.denied_authorities),
+            now,
+        )
+        .await
+        .map_err(gov_error)?;
+        pg_gov_exec::access_roles::materialize_user(&mut tx, user_id, now)
+            .await
+            .map_err(gov_error)?;
+    }
     issue_staff_invitation(&mut tx, user_id, &email, now).await?;
     let mut approval_id = None;
     if wants_flags {
@@ -1735,13 +1962,16 @@ async fn create_user(
             }),
             None,
             "STANDARD",
-            Some(pg_gov_exec::commerce::user_state_version(
+            Some(pg_gov_exec::commerce::user_state_version_with_roles(
                 &body.role,
                 "INVITED",
-                &json!(body.authorities_map),
+                &json!(effective_authorities),
                 false,
                 false,
                 true,
+                &body.role_ids,
+                &body.direct_authorities,
+                &body.denied_authorities,
             )),
             Some(now + Duration::days(7)),
             "PENDING_REVIEW",
@@ -1937,13 +2167,23 @@ async fn patch_user(
         .clone()
         .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?;
     let user = load_managed_staff_user(state, principal, &raw_id).await?;
-    assert_staff_user_version(&user, body.base_version)?;
+    let current_version = staff_user_version_async(state, &user).await?;
+    assert_staff_user_version_value(current_version, body.base_version)?;
     assert_security_controls_authority(principal, &body)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
     if let Some(authorities) = &body.authorities_map {
         assert_grantable_authorities(&principal.authorities, authorities)?;
     }
+    if let Some(direct) = &body.direct_authorities {
+        assert_grantable_authorities(&principal.authorities, direct)?;
+    }
+    assert_no_grant_deny_overlap(&body.direct_authorities, &body.denied_authorities)?;
+    if let Some(role_ids) = &body.role_ids {
+        let grants = role_set_authorities(state, role_ids).await?;
+        assert_grantable_authorities(&principal.authorities, &grants)?;
+    }
     let is_active = body.status.as_deref() == Some("ACTIVE");
+    let rbac = has_rbac_fields(&body.role_ids, &body.direct_authorities, &body.denied_authorities);
     if !user_patch_changes_anything(&user, &body) {
         return Err(ApiError::new(
             409,
@@ -1954,6 +2194,7 @@ async fn patch_user(
     }
     if requires_user_approval(
         body.authorities_map.is_some(),
+        rbac,
         body.role.is_some(),
         body.is_maker.is_some(),
         body.is_checker.is_some(),
@@ -1966,7 +2207,7 @@ async fn patch_user(
             actor_id,
             Value::Object(body.payload.clone()),
             body.reason.as_deref(),
-            Some(staff_user_version(&user)),
+            Some(current_version),
             Utc::now() + Duration::days(7),
         )
         .await?;
@@ -2045,13 +2286,23 @@ async fn patch_user_by_id(
         );
     }
     let user = load_managed_staff_user(state, principal, &raw_id).await?;
-    assert_staff_user_version(&user, body.base_version)?;
+    let current_version = staff_user_version_async(state, &user).await?;
+    assert_staff_user_version_value(current_version, body.base_version)?;
     assert_security_controls_authority(principal, &body)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
     if let Some(authorities) = &body.authorities_map {
         assert_grantable_authorities(&principal.authorities, authorities)?;
     }
+    if let Some(direct) = &body.direct_authorities {
+        assert_grantable_authorities(&principal.authorities, direct)?;
+    }
+    assert_no_grant_deny_overlap(&body.direct_authorities, &body.denied_authorities)?;
+    if let Some(role_ids) = &body.role_ids {
+        let grants = role_set_authorities(state, role_ids).await?;
+        assert_grantable_authorities(&principal.authorities, &grants)?;
+    }
     let is_active = body.status.as_deref() == Some("ACTIVE");
+    let rbac = has_rbac_fields(&body.role_ids, &body.direct_authorities, &body.denied_authorities);
     if is_active {
         assert_staff_invitation_completed(&user)?;
     }
@@ -2065,6 +2316,7 @@ async fn patch_user_by_id(
     }
     if requires_user_approval(
         body.authorities_map.is_some(),
+        rbac,
         body.role.is_some(),
         body.is_maker.is_some(),
         body.is_checker.is_some(),
@@ -2077,7 +2329,7 @@ async fn patch_user_by_id(
             actor_id,
             Value::Object(body.payload.clone()),
             body.reason.as_deref(),
-            Some(staff_user_version(&user)),
+            Some(current_version),
             Utc::now() + Duration::days(7),
         )
         .await?;
@@ -2262,25 +2514,28 @@ mod tests {
     #[test]
     fn activation_and_mfa_disable_are_maker_checker_changes() {
         assert!(!requires_user_approval(
-            false, false, false, false, false, false
+            false, false, false, false, false, false, false
         ));
         assert!(requires_user_approval(
-            true, false, false, false, false, false
+            true, false, false, false, false, false, false
         ));
         assert!(requires_user_approval(
-            false, true, false, false, false, false
+            false, true, false, false, false, false, false
         ));
         assert!(requires_user_approval(
-            false, false, true, false, false, false
+            false, false, true, false, false, false, false
         ));
         assert!(requires_user_approval(
-            false, false, false, true, false, false
+            false, false, false, true, false, false, false
         ));
         assert!(requires_user_approval(
-            false, false, false, false, true, false
+            false, false, false, false, true, false, false
         ));
         assert!(requires_user_approval(
-            false, false, false, false, false, true
+            false, false, false, false, false, true, false
+        ));
+        assert!(requires_user_approval(
+            false, false, false, false, false, false, true
         ));
         // A restrictive status change is applied directly.
         assert!(!requires_user_approval(

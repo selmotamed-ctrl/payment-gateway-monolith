@@ -34,6 +34,7 @@
 // change the public API the route adapter matches on).
 #![allow(clippy::result_large_err)]
 
+pub mod access_roles;
 pub mod catalog_create;
 pub mod commerce;
 pub mod common;

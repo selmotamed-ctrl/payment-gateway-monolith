@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton, PgStack} from "@pg/ui";
+import {PgAlert, PgButton, PgStack, PgAuthorityMatrix} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -38,6 +38,8 @@ import { describeAuditChange } from "@/utils/auditSummary";
 import {FormChecklist} from "@pg/ui";
 import {FormModal} from "@pg/ui";
 import { xlsxUIPipeline } from "@/utils/xlsx";
+import { authorityCatalog } from "@/api/roles";
+import { localizeAuthorityCatalog } from "@/constants/i18n/roles";
 const ACCESS_EXPORT_CHECKS = [
     { key: "USER_SCOPE_VERIFIED", label: "User and role scope verified" },
     { key: "ACCESS_HISTORY_REVIEWED", label: "Access and approval history reviewed" },
@@ -61,6 +63,12 @@ type UserDetail = {
     phone: string | null;
     role: string;
     authoritiesMap: unknown;
+    assignedRoles?: { id: string; name: string; slug: string; isSystem?: boolean; status?: string; authorityCount?: number }[];
+    directAuthorities?: string[];
+    deniedAuthorities?: string[];
+    effectiveAuthorities?: string[];
+    authorityProvenance?: Record<string, { state: string; roles: string[] }>;
+    sodWarnings?: { code: string; title: string; description: string; severity: string }[];
     appScopeIds: unknown;
     isMaker: boolean;
     isChecker: boolean;
@@ -179,7 +187,7 @@ const auditChangeSummary = (entry: { beforeJson?: unknown; afterJson?: unknown }
     describeAuditChange(entry.beforeJson, entry.afterJson);
 
 const UserDetailPage = dc(() => {
-    const { t } = useLocale();
+    const { t, current } = useLocale();
     const route = useRoute();
     const router = useRouter();
     const user = ref<UserDetail | null>(null);
@@ -196,10 +204,14 @@ const UserDetailPage = dc(() => {
     const exportOpen = ref(false);
     const exportLoading = ref(false);
     const exportChecklist = ref<Record<string, boolean>>({});
+    const matrixCatalog = ref<any[]>([]);
     const accessDraft = ref<UserAccessDraft>({
         role: "OPERATOR",
         status: "ACTIVE",
         authorities: "",
+        roleIds: [],
+        directAuthorities: [],
+        deniedAuthorities: [],
         isMaker: false,
         isChecker: false,
         mfaRequired: true,
@@ -350,6 +362,12 @@ const UserDetailPage = dc(() => {
             authenticationEvents.value = (payload.authenticationEvents ?? []) as AuthenticationEvent[];
             accessDraft.value = buildUserAccessDraft(entry);
             accessChecklist.value = {};
+            try {
+                const catalog = await authorityCatalog();
+                matrixCatalog.value = localizeAuthorityCatalog(catalog.groups, current.value, t, catalog.authorities);
+            } catch {
+                matrixCatalog.value = [];
+            }
         } catch (e) {
             error.value = extractApiErrorMessage(e);
             user.value = null;
@@ -673,12 +691,33 @@ const UserDetailPage = dc(() => {
                         <SurfaceCard>
                             <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Authorities")}</ThemedText>
-                                {authorityList.value.length === 0 && <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("No authorities assigned.")}</ThemedText>}
-                                <ThemedView style={{ flexDirection: "row", gap: "6px", flexWrap: "wrap" }}>
-                                    {authorityList.value.map((key) => (
-                                        <MetaPill key={key} size="x-small" variant="tonal" style={{ direction: "ltr" }}>{key}</MetaPill>
-                                    ))}
-                                </ThemedView>
+                                {user.value && matrixCatalog.value.length > 0 ? (
+                                    <PgAuthorityMatrix
+                                        catalog={matrixCatalog.value}
+                                        mode="user"
+                                        modelValue={user.value.directAuthorities || []}
+                                        denied={user.value.deniedAuthorities || []}
+                                        inherited={Object.fromEntries(
+                                            Object.entries(user.value.authorityProvenance || {})
+                                                .filter(([, entry]) => (entry.roles || []).length > 0)
+                                                .map(([key, entry]) => [key, (entry.roles || []).map((name, index) => ({ roleId: `${key}-${index}`, roleName: name }))]),
+                                        )}
+                                        baseline={user.value.directAuthorities || []}
+                                        baselineDenied={user.value.deniedAuthorities || []}
+                                        readonly
+                                        density="compact"
+                                        showTechnicalKeys
+                                    />
+                                ) : (
+                                    <>
+                                        {authorityList.value.length === 0 && <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("No authorities assigned.")}</ThemedText>}
+                                        <ThemedView style={{ flexDirection: "row", gap: "6px", flexWrap: "wrap" }}>
+                                            {authorityList.value.map((key) => (
+                                                <MetaPill key={key} size="x-small" variant="tonal" style={{ direction: "ltr" }}>{key}</MetaPill>
+                                            ))}
+                                        </ThemedView>
+                                    </>
+                                )}
                             </SurfaceCardText>
                         </SurfaceCard>
 

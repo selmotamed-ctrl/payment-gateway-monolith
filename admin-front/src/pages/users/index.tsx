@@ -41,6 +41,7 @@ import {
     type UserAccessDraft,
 } from "@/components/users/userAccess";
 import { userMetricItems, type UserSummary } from "@/pages/users/metrics";
+import { loadRoles, type Role } from "@/api/roles";
 
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
@@ -177,6 +178,9 @@ const UsersPage = dc(() => {
         role: "OPERATOR",
         status: "ACTIVE",
         authorities: "",
+        roleIds: [],
+        directAuthorities: [],
+        deniedAuthorities: [],
         isMaker: false,
         isChecker: false,
         mfaRequired: true,
@@ -198,7 +202,9 @@ const UsersPage = dc(() => {
         fullName: "",
         role: "OPERATOR",
         authorities: "",
+        roleIds: [] as string[],
     });
+    const roleOptions = ref<Role[]>([]);
 
     const filterDefinitions = computed(() => tableRegistry.Users?.filters ?? []);
     const currentUserId = computed(() => String(currentUser.value?.userInfo?.id ?? ""));
@@ -603,16 +609,22 @@ const UsersPage = dc(() => {
         }
     };
 
-    const openCreate = () => {
+    const openCreate = async () => {
         createError.value = null;
         createForm.value = {
             email: "",
             fullName: "",
             role: "OPERATOR",
             authorities: "",
+            roleIds: [],
         };
         inviteChecklist.value = {};
         createOpen.value = true;
+        try {
+            roleOptions.value = await loadRoles();
+        } catch {
+            roleOptions.value = [];
+        }
     };
 
     const inviteChecklistComplete = computed(() => !showChecklists || INVITE_CHECKS.every((check) => inviteChecklist.value[check.key] === true));
@@ -626,12 +638,11 @@ const UsersPage = dc(() => {
         creating.value = true;
         createError.value = null;
         try {
-            const authorities = parseAuthorities(createForm.value.authorities);
             await api.post(urlsMap.usersList, {
                 email: createForm.value.email.trim().toLowerCase(),
                 fullName: createForm.value.fullName.trim() || createForm.value.email.split("@")[0],
                 role: createForm.value.role,
-                ...(authorities.length > 0 ? { authorities: authorityRecord(authorities) } : {}),
+                ...(createForm.value.roleIds.length > 0 ? { roleIds: createForm.value.roleIds } : {}),
                 checklist: INVITE_CHECKS.filter((check) => inviteChecklist.value[check.key]).map((check) => check.key),
             });
             createOpen.value = false;
@@ -799,7 +810,7 @@ const UsersPage = dc(() => {
                             <PgButton variant="tonal" prependIcon="mdi-refresh" onClick={refreshAll}>{t("Refresh")}</PgButton>
                             <PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => { userExportChecklist.value = {}; userExportOpen.value = true; }}>{t("Export Excel")}</PgButton>
                             {canManageList.value && (
-                                <PgButton color="primary" variant="flat" prependIcon="mdi-account-plus-outline" onClick={openCreate}>{t("Invite user")}</PgButton>
+                                <PgButton color="primary" variant="flat" prependIcon="mdi-account-plus-outline" onClick={() => void openCreate()}>{t("Invite user")}</PgButton>
                             )}
                         </ThemedView>
                 </PageHeader>
@@ -1190,14 +1201,15 @@ const UsersPage = dc(() => {
                         <PgAutocomplete items={[...ADMIN_ROLES] as string[]} modelValue={createForm.value.role} onUpdate:modelValue={(value: string | null) => (createForm.value.role = value ?? "OPERATOR")} />
                     </FormField>
                     <FormField
-                        label={t("Authority keys")}
-                        hint={t("Optional. Comma-separated authority keys.")}
+                        label={t("Assigned roles")}
+                        hint={t("Optional. Composable access roles grant the baseline authorities; direct overrides are set after the user accepts the invitation.")}
                         sensitiveMakerChecker
                     >
-                        <PgTextField
-                            modelValue={createForm.value.authorities}
-                            onUpdate:modelValue={(value: string) => (createForm.value.authorities = value)}
-                            placeholder="user:read, merchant:read"
+                        <PgAutocomplete
+                            multiple
+                            items={roleOptions.value.map((role) => ({ title: `${role.name} · ${role.authorityCount ?? 0}`, value: role.id, subtitle: role.slug }))}
+                            modelValue={createForm.value.roleIds}
+                            onUpdate:modelValue={(value: string[]) => (createForm.value.roleIds = value || [])}
                         />
                     </FormField>
                 </SectionFields>
