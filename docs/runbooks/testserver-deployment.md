@@ -175,7 +175,7 @@ roles, MFA off, maker + checker and the full admin authority set.
 | Portal | Email |
 | :--- | :--- |
 | Admin | `alaa@pg.dev`, `ayoub@pg.dev`, `moatasem@pg.dev`, `salem@pg.dev` |
-| Admin (security) | `security@pg.dev` (`SECURITY_ADMIN`, MFA off; created with `core-rs admin create --no-mfa`) |
+| Admin (security) | `security@pg.dev`, `security-2@pg.dev` (`SECURITY_ADMIN`, MFA off; created with `core-rs admin create --no-mfa`) |
 | Admin (security checker) | `security-checker@pg.dev` (`SECURITY_ADMIN`, MFA off; the different checker for user activation and MFA-disabling approvals) |
 | Admin (dev) | `dev-admin@payment-gateway.local`, `dev-checker@payment-gateway.local` |
 | Merchant | `dev-merchant@payment-gateway.local` |
