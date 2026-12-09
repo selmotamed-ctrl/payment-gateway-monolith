@@ -679,7 +679,7 @@ The topology gains a second, isolated core process, `pg-core-sandbox` (now `core
 
 <a id="platformsecurity"></a>
 
-> **Part ID:** `platform.security` · **Status:** `implemented` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-2026-12-08`
+> **Part ID:** `platform.security` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `invitation-and-users-console-2026-12-09`
 
 # Security and mTLS
 
@@ -8262,7 +8262,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-2026-12-08`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `invitation-and-users-console-2026-12-09`
 
 # Admin Route and Page Catalog
 

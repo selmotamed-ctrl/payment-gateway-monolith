@@ -1,6 +1,6 @@
 # Single-host test-server deployment (102.203.203.96)
 
-Status: freshly redeployed and verified on 2026-12-08 (`v0.1.0-7aa7416f`, schema 48,
+Status: updated and verified on 2026-12-09 (`v0.1.0-831dcebc`, schema 48,
 73 migrations). This is a **test** environment and is not production-safe.
 
 The stack is deployed by `pgctl up` from one `.env` document; the old PM2/`pg-local-stack`

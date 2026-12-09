@@ -215,7 +215,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## Admin Route and Page Catalog
 
-> Status: `implemented` · Last verified: 2026-12-08
+> Status: `implemented` · Last verified: 2026-12-09
 
 ## 1. Purpose and scope
 

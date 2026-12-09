@@ -3,8 +3,8 @@ id: admin-ui.routes
 title: Admin Route and Page Catalog
 status: implemented
 confidence: high
-last_verified: 2026-12-08
-verified_against: users-console-2026-12-08
+last_verified: 2026-12-09
+verified_against: invitation-and-users-console-2026-12-09
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
