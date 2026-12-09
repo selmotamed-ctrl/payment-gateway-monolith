@@ -3,8 +3,8 @@ id: platform.security
 title: Security and mTLS
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-2026-12-02
+last_verified: 2026-12-08
+verified_against: users-console-2026-12-08
 code:
   - backend-rs/bins/core-rs/src/**
   - backend-rs/bins/core-rs/src/auth.rs
@@ -131,6 +131,8 @@ MFA is enforced after login by the central authoriser (`security::mfa`), not onl
 - A merchant session is refused on the sensitive families (`cashouts`, `tokens`, `webhooks`, `users`, `onboarding`) under the same rule.
 - API tokens are exempt because they cannot reach those routes.
 - The MFA challenge itself is a `mfa_challenges` row (opaque id, HMAC-stored code, 5-minute expiry, attempt counter, per-IP throttle, single-use). Resend supersedes the previous challenge and suppresses its queued notification so a late SMS cannot deliver an old code.
+- The admin console's staff-user PATCH accepts `mfaRequired`, `isMaker` and `isChecker` only with `security:write` (or `*`). Enabling MFA is a strengthening change applied immediately and audited (`ADMIN_USER_MFA_REQUIREMENT_UPDATED`); disabling MFA is a loosening change that goes through a `USER` maker-checker approval. The user version fingerprint includes the MFA flag, so a stale approval cannot flip it after another change.
+- The user detail response carries `capabilities` derived from the caller (`manageAccess`, `manageSecurity`, `viewSecurity`, `viewApprovals`). Approval history is returned only with security/approval read, and audit trails plus recent `mfa_challenges` (masked IP, channel, purpose, status) only with `security:read`/`security:write`.
 
 ### 3.4 Authority enforcement and tenancy
 
@@ -148,7 +150,7 @@ There are three enforcement layers:
 2. **Middleware.** `actorFromRequest` requires a human user id, rejects the system automation principal as a checker, computes `isChecker` from `approval:check` and rejects equal/missing maker and checker ids.
 3. **Execution.** `pg-gov-exec` re-checks the checker domain role and maker ≠ checker before dispatching. It executes **27 subject families**, including commerce, finance, AML rule/case/screening, reporting rule/schema/binding, regulatory report, filing adapter, storage legal hold, gateway version, POS terminal, `WORKER_CONTROL`, `FEATURE_FLAG`, `CONFIG_DEFINITION_OVERRIDE`, `PLATFORM_SETTING` and `CASHOUT_REQUEST`.
 
-System automation may draft but never check. The approval decision carries a version check so a stale approval cannot be applied after the underlying row changed.
+System automation may draft but never check. The approval decision carries a version check so a stale approval cannot be applied after the underlying row changed. `USER` approvals cover role, authority, maker/checker and MFA-disable changes; restrictive status changes apply directly with an audit row, and nobody may approve a change to their own account.
 
 ### 3.6 Secrets and cryptographic material
 

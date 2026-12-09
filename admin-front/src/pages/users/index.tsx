@@ -28,6 +28,19 @@ import { xlsxUIPipeline } from "@/utils/xlsx";
 import { ADMIN_ROLES } from "@/utils/authorities";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
+import { UserAccessFields } from "@/components/users/UserAccessFields";
+import {
+    USER_EDIT_CHECKS,
+    authorityKeys,
+    buildUserAccessDraft,
+    parseAuthorities,
+    authorityRecord,
+    userAccessCapabilities,
+    userAccessPayload,
+    type UserAccessCapabilities,
+    type UserAccessDraft,
+} from "@/components/users/userAccess";
+import { userMetricItems, type UserSummary } from "@/pages/users/metrics";
 
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
@@ -53,60 +66,13 @@ type UserRow = {
     updatedAt: string;
 };
 
-type UserSummary = {
-    total: number;
-    active: number;
-    invited: number;
-    suspended: number;
-    disabled: number;
-    makers: number;
-    checkers: number;
-    fourEyes: number;
-    byRole: Record<string, number>;
-    byStatus: Record<string, number>;
-};
-
 type UserDetail = UserRow & {
     invitedById: string | null;
+    invitedByEmail: string | null;
+    lastActivityAt: string | null;
     academyProgressJson: unknown;
+    capabilities?: UserAccessCapabilities;
 };
-
-const USER_STATUSES = ["INVITED", "ACTIVE", "SUSPENDED", "DISABLED"];
-
-const authorityKeys = (map: unknown): string[] => {
-    if (Array.isArray(map)) {
-        return map.filter((value): value is string => typeof value === "string").filter(Boolean);
-    }
-    if (!map || typeof map !== "object") return [];
-    const keys: string[] = [];
-    for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
-        if (value === true) {
-            keys.push(key);
-        } else if (Array.isArray(value)) {
-            for (const item of value) {
-                if (typeof item === "string" && item.length > 0) {
-                    keys.push(key.includes(":") ? key : `${key}:${item}`);
-                }
-            }
-        } else if (typeof value === "string" && value.length > 0) {
-            keys.push(key.includes(":") ? key : `${key}:${value}`);
-        }
-    }
-    return keys;
-};
-
-const parseAuthorities = (value: string): string[] =>
-    Array.from(
-        new Set(
-            value
-                .split(/[,\n]/)
-                .map((item) => item.trim())
-                .filter((item) => item.length >= 2 && item.length <= 64),
-        ),
-    );
-
-const authorityRecord = (keys: string[]): Record<string, string[]> =>
-    Object.fromEntries(keys.map((key) => [key, [] as string[]]));
 
 const formatDateTime = (value: string | null | undefined): string => {
     if (!value) return "—";
@@ -126,13 +92,6 @@ const SUMMARY_EXPORT_CHECKS = [
     { key: "ROLE_STATUS_REVIEWED", label: "Role and status breakdown reviewed" },
     { key: "MAKER_CHECKER_REVIEWED", label: "Maker/checker coverage reviewed" },
     { key: "EXPORT_APPROVAL_CONFIRMED", label: "Export approval confirmed" },
-] as const;
-
-const USER_EDIT_CHECKS = [
-    { key: "SELECTION_REVIEWED", label: "User and requested changes reviewed" },
-    { key: "STATUS_IMPACT_REVIEWED", label: "Status and access impact reviewed" },
-    { key: "NOTIFICATION_PLANNED", label: "User notification planned" },
-    { key: "AUTHORITY_CONFIRMED", label: "Authority to make the change confirmed" },
 ] as const;
 
 const BULK_STATUS_CHECKS = [
@@ -198,9 +157,21 @@ const UsersPage = dc(() => {
     const detailLoading = ref(false);
     const detailError = ref<string | null>(null);
     const detail = ref<UserDetail | null>(null);
-    const editForm = ref({ role: "OPERATOR", status: "ACTIVE", authorities: "" });
+    const editForm = ref<UserAccessDraft>({
+        role: "OPERATOR",
+        status: "ACTIVE",
+        authorities: "",
+        isMaker: false,
+        isChecker: false,
+        mfaRequired: true,
+    });
     const detailChecklist = ref<Record<string, boolean>>({});
     const saving = ref(false);
+    const currentCapabilities = computed(() => userAccessCapabilities(currentUser.value?.userInfo?.authoritiesMap));
+    const detailCapabilities = computed<UserAccessCapabilities>(
+        () => detail.value?.capabilities ?? currentCapabilities.value,
+    );
+    const canManageList = computed(() => currentCapabilities.value.manageAccess);
 
     const createOpen = ref(false);
     const inviteChecklist = ref<Record<string, boolean>>({});
@@ -267,32 +238,49 @@ const UsersPage = dc(() => {
         bulkError.value = null;
         const users = Object.values(selectedUsers.value);
         const checklist = BULK_STATUS_CHECKS.filter((check) => bulkStatusChecklist.value[check.key]).map((check) => check.key);
+        const reason = bulkReason.value.trim() || "admin user status update from users console";
         try {
-            if (users.length === 1) {
-                // A single selected user has one unambiguous version, so the normal optimistic
-                // PATCH applies; only a genuinely multi-user bulk has no per-user version slot.
-                const only = users[0]!;
-                const response = await api.patch(urlsMap.userDetail(only.id), {
-                    status: bulkStatus.value,
-                    ...(bulkReason.value.trim() ? { reason: bulkReason.value.trim() } : {}),
-                    checklist,
-                    ...(Number.isSafeInteger(only.version) && only.version > 0 ? { baseVersion: only.version } : {}),
-                });
-                showSnackBar({
-                    type: response.status === 202 ? "primary" : "success",
-                    message: response.status === 202
-                        ? t("Status change submitted for checker approval.")
-                        : `${t("Users updated")}: 1`,
-                });
-            } else {
-                await api.patch(urlsMap.usersList, {
-                    userIds: users.map((row) => row.id),
-                    status: bulkStatus.value,
-                    ...(bulkReason.value.trim() ? { reason: bulkReason.value.trim() } : {}),
-                    checklist,
-                });
-                showSnackBar({ type: "success", message: `${t("Users updated")}: ${selectedCount.value}` });
+            // Send one PATCH per user with that row's own version. A bulk request cannot carry
+            // per-user optimistic versions, and the direct route now resolves the user id.
+            const results = await Promise.allSettled(
+                users.map((row) =>
+                    api.patch(urlsMap.userDetail(row.id), {
+                        status: bulkStatus.value,
+                        reason,
+                        checklist,
+                        ...(Number.isSafeInteger(row.version) && row.version > 0 ? { baseVersion: row.version } : {}),
+                    }),
+                ),
+            );
+            const applied = results.filter((entry) => entry.status === "fulfilled" && entry.value.status !== 202).length;
+            const submitted = results.filter((entry) => entry.status === "fulfilled" && entry.value.status === 202).length;
+            const failures = results
+                .map((entry, index) => ({ entry, user: users[index]! }))
+                .filter(({ entry }) => entry.status === "rejected");
+            if (failures.length > 0) {
+                const conflict = failures.some(
+                    ({ entry }) =>
+                        entry.status === "rejected" &&
+                        (entry.reason as { response?: { status?: number } })?.response?.status === 409,
+                );
+                bulkError.value = conflict
+                    ? t("One or more users changed while you were editing. Reload and review the latest data before saving.")
+                    : extractApiErrorMessage((failures[0]!.entry as PromiseRejectedResult).reason);
+                if (applied + submitted > 0) {
+                    showSnackBar({
+                        type: "warning",
+                        message: `${t("Users updated")}: ${applied + submitted} · ${t("Failed")}: ${failures.length}`,
+                    });
+                }
+                refreshAll();
+                return;
             }
+            showSnackBar({
+                type: submitted > 0 ? "primary" : "success",
+                message: submitted > 0
+                    ? `${t("Status change submitted for checker approval.")} ${submitted}`
+                    : `${t("Users updated")}: ${applied}`,
+            });
             bulkOpen.value = false;
             clearSelection();
             refreshAll();
@@ -359,19 +347,9 @@ const UsersPage = dc(() => {
         }
     };
 
-    const metricItems = computed<MetricItem[]>(() => {
-        const data = summary.value;
-        if (!data) return [];
-        const suspended = data.suspended + data.disabled;
-        return [
-            { key: "total", label: t("Admin users"), value: String(data.total) },
-            { key: "active", label: t("Active"), value: String(data.active), badge: t("Active"), badgeTone: "success" },
-            { key: "invited", label: t("Invited"), value: String(data.invited), badge: data.invited > 0 ? t("Watch") : t("Clear"), badgeTone: data.invited > 0 ? "warning" : "success" },
-            { key: "suspended", label: t("Suspended"), value: String(suspended), badge: suspended > 0 ? t("Critical") : t("Clear"), badgeTone: suspended > 0 ? "danger" : "success" },
-            { key: "makers", label: t("Makers"), value: String(data.makers) },
-            { key: "checkers", label: t("Checkers"), value: String(data.checkers) },
-        ];
-    });
+    const metricItems = computed<MetricItem[]>(() =>
+        summary.value ? userMetricItems(summary.value, t) : [],
+    );
 
     const onFiltersChanged = (key: string, value: unknown) => {
         filters.value = { ...filters.value, [key]: value };
@@ -454,28 +432,30 @@ const UsersPage = dc(() => {
         void loadSummary();
     };
 
-    const openDetail = async (row: UserRow) => {
-        detailOpen.value = true;
+    const detailUserId = ref("");
+    const loadDetail = async (id: string) => {
+        detailUserId.value = id;
         resendChecklist.value = {};
         detailLoading.value = true;
         detailError.value = null;
         detail.value = null;
         try {
-            const response = await api.get(urlsMap.userDetail(row.id));
+            const response = await api.get(urlsMap.userDetail(id));
             const payload = response.data?.data ?? response.data ?? {};
             const user = (payload.user ?? payload) as UserDetail;
+            user.capabilities = (payload.capabilities ?? user.capabilities) as UserAccessCapabilities | undefined;
             detail.value = user;
-            editForm.value = {
-                role: user.role,
-                status: user.status,
-                authorities: authorityKeys(user.authoritiesMap).join(", "),
-            };
+            editForm.value = buildUserAccessDraft(user);
             detailChecklist.value = {};
         } catch (e) {
             detailError.value = extractApiErrorMessage(e);
         } finally {
             detailLoading.value = false;
         }
+    };
+    const openDetail = async (row: UserRow) => {
+        detailOpen.value = true;
+        await loadDetail(row.id);
     };
 
     const detailChecklistComplete = computed(() => !showChecklists || USER_EDIT_CHECKS.every((check) => detailChecklist.value[check.key] === true));
@@ -503,15 +483,38 @@ const UsersPage = dc(() => {
         }
     };
 
+    const changesReason = (draft: UserAccessDraft, user: UserDetail): string => {
+        if (draft.status !== user.status) return "admin user status update from users console";
+        if (draft.mfaRequired !== user.mfaRequired) return "admin user MFA requirement change from users console";
+        if (draft.isMaker !== user.isMaker || draft.isChecker !== user.isChecker) {
+            return "admin user maker/checker change from users console";
+        }
+        return "admin user access update from users console";
+    };
+
+    const submitDetail = () => {
+        if (detail.value && detailCapabilities.value.manageAccess) {
+            void saveDetail();
+            return;
+        }
+        detailOpen.value = false;
+    };
+
     const saveDetail = async () => {
         const user = detail.value;
         if (!user || saving.value) return;
-        const nextAuthorities = parseAuthorities(editForm.value.authorities);
-        const roleChanged = editForm.value.role !== user.role;
-        const statusChanged = editForm.value.status !== user.status;
-        const authoritiesChanged =
-            nextAuthorities.slice().sort().join("|") !== authorityKeys(user.authoritiesMap).slice().sort().join("|");
-        if (!roleChanged && !statusChanged && !authoritiesChanged) {
+        if (!detailCapabilities.value.manageAccess) {
+            detailOpen.value = false;
+            return;
+        }
+        const checklist = USER_EDIT_CHECKS.filter((check) => detailChecklist.value[check.key]).map((check) => check.key);
+        const { changes, payload } = userAccessPayload(
+            user,
+            editForm.value,
+            checklist,
+            changesReason(editForm.value, user),
+        );
+        if (!changes.changed) {
             detailOpen.value = false;
             return;
         }
@@ -525,34 +528,23 @@ const UsersPage = dc(() => {
             // One PATCH carries every changed field plus the version this form was opened on.
             // The core computes the authoritative fingerprint and returns 409 when another
             // operator changed the user in the meantime (never silently overwriting).
-            const response = await api.patch(urlsMap.userDetail(user.id), {
-                ...(roleChanged ? { role: editForm.value.role } : {}),
-                ...(authoritiesChanged ? { authorities: authorityRecord(nextAuthorities) } : {}),
-                ...(statusChanged ? { status: editForm.value.status } : {}),
-                reason: statusChanged
-                    ? "admin user status update from users console"
-                    : "admin user update from users console",
-                checklist: USER_EDIT_CHECKS.filter((check) => detailChecklist.value[check.key]).map((check) => check.key),
-                ...(Number.isSafeInteger(user.version) && user.version > 0 ? { baseVersion: user.version } : {}),
-            });
+            const response = await api.patch(urlsMap.userDetail(user.id), payload);
             const pendingApproval = response.status === 202;
             showSnackBar({
                 type: pendingApproval ? "primary" : "success",
                 message: pendingApproval
-                    ? t("Role or authority changes were submitted for checker approval.")
+                    ? t("Change submitted for checker approval.")
                     : t("User updated"),
             });
             detailOpen.value = false;
             refreshAll();
         } catch (e) {
             const conflict = (e as { response?: { status?: number } })?.response?.status === 409;
-            if (conflict) {
-                const message = t("This user changed while you were editing. Reload and review the latest data before saving.");
-                detailError.value = message;
-                showSnackBar({ type: "warning", message });
-            } else {
-                showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
-            }
+            const message = conflict
+                ? t("This user changed while you were editing. Reload and review the latest data before saving.")
+                : extractApiErrorMessage(e);
+            detailError.value = message;
+            showSnackBar({ type: conflict ? "warning" : "error", message });
         } finally {
             saving.value = false;
         }
@@ -599,8 +591,8 @@ const UsersPage = dc(() => {
         }
     };
 
-    const headers = computed<TableHeader<UserRow>[]>(() => [
-        {
+    const headers = computed<TableHeader<UserRow>[]>(() => {
+        const selectColumn: TableHeader<UserRow> = {
             key: "select",
             label: "",
             sortable: false,
@@ -629,7 +621,9 @@ const UsersPage = dc(() => {
                     />
                 </ThemedView>
             ),
-        },
+        };
+        return [
+        ...(canManageList.value ? [selectColumn] : []),
         {
             key: "user",
             label: "User",
@@ -709,10 +703,19 @@ const UsersPage = dc(() => {
                         icon: "mdi-account-details-outline",
                         onClick: () => void openDetail(row),
                     }}
+                    items={[
+                        {
+                            key: "profile",
+                            label: t("Full profile"),
+                            icon: "mdi-account-details",
+                            onClick: () => void router.push({ name: "AdminUserDetail", params: { id: row.id } }),
+                        },
+                    ]}
                 />
             ),
         },
-    ]);
+        ];
+    });
 
     return () => (
         <ScreenContainer>
@@ -721,12 +724,14 @@ const UsersPage = dc(() => {
                         <ThemedView style={{ flexDirection: "row", gap: "8px", flexWrap: "wrap" }}>
                             <PgButton variant="tonal" prependIcon="mdi-refresh" onClick={refreshAll}>{t("Refresh")}</PgButton>
                             <PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => { userExportChecklist.value = {}; userExportOpen.value = true; }}>{t("Export Excel")}</PgButton>
-                            <PgButton color="primary" variant="flat" prependIcon="mdi-account-plus-outline" onClick={openCreate}>{t("Invite user")}</PgButton>
+                            {canManageList.value && (
+                                <PgButton color="primary" variant="flat" prependIcon="mdi-account-plus-outline" onClick={openCreate}>{t("Invite user")}</PgButton>
+                            )}
                         </ThemedView>
                 </PageHeader>
 
                 <PgAlert tone="info">
-                    {t("Role and authority changes require a different checker. Status-only changes apply immediately. MFA is enforced for every internal user.")}
+                    {t("Role, authority, maker/checker and MFA-disable changes require a different checker. Restrictive status changes and enabling MFA apply immediately.")}
                 </PgAlert>
 
                 {summary.value && (
@@ -914,35 +919,15 @@ const UsersPage = dc(() => {
                 onUpdate:modelValue={(value: boolean) => (detailOpen.value = value)}
                 title={detail.value?.email ?? t("User detail")}
                 size="lg"
-                onSubmit={() => void saveDetail()}
-                submitLabel={t("Save changes")}
+                onSubmit={submitDetail}
+                submitLabel={canManageList.value ? t("Save changes") : t("Close")}
                 loading={saving.value}
                 errorMessage={detail.value ? (detailError.value ?? "") : ""}
-                v-slots={{
-                    footer: () =>
-                        detail.value ? (
-                            <>
-                                <PgButton
-                                    variant="text"
-                                    onClick={() => {
-                                        detailOpen.value = false;
-                                        void router.push({ name: "AdminUserDetail", params: { id: detail.value?.id ?? "" } });
-                                    }}
-                                >
-                                    {t("Full profile")}
-                                </PgButton>
-                                <PgButton variant="outlined" disabled={saving.value} onClick={() => (detailOpen.value = false)}>{t("Cancel")}</PgButton>
-                                <PgButton color="primary" variant="flat" {...{ type: "submit" }} loading={saving.value} disabled={!detailChecklistComplete.value}>
-                                    {t("Save changes")}
-                                </PgButton>
-                            </>
-                        ) : null,
-                }}
             >
                 {detailLoading.value ? (
                     <StateView loading={true} />
                 ) : detailError.value && !detail.value ? (
-                    <StateView error={detailError.value} onRetry={() => detail.value && void openDetail(detail.value)} />
+                    <StateView error={detailError.value} onRetry={() => void loadDetail(detailUserId.value)} />
                 ) : detail.value ? (
                     <>
                         <ThemedView style={{ flexDirection: "row", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -958,13 +943,29 @@ const UsersPage = dc(() => {
                             columns={2}
                             items={[
                                 { label: t("Phone"), value: detail.value.phone ?? "—" },
-                                { label: t("MFA"), value: detail.value.mfaRequired ? t("Required") : t("Optional") },
+                                { label: t("MFA required"), value: detail.value.mfaRequired ? t("Yes") : t("No") },
+                                { label: t("Maker"), value: detail.value.isMaker ? t("Yes") : t("No") },
+                                { label: t("Checker"), value: detail.value.isChecker ? t("Yes") : t("No") },
                                 { label: t("Created"), value: formatDateTime(detail.value.createdAt) },
                                 { label: t("Invitation expires"), value: formatDateTime(detail.value.invitationExpiresAt) },
                             ]}
                         />
 
-                        {detail.value.status === "INVITED" && (
+                        <ThemedView style={{ flexDirection: "row", gap: "8px", flexWrap: "wrap" }}>
+                            <PgButton
+                                size="small"
+                                variant="text"
+                                prependIcon="mdi-account-details"
+                                onClick={() => {
+                                    detailOpen.value = false;
+                                    void router.push({ name: "AdminUserDetail", params: { id: detail.value?.id ?? "" } });
+                                }}
+                            >
+                                {t("View full profile")}
+                            </PgButton>
+                        </ThemedView>
+
+                        {detail.value.status === "INVITED" && detailCapabilities.value.manageAccess && (
                             <PgAlert tone="warning" density="compact">
                                 {t("Invitation pending: the invitee has not set a password yet")}
                                 <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -984,46 +985,27 @@ const UsersPage = dc(() => {
                             </PgAlert>
                         )}
 
-                        <SectionFields title={t("Role and access")}>
-                            <FormField label={t("Role")} sensitiveMakerChecker>
-                                <PgAutocomplete
-                                    items={[...ADMIN_ROLES] as string[]}
-                                    modelValue={editForm.value.role}
-                                    onUpdate:modelValue={(value: string | null) => (editForm.value.role = value ?? "OPERATOR")}
+                        {detailCapabilities.value.manageAccess ? (
+                            <>
+                                <UserAccessFields
+                                    modelValue={editForm.value}
+                                    onUpdate:modelValue={(value: UserAccessDraft) => (editForm.value = value)}
+                                    capabilities={detailCapabilities.value}
+                                    checklist={detailChecklist.value}
+                                    onUpdate:checklist={(value: Record<string, boolean>) => (detailChecklist.value = value)}
+                                    showChecklists={showChecklists}
+                                    checklistComplete={detailChecklistComplete.value}
+                                    incompleteMessage={t("Complete all edit checklist items before saving")}
                                 />
-                            </FormField>
-                            <FormField label={t("Status")} sensitiveMakerChecker>
-                                <PgAutocomplete
-                                    items={USER_STATUSES}
-                                    modelValue={editForm.value.status}
-                                    onUpdate:modelValue={(value: string) => (editForm.value.status = value)}
-                                />
-                            </FormField>
-                            <FormField
-                                label={t("Authority keys")}
-                                hint={t("Comma-separated keys. Any role or authority change waits for a checker.")}
-                                sensitiveMakerChecker
-                            >
-                                <PgTextField
-                                    modelValue={editForm.value.authorities}
-                                    onUpdate:modelValue={(value: string) => (editForm.value.authorities = value)}
-                                    placeholder="user:read, user:write, merchant:read"
-                                />
-                            </FormField>
-                        </SectionFields>
-
-                        <FormChecklist
-                            checks={[...USER_EDIT_CHECKS]}
-                            modelValue={detailChecklist.value}
-                            onUpdate:modelValue={(value: Record<string, boolean>) => (detailChecklist.value = value)}
-                            show={showChecklists}
-                            title={t("Edit checklist")}
-                            complete={detailChecklistComplete.value}
-                            incompleteMessage={t("Complete all edit checklist items before saving")}
-                        />
-                        <PgAlert tone="warning" density="compact">
-                            {t("You cannot approve your own change. A different checker must review role and authority updates.")}
-                        </PgAlert>
+                                <PgAlert tone="warning" density="compact">
+                                    {t("You cannot approve your own change. A different checker must review role, authority, MFA and maker/checker updates.")}
+                                </PgAlert>
+                            </>
+                        ) : (
+                            <PgAlert tone="info" density="compact">
+                                {t("Your role can view this user but cannot change access.")}
+                            </PgAlert>
+                        )}
                     </>
                 ) : null}
             </FormModal>

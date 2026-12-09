@@ -13,6 +13,7 @@ deploy/*/
 !**/.env.example
 **/*.pem
 **/*.key
+**/*.ignore/
 **/deploy.*.env
 /reports/
 **/*.p12

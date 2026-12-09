@@ -1449,13 +1449,23 @@ pub fn to_core_user_update(body: &Value) -> EdgeResult<Value> {
     if let Some(status) = map_user_status(s(body, "status")) {
         put(&mut result, "status", value_string(status.to_owned()));
     }
-    let authorities: Vec<Value> = flatten_authorities(body.get("authorities"))
-        .into_iter()
-        .take(60)
-        .map(Value::String)
-        .collect();
-    if !authorities.is_empty() {
+    if body.get("authorities").is_some() {
+        let authorities: Vec<Value> = flatten_authorities(body.get("authorities"))
+            .into_iter()
+            .take(60)
+            .map(Value::String)
+            .collect();
+        // An explicit empty list clears every authority; omitting the key leaves them untouched.
         put(&mut result, "authoritiesMap", Value::Array(authorities));
+    }
+    if let Some(value) = body.get("isMaker").and_then(Value::as_bool) {
+        put(&mut result, "isMaker", Value::Bool(value));
+    }
+    if let Some(value) = body.get("isChecker").and_then(Value::as_bool) {
+        put(&mut result, "isChecker", Value::Bool(value));
+    }
+    if let Some(value) = body.get("mfaRequired").and_then(Value::as_bool) {
+        put(&mut result, "mfaRequired", Value::Bool(value));
     }
     if let Some(reason) = s(body, "reason")
         .map(|value| value.trim().to_owned())
@@ -3161,6 +3171,38 @@ mod tests {
         );
         assert!(value.get("password").is_none());
         assert!(value.get("phone").is_none());
+    }
+
+    #[test]
+    fn user_updates_forward_security_controls_and_can_clear_authorities() {
+        let value = to_core_user_update(&json!({
+            "status":"suspended",
+            "isMaker":true,
+            "isChecker":false,
+            "mfaRequired":false,
+            "authorities":[],
+            "checklist":["SELECTION_REVIEWED"]
+        }))
+        .expect("map");
+        assert_eq!(value["status"], "SUSPENDED");
+        assert_eq!(value["isMaker"], true);
+        assert_eq!(value["isChecker"], false);
+        assert_eq!(value["mfaRequired"], false);
+        assert_eq!(value["authoritiesMap"], json!([]));
+
+        let without_authorities = to_core_user_update(&json!({"status":"active"})).expect("map");
+        assert!(without_authorities.get("authoritiesMap").is_none());
+
+        let updates = to_core_user_updates(&json!({
+            "userIds":["a","b"],
+            "status":"suspended",
+            "mfaRequired":true
+        }))
+        .expect("map");
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0]["id"], "a");
+        assert_eq!(updates[1]["id"], "b");
+        assert_eq!(updates[0]["mfaRequired"], true);
     }
 
     #[test]

@@ -3,8 +3,8 @@ id: admin-ui.guide
 title: Admin Guide and Academy
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-08
+verified_against: users-console-guide-2026-12-08
 code:
   - admin-front/scripts/extract-guide-content.ts
   - admin-front/scripts/extract-academy-content.ts

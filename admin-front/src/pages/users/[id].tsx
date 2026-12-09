@@ -14,12 +14,23 @@ import {DescriptionList, type DescriptionItem} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 import {statusTone} from "@pg/ui";
 import { api } from "@/state/api";
+import { user as currentUser } from "@/state/user";
 import { areChecklistsVisible } from "@/constants/env";
 import { showSnackBar } from "@/utils/snackBar";
 import { maskEmail } from "@/utils/privacy";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { auditClientExport } from "@/utils/audit/clientExport";
+import { UserAccessFields } from "@/components/users/UserAccessFields";
+import {
+    USER_EDIT_CHECKS,
+    authorityKeys,
+    buildUserAccessDraft,
+    userAccessCapabilities,
+    userAccessPayload,
+    type UserAccessCapabilities,
+    type UserAccessDraft,
+} from "@/components/users/userAccess";
 
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {MetaPill} from "@pg/ui";
@@ -56,8 +67,24 @@ type UserDetail = {
     mfaRequired: boolean;
     status: string;
     invitedById: string | null;
+    invitedByEmail: string | null;
     invitationExpiresAt: string | null;
+    lastActivityAt: string | null;
+    sessionsInvalidBefore?: string | null;
     academyProgressJson: unknown;
+    capabilities?: UserAccessCapabilities;
+};
+
+type AuthenticationEvent = {
+    id: string;
+    createdAt: string;
+    channel: string;
+    purpose: string;
+    status: string;
+    consumedAt: string | null;
+    lockedAt: string | null;
+    expiresAt: string;
+    ipMasked: string | null;
 };
 
 type ApprovalHistoryRow = {
@@ -133,23 +160,6 @@ const formatDateTime = (value: string | null | undefined): string => {
     }).format(date);
 };
 
-const authorityKeys = (map: unknown): string[] => {
-    if (Array.isArray(map)) return map.filter((value): value is string => typeof value === "string");
-    if (!map || typeof map !== "object") return [];
-    const keys: string[] = [];
-    for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
-        if (value === true) keys.push(key);
-        else if (Array.isArray(value)) {
-            for (const item of value) {
-                if (typeof item === "string") keys.push(key.includes(":") ? key : `${key}:${item}`);
-            }
-        } else if (typeof value === "string") {
-            keys.push(key.includes(":") ? key : `${key}:${value}`);
-        }
-    }
-    return keys;
-};
-
 const auditChangeSummary = (entry: { beforeJson?: unknown; afterJson?: unknown }): string =>
     describeAuditChange(entry.beforeJson, entry.afterJson);
 
@@ -160,6 +170,8 @@ const UserDetailPage = dc(() => {
     const user = ref<UserDetail | null>(null);
     const approvals = ref<ApprovalHistoryRow[]>([]);
     const auditTrail = ref<AuditRow[]>([]);
+    const auditSubjectTrail = ref<AuditRow[]>([]);
+    const authenticationEvents = ref<AuthenticationEvent[]>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
     const resendingInvitation = ref(false);
@@ -168,8 +180,28 @@ const UserDetailPage = dc(() => {
     const exportOpen = ref(false);
     const exportLoading = ref(false);
     const exportChecklist = ref<Record<string, boolean>>({});
+    const accessDraft = ref<UserAccessDraft>({
+        role: "OPERATOR",
+        status: "ACTIVE",
+        authorities: "",
+        isMaker: false,
+        isChecker: false,
+        mfaRequired: true,
+    });
+    const accessChecklist = ref<Record<string, boolean>>({});
+    const savingAccess = ref(false);
+    const accessError = ref<string | null>(null);
+    const accessNotice = ref<string | null>(null);
     const exportChecklistComplete = computed(() => !showChecklists || ACCESS_EXPORT_CHECKS.every((check) => exportChecklist.value[check.key] === true));
     const resendChecklistComplete = computed(() => !showChecklists || RESEND_INVITATION_CHECKS.every((check) => resendChecklist.value[check.key] === true));
+    const accessChecklistComplete = computed(
+        () => !showChecklists || USER_EDIT_CHECKS.every((check) => accessChecklist.value[check.key] === true),
+    );
+    const capabilities = computed<UserAccessCapabilities>(
+        () => user.value?.capabilities ?? userAccessCapabilities(currentUser.value?.userInfo?.authoritiesMap),
+    );
+    const canManage = computed(() => capabilities.value.manageAccess);
+    const canViewSecurity = computed(() => capabilities.value.viewSecurity);
 
     const userId = computed(() => String(route.params.id ?? ""));
 
@@ -201,6 +233,8 @@ const UserDetailPage = dc(() => {
                 ["authorities", authorityList.value.join("; ")],
                 ["approvals", approvals.value.length],
                 ["audit_events", auditTrail.value.length],
+                ["audit_subject_events", auditSubjectTrail.value.length],
+                ["authentication_events", authenticationEvents.value.length],
             ];
             const lines = ["field,value", ...rows.map(([key, value]) => `${escape(key)},${escape(value)}`)];
             await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `admin-user-${entry.id}-${new Date().toISOString().slice(0, 10)}.xlsx`, lines });
@@ -256,7 +290,7 @@ const UserDetailPage = dc(() => {
     };
 
     const resendInvitation = async () => {
-        if (!user.value || resendingInvitation.value) return;
+        if (!user.value || resendingInvitation.value || !canManage.value) return;
         if (!resendChecklistComplete.value) {
             showSnackBar({ type: "warning", message: t("Complete all invitation checklist items before resending") });
             return;
@@ -279,12 +313,19 @@ const UserDetailPage = dc(() => {
     const load = async () => {
         loading.value = true;
         error.value = null;
+        accessError.value = null;
         try {
             const response = await api.get(urlsMap.userDetail(userId.value));
             const payload = response.data?.data ?? response.data ?? {};
-            user.value = (payload.user ?? payload) as UserDetail;
+            const entry = (payload.user ?? payload) as UserDetail;
+            entry.capabilities = (payload.capabilities ?? entry.capabilities) as UserAccessCapabilities | undefined;
+            user.value = entry;
             approvals.value = (payload.approvalHistory ?? []) as ApprovalHistoryRow[];
             auditTrail.value = (payload.auditTrail ?? []) as AuditRow[];
+            auditSubjectTrail.value = (payload.auditSubjectTrail ?? []) as AuditRow[];
+            authenticationEvents.value = (payload.authenticationEvents ?? []) as AuthenticationEvent[];
+            accessDraft.value = buildUserAccessDraft(entry);
+            accessChecklist.value = {};
         } catch (e) {
             error.value = extractApiErrorMessage(e);
             user.value = null;
@@ -298,6 +339,54 @@ const UserDetailPage = dc(() => {
 
     const authorityList = computed(() => (user.value ? authorityKeys(user.value.authoritiesMap) : []));
     const academy = computed<AcademySummary>(() => summariseAcademy(user.value?.academyProgressJson));
+    const lastActivityAt = computed<string | null>(() => {
+        const values = [
+            user.value?.lastActivityAt,
+            auditTrail.value[0]?.createdAt,
+            auditSubjectTrail.value[0]?.createdAt,
+            authenticationEvents.value[0]?.createdAt,
+        ].filter((value): value is string => Boolean(value));
+        return values.sort().at(-1) ?? null;
+    });
+
+    const saveAccess = async () => {
+        const entry = user.value;
+        if (!entry || savingAccess.value || !canManage.value) return;
+        const checklist = USER_EDIT_CHECKS.filter((check) => accessChecklist.value[check.key]).map((check) => check.key);
+        const reason = accessDraft.value.status !== entry.status
+            ? "admin user status update from user profile"
+            : accessDraft.value.mfaRequired !== entry.mfaRequired
+              ? "admin user MFA requirement change from user profile"
+              : "admin user access update from user profile";
+        const { changes, payload } = userAccessPayload(entry, accessDraft.value, checklist, reason);
+        if (!changes.changed) {
+            accessNotice.value = t("No access changes to save.");
+            return;
+        }
+        if (!accessChecklistComplete.value) {
+            accessError.value = t("Complete all edit checklist items before saving");
+            return;
+        }
+        savingAccess.value = true;
+        accessError.value = null;
+        accessNotice.value = null;
+        try {
+            const response = await api.patch(urlsMap.userDetail(entry.id), payload);
+            accessNotice.value = response.status === 202
+                ? t("Change submitted for checker approval.")
+                : t("User updated");
+            showSnackBar({ type: response.status === 202 ? "primary" : "success", message: accessNotice.value });
+            await load();
+        } catch (cause) {
+            const conflict = (cause as { response?: { status?: number } })?.response?.status === 409;
+            accessError.value = conflict
+                ? t("This user changed while you were editing. Reload and review the latest data before saving.")
+                : extractApiErrorMessage(cause);
+            showSnackBar({ type: conflict ? "warning" : "error", message: accessError.value });
+        } finally {
+            savingAccess.value = false;
+        }
+    };
 
     const accountItems = computed<DescriptionItem[]>(() => {
         const entry = user.value;
@@ -318,22 +407,66 @@ const UserDetailPage = dc(() => {
     const lifecycleItems = computed<DescriptionItem[]>(() => {
         const entry = user.value;
         if (!entry) return [];
-        return [
+        const items: DescriptionItem[] = [
             { label: t("Created"), value: formatDateTime(entry.createdAt) },
             { label: t("Updated"), value: formatDateTime(entry.updatedAt) },
-            { label: t("Invited by"), value: entry.invitedById ? <MonoRef value={entry.invitedById} /> : "—" },
+            {
+                label: t("Invited by"),
+                value: entry.invitedByEmail ?? (entry.invitedById ? <MonoRef value={entry.invitedById} /> : "—"),
+            },
             { label: t("Invitation expires"), value: formatDateTime(entry.invitationExpiresAt) },
+            { label: t("Last activity"), value: formatDateTime(entry.lastActivityAt) },
             { label: t("Merchant scope"), value: entry.merchantId ? <MonoRef value={entry.merchantId} /> : "—" },
             { label: t("Application scopes"), value: Array.isArray(entry.appScopeIds) ? entry.appScopeIds.join(", ") : "—" },
         ];
+        if (canViewSecurity.value) {
+            items.push({ label: t("Sessions invalidated before"), value: formatDateTime(entry.sessionsInvalidBefore) });
+        }
+        return items;
     });
 
-    const metricItems = computed<MetricItem[]>(() => [
-        { key: "authorities", label: t("Authorities"), value: String(authorityList.value.length) },
-        { key: "approvals", label: t("Approvals"), value: String(approvals.value.length) },
-        { key: "audit", label: t("Audit events"), value: String(auditTrail.value.length) },
-        { key: "academy", label: t("Academy lessons"), value: String(academy.value.lessons) },
-    ]);
+    const metricItems = computed<MetricItem[]>(() => {
+        const items: MetricItem[] = [
+            { key: "authorities", label: t("Authorities"), value: String(authorityList.value.length) },
+            { key: "audit", label: t("Audit events"), value: String(auditTrail.value.length + auditSubjectTrail.value.length) },
+            { key: "academy", label: t("Academy lessons"), value: String(academy.value.lessons) },
+        ];
+        if (capabilities.value.viewApprovals) {
+            items.splice(1, 0, { key: "approvals", label: t("Approvals"), value: String(approvals.value.length) });
+        }
+        if (canViewSecurity.value) {
+            items.splice(2, 0, {
+                key: "authentication",
+                label: t("Authentication events"),
+                value: String(authenticationEvents.value.length),
+            });
+        }
+        return items;
+    });
+
+    const auditList = (rows: AuditRow[], emptyMessage: string) => (
+        <>
+            {rows.length === 0 && <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{emptyMessage}</ThemedText>}
+            {rows.map((event) => {
+                const change = auditChangeSummary(event);
+                return (
+                    <ThemedView key={event.id} style={{ display: "flex", flexDirection: "column", gap: "3px", padding: "8px 10px", borderRadius: "var(--pg-radius-sm)", border: "1px solid var(--pg-border-subtle)" }}>
+                        <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                            <ThemedText style={{ fontSize: "12px", fontWeight: 600, direction: "ltr" }}>{event.action.replaceAll("_", " ")}</ThemedText>
+                            <StatusBadge status={event.role} toneOverride="info" showDot={false} />
+                            <div style={{ flex: 1 }} />
+                            <ThemedText style={{ fontSize: "10px", opacity: 0.55 }}>{formatDateTime(event.createdAt)}</ThemedText>
+                        </ThemedView>
+                        <ThemedView style={{ flexDirection: "row", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                            <ThemedText style={{ fontSize: "11px", opacity: 0.65 }}>{event.entityType}</ThemedText>
+                            <MonoRef value={event.entityId} truncate={18} />
+                        </ThemedView>
+                        {change && <ThemedText style={{ fontSize: "11px", opacity: 0.75, direction: "ltr" }}>{change}</ThemedText>}
+                    </ThemedView>
+                );
+            })}
+        </>
+    );
 
     return () => (
         <ScreenContainer>
@@ -372,7 +505,46 @@ const UserDetailPage = dc(() => {
                             </SurfaceCardText>
                         </SurfaceCard>
 
-                        {user.value.status === "INVITED" && (
+                        {canManage.value ? (
+                            <SurfaceCard>
+                                <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Access management")}</ThemedText>
+                                    <PgAlert tone="info" density="compact">
+                                        {t("Role, authority, maker/checker and MFA-disable changes are submitted for checker approval. Restrictive status changes and enabling MFA apply immediately.")}
+                                    </PgAlert>
+                                    <UserAccessFields
+                                        modelValue={accessDraft.value}
+                                        onUpdate:modelValue={(value: UserAccessDraft) => (accessDraft.value = value)}
+                                        capabilities={capabilities.value}
+                                        checklist={accessChecklist.value}
+                                        onUpdate:checklist={(value: Record<string, boolean>) => (accessChecklist.value = value)}
+                                        showChecklists={showChecklists}
+                                        checklistComplete={accessChecklistComplete.value}
+                                        incompleteMessage={t("Complete all edit checklist items before saving")}
+                                    />
+                                    {accessError.value && <PgAlert tone="danger" density="compact">{accessError.value}</PgAlert>}
+                                    {accessNotice.value && <PgAlert tone="success" density="compact">{accessNotice.value}</PgAlert>}
+                                    <ThemedView style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+                                        <PgButton
+                                            color="primary"
+                                            variant="flat"
+                                            prependIcon="mdi-content-save-outline"
+                                            loading={savingAccess.value}
+                                            disabled={!accessChecklistComplete.value}
+                                            onClick={() => void saveAccess()}
+                                        >
+                                            {t("Save access changes")}
+                                        </PgButton>
+                                    </ThemedView>
+                                </SurfaceCardText>
+                            </SurfaceCard>
+                        ) : (
+                            <PgAlert tone="info" density="compact">
+                                {t("Your role can view this user but cannot change access.")}
+                            </PgAlert>
+                        )}
+
+                        {user.value.status === "INVITED" && canManage.value && (
                             <SurfaceCard>
                                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                                     <ThemedText type="defaultSemiBold" style={{ fontSize: "15px" }}>{t("Pending invitation")}</ThemedText>
@@ -405,6 +577,7 @@ const UserDetailPage = dc(() => {
                             </SurfaceCardText>
                         </SurfaceCard>
 
+                        {capabilities.value.viewApprovals && (
                         <SurfaceCard>
                             <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                                 <ThemedView style={{ flexDirection: "row", alignItems: "center", gap: "8px" }}>
@@ -429,6 +602,7 @@ const UserDetailPage = dc(() => {
                                 ))}
                             </SurfaceCardText>
                         </SurfaceCard>
+                        )}
 
                         <SurfaceCard>
                             <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -452,31 +626,52 @@ const UserDetailPage = dc(() => {
                             </SurfaceCardText>
                         </SurfaceCard>
 
-                        <SurfaceCard>
-                            <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                                <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Audit trail")}</ThemedText>
-                                <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("Last 50 actions performed by this user.")}</ThemedText>
-                                {auditTrail.value.length === 0 && <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("No audit events recorded yet.")}</ThemedText>}
-                                {auditTrail.value.map((event) => {
-                                    const change = auditChangeSummary(event);
-                                    return (
-                                        <ThemedView key={event.id} style={{ display: "flex", flexDirection: "column", gap: "3px", padding: "8px 10px", borderRadius: "var(--pg-radius-sm)", border: "1px solid var(--pg-border-subtle)" }}>
-                                            <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                                                <ThemedText style={{ fontSize: "12px", fontWeight: 600, direction: "ltr" }}>{event.action.replaceAll("_", " ")}</ThemedText>
-                                                <StatusBadge status={event.role} toneOverride="info" showDot={false} />
-                                                <div style={{ flex: 1 }} />
-                                                <ThemedText style={{ fontSize: "10px", opacity: 0.55 }}>{formatDateTime(event.createdAt)}</ThemedText>
+                        {canViewSecurity.value ? (
+                            <>
+                                <SurfaceCard>
+                                    <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                        <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Actions by this user")}</ThemedText>
+                                        <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("Last 50 audit events performed by this user.")}</ThemedText>
+                                        {auditList(auditTrail.value, t("No audit events recorded yet."))}
+                                    </SurfaceCardText>
+                                </SurfaceCard>
+
+                                <SurfaceCard>
+                                    <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                        <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Changes to this user")}</ThemedText>
+                                        <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("Last 50 audit events where this user is the subject.")}</ThemedText>
+                                        {auditList(auditSubjectTrail.value, t("No changes recorded for this user yet."))}
+                                    </SurfaceCardText>
+                                </SurfaceCard>
+
+                                <SurfaceCard>
+                                    <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                        <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Authentication events")}</ThemedText>
+                                        <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("Recent sign-in MFA challenges issued for this user.")}</ThemedText>
+                                        {authenticationEvents.value.length === 0 && (
+                                            <ThemedText style={{ fontSize: "12px", opacity: 0.6 }}>{t("No authentication events recorded yet.")}</ThemedText>
+                                        )}
+                                        {authenticationEvents.value.map((event) => (
+                                            <ThemedView key={event.id} style={{ display: "flex", flexDirection: "column", gap: "3px", padding: "8px 10px", borderRadius: "var(--pg-radius-sm)", border: "1px solid var(--pg-border-subtle)" }}>
+                                                <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                                    <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>{event.channel} · {event.purpose.replaceAll("_", " ")}</ThemedText>
+                                                    <StatusBadge status={event.status} showDot={false} />
+                                                    <div style={{ flex: 1 }} />
+                                                    <ThemedText style={{ fontSize: "10px", opacity: 0.55 }}>{formatDateTime(event.createdAt)}</ThemedText>
+                                                </ThemedView>
+                                                <ThemedText style={{ fontSize: "11px", opacity: 0.65, direction: "ltr" }}>
+                                                    {event.ipMasked ?? "—"} · {t("expires")} {formatDateTime(event.expiresAt)}
+                                                </ThemedText>
                                             </ThemedView>
-                                            <ThemedView style={{ flexDirection: "row", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                                                <ThemedText style={{ fontSize: "11px", opacity: 0.65 }}>{event.entityType}</ThemedText>
-                                                <MonoRef value={event.entityId} truncate={18} />
-                                            </ThemedView>
-                                            {change && <ThemedText style={{ fontSize: "11px", opacity: 0.75, direction: "ltr" }}>{change}</ThemedText>}
-                                        </ThemedView>
-                                    );
-                                })}
-                            </SurfaceCardText>
-                        </SurfaceCard>
+                                        ))}
+                                    </SurfaceCardText>
+                                </SurfaceCard>
+                            </>
+                        ) : (
+                            <PgAlert tone="info" density="compact">
+                                {t("Security history is hidden for your role.")}
+                            </PgAlert>
+                        )}
                     </>
                 ) : null}
             </PgStack>

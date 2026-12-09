@@ -601,9 +601,11 @@ mod tests {
         assert_eq!(list["page"], 1);
         assert_eq!(list["pageSize"], 200);
 
+        let detail_principal = staff_principal(&["user:read", "security:read"]);
         let detail = users::user_detail(
             &state,
             &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&detail_principal),
         )
         .await
         .expect("detail");
@@ -616,10 +618,34 @@ mod tests {
             .is_none());
         assert!(detail["approvalHistory"].is_array());
         assert!(detail["auditTrail"].is_array());
+        assert!(detail["auditSubjectTrail"].is_array());
+        assert!(detail["authenticationEvents"].is_array());
+        assert_eq!(detail["capabilities"]["viewSecurity"], true);
+
+        let read_only_principal = staff_principal(&["user:read"]);
+        let read_only = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&read_only_principal),
+        )
+        .await
+        .expect("read-only detail");
+        assert_eq!(read_only["capabilities"]["viewSecurity"], false);
+        assert_eq!(read_only["auditTrail"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            read_only["auditSubjectTrail"].as_array().map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(
+            read_only["authenticationEvents"].as_array().map(Vec::len),
+            Some(0)
+        );
+        assert!(read_only["user"].get("sessionsInvalidBefore").is_none());
 
         let unknown = users::user_detail(
             &state,
             &request(&format!("/internal/admin/users/{}", Uuid::new_v4())),
+            Some(&detail_principal),
         )
         .await
         .expect_err("unknown user");
@@ -850,9 +876,14 @@ mod tests {
             users["items"].as_array().map_or(0, Vec::len)
         );
 
-        let bad_uuid = users::user_detail(&state, &request("/internal/admin/users/not-a-uuid"))
-            .await
-            .expect_err("invalid uuid");
+        let bad_uuid_principal = staff_principal(&["user:read"]);
+        let bad_uuid = users::user_detail(
+            &state,
+            &request("/internal/admin/users/not-a-uuid"),
+            Some(&bad_uuid_principal),
+        )
+        .await
+        .expect_err("invalid uuid");
         assert_eq!(bad_uuid.status, 400);
         assert_eq!(bad_uuid.code, "INVALID_BODY");
 

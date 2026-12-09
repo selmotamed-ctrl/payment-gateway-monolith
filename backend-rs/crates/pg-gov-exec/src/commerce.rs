@@ -852,32 +852,32 @@ pub fn push_assignments(builder: &mut QueryBuilder<Postgres>, assignments: &[(&s
         separated.push_unseparated(" = ");
         match value {
             BoundValue::Text(value) => {
-                separated.push_bind(value.clone());
+                separated.push_bind_unseparated(value.clone());
             }
             BoundValue::Enum(value, type_name) => {
-                separated.push_bind(value.clone());
+                separated.push_bind_unseparated(value.clone());
                 separated.push_unseparated(format!("::\"{type_name}\""));
             }
             BoundValue::Decimal(value) => {
-                separated.push_bind(*value);
+                separated.push_bind_unseparated(*value);
             }
             BoundValue::Int(value) => {
-                separated.push_bind(*value);
+                separated.push_bind_unseparated(*value);
             }
             BoundValue::Bool(value) => {
-                separated.push_bind(*value);
+                separated.push_bind_unseparated(*value);
             }
             BoundValue::Uuid(value) => {
-                separated.push_bind(*value);
+                separated.push_bind_unseparated(*value);
             }
             BoundValue::Date(value) => {
-                separated.push_bind(*value);
+                separated.push_bind_unseparated(*value);
             }
             BoundValue::DateOnly(value) => {
-                separated.push_bind(*value);
+                separated.push_bind_unseparated(*value);
             }
             BoundValue::Json(value) => {
-                separated.push_bind(value.clone());
+                separated.push_bind_unseparated(value.clone());
                 separated.push_unseparated("::jsonb");
             }
         }
@@ -1457,6 +1457,7 @@ pub fn user_state_version(
     authorities_map: &Value,
     is_maker: bool,
     is_checker: bool,
+    mfa_required: bool,
 ) -> i32 {
     let mut text = String::new();
     text.push_str(role);
@@ -1467,6 +1468,8 @@ pub fn user_state_version(
     text.push('|');
     text.push(if is_maker { '1' } else { '0' });
     text.push(if is_checker { '1' } else { '0' });
+    text.push('|');
+    text.push(if mfa_required { '1' } else { '0' });
     let mut hash: u32 = 0x811c_9dc5;
     for byte in text.bytes() {
         hash ^= u32::from(byte);
@@ -1525,6 +1528,7 @@ async fn execute_user(
             .unwrap_or(Value::Null),
         row.try_get::<bool, _>("is_maker")?,
         row.try_get::<bool, _>("is_checker")?,
+        row.try_get::<bool, _>("mfa_required")?,
     );
     assert_user_version(current_version, base_version)?;
     let payload = as_record(&input.approval.payload_diff_json);
@@ -1556,6 +1560,10 @@ async fn execute_user(
         "status".to_owned(),
         row.try_get::<String, _>("status").map(Value::String)?,
     );
+    before.insert(
+        "mfaRequired".to_owned(),
+        json!(row.try_get::<bool, _>("mfa_required")?),
+    );
 
     if let Some(authorities) = authorities {
         assignments.push((
@@ -1572,26 +1580,36 @@ async fn execute_user(
     if let Some(is_checker) = payload.get("isChecker").and_then(Value::as_bool) {
         assignments.push(("is_checker", BoundValue::Bool(Some(is_checker))));
     }
-    if payload.get("status").and_then(Value::as_str) == Some("ACTIVE") {
-        // The invitee must have set their own password and MFA phone first.
-        let password_hash: Option<String> = row.try_get("password_hash")?;
-        let mfa_required: bool = row.try_get("mfa_required")?;
-        let phone: Option<String> = row.try_get("phone")?;
-        if password_hash.is_none() || (mfa_required && phone.is_none()) {
-            return Err(GovExecError::conflict(
-                "USER_INVITATION_PENDING",
-                "The invitee has not accepted the invitation yet (no password or MFA phone set by the user)",
-            ));
+    if let Some(mfa_required) = payload.get("mfaRequired").and_then(Value::as_bool) {
+        assignments.push(("mfa_required", BoundValue::Bool(Some(mfa_required))));
+    }
+    if let Some(status) = payload.get("status").and_then(Value::as_str) {
+        if status == "ACTIVE" {
+            // The invitee must have set their own password and have a deliverable e-mail
+            // (email is the primary MFA channel; a phone adds SMS as a second channel).
+            let password_hash: Option<String> = row.try_get("password_hash")?;
+            let mfa_required: bool = row.try_get("mfa_required")?;
+            let email: String = row.try_get("email")?;
+            let deliverable_email = email.contains('@')
+                && !email.contains("***")
+                && !email.ends_with("@pending.payment-gateway.local")
+                && !email.ends_with("@invited.payment-gateway.local");
+            if password_hash.is_none() || (mfa_required && !deliverable_email) {
+                return Err(GovExecError::conflict(
+                    "USER_INVITATION_PENDING",
+                    "The invitee has not accepted the invitation yet (no password or deliverable e-mail set by the user)",
+                ));
+            }
         }
         assignments.push((
             "status",
-            BoundValue::Enum(Some("ACTIVE".to_owned()), "UserStatus"),
+            BoundValue::Enum(Some(status.to_owned()), "UserStatus"),
         ));
     }
     if assignments.is_empty() {
         return Err(GovExecError::conflict(
             "USER_APPROVAL_NO_FIELDS",
-            "The approval carries no authorities map, role, maker/checker flag or activation",
+            "The approval carries no authorities map, role, maker/checker flag, MFA requirement or status change",
         ));
     }
     if input.checker_user_id == user_id.to_string() {
@@ -1609,7 +1627,8 @@ async fn execute_user(
     builder.build().execute(&mut *connection).await?;
 
     let updated = sqlx::query(
-        "SELECT role::text AS role, authorities_map, is_maker, is_checker, status::text AS status
+        "SELECT role::text AS role, authorities_map, is_maker, is_checker, status::text AS status,
+                mfa_required
            FROM users WHERE id = $1::uuid",
     )
     .bind(user_id)
@@ -1636,6 +1655,10 @@ async fn execute_user(
     after.insert(
         "status".to_owned(),
         updated.try_get::<String, _>("status").map(Value::String)?,
+    );
+    after.insert(
+        "mfaRequired".to_owned(),
+        json!(updated.try_get::<bool, _>("mfa_required")?),
     );
     write_audit(
         connection,
@@ -2423,6 +2446,33 @@ pub fn parse_timestamp(value: &str) -> Result<NaiveDateTime, GovExecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::Execute;
+
+    #[test]
+    fn dynamic_assignments_bind_without_an_extra_separator() {
+        let mut builder = QueryBuilder::<Postgres>::new("UPDATE users SET ");
+        push_assignments(
+            &mut builder,
+            &[
+                (
+                    "role",
+                    BoundValue::Enum(Some("OPERATOR".to_owned()), "UserRole"),
+                ),
+                ("mfa_required", BoundValue::Bool(Some(false))),
+                (
+                    "authorities_map",
+                    BoundValue::Json(Some(json!(["user:read"]))),
+                ),
+            ],
+        );
+        let query = builder.build();
+        let sql = query.sql().as_ref().to_owned();
+        assert_eq!(
+            sql,
+            "UPDATE users SET role = $1::\"UserRole\", mfa_required = $2, authorities_map = $3::jsonb"
+        );
+        assert!(!sql.contains("=,"));
+    }
 
     #[test]
     fn user_state_version_is_order_independent_and_change_sensitive() {
@@ -2432,6 +2482,7 @@ mod tests {
             &json!({"b": ["x"], "a": true}),
             true,
             false,
+            true,
         );
         let b = user_state_version(
             "OPERATOR",
@@ -2439,6 +2490,7 @@ mod tests {
             &json!({"a": true, "b": ["x"]}),
             true,
             false,
+            true,
         );
         assert_eq!(a, b);
         assert!(a >= 1);
@@ -2448,6 +2500,7 @@ mod tests {
                 "OPERATOR",
                 "ACTIVE",
                 &json!({"a": true, "b": ["x"]}),
+                true,
                 true,
                 true
             )
@@ -2459,6 +2512,18 @@ mod tests {
                 "ACTIVE",
                 &json!({"a": true, "b": ["x"]}),
                 true,
+                false,
+                true
+            )
+        );
+        assert_ne!(
+            a,
+            user_state_version(
+                "OPERATOR",
+                "ACTIVE",
+                &json!({"a": true, "b": ["x"]}),
+                true,
+                false,
                 false
             )
         );

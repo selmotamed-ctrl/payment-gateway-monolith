@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use ntex::web::HttpRequest;
 use pg_db::list_response;
 use pg_domain_auth::Principal;
@@ -17,8 +17,8 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::helpers::{
-    iso, iso_or_null, js_json, js_limit, last_path_segment, raw_query, require_authorities,
-    require_uuid, Params, STAFF_READ_AUTHORITIES,
+    iso, iso_or_null, iso_tz_or_null, js_json, js_limit, last_path_segment, raw_query,
+    require_authorities, require_uuid, Params, STAFF_READ_AUTHORITIES,
 };
 use crate::http::error_response;
 use crate::routes::common::json_ok;
@@ -114,6 +114,7 @@ fn user_row(row: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
         &authorities_map,
         is_maker,
         is_checker,
+        mfa_required,
     );
     Ok(json!({
         "id": id,
@@ -319,15 +320,169 @@ fn public_progress(raw: Option<Value>, now: NaiveDateTime) -> Value {
     js_json(Value::Object(progress))
 }
 
+fn audit_entry_json(entry: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
+    let audit_id: Uuid = entry
+        .try_get("id")
+        .map_err(crate::routes::common::database_error)?;
+    let audit_created_at: NaiveDateTime = entry
+        .try_get("created_at")
+        .map_err(crate::routes::common::database_error)?;
+    let action: String = entry
+        .try_get("action")
+        .map_err(crate::routes::common::database_error)?;
+    let role: String = entry
+        .try_get("role")
+        .map_err(crate::routes::common::database_error)?;
+    let entity_type: String = entry
+        .try_get("entity_type")
+        .map_err(crate::routes::common::database_error)?;
+    let entity_id: String = entry
+        .try_get("entity_id")
+        .map_err(crate::routes::common::database_error)?;
+    let before_json: Value = entry
+        .try_get("before_json")
+        .map_err(crate::routes::common::database_error)?;
+    let after_json: Value = entry
+        .try_get("after_json")
+        .map_err(crate::routes::common::database_error)?;
+    let approval_request_id: Option<Uuid> = entry
+        .try_get("approval_request_id")
+        .map_err(crate::routes::common::database_error)?;
+    Ok(json!({
+        "id": audit_id,
+        "createdAt": iso(audit_created_at),
+        "action": action,
+        "role": role,
+        "entityType": entity_type,
+        "entityId": entity_id,
+        "beforeJson": js_json(before_json),
+        "afterJson": js_json(after_json),
+        "approvalRequestId": approval_request_id,
+    }))
+}
+
+/// IPv4 → `a.b.*.*`, IPv6 → first two groups, anything else hidden.
+fn mask_ip(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return "—".to_owned();
+    }
+    if trimmed.contains(':') {
+        let groups: Vec<&str> = trimmed
+            .split(':')
+            .filter(|group| !group.is_empty())
+            .collect();
+        return if groups.len() >= 2 {
+            format!("{}:{}::", groups[0], groups[1])
+        } else {
+            "—".to_owned()
+        };
+    }
+    let octets: Vec<&str> = trimmed.split('.').collect();
+    if octets.len() == 4 {
+        format!("{}.{}.*.*", octets[0], octets[1])
+    } else {
+        "—".to_owned()
+    }
+}
+
+fn mfa_challenge_json(
+    entry: &sqlx::postgres::PgRow,
+    now: NaiveDateTime,
+) -> Result<Value, ApiError> {
+    let id: Uuid = entry
+        .try_get("id")
+        .map_err(crate::routes::common::database_error)?;
+    let created_at: NaiveDateTime = entry
+        .try_get("created_at")
+        .map_err(crate::routes::common::database_error)?;
+    let channel: String = entry
+        .try_get("channel")
+        .map_err(crate::routes::common::database_error)?;
+    let purpose: String = entry
+        .try_get("purpose")
+        .map_err(crate::routes::common::database_error)?;
+    let consumed_at: Option<NaiveDateTime> = entry
+        .try_get("consumed_at")
+        .map_err(crate::routes::common::database_error)?;
+    let locked_at: Option<NaiveDateTime> = entry
+        .try_get("locked_at")
+        .map_err(crate::routes::common::database_error)?;
+    let expires_at: NaiveDateTime = entry
+        .try_get("expires_at")
+        .map_err(crate::routes::common::database_error)?;
+    let ip: Option<String> = entry
+        .try_get("ip")
+        .map_err(crate::routes::common::database_error)?;
+    let status = if consumed_at.is_some() {
+        "CONSUMED"
+    } else if locked_at.is_some() {
+        "LOCKED"
+    } else if expires_at <= now {
+        "EXPIRED"
+    } else {
+        "PENDING"
+    };
+    Ok(json!({
+        "id": id,
+        "createdAt": iso(created_at),
+        "channel": channel,
+        "purpose": purpose,
+        "status": status,
+        "consumedAt": iso_or_null(consumed_at),
+        "lockedAt": iso_or_null(locked_at),
+        "expiresAt": iso(expires_at),
+        "ipMasked": ip.as_deref().map(mask_ip),
+    }))
+}
+
+fn staff_capabilities(principal: Option<&Principal>) -> Value {
+    let Some(principal) = principal else {
+        return json!({
+            "manageAccess": false,
+            "manageSecurity": false,
+            "viewSecurity": false,
+            "viewApprovals": false,
+        });
+    };
+    let has = |required: &[&str]| require_authorities(principal, required).is_ok();
+    let manage_access = has(&["user:write", "security:write"]);
+    let manage_security = has(&["security:write"]);
+    let view_security = has(&["security:read", "security:write"]);
+    let view_approvals = view_security || has(&["approval:read"]);
+    json!({
+        "manageAccess": manage_access,
+        "manageSecurity": manage_security,
+        "viewSecurity": view_security,
+        "viewApprovals": view_approvals,
+    })
+}
+
 /// `GET /internal/admin/users/:id`.
-pub async fn user_detail(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
+pub async fn user_detail(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+) -> Result<Value, ApiError> {
     let id = require_uuid(last_path_segment(request.path()), "id")?;
+    let capabilities = staff_capabilities(principal);
+    let view_security = capabilities
+        .get("viewSecurity")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let view_approvals = capabilities
+        .get("viewApprovals")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let row = sqlx::query(
-        "SELECT id, created_at, updated_at, merchant_id, email, phone, role::text AS role,
-                authorities_map, app_scope_ids, is_maker, is_checker, mfa_required,
-                status::text AS status, invited_by, invitation_expires_at, academy_progress_json
-           FROM users
-          WHERE id = $1",
+        "SELECT u.id, u.created_at, u.updated_at, u.merchant_id, u.email, u.phone,
+                u.role::text AS role, u.authorities_map, u.app_scope_ids, u.is_maker,
+                u.is_checker, u.mfa_required, u.status::text AS status, u.invited_by,
+                u.invitation_expires_at, u.academy_progress_json, u.last_activity_at,
+                u.sessions_invalid_before, inviter.email AS invited_by_email
+           FROM users u
+           LEFT JOIN users inviter ON inviter.id = u.invited_by
+          WHERE u.id = $1",
     )
     .bind(id)
     .fetch_optional(&state.pools.main)
@@ -383,9 +538,19 @@ pub async fn user_detail(state: &AppState, request: &HttpRequest) -> Result<Valu
     let academy_progress_json: Option<Value> = row
         .try_get("academy_progress_json")
         .map_err(crate::routes::common::database_error)?;
-    let now = chrono::Utc::now().naive_utc();
+    let last_activity_at: Option<DateTime<Utc>> = row
+        .try_get("last_activity_at")
+        .map_err(crate::routes::common::database_error)?;
+    let sessions_invalid_before: Option<DateTime<Utc>> = row
+        .try_get("sessions_invalid_before")
+        .map_err(crate::routes::common::database_error)?;
+    let invited_by_email: Option<String> = row
+        .try_get("invited_by_email")
+        .map_err(crate::routes::common::database_error)?;
+    let now = Utc::now().naive_utc();
 
-    let approvals = sqlx::query(
+    let approvals = if view_approvals {
+        sqlx::query(
         "SELECT a.id, a.subject_type, a.subject_id, a.state::text AS state, a.mode::text AS mode,
                 a.maker_user_id, a.checker_user_id, a.maker_reason, a.rejection_reason,
                 a.created_at, a.updated_at, a.expires_at,
@@ -396,24 +561,64 @@ pub async fn user_detail(state: &AppState, request: &HttpRequest) -> Result<Valu
           WHERE a.maker_user_id = $1 OR a.checker_user_id = $1
           ORDER BY a.created_at DESC, a.id DESC
           LIMIT 25",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
+        )
+        .bind(user_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?
+    } else {
+        Vec::new()
+    };
 
-    let audit = sqlx::query(
-        "SELECT id, created_at, action, role, entity_type, entity_id, before_json, after_json,
-                approval_request_id
-           FROM audit_log
-          WHERE actor_id = $1
-          ORDER BY created_at DESC, id DESC
-          LIMIT 50",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
+    let audit = if view_security {
+        sqlx::query(
+            "SELECT id, created_at, action, role, entity_type, entity_id, before_json,
+                    after_json, approval_request_id
+               FROM audit_log
+              WHERE actor_id = $1
+              ORDER BY created_at DESC, id DESC
+              LIMIT 50",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?
+    } else {
+        Vec::new()
+    };
+
+    let subject_audit = if view_security {
+        sqlx::query(
+            "SELECT id, created_at, action, role, entity_type, entity_id, before_json,
+                    after_json, approval_request_id
+               FROM audit_log
+              WHERE entity_type = 'USER' AND entity_id = $1
+              ORDER BY created_at DESC, id DESC
+              LIMIT 50",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?
+    } else {
+        Vec::new()
+    };
+
+    let mfa_challenges = if view_security {
+        sqlx::query(
+            "SELECT id, created_at, channel, purpose, consumed_at, locked_at, expires_at, ip
+               FROM mfa_challenges
+              WHERE user_id = $1
+              ORDER BY created_at DESC, id DESC
+              LIMIT 20",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?
+    } else {
+        Vec::new()
+    };
 
     let mut approval_history = Vec::with_capacity(approvals.len());
     for entry in &approvals {
@@ -482,44 +687,15 @@ pub async fn user_detail(state: &AppState, request: &HttpRequest) -> Result<Valu
 
     let mut audit_trail = Vec::with_capacity(audit.len());
     for entry in &audit {
-        let audit_id: Uuid = entry
-            .try_get("id")
-            .map_err(crate::routes::common::database_error)?;
-        let audit_created_at: NaiveDateTime = entry
-            .try_get("created_at")
-            .map_err(crate::routes::common::database_error)?;
-        let action: String = entry
-            .try_get("action")
-            .map_err(crate::routes::common::database_error)?;
-        let role: String = entry
-            .try_get("role")
-            .map_err(crate::routes::common::database_error)?;
-        let entity_type: String = entry
-            .try_get("entity_type")
-            .map_err(crate::routes::common::database_error)?;
-        let entity_id: String = entry
-            .try_get("entity_id")
-            .map_err(crate::routes::common::database_error)?;
-        let before_json: Value = entry
-            .try_get("before_json")
-            .map_err(crate::routes::common::database_error)?;
-        let after_json: Value = entry
-            .try_get("after_json")
-            .map_err(crate::routes::common::database_error)?;
-        let approval_request_id: Option<Uuid> = entry
-            .try_get("approval_request_id")
-            .map_err(crate::routes::common::database_error)?;
-        audit_trail.push(json!({
-            "id": audit_id,
-            "createdAt": iso(audit_created_at),
-            "action": action,
-            "role": role,
-            "entityType": entity_type,
-            "entityId": entity_id,
-            "beforeJson": js_json(before_json),
-            "afterJson": js_json(after_json),
-            "approvalRequestId": approval_request_id,
-        }));
+        audit_trail.push(audit_entry_json(entry)?);
+    }
+    let mut subject_audit_trail = Vec::with_capacity(subject_audit.len());
+    for entry in &subject_audit {
+        subject_audit_trail.push(audit_entry_json(entry)?);
+    }
+    let mut authentication_events = Vec::with_capacity(mfa_challenges.len());
+    for entry in &mfa_challenges {
+        authentication_events.push(mfa_challenge_json(entry, now)?);
     }
 
     let version = pg_gov_exec::commerce::user_state_version(
@@ -528,29 +704,39 @@ pub async fn user_detail(state: &AppState, request: &HttpRequest) -> Result<Valu
         &authorities_map,
         is_maker,
         is_checker,
+        mfa_required,
     );
+    let mut user = json!({
+        "id": user_id,
+        "version": version,
+        "createdAt": iso(created_at),
+        "updatedAt": iso(updated_at),
+        "merchantId": merchant_id,
+        "email": email,
+        "phone": phone,
+        "role": role,
+        "authoritiesMap": js_json(authorities_map),
+        "appScopeIds": app_scope_ids.map(js_json),
+        "isMaker": is_maker,
+        "isChecker": is_checker,
+        "mfaRequired": mfa_required,
+        "status": status,
+        "invitedById": invited_by,
+        "invitedByEmail": invited_by_email,
+        "invitationExpiresAt": iso_or_null(invitation_expires_at),
+        "lastActivityAt": iso_tz_or_null(last_activity_at),
+        "academyProgressJson": public_progress(academy_progress_json, now),
+    });
+    if view_security {
+        user["sessionsInvalidBefore"] = iso_tz_or_null(sessions_invalid_before);
+    }
     Ok(json!({
-        "user": {
-            "id": user_id,
-            "version": version,
-            "createdAt": iso(created_at),
-            "updatedAt": iso(updated_at),
-            "merchantId": merchant_id,
-            "email": email,
-            "phone": phone,
-            "role": role,
-            "authoritiesMap": js_json(authorities_map),
-            "appScopeIds": app_scope_ids.map(js_json),
-            "isMaker": is_maker,
-            "isChecker": is_checker,
-            "mfaRequired": mfa_required,
-            "status": status,
-            "invitedById": invited_by,
-            "invitationExpiresAt": iso_or_null(invitation_expires_at),
-            "academyProgressJson": public_progress(academy_progress_json, now),
-        },
+        "user": user,
+        "capabilities": capabilities,
         "approvalHistory": approval_history,
         "auditTrail": audit_trail,
+        "auditSubjectTrail": subject_audit_trail,
+        "authenticationEvents": authentication_events,
     }))
 }
 
@@ -837,7 +1023,21 @@ macro_rules! handler {
 
 handler!(list_users_handler, list_users);
 handler!(users_summary_handler, users_summary);
-handler!(user_detail_handler, user_detail);
+
+/// The detail handler needs the principal to gate security history and management capabilities.
+pub fn user_detail_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    _payload: ntex::web::types::Payload,
+) -> crate::routes::HandlerFuture<'a> {
+    Box::pin(async move {
+        match user_detail(state, request, principal).await {
+            Ok(body) => json_ok(&body),
+            Err(error) => error_response(request, error),
+        }
+    })
+}
 
 /// The options handler needs the authenticated principal for the conditional `user:read` floor.
 pub fn options_handler<'a>(
@@ -890,6 +1090,14 @@ mod tests {
         assert_eq!(sanitised["rev"], 0);
         assert_eq!(sanitised["contentVersion"], "1.0.0");
         assert!(sanitised["badges"].as_array().is_some_and(Vec::is_empty));
+    }
+
+    #[test]
+    fn authentication_event_ips_are_masked() {
+        assert_eq!(mask_ip("192.168.1.23"), "192.168.*.*");
+        assert_eq!(mask_ip("2001:db8:85a3::8a2e:370:7334"), "2001:db8::");
+        assert_eq!(mask_ip("unknown"), "—");
+        assert_eq!(mask_ip(""), "—");
     }
 
     #[test]

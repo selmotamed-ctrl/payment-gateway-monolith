@@ -1068,7 +1068,7 @@ Your menu only shows screens you may open. Buttons you cannot use are hidden or 
 :::
 
 ### The Admin Users screen
-`SECURITY_ADMIN` can list, invite, edit and disable staff accounts on **Admin Users**. Changing a role, an authority, a maker/checker flag or activating an account creates an approval for a different `SECURITY_ADMIN`; nobody can change their own account. The detail page shows the account's current authorities and its recent changes.
+`SECURITY_ADMIN` can list, invite, edit and disable staff accounts on **Admin Users**. The status cards match the table filters: Active, Invited, Suspended and Disabled are separate counts, so a disabled system account never appears as a suspended operator. Changing a role, an authority, a maker/checker flag or disabling MFA creates an approval for a different `SECURITY_ADMIN`; enabling MFA and restrictive status changes apply immediately and are audited. Nobody can change their own account. The inspect drawer and the full user page show the account, its authorities, approvals, audit events performed by and about the user, and recent MFA challenges; security history and the MFA/maker/checker controls appear only when your own role has `security:read` or `security:write`.
 @@end
 
 @@article id=b03-03 book=3 order=3 title="The menu, screen by screen" roles=ALL minutes=5 ui=AVAILABLE related=b03-05,b03-02,b03-07,b13-02

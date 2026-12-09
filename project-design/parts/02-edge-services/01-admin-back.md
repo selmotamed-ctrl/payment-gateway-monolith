@@ -80,7 +80,7 @@ The admin surface is intentionally broad: users, join requests and KYB, merchant
 | Validation / translation | Strict schemas reject unknown keys before any core call; contract mappers emit only canonical core fields; scalar query values only. |
 | Forward / response | Core envelope and status relay, request-id echo, rate-limit headers, cookie capture on login/MFA. |
 
-Handlers that are not a single forwarded request: `POST /auth/logout` forwards to core to revoke the session `jti` and always clears the cookie; `POST /approvals/bulk-reject` fans out and aggregates per-subject results; `PATCH /users` bulk fans out and reports partial success.
+Handlers that are not a single forwarded request: `POST /auth/logout` forwards to core to revoke the session `jti` and always clears the cookie; `POST /approvals/bulk-reject` fans out and aggregates per-subject results; `PATCH /users` bulk fans out and reports partial success. `PATCH /users/:id` preserves the path id and forwards the governed fields (`role`, `status`, `authorities`→`authoritiesMap`, `isMaker`, `isChecker`, `mfaRequired`, `reason`, `checklist`, `baseVersion`); an explicit empty authority list clears the map. MFA and maker/checker fields are accepted by the strict schema and re-checked by core for `security:write`.
 
 ### 3.3 Forwarding, translation and uploads
 

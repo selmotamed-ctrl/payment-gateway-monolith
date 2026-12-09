@@ -355,6 +355,9 @@ pub fn user_patch() -> Schema {
             enumeration(&["INVITED", "ACTIVE", "SUSPENDED", "DISABLED", "LOCKED"]),
         )
         .opt("authorities", authorities_map())
+        .opt("isMaker", boolean())
+        .opt("isChecker", boolean())
+        .opt("mfaRequired", boolean())
         .opt("baseVersion", base_version())
         .opt("reason", text(3, 500))
         .opt("checklist", user_edit_checklist())
@@ -370,6 +373,9 @@ pub fn user_bulk_patch() -> Schema {
             "status",
             enumeration(&["INVITED", "ACTIVE", "SUSPENDED", "DISABLED", "LOCKED"]),
         )
+        .opt("isMaker", boolean())
+        .opt("isChecker", boolean())
+        .opt("mfaRequired", boolean())
         .opt("reason", text(3, 500))
         .opt("baseVersion", base_version())
         .opt("checklist", user_edit_checklist())

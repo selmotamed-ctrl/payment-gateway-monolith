@@ -3,8 +3,8 @@ id: companion.offline
 title: Offline Android Companion
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-08
+verified_against: users-console-guide-2026-12-08
 code:
   - companion-app
   - design/06-ui/pg_companion_offline_android_app.md

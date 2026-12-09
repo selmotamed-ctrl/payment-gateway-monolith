@@ -339,15 +339,18 @@ fn assert_grantable_authorities(held: &[String], requested: &[String]) -> Result
     .with_details(json!({ "authorities": excess })))
 }
 
-/// `requiresUserApproval`.
+/// `requiresUserApproval` plus the security controls added to the console: disabling MFA is a
+/// loosening change and always needs a different checker. Enabling MFA is a strengthening change
+/// and applies immediately (still audited).
 fn requires_user_approval(
     authorities_map: bool,
     role: bool,
     is_maker: bool,
     is_checker: bool,
     status_active: bool,
+    mfa_disabled: bool,
 ) -> bool {
-    authorities_map || role || is_maker || is_checker || status_active
+    authorities_map || role || is_maker || is_checker || status_active || mfa_disabled
 }
 
 /// `assertStaffInvitationCompleted`: activation needs a password and a deliverable e-mail.
@@ -514,6 +517,7 @@ pub(crate) fn staff_user_version(user: &AuthUser) -> i32 {
         &user.authorities_map,
         user.is_maker,
         user.is_checker,
+        user.mfa_required,
     )
 }
 
@@ -643,6 +647,7 @@ struct UserPatchBody {
     status: Option<String>,
     is_maker: Option<bool>,
     is_checker: Option<bool>,
+    mfa_required: Option<bool>,
     checklist: Vec<String>,
     /// The maker's reason, stored as `approval_requests.maker_reason`.
     reason: Option<String>,
@@ -664,6 +669,7 @@ fn parse_user_patch(
     let mut status = None;
     let mut is_maker = None;
     let mut is_checker = None;
+    let mut mfa_required = None;
     let mut checklist = Vec::new();
     let mut checklist_present = false;
     let mut reason = None;
@@ -684,6 +690,7 @@ fn parse_user_patch(
         if with_flags {
             allowed.push("isMaker");
             allowed.push("isChecker");
+            allowed.push("mfaRequired");
         }
         reject_unknown(map, &allowed, &mut issues);
         if with_id {
@@ -718,6 +725,9 @@ fn parse_user_patch(
             is_checker = map
                 .get("isChecker")
                 .map(|_| optional_bool(map, "isChecker", false, &mut issues));
+            mfa_required = map
+                .get("mfaRequired")
+                .map(|_| optional_bool(map, "mfaRequired", false, &mut issues));
         }
         checklist = enum_array(map, "checklist", &USER_PATCH_CHECKLIST, 10, &mut issues)
             .unwrap_or_default();
@@ -728,8 +738,9 @@ fn parse_user_patch(
     }
     issues.finish()?;
 
-    // `payloadDiffJson` for the approval: PATCH /users sends the whole validated body; PATCH
-    // /users/:id sends the filtered `{authoritiesMap?, role?, status: "ACTIVE"?, checklist}`.
+    // `payloadDiffJson` for the approval. Every changed governed field travels with the
+    // approval so the checker sees exactly what will be applied; a restrictive status change on
+    // its own never reaches this path (it is applied directly).
     let mut payload = Map::new();
     if with_id {
         if let Some(id) = &id {
@@ -742,8 +753,8 @@ fn parse_user_patch(
     if let Some(role) = &role {
         payload.insert("role".to_owned(), Value::String(role.clone()));
     }
-    if with_id && status.as_deref() == Some("ACTIVE") {
-        payload.insert("status".to_owned(), Value::String("ACTIVE".to_owned()));
+    if let Some(status) = &status {
+        payload.insert("status".to_owned(), Value::String(status.clone()));
     }
     if with_flags {
         if let Some(value) = is_maker {
@@ -751,6 +762,9 @@ fn parse_user_patch(
         }
         if let Some(value) = is_checker {
             payload.insert("isChecker".to_owned(), Value::Bool(value));
+        }
+        if let Some(value) = mfa_required {
+            payload.insert("mfaRequired".to_owned(), Value::Bool(value));
         }
     }
     if !with_id || checklist_present {
@@ -772,6 +786,7 @@ fn parse_user_patch(
         status,
         is_maker,
         is_checker,
+        mfa_required,
         checklist,
         reason,
         base_version,
@@ -1611,6 +1626,7 @@ async fn create_user(
                 &json!(body.authorities_map),
                 false,
                 false,
+                true,
             )),
             Some(now + Duration::days(7)),
             "PENDING_REVIEW",
@@ -1745,6 +1761,30 @@ async fn invite_user(
     }))
 }
 
+/// MFA enforcement and the maker/checker flags are security posture, not ordinary user edits.
+/// Only a security administrator (or the wildcard) may change them.
+fn assert_security_controls_authority(
+    principal: &Principal,
+    body: &UserPatchBody,
+) -> Result<(), ApiError> {
+    if body.mfa_required.is_none() && body.is_maker.is_none() && body.is_checker.is_none() {
+        return Ok(());
+    }
+    let allowed = principal
+        .authorities
+        .iter()
+        .any(|authority| authority == "security:write" || authority == "*");
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            403,
+            "SECURITY_WRITE_REQUIRED",
+            "Only a security administrator can change MFA enforcement, maker or checker flags",
+        ))
+    }
+}
+
 fn patch_user_handler<'a>(
     state: &'a AppState,
     request: &'a HttpRequest,
@@ -1783,6 +1823,7 @@ async fn patch_user(
         .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?;
     let user = load_managed_staff_user(state, principal, &raw_id).await?;
     assert_staff_user_version(&user, body.base_version)?;
+    assert_security_controls_authority(principal, &body)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
     if let Some(authorities) = &body.authorities_map {
         assert_grantable_authorities(&principal.authorities, authorities)?;
@@ -1794,6 +1835,7 @@ async fn patch_user(
         body.is_maker.is_some(),
         body.is_checker.is_some(),
         is_active,
+        body.mfa_required == Some(false),
     ) {
         let now = Utc::now();
         let mut connection = state
@@ -1837,9 +1879,15 @@ async fn patch_user(
         )
         .await?;
     }
+    audit_mfa_requirement_change(state, actor_id, &actor_role, &user, &body).await?;
     Ok(json_response(
         ntex::http::StatusCode::OK,
-        &json!({ "id": user.id, "role": updated.1, "status": updated.0 }),
+        &json!({
+            "id": user.id,
+            "role": updated.1,
+            "status": updated.0,
+            "mfaRequired": body.mfa_required.unwrap_or(user.mfa_required),
+        }),
     ))
 }
 
@@ -1874,8 +1922,8 @@ async fn patch_user_by_id(
             "A bearer token is required for this endpoint",
         )
     })?;
-    let body = parse_user_patch(body.as_ref(), false, false)?;
-    let raw_id = last_path_parameter(request.path(), 1);
+    let body = parse_user_patch(body.as_ref(), false, true)?;
+    let raw_id = last_path_parameter(request.path(), 0);
     if !is_invite_id(&raw_id) {
         return Err(
             ApiError::new(400, "INVALID_BODY", "Invalid request data").with_details(
@@ -1885,6 +1933,7 @@ async fn patch_user_by_id(
     }
     let user = load_managed_staff_user(state, principal, &raw_id).await?;
     assert_staff_user_version(&user, body.base_version)?;
+    assert_security_controls_authority(principal, &body)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
     if let Some(authorities) = &body.authorities_map {
         assert_grantable_authorities(&principal.authorities, authorities)?;
@@ -1896,9 +1945,10 @@ async fn patch_user_by_id(
     if requires_user_approval(
         body.authorities_map.is_some(),
         body.role.is_some(),
-        false,
-        false,
+        body.is_maker.is_some(),
+        body.is_checker.is_some(),
         is_active,
+        body.mfa_required == Some(false),
     ) {
         let now = Utc::now();
         let mut connection = state
@@ -1942,10 +1992,44 @@ async fn patch_user_by_id(
         )
         .await?;
     }
+    audit_mfa_requirement_change(state, actor_id, &actor_role, &user, &body).await?;
     Ok(json_response(
         ntex::http::StatusCode::OK,
-        &json!({ "id": user.id, "role": updated.1, "status": updated.0 }),
+        &json!({
+            "id": user.id,
+            "role": updated.1,
+            "status": updated.0,
+            "mfaRequired": body.mfa_required.unwrap_or(user.mfa_required),
+        }),
     ))
+}
+
+async fn audit_mfa_requirement_change(
+    state: &AppState,
+    actor_id: Uuid,
+    actor_role: &str,
+    user: &AuthUser,
+    body: &UserPatchBody,
+) -> Result<(), ApiError> {
+    let Some(mfa_required) = body.mfa_required else {
+        return Ok(());
+    };
+    let audit_actor = actor_for_user(actor_id, actor_role, None);
+    audit_standalone(
+        state,
+        &audit_actor,
+        "ADMIN_USER_MFA_REQUIREMENT_UPDATED",
+        "USER",
+        &user.id.to_string(),
+        json!({ "mfaRequired": user.mfa_required }),
+        json!({
+            "mfaRequired": mfa_required,
+            "reason": body.reason,
+            "checklist": body.checklist,
+        }),
+    )
+    .await?;
+    Ok(())
 }
 
 /// The direct (restrictive) update: only the fields the approval gate did not catch, plus the
@@ -1979,6 +2063,10 @@ async fn apply_user_update(
     if let Some(is_checker) = body.is_checker {
         builder.push(", is_checker = ");
         builder.push_bind(is_checker);
+    }
+    if let Some(mfa_required) = body.mfa_required {
+        builder.push(", mfa_required = ");
+        builder.push_bind(mfa_required);
     }
     builder.push(" WHERE id = ");
     builder.push_bind(user.id);
@@ -2061,15 +2149,32 @@ mod tests {
     }
 
     #[test]
-    fn activation_is_a_maker_checker_change() {
-        assert!(!requires_user_approval(false, false, false, false, false));
-        assert!(requires_user_approval(true, false, false, false, false));
-        assert!(requires_user_approval(false, true, false, false, false));
-        assert!(requires_user_approval(false, false, true, false, false));
-        assert!(requires_user_approval(false, false, false, true, false));
-        assert!(requires_user_approval(false, false, false, false, true));
+    fn activation_and_mfa_disable_are_maker_checker_changes() {
+        assert!(!requires_user_approval(
+            false, false, false, false, false, false
+        ));
+        assert!(requires_user_approval(
+            true, false, false, false, false, false
+        ));
+        assert!(requires_user_approval(
+            false, true, false, false, false, false
+        ));
+        assert!(requires_user_approval(
+            false, false, true, false, false, false
+        ));
+        assert!(requires_user_approval(
+            false, false, false, true, false, false
+        ));
+        assert!(requires_user_approval(
+            false, false, false, false, true, false
+        ));
+        assert!(requires_user_approval(
+            false, false, false, false, false, true
+        ));
         // A restrictive status change is applied directly.
-        assert!(!requires_user_approval(false, false, false, false, false));
+        assert!(!requires_user_approval(
+            false, false, false, false, false, false
+        ));
     }
 
     #[test]
@@ -2183,13 +2288,15 @@ mod tests {
     }
 
     #[test]
-    fn patch_payloads_differ_between_the_two_routes() {
+    fn patch_payloads_carry_every_governed_field() {
         let whole = parse_user_patch(
             Some(&json!({
                 "id": "abc",
                 "role": "OPERATOR",
                 "status": "ACTIVE",
                 "isMaker": true,
+                "isChecker": false,
+                "mfaRequired": false,
                 "checklist": ["SELECTION_REVIEWED"],
             })),
             true,
@@ -2198,9 +2305,12 @@ mod tests {
         .expect("valid");
         assert_eq!(whole.payload.get("id"), Some(&json!("abc")));
         assert_eq!(whole.payload.get("isMaker"), Some(&json!(true)));
+        assert_eq!(whole.payload.get("isChecker"), Some(&json!(false)));
+        assert_eq!(whole.payload.get("mfaRequired"), Some(&json!(false)));
         assert_eq!(whole.payload.get("status"), Some(&json!("ACTIVE")));
+        assert_eq!(whole.mfa_required, Some(false));
 
-        // Without a checklist key the approval payload omits it (the TS body spread).
+        // Without a checklist key the approval payload omits it.
         let bare = parse_user_patch(
             Some(&json!({"id": "abc", "status": "SUSPENDED"})),
             true,
@@ -2208,27 +2318,45 @@ mod tests {
         )
         .expect("valid");
         assert!(bare.payload.get("checklist").is_none());
+        assert_eq!(bare.payload.get("status"), Some(&json!("SUSPENDED")));
 
-        // PATCH /users/:id keeps only ACTIVE status and drops the flags.
+        // PATCH /users/:id carries the same fields; the id still comes from the path.
         let filtered = parse_user_patch(
             Some(&json!({
                 "role": "OPERATOR",
                 "status": "SUSPENDED",
+                "isMaker": true,
+                "mfaRequired": true,
                 "checklist": [],
             })),
             false,
-            false,
+            true,
         )
         .expect("valid");
         assert!(filtered.payload.get("id").is_none());
-        assert!(filtered.payload.get("isMaker").is_none());
-        assert!(filtered.payload.get("status").is_none());
+        assert_eq!(filtered.payload.get("isMaker"), Some(&json!(true)));
+        assert_eq!(filtered.payload.get("mfaRequired"), Some(&json!(true)));
+        assert_eq!(filtered.payload.get("status"), Some(&json!("SUSPENDED")));
         assert_eq!(filtered.payload.get("role"), Some(&json!("OPERATOR")));
+
+        // A malformed MFA value is a validation error.
+        assert!(parse_user_patch(Some(&json!({"mfaRequired": "yes"})), false, true).is_err());
+        // Security fields are not accepted on the ungated shape.
+        assert!(parse_user_patch(Some(&json!({"mfaRequired": false})), false, false).is_err());
 
         // The invite body defaults to no checklist.
         assert!(parse_user_invite(None).expect("empty").checklist.is_empty());
         assert!(parse_user_invite(Some(&json!({}))).is_ok());
         assert!(parse_user_invite(Some(&json!({"extra": 1}))).is_err());
+    }
+
+    #[test]
+    fn the_by_id_patch_reads_the_id_from_the_last_path_segment() {
+        assert_eq!(last_path_parameter("/internal/admin/users/abc", 0), "abc");
+        assert_eq!(
+            last_path_parameter("/internal/admin/users/abc/invite", 1),
+            "abc"
+        );
     }
 
     #[test]
