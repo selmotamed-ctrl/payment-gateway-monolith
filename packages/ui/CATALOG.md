@@ -103,7 +103,7 @@ layout classes that existed before the migration.
 | Export | Notes |
 | :--- | :--- |
 | `PgDialog` / `VDialog` | Strict header/body/footer zones; the × lives in the header flex end and can never overlap content. Focus trap, scroll lock, Escape/overlay close. `bare` removes the dialog surface and body padding so the slot content is the only card (command palettes). |
-| `PgDrawer` / `SlideOverDrawer` | Stacking slide-over with header/body/footer. |
+| `PgDrawer` / `SlideOverDrawer` | Stacking slide-over with header/body/footer. Sizes are 420/560/760/960 px; record drawers may pass an explicit width (approvals 1000 px). Padding uses `--pg-space-drawer-*` (16/20 px header, 20 px body, 12/20 px footer). |
 | `PgFormModal` / `FormModal` | Standard form modal with Cancel/Save and a real `<form>` submit. |
 | `PgConfirmDialog` | `show(options)` service used by `showConfirm`. |
 | `PgDetailsDialog` / `DetailsFieldsDialog` | Read-only detail sections with status/reference/money formatting. |

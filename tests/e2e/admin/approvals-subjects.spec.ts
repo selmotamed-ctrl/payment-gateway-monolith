@@ -63,6 +63,32 @@ const approvals = [
         kind: "CASHOUT_REQUEST",
         payloadDiff: { decision: "APPROVE", amount: "500.0000", currency: "LYD" },
     }),
+    baseRow({
+        id: "apr-user",
+        subjectType: "USER",
+        subjectId: "01a255b3-2b0e-7b00-8a00-000000000001",
+        domain: "SECURITY",
+        kind: "USER_UPDATE",
+        makerUserId: "security-1",
+        makerName: "security@pg.dev",
+        makerReason: "activate an accepted staff invitation",
+        payloadDiff: {
+            status: "ACTIVE",
+            checklist: ["SELECTION_REVIEWED", "STATUS_IMPACT_REVIEWED"],
+        },
+        subjectContext: {
+            contextType: "USER",
+            email: "o@pg.dev",
+            role: "OPERATOR",
+            status: "INVITED",
+            isMaker: false,
+            isChecker: false,
+            mfaRequired: true,
+            passwordSet: true,
+            invitationAccepted: true,
+            authoritiesMap: { "user:read": true, "merchant:read": true },
+        },
+    }),
 ];
 
 const detailFor = (row: Record<string, unknown>) => {
@@ -126,6 +152,28 @@ const detailFor = (row: Record<string, unknown>) => {
                     currency: "LYD",
                     state: "PENDING",
                     walletId: "wal-1",
+                    merchant: { id: "mer-1", tradeName: "Acme Store", legalName: "Acme Trading LLC" },
+                },
+            };
+        case "USER":
+            return {
+                ...row,
+                canCheck: true,
+                canApprove: true,
+                checkBlockedReason: null,
+                subjectContext: {
+                    contextType: "USER",
+                    id: "01a255b3-2b0e-7b00-8a00-000000000001",
+                    email: "o@pg.dev",
+                    role: "OPERATOR",
+                    status: "INVITED",
+                    isMaker: false,
+                    isChecker: false,
+                    mfaRequired: true,
+                    passwordSet: true,
+                    invitationAccepted: true,
+                    authoritiesMap: { "user:read": true, "merchant:read": true },
+                    invitedByEmail: "security@pg.dev",
                 },
             };
         default:
@@ -135,18 +183,20 @@ const detailFor = (row: Record<string, unknown>) => {
 
 const summary = {
     summary: {
-        totalPending: 4,
-        byState: { PENDING_REVIEW: 4 },
+        totalPending: 5,
+        byState: { PENDING_REVIEW: 5 },
         bySubjectType: [
             { subjectType: "WORKER_CONTROL", count: 1 },
             { subjectType: "FEATURE_FLAG", count: 1 },
             { subjectType: "CONFIG_DEFINITION_OVERRIDE", count: 1 },
             { subjectType: "CASHOUT_REQUEST", count: 1 },
+            { subjectType: "USER", count: 1 },
         ],
         byDomain: [
             { domain: "OPERATIONS", count: 1 },
             { domain: "PLATFORM", count: 2 },
             { domain: "FINANCE", count: 1 },
+            { domain: "SECURITY", count: 1 },
         ],
         expired: 0,
         expiringSoon: 0,
@@ -238,7 +288,8 @@ const mockApi = async (page: Page) => {
         if (approval) return route.fulfill(json(200, { approval: detailFor(approval) }));
         if (path === "/approvals/summary") return route.fulfill(json(200, summary));
         if (path === "/approvals") {
-            return route.fulfill(json(200, { approvals, total: approvals.length, page: 1, pageSize: 20 }));
+            const items = approvals.map((row) => ({ ...row, subjectContext: detailFor(row).subjectContext }));
+            return route.fulfill(json(200, { approvals: items, total: items.length, page: 1, pageSize: 20 }));
         }
         if (path === "/workers/v1") return route.fulfill(json(200, { workers: [worker] }));
         if (path === "/system/jobs-outbox/summary") {
@@ -334,7 +385,7 @@ test("approval details render the subject context and only a maker can withdraw"
     await page.goto("/approvals");
     await expect(page.getByRole("heading", { name: "Approvals" })).toBeVisible();
 
-    const workerDrawer = await openSubjectDetail(page, "PaymentPosterWorker", "Worker Control");
+    const workerDrawer = await openSubjectDetail(page, "PaymentPosterWorker", "Update worker");
     await expect(workerDrawer.getByText("Worker name", { exact: true })).toBeVisible();
     await expect(workerDrawer.getByText("PaymentPosterWorker", { exact: true }).first()).toBeVisible();
     await expect(workerDrawer.getByText("Dry run", { exact: true })).toBeVisible();
@@ -343,25 +394,68 @@ test("approval details render the subject context and only a maker can withdraw"
     await expect(workerDrawer.getByRole("button", { name: "Withdraw" })).toBeVisible();
     await page.keyboard.press("Escape");
 
-    const flagDrawer = await openSubjectDetail(page, "checkout.evolution", "Feature Flag");
+    const flagDrawer = await openSubjectDetail(page, "checkout.evolution", "Enable feature flag");
     await expect(flagDrawer.getByText("Feature flag", { exact: true })).toBeVisible();
     await expect(flagDrawer.getByText("checkout.evolution", { exact: true }).first()).toBeVisible();
     await expect(flagDrawer.getByText("Evolution checkout surface")).toBeVisible();
     await expect(flagDrawer.getByRole("button", { name: "Withdraw" })).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    const configDrawer = await openSubjectDetail(page, "PLATFORM:", "Config Definition Override");
+    const configDrawer = await openSubjectDetail(page, "sla.payment.default", "Change platform setting");
     await expect(configDrawer.getByText("Config key", { exact: true })).toBeVisible();
     await expect(configDrawer.getByText("sla.payment.default", { exact: true }).first()).toBeVisible();
     await expect(configDrawer.getByText("MERCHANT-1")).toBeVisible();
     await page.keyboard.press("Escape");
 
-    const cashoutDrawer = await openSubjectDetail(page, "co-1", "Cashout Request");
+    const cashoutDrawer = await openSubjectDetail(page, "Acme Store", "Process cash-out");
     await expect(cashoutDrawer.getByText("Amount", { exact: true }).first()).toBeVisible();
     await expect(cashoutDrawer.getByText("500.0000").first()).toBeVisible();
     await expect(cashoutDrawer.getByText("LYD", { exact: true }).first()).toBeVisible();
     await expect(cashoutDrawer.getByText("PENDING", { exact: true }).first()).toBeVisible();
     await expect(cashoutDrawer.getByText("wal-1")).toBeVisible();
+});
+
+test("a staff activation reads as a human request, not a UUID", async ({ page }) => {
+    await page.goto("/approvals");
+    const row = page
+        .getByRole("row")
+        .filter({ hasText: "Activate staff user" })
+        .filter({ has: page.getByRole("button", { name: "Review" }) })
+        .first();
+    await expect(row.getByText("o@pg.dev", { exact: true })).toBeVisible();
+    await expect(row.getByText("INVITED", { exact: true })).toBeVisible();
+    await expect(row.getByText("ACTIVE", { exact: true })).toBeVisible();
+    await expect(row.getByText("01a255b3-2b0e-7b00-8a00-000000000001")).toHaveCount(0);
+
+    await row.getByRole("button", { name: "Review" }).click();
+    const drawer = page.getByRole("complementary", { name: "Activate staff user" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText("You are reviewing", { exact: false })).toBeVisible();
+    await expect(drawer.getByText("What will change", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("Invitation accepted", { exact: true }).first()).toBeVisible();
+    await expect(drawer.getByText("Password set", { exact: true }).first()).toBeVisible();
+    await expect(drawer.getByText("Authority keys", { exact: true })).toBeVisible();
+    const width = await drawer.evaluate((element) => element.getBoundingClientRect().width);
+    expect(width).toBeGreaterThanOrEqual(900);
+    const bodyPadding = await drawer.locator(".pg-slideover__body").evaluate((element) => getComputedStyle(element).padding);
+    expect(bodyPadding).toBe("20px");
+    const cards = await drawer.locator(".pg-card").evaluateAll((elements) =>
+        elements.map((element) => {
+            const box = element.getBoundingClientRect();
+            return { left: Math.round(box.left), top: Math.round(box.top), width: Math.round(box.width) };
+        }),
+    );
+    expect(cards.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(cards.map((card) => card.left)).size).toBe(1);
+    expect(new Set(cards.map((card) => card.width)).size).toBe(1);
+    expect(new Set(cards.map((card) => card.top)).size).toBe(cards.length);
+
+    const technical = drawer.locator("details.pg-approval-technical");
+    await expect(technical).toBeVisible();
+    expect(await technical.evaluate((element) => element.hasAttribute("open"))).toBe(false);
+    await technical.getByText("Technical payload and identifiers", { exact: true }).click();
+    await expect(technical.getByText("Approval request ID", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
 });
 
 test("approval subject deep links open the matching tab or editor", async ({ page }) => {

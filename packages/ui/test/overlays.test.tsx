@@ -493,10 +493,10 @@ describe("PgDrawer", () => {
     });
 
     it("pads header/body/footer and keeps the body as the only scroller", () => {
-        expect(cssBlock(".pg-slideover__header")).toContain("padding: var(--pg-space-dialog-header)");
-        expect(cssBlock(".pg-slideover__body")).toContain("padding: var(--pg-space-dialog-body)");
+        expect(cssBlock(".pg-slideover__header")).toContain("padding: var(--pg-space-drawer-header, 16px 20px)");
+        expect(cssBlock(".pg-slideover__body")).toContain("padding: var(--pg-space-drawer-body, 20px)");
         expect(cssBlock(".pg-slideover__body")).toContain("min-height: 0");
-        expect(cssBlock(".pg-slideover__footer")).toContain("padding: var(--pg-space-dialog-footer)");
+        expect(cssBlock(".pg-slideover__footer")).toContain("padding: var(--pg-space-drawer-footer, 12px 20px)");
     });
 });
 

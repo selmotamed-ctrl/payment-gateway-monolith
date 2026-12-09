@@ -36,7 +36,7 @@ import type { ApprovalDetail, ApprovalRow, ApprovalSummary } from "./types";
 
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
-import {SurfaceCard, SurfaceCardText} from "@pg/ui";
+import {SurfaceCard} from "@pg/ui";
 import {SegmentedTabs} from "@pg/ui";
 import {SlideOverDrawer} from "@pg/ui";
 import {DescriptionList} from "@pg/ui";
@@ -46,6 +46,8 @@ import {SummaryExportCard} from "@pg/ui";
 import {FormChecklist} from "@pg/ui";
 import {EmptyState} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
+import {approvalAuthorityKeys, describeApproval} from "./approvalPresentation";
+import {ApprovalChangeSummary, ApprovalChangeTable} from "./components/ApprovalChangeTable";
 type ApprovalView = "pending" | "history" | "all";
 
 const SUMMARY_EXPORT_CHECKS = [
@@ -292,38 +294,44 @@ const ApprovalsPage = dc(() => {
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
             const columns = [
                 "id",
+                "request",
+                "impact",
                 "subjectType",
                 "subjectId",
+                "changes",
+                "maker",
                 "domain",
-                "kind",
                 "state",
                 "mode",
-                "maker",
-                "checker",
                 "createdAt",
                 "expiresAt",
                 "ageHours",
             ];
             const lines = [
                 columns.map(escape).join(","),
-                ...rowsData.map((row) =>
-                    [
+                ...rowsData.map((row) => {
+                    const presentation = describeApproval(row);
+                    return [
                         row.id,
+                        `${presentation.title} · ${presentation.subjectLabel}`,
+                        presentation.impact,
                         row.subjectType,
                         row.subjectId,
+                        presentation.changes
+                            .filter((change) => change.changed)
+                            .map((change) => `${change.label}: ${change.from} → ${change.to}`)
+                            .join("; "),
+                        row.makerName || row.makerUserId,
                         row.domain,
-                        row.kind,
                         row.state,
                         row.mode,
-                        row.makerName || row.makerUserId,
-                        row.checkerName || "",
                         row.createdAt,
                         row.expiresAt ?? "",
                         row.ageHours,
                     ]
                         .map(escape)
-                        .join(","),
-                ),
+                        .join(",");
+                }),
             ];
             await xlsxUIPipeline.downloadXlsxFromCsvLines({
                 title: `approvals-${new Date().toISOString().slice(0, 10)}.xlsx`,
@@ -668,119 +676,11 @@ const ApprovalsPage = dc(() => {
         ];
     });
 
-    /**
-     * Per-subject rows read from the approval payload (`payload_diff_json`) — the values the
-     * checker is about to apply, labelled "Proposed: …" so they never read as current state.
-     */
-    const proposedRows = (subjectType: string, payload: Record<string, unknown>): Array<{ label: string; value: string }> => {
-        const rows: Array<{ label: string; value: string }> = [];
-        const push = (label: string, value: unknown) => {
-            const text = compactJson(value);
-            if (text === null || text === "") return;
-            rows.push({ label: label === "Proposed change" ? t(label) : `${t("Proposed")}: ${t(label)}`, value: text });
-        };
-        const yesNo = (value: unknown) => (typeof value === "boolean" ? (value ? t("Yes") : t("No")) : value);
-        const when = (value: unknown) => (typeof value === "string" && value ? formatDateTime(value) : value);
-        const changeKind = (): unknown => {
-            if (typeof payload.kind === "string" && payload.kind) return payload.kind;
-            const action = typeof payload.action === "string" ? payload.action : "";
-            return ["EXPIRE", "DEACTIVATE", "CREATE"].includes(action) ? action : null;
-        };
-        switch (subjectType) {
-            case "WORKER_CONTROL":
-                push("Worker name", payload.name);
-                push("Enabled", yesNo(payload.enabled));
-                push("Interval (ms)", payload.intervalMs);
-                push("Batch size", payload.batchSize);
-                push("Concurrency", payload.concurrency);
-                push("Dry run", yesNo(payload.dryRun));
-                push("Paused until", when(payload.pausedUntil));
-                break;
-            case "FEATURE_FLAG":
-                push("Feature flag", payload.key);
-                push("Description", payload.description);
-                push("Enabled", yesNo(payload.enabled));
-                push("Rules", payload.rules ?? payload.rulesJson);
-                break;
-            case "CONFIG_DEFINITION_OVERRIDE":
-                push("Config key", payload.key);
-                push("Scope type", payload.scopeType);
-                push("Scope ID", payload.scopeId);
-                push("Value", payload.value);
-                push("Effective from", when(payload.effectiveFrom));
-                push("Effective to", when(payload.effectiveTo));
-                break;
-            case "PLATFORM_SETTING":
-                push("Setting key", payload.key);
-                push("Scope type", payload.scopeType);
-                push("Scope ID", payload.scopeId);
-                push("Value", payload.value ?? payload.valueJson);
-                push("Effective from", when(payload.effectiveFrom));
-                push("Effective to", when(payload.effectiveTo));
-                push("Reason", payload.reason);
-                break;
-            case "BACKUP_POLICY":
-                push("Full backup schedule", payload.fullCron);
-                push("Delta backup schedule", payload.deltaCron);
-                push("Restore drill schedule", payload.drillCron);
-                push("Full retention (days)", payload.fullRetentionDays);
-                push("WAL retention (days)", payload.walRetentionDays);
-                push("Alert lag (seconds)", payload.alertLagSeconds);
-                break;
-            case "CASHOUT_REQUEST":
-                push("Decision", payload.decision ?? payload.nextState ?? payload.nextStatus);
-                push("Amount", payload.amount);
-                push("Currency", payload.currency);
-                push("Reason", payload.reason);
-                break;
-            case "ADJUSTMENT":
-                push("Adjustment type", payload.type);
-                push("Amount", payload.amount);
-                push("Reason", payload.reason);
-                break;
-            case "COMMISSION_PROFILE":
-                push("Proposed change", changeKind());
-                push("Rail code", payload.railCode);
-                push("Calculation", payload.calcType);
-                push("Flat fee", payload.flatFee);
-                push("Percentage", payload.percentageRate);
-                push("Minimum fee", payload.minFee);
-                push("Maximum fee", payload.maxFee);
-                push("Tiers", payload.tiers ?? payload.tiersJson);
-                push("Fee bearer", payload.feeBearerDefault);
-                push("Rounding mode", payload.roundingMode);
-                push("Merchant ID", payload.merchantId);
-                push("Application ID", payload.applicationId);
-                push("Effective from", when(payload.effectiveFrom));
-                push("Effective to", when(payload.effectiveTo));
-                push("Reason", payload.reason);
-                break;
-            case "VELOCITY_RULE": {
-                const kind = changeKind();
-                push("Proposed change", kind);
-                push("Scope type", payload.scopeType);
-                push("Scope value", payload.scopeValue);
-                push("Window seconds", payload.windowSeconds);
-                push("Max count", payload.maxCount);
-                push("Max amount", payload.maxAmount);
-                // `action` is the change kind on DEACTIVATE payloads and the rule action on CREATE.
-                if (kind !== payload.action) push("Velocity action", payload.action);
-                push("Effective from", when(payload.effectiveFrom));
-                push("Reason", payload.reason);
-                break;
-            }
-            default:
-                break;
-        }
-        return rows;
-    };
-
     const contextRows = computed(() => {
         const detail = selected.value;
         if (!detail) return [];
-        const proposed = proposedRows(detail.subjectType, payloadRecord(detail.payloadDiff));
         const context = detail.subjectContext;
-        if (!context) return proposed;
+        if (!context) return [];
         const rows: Array<{ label: string; value: string }> = [];
         const seen = new Set<string>();
         const push = (label: string, value: unknown) => {
@@ -794,8 +694,6 @@ const ApprovalsPage = dc(() => {
         const yesNo = (value: unknown) => (typeof value === "boolean" ? (value ? t("Yes") : t("No")) : value);
         const when = (value: unknown) => (typeof value === "string" && value ? formatDateTime(value) : value);
         const merchant = asRecord(context.merchant);
-        push(t("Type"), t(subjectTypeLabel(String(context.contextType ?? selected.value?.subjectType ?? ""))));
-        push(t("Reference"), context.id ?? selected.value?.subjectId);
         push(t("Merchant"), merchant?.tradeName ?? merchant?.legalName ?? context.tradeName ?? context.legalName ?? context.displayName ?? context.merchantId);
         push(t("Status"), context.status);
         push(t("KYB"), context.kybStatus);
@@ -835,6 +733,25 @@ const ApprovalsPage = dc(() => {
         // Per-type `subjectContext` fields the backend returns for string-keyed subjects.
         const cashout = asRecord(context.cashout);
         switch (detail.subjectType) {
+            case "USER":
+                push(t("Email"), context.email);
+                push(t("Role"), context.role);
+                push(t("Status"), context.status);
+                push(t("Maker"), yesNo(context.isMaker));
+                push(t("Checker"), yesNo(context.isChecker));
+                push(t("MFA required"), yesNo(context.mfaRequired));
+                push(t("Invitation"), context.invitationAccepted === true ? t("Accepted") : t("Pending"));
+                push(t("Password"), context.passwordSet === true ? t("Set") : t("Not set"));
+                push(t("Invitation expires"), when(context.invitationExpiresAt));
+                {
+                    const authorityKeys = approvalAuthorityKeys(context.authoritiesMap);
+                    push(t("Authorities"), `${authorityKeys.length} ${t("keys")}`);
+                    if (authorityKeys.length > 0) push(t("Authority keys"), authorityKeys.join(", "));
+                }
+                push(t("Invited by"), context.invitedByEmail ?? context.invitedById);
+                push(t("Created"), when(context.createdAt));
+                push(t("Updated"), when(context.updatedAt));
+                break;
             case "WORKER_CONTROL":
                 push(t("Worker name"), context.workerName ?? asRecord(context.worker)?.name ?? context.name);
                 push(t("Enabled"), yesNo(context.enabled));
@@ -879,8 +796,10 @@ const ApprovalsPage = dc(() => {
             default:
                 break;
         }
-        return [...rows, ...proposed];
+        return rows;
     });
+
+    const currentPresentation = computed(() => (selected.value ? describeApproval(selected.value) : null));
 
     const headers = computed<TableHeader<ApprovalRow>[]>(() => [
         {
@@ -914,82 +833,89 @@ const ApprovalsPage = dc(() => {
             ),
         },
         {
-            key: "subject",
-            label: "Subject",
-            sortKey: "subjectType",
-            headerTooltip: "The entity that will change when this request is approved.",
-            value: (row) => `${row.subjectType} ${row.subjectId}`,
+            key: "request",
+            label: "Request",
+            sortKey: "createdAt",
+            headerTooltip: "What this request changes, who it applies to, and the maker's reason.",
+            value: (row) => {
+                const presentation = describeApproval(row);
+                return `${presentation.title} ${presentation.subjectLabel} ${row.makerReason ?? ""}`;
+            },
+            Value: ({ row }: { row: ApprovalRow }) => {
+                const presentation = describeApproval(row);
+                return (
+                    <ThemedView class="pg-approval-request">
+                        <ThemedText class="pg-approval-request__title">{presentation.title}</ThemedText>
+                        <ThemedText class="pg-approval-request__subject" dir="auto">{presentation.subjectLabel}</ThemedText>
+                        {presentation.subjectMeta && <ThemedText class="pg-approval-request__meta">{presentation.subjectMeta}</ThemedText>}
+                        {row.makerReason && (
+                            <span class="pg-approval-request__reason" title={row.makerReason}>{row.makerReason}</span>
+                        )}
+                    </ThemedView>
+                );
+            },
+        },
+        {
+            key: "changes",
+            label: "What changes",
+            sortable: false,
+            headerTooltip: "The proposed values. The drawer shows the full current-to-proposed table.",
+            value: (row) =>
+                describeApproval(row).changes
+                    .filter((change) => change.changed)
+                    .map((change) => `${change.label}: ${change.from} → ${change.to}`)
+                    .join("; "),
+            Value: ({ row }: { row: ApprovalRow }) => <ApprovalChangeSummary changes={describeApproval(row).changes} limit={3} />,
+        },
+        {
+            key: "maker",
+            label: "Requested by",
+            sortKey: "makerUserId",
+            value: (row) => row.makerName || row.makerUserId,
             Value: ({ row }: { row: ApprovalRow }) => (
-                <ThemedView style={{ gap: "3px" }}>
-                    <ThemedText style={{ fontSize: "12px", fontWeight: 700 }}>{t(subjectTypeLabel(row.subjectType))}</ThemedText>
-                    <MonoRef value={row.subjectId} truncate={18} />
-                    <ThemedText style={{ fontSize: "10px", opacity: 0.55 }}>{kindLabel(row.kind)}</ThemedText>
+                <ThemedView style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <ThemedText style={{ fontSize: "11px", fontWeight: 600, direction: "ltr" }}>{row.makerName || row.makerUserId}</ThemedText>
+                    <ThemedText style={{ fontSize: "10.5px", opacity: 0.65 }}>
+                        {row.ageHours}h {t("ago")} · {row.domain}
+                    </ThemedText>
+                    {row.checkerName && (
+                        <ThemedText style={{ fontSize: "10px", opacity: 0.55, direction: "ltr" }}>{t("Checker")}: {row.checkerName}</ThemedText>
+                    )}
                 </ThemedView>
             ),
         },
         {
-            key: "domain",
-            label: "Domain",
-            headerTooltip: "The risk domain that owns this request. A checker may only act inside their authorised domains.",
-            value: (row) => row.domain,
-            Value: ({ row }: { row: ApprovalRow }) => <span title={APPROVAL_DOMAIN_HELP[row.domain]}><StatusBadge status={row.domain} label={row.domain} toneOverride="neutral" /></span>,
-        },
-        {
             key: "state",
-            label: "State",
+            label: "State & expiry",
             sortKey: "state",
             value: (row) => row.state,
             Value: ({ row }: { row: ApprovalRow }) => {
                 const help = APPROVAL_STATE_HELP[row.state];
-                return <span title={help?.meaning}><StatusBadge status={row.state} label={help?.label ?? row.state} toneOverride={asBadgeTone(help?.tone ?? statusTone(row.state))} /></span>;
+                return (
+                    <ThemedView style={{ display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-start" }}>
+                        <span title={help?.meaning}>
+                            <StatusBadge
+                                status={row.state}
+                                label={help?.label ?? row.state}
+                                toneOverride={asBadgeTone(help?.tone ?? statusTone(row.state))}
+                            />
+                        </span>
+                        <ThemedView style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+                            <StatusBadge status={row.domain} label={row.domain} toneOverride="neutral" />
+                            {row.mode === "EMERGENCY_RATIFICATION" && (
+                                <StatusBadge status="Emergency" label={t("Emergency")} toneOverride="danger" />
+                            )}
+                        </ThemedView>
+                        {row.expired ? (
+                            <StatusBadge status="Expired" label={t("Expired")} toneOverride="danger" />
+                        ) : (
+                            <ThemedText style={{ fontSize: "10px", opacity: row.expiresInHours !== null && row.expiresInHours <= 24 ? 1 : 0.65 }}>
+                                {row.expiresInHours === null ? t("No expiry") : `${row.expiresInHours}h ${t("left")}`}
+                            </ThemedText>
+                        )}
+                    </ThemedView>
+                );
             },
-        },
-        {
-            key: "mode",
-            label: "Mode",
-            sortKey: "mode",
-            value: (row) => row.mode,
-            Value: ({ row }: { row: ApprovalRow }) => (
-                <StatusBadge
-                    status={row.mode}
-                    label={row.mode === "EMERGENCY_RATIFICATION" ? t("Emergency") : t("Standard")}
-                    toneOverride={row.mode === "EMERGENCY_RATIFICATION" ? "danger" : "neutral"}
-                />
-            ),
-        },
-        {
-            key: "maker",
-            label: "Maker",
-            value: (row) => row.makerName,
-            Value: ({ row }: { row: ApprovalRow }) => <ThemedText style={{ fontSize: "11px", direction: "ltr" }}>{row.makerName || row.makerUserId}</ThemedText>,
-        },
-        {
-            key: "checker",
-            label: "Checker",
-            value: (row) => row.checkerName,
-            Value: ({ row }: { row: ApprovalRow }) => <ThemedText style={{ fontSize: "11px", direction: "ltr", opacity: row.checkerName ? 1 : 0.55 }}>{row.checkerName || "—"}</ThemedText>,
-        },
-        {
-            key: "age",
-            label: "Age",
-            headerTooltip: "How long this request has been waiting. Ageing above 24 hours is highlighted; above 72 hours is critical.",
-            value: (row) => String(row.ageHours),
-            Value: ({ row }: { row: ApprovalRow }) => (
-                <StatusBadge status="age" label={`${row.ageHours}h`} toneOverride={row.ageHours >= 72 ? "danger" : row.ageHours >= 24 ? "warning" : "neutral"} />
-            ),
-        },
-        {
-            key: "expires",
-            label: "Expires",
-            sortKey: "expiresAt",
-            value: (row) => row.expiresAt ?? "",
-            Value: ({ row }: { row: ApprovalRow }) => (
-                row.expired
-                    ? <StatusBadge status="Expired" label={t("Expired")} toneOverride="danger" />
-                    : <ThemedText style={{ fontSize: "11px", opacity: row.expiresInHours !== null && row.expiresInHours <= 24 ? 1 : 0.7 }}>
-                        {row.expiresInHours === null ? t("No expiry") : `${row.expiresInHours}h`}
-                    </ThemedText>
-            ),
         },
         {
             key: "actions",
@@ -1015,7 +941,6 @@ const ApprovalsPage = dc(() => {
             ),
         },
     ]);
-
     return () => (
         <ScreenContainer>
             <PgStack gap="lg">
@@ -1206,182 +1131,214 @@ const ApprovalsPage = dc(() => {
                     detailsOpen.value = value;
                     if (!value) void clearOpenQueryParam();
                 }}
-                title={selected.value ? t(subjectTypeLabel(selected.value.subjectType)) : t("Approval")}
-                subtitle={selected.value ? `${selected.value.domain} · ${kindLabel(selected.value.kind)}` : ""}
-                width={680}
+                title={currentPresentation.value?.title ?? t("Approval")}
+                subtitle={
+                    selected.value
+                        ? [currentPresentation.value?.subjectLabel, selected.value.domain, selected.value.mode === "EMERGENCY_RATIFICATION" ? t("Emergency") : t("Standard"), APPROVAL_STATE_HELP[selected.value.state]?.label ?? selected.value.state]
+                              .filter(Boolean)
+                              .join(" · ")
+                        : ""
+                }
+                width={1000}
             >
-{detailLoading.value || !selected.value ? (
-                            <ThemedView style={{ alignItems: "center", justifyContent: "center", minHeight: "300px", gap: "12px" }}>
-                                <PgSpinner indeterminate size={52} color="primary" />
-                                <ThemedText style={{ opacity: 0.65 }}>{t("Loading approval detail")}</ThemedText>
-                            </ThemedView>
-                        ) : (
-                            <>
-                                <ThemedView style={{ flexDirection: "row", gap: "10px", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
-                                    <ThemedView style={{ gap: "4px" }}>
-                                        <MonoRef value={selected.value.subjectId} />
-                                    </ThemedView>
-                                    <ThemedView style={{ flexDirection: "row", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                                        <StatusBadge status={selected.value.state} label={APPROVAL_STATE_HELP[selected.value.state]?.label ?? selected.value.state} toneOverride={asBadgeTone(APPROVAL_STATE_HELP[selected.value.state]?.tone ?? statusTone(selected.value.state))} />
-                                        <StatusBadge status={selected.value.domain} label={selected.value.domain} toneOverride="neutral" />
-                                        <StatusBadge status={selected.value.kind} label={kindLabel(selected.value.kind)} toneOverride="info" />
-                                        {selected.value.baseVersion !== null && <StatusBadge status="version" label={`v${selected.value.baseVersion}`} toneOverride="neutral" />}
-                                        {selected.value.mode === "EMERGENCY_RATIFICATION" && <StatusBadge status="Emergency" label={t("Emergency")} toneOverride="danger" />}
-                                    </ThemedView>
-                                </ThemedView>
+                {detailLoading.value || !selected.value ? (
+                    <ThemedView style={{ alignItems: "center", justifyContent: "center", minHeight: "300px", gap: "12px" }}>
+                        <PgSpinner indeterminate size={52} color="primary" />
+                        <ThemedText style={{ opacity: 0.65 }}>{t("Loading approval detail")}</ThemedText>
+                    </ThemedView>
+                ) : (
+                    <>
+                        {selected.value.expired && (
+                            <PgAlert tone="danger">{t("This request has expired. It cannot be approved, but it can still be rejected with a reason.")}</PgAlert>
+                        )}
+                        {blockMessage.value && <PgAlert tone="warning">{t(blockMessage.value)}</PgAlert>}
 
-                                {selected.value.expired && (
-                                    <PgAlert tone="danger">{t("This request has expired. It cannot be approved, but it can still be rejected with a reason.")}</PgAlert>
+                        <SurfaceCard variant="tonal" bodyPadding="16px" bodyGap="12px">
+                            <div class="pg-approval-decision-brief">
+                                <div class="pg-approval-decision-brief__action">
+                                    {t("You are reviewing")}: {currentPresentation.value?.title}
+                                </div>
+                                <div class="pg-approval-decision-brief__subject" dir="auto">
+                                    {currentPresentation.value?.subjectLabel}
+                                    {currentPresentation.value?.subjectMeta ? ` · ${currentPresentation.value.subjectMeta}` : ""}
+                                </div>
+                                <div class="pg-approval-decision-brief__impact">{currentPresentation.value?.impact}</div>
+                                {(currentPresentation.value?.badges.length ?? 0) > 0 && (
+                                    <div class="pg-approval-badges">
+                                        {currentPresentation.value?.badges.map((badge) => (
+                                            <StatusBadge key={badge} status={badge} label={badge} toneOverride="neutral" showDot={false} />
+                                        ))}
+                                    </div>
                                 )}
-                                {blockMessage.value && (
-                                    <PgAlert tone="warning">{t(blockMessage.value)}</PgAlert>
-                                )}
-
-                                <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "14px" }}>
-                                    <SurfaceCard variant="tonal">
-                                        <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "7px", padding: "14px" }}>
-                                            <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Subject context")}</ThemedText>
-                                            {contextRows.value.length === 0 ? (
-                                                <EmptyState
-                                                    title={t("No subject context is available for this request type.")}
-                                                    icon="mdi-text-box-search-outline"
-                                                />
-                                            ) : (
-                                                <DescriptionList
-                                                    columns={2}
-                                                    items={contextRows.value.map((row) => ({
-                                                        label: row.label,
-                                                        value: row.label === t("Reference") ? <MonoRef value={row.value} /> : row.value,
-                                                    }))}
-                                                />
-                                            )}
-                                            {subjectRoute(selected.value) && (
-                                                <PgButton size="small" variant="text" prependIcon="mdi-open-in-new" onClick={() => openSubject(selected.value as ApprovalRow)}>{t("Open subject")}</PgButton>
-                                            )}
-                                        </SurfaceCardText>
-                                    </SurfaceCard>
-
-                                    <SurfaceCard variant="tonal">
-                                        <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "7px", padding: "14px" }}>
-                                            <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Approval metadata")}</ThemedText>
-                                            <DescriptionList
-                                                items={[
-                                                    { label: t("Approval request ID"), value: <MonoRef value={selected.value.id} /> },
-                                                    {
-                                                        label: t("Maker"),
-                                                        value: (
-                                                            <PgButton size="x-small" variant="text" style={{ textTransform: "none", paddingInline: 0 }} onClick={() => void router.push({ name: "AdminUserDetail", params: { id: selected.value!.makerUserId } })}>
-                                                                {selected.value.makerName || selected.value.makerUserId}
-                                                            </PgButton>
-                                                        ),
-                                                    },
-                                                    { label: t("Checker"), value: selected.value.checkerName || "—" },
-                                                    { label: t("Created"), value: formatDateTime(selected.value.createdAt) },
-                                                    { label: t("Expires"), value: selected.value.expired ? t("Expired") : formatDateTime(selected.value.expiresAt) },
-                                                    { label: t("Base version"), value: selected.value.baseVersion === null ? "—" : `v${selected.value.baseVersion}` },
-                                                    { label: t("Maker reason"), value: selected.value.makerReason || "—" },
-                                                    { label: t("Rejection reason"), value: selected.value.rejectionReason || "—" },
-                                                ]}
-                                            />
-                                        </SurfaceCardText>
-                                    </SurfaceCard>
-                                </ThemedView>
-
-                                <ThemedView style={{ gap: "8px" }}>
-                                    <ThemedText type="defaultSemiBold">{t("Proposed change")}</ThemedText>
-                                    <JsonDiffViewer diff={selected.value.payloadDiff} />
-                                </ThemedView>
-
-                                {selected.value.riskAcceptanceNote && (
-                                    <PgAlert tone="warning">
-                                        <ThemedText style={{ fontSize: "12px" }}>{t("Risk acceptance note")}: {selected.value.riskAcceptanceNote}</ThemedText>
+                                {selected.value.makerReason && (
+                                    <PgAlert tone="info" density="compact">
+                                        <ThemedText style={{ fontSize: "12px" }}>{t("Maker reason")}: {selected.value.makerReason}</ThemedText>
                                     </PgAlert>
                                 )}
+                                <DescriptionList
+                                    columns={2}
+                                    items={[
+                                        { label: t("Approval ID"), value: <MonoRef value={selected.value.id} /> },
+                                        { label: t("Subject reference"), value: <MonoRef value={selected.value.subjectId} /> },
+                                        { label: t("Domain"), value: selected.value.domain },
+                                        { label: t("Mode"), value: selected.value.mode === "EMERGENCY_RATIFICATION" ? t("Emergency") : t("Standard") },
+                                    ]}
+                                />
+                            </div>
+                        </SurfaceCard>
 
-                                <SurfaceCard variant="tonal">
-                                    <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                                        <ThemedText type="defaultSemiBold">{t("Checker decision")}</ThemedText>
-                                        {requiresOutcome.value && (
-                                            <FormField label={t("Dispute outcome")} required>
-                                                <PgAutocomplete
-                                                    items={["WON", "LOST"]}
-                                                    clearable
-                                                    modelValue={outcome.value}
-                                                    onUpdate:modelValue={(value: string | null) => (outcome.value = (value as "WON" | "LOST" | null) ?? "")}
-                                                />
-                                            </FormField>
-                                        )}
-                                        {showChecklists && (
-                                            <ThemedView style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                                                <ThemedText style={{ fontSize: "12px", fontWeight: 700 }}>{t("Decision checklist")}</ThemedText>
-                                                {APPROVAL_CHECKS.map((check) => (
-                                                    <PgCheckbox
-                                                        key={check.key}
-                                                        modelValue={decisionChecklist.value[check.key] === true}
-                                                        onUpdate:modelValue={(value: unknown) => (decisionChecklist.value = { ...decisionChecklist.value, [check.key]: Boolean(value) })}
-                                                        label={t(check.label)}
-                                                        density="compact"
-                                                        hideDetails
-                                                    />
-                                                ))}
-                                                {!decisionChecklistComplete.value && (
-                                                    <ThemedText style={{ fontSize: "10px", opacity: 0.6 }}>{t("Complete all decision checklist items before deciding")}</ThemedText>
-                                                )}
-                                            </ThemedView>
-                                        )}
-                                        <FormField
-                                            label={t("Decision reason")}
-                                            hint={t("Required for rejection. A clear reason lets the maker correct the request.")}
-                                            required={canReject.value}
-                                        >
-                                            <PgTextarea
-                                                modelValue={decisionReason.value}
-                                                onUpdate:modelValue={(value: string) => (decisionReason.value = value)}
-                                                rows={2}
-                                            />
-                                        </FormField>
-                                        <FormField label={t("Risk acceptance note (optional)")}>
-                                            <PgTextarea
-                                                modelValue={riskAcceptanceNote.value}
-                                                onUpdate:modelValue={(value: string) => (riskAcceptanceNote.value = value)}
-                                                rows={2}
-                                            />
-                                        </FormField>
-                                        <ThemedView style={{ flexDirection: "row", gap: "12px", flexWrap: "wrap" }}>
-                                            <PgButton
-                                                color="success"
-                                                disabled={!canApprove.value || !decisionChecklistComplete.value}
-                                                loading={actionLoading.value}
-                                                onClick={() => void decide(true)}
-                                            >
-                                                {t("Approve")}
+                        <SurfaceCard variant="tonal" bodyPadding="16px" bodyGap="10px">
+                            <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("What will change")}</ThemedText>
+                            <ApprovalChangeTable changes={currentPresentation.value?.changes ?? []} />
+                        </SurfaceCard>
+
+                        <SurfaceCard variant="tonal" bodyPadding="16px" bodyGap="10px">
+                            <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Subject details")}</ThemedText>
+                            {contextRows.value.length === 0 ? (
+                                <EmptyState
+                                    title={t("No subject context is available for this request type.")}
+                                    icon="mdi-text-box-search-outline"
+                                />
+                            ) : (
+                                <DescriptionList
+                                    columns={1}
+                                    items={contextRows.value.map((row) => ({ label: row.label, value: row.value }))}
+                                />
+                            )}
+                            {subjectRoute(selected.value) && (
+                                <PgButton size="small" variant="text" prependIcon="mdi-open-in-new" onClick={() => openSubject(selected.value as ApprovalRow)}>{t("Open subject")}</PgButton>
+                            )}
+                        </SurfaceCard>
+
+                        <SurfaceCard variant="tonal" bodyPadding="16px" bodyGap="10px">
+                            <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Approval details")}</ThemedText>
+                            <DescriptionList
+                                columns={1}
+                                items={[
+                                    {
+                                        label: t("Maker"),
+                                        value: (
+                                            <PgButton size="x-small" variant="text" style={{ textTransform: "none", paddingInline: 0 }} onClick={() => void router.push({ name: "AdminUserDetail", params: { id: selected.value!.makerUserId } })}>
+                                                {selected.value.makerName || selected.value.makerUserId}
                                             </PgButton>
-                                            <PgButton
-                                                color="error"
-                                                variant="tonal"
-                                                disabled={!canReject.value || !decisionChecklistComplete.value}
-                                                loading={actionLoading.value}
-                                                onClick={() => void decide(false)}
-                                            >
-                                                {t("Reject")}
-                                            </PgButton>
-                                            {canWithdraw.value && (
-                                                <PgButton
-                                                    color="warning"
-                                                    variant="tonal"
-                                                    loading={actionLoading.value}
-                                                    onClick={() => void withdrawRequest()}
-                                                >
-                                                    {t("Withdraw")}
-                                                </PgButton>
-                                            )}
-                                            <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyApprovalSummary()}>{t("Copy summary")}</PgButton>
-                                            <PgButton variant="text" onClick={closeDetails}>{t("Close")}</PgButton>
-                                        </ThemedView>
-                                    </SurfaceCardText>
-                                </SurfaceCard>
-                            </>
+                                        ),
+                                    },
+                                    { label: t("Checker"), value: selected.value.checkerName || "—" },
+                                    { label: t("Created"), value: formatDateTime(selected.value.createdAt) },
+                                    { label: t("Expires"), value: selected.value.expired ? t("Expired") : formatDateTime(selected.value.expiresAt) },
+                                    { label: t("Base version"), value: selected.value.baseVersion === null ? "—" : `v${selected.value.baseVersion}` },
+                                    { label: t("Maker reason"), value: selected.value.makerReason || "—" },
+                                    { label: t("Rejection reason"), value: selected.value.rejectionReason || "—" },
+                                ]}
+                            />
+                        </SurfaceCard>
+
+                        {selected.value.riskAcceptanceNote && (
+                            <PgAlert tone="warning">
+                                <ThemedText style={{ fontSize: "12px" }}>{t("Risk acceptance note")}: {selected.value.riskAcceptanceNote}</ThemedText>
+                            </PgAlert>
                         )}
+
+                        <SurfaceCard variant="tonal" bodyPadding="16px" bodyGap="12px">
+                            <ThemedText type="defaultSemiBold">{t("Checker decision")}</ThemedText>
+                            {requiresOutcome.value && (
+                                <FormField label={t("Dispute outcome")} required>
+                                    <PgAutocomplete
+                                        items={["WON", "LOST"]}
+                                        clearable
+                                        modelValue={outcome.value}
+                                        onUpdate:modelValue={(value: string | null) => (outcome.value = (value as "WON" | "LOST" | null) ?? "")}
+                                    />
+                                </FormField>
+                            )}
+                            {showChecklists && (
+                                <ThemedView style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                                    <ThemedText style={{ fontSize: "12px", fontWeight: 700 }}>{t("Decision checklist")}</ThemedText>
+                                    {APPROVAL_CHECKS.map((check) => (
+                                        <PgCheckbox
+                                            key={check.key}
+                                            modelValue={decisionChecklist.value[check.key] === true}
+                                            onUpdate:modelValue={(value: unknown) => (decisionChecklist.value = { ...decisionChecklist.value, [check.key]: Boolean(value) })}
+                                            label={t(check.label)}
+                                            density="compact"
+                                            hideDetails
+                                        />
+                                    ))}
+                                    {!decisionChecklistComplete.value && (
+                                        <ThemedText style={{ fontSize: "10px", opacity: 0.6 }}>{t("Complete all decision checklist items before deciding")}</ThemedText>
+                                    )}
+                                </ThemedView>
+                            )}
+                            <FormField
+                                label={t("Decision reason")}
+                                hint={t("Required for rejection. A clear reason lets the maker correct the request.")}
+                                required={canReject.value}
+                            >
+                                <PgTextarea
+                                    modelValue={decisionReason.value}
+                                    onUpdate:modelValue={(value: string) => (decisionReason.value = value)}
+                                    rows={2}
+                                />
+                            </FormField>
+                            <FormField label={t("Risk acceptance note (optional)")}>
+                                <PgTextarea
+                                    modelValue={riskAcceptanceNote.value}
+                                    onUpdate:modelValue={(value: string) => (riskAcceptanceNote.value = value)}
+                                    rows={2}
+                                />
+                            </FormField>
+                            <ThemedView style={{ flexDirection: "row", gap: "12px", flexWrap: "wrap" }}>
+                                <PgButton
+                                    color="success"
+                                    disabled={!canApprove.value || !decisionChecklistComplete.value}
+                                    loading={actionLoading.value}
+                                    onClick={() => void decide(true)}
+                                >
+                                    {t("Approve")}
+                                </PgButton>
+                                <PgButton
+                                    color="error"
+                                    variant="tonal"
+                                    disabled={!canReject.value || !decisionChecklistComplete.value}
+                                    loading={actionLoading.value}
+                                    onClick={() => void decide(false)}
+                                >
+                                    {t("Reject")}
+                                </PgButton>
+                                {canWithdraw.value && (
+                                    <PgButton
+                                        color="warning"
+                                        variant="tonal"
+                                        loading={actionLoading.value}
+                                        onClick={() => void withdrawRequest()}
+                                    >
+                                        {t("Withdraw")}
+                                    </PgButton>
+                                )}
+                                <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyApprovalSummary()}>{t("Copy summary")}</PgButton>
+                                <PgButton variant="text" onClick={closeDetails}>{t("Close")}</PgButton>
+                            </ThemedView>
+                        </SurfaceCard>
+
+                        <details class="pg-approval-technical">
+                            <summary>{t("Technical payload and identifiers")}</summary>
+                            <div class="pg-approval-technical__body">
+                                <DescriptionList
+                                    columns={2}
+                                    items={[
+                                        { label: t("Approval request ID"), value: <MonoRef value={selected.value.id} /> },
+                                        { label: t("Subject type"), value: subjectTypeLabel(selected.value.subjectType) },
+                                        { label: t("Subject reference"), value: <MonoRef value={selected.value.subjectId} /> },
+                                        { label: t("Approval kind"), value: kindLabel(selected.value.kind) },
+                                        { label: t("Base version"), value: selected.value.baseVersion === null ? "—" : `v${selected.value.baseVersion}` },
+                                        { label: t("Payload fields"), value: String(Object.keys(payloadRecord(selected.value.payloadDiff)).length) },
+                                    ]}
+                                />
+                                <JsonDiffViewer diff={selected.value.payloadDiff} />
+                            </div>
+                        </details>
+                    </>
+                )}
             </SlideOverDrawer>
         </ScreenContainer>
     );

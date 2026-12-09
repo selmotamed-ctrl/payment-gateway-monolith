@@ -33,6 +33,8 @@ export const APPROVAL_BLOCK_REASON_HELP: Record<string, string> = {
     WORKER_APPROVAL_REQUIRED: "This worker is money-critical. The change must go through an independent checker approval.",
     CONFIG_APPROVAL_REQUIRED: "This configuration definition requires an approval. Submit it for an independent checker instead of applying it immediately.",
     CATALOG_CREATE_ID_CONFLICT: "The pre-allocated identifier is already used by another record or approval. Start a fresh create request.",
+    APPROVAL_ALREADY_PENDING: "This record already has a pending approval request. Review or withdraw that request instead of creating a duplicate.",
+    USER_NO_CHANGES: "The staff account already has the requested access state. Reload the user before submitting a different change.",
 };
 
 export const APPROVAL_HELP_SECTIONS = [
@@ -41,8 +43,8 @@ export const APPROVAL_HELP_SECTIONS = [
         body: "Every sensitive action is wrapped in one approval request. The maker proposes, a different checker decides, and execution happens atomically with approval. The maker and checker must always be different people.",
     },
     {
-        title: "Read the diff before deciding",
-        body: "Never approve from the summary alone. Read the green/red JSON diff, verify currency and decimal scale, and check the linked subject record. For a payout account change, verify the bank letter. For a refund or chargeback, verify the provider reference or dispute outcome.",
+        title: "Read the proposed change before deciding",
+        body: "Start with the decision brief, then read the What will change table: every row shows the current value and the proposed value, with the fields that actually change first. Use Open subject to inspect the full record. Expand Technical payload only when you need the raw JSON or an exact identifier.",
     },
     {
         title: "Chargeback outcome",

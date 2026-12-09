@@ -699,28 +699,19 @@ async fn create_approval_on(
     if mode != "STANDARD" || state != "PENDING_REVIEW" {
         return Err(ApiError::server_error());
     }
-    let id = pg_types::new_v7();
-    let now = now_naive();
-    sqlx::query(
-        "INSERT INTO approval_requests \
-         (id, created_at, updated_at, subject_type, subject_id, payload_diff_json, maker_reason, \
-          mode, base_version, expires_at, maker_user_id, state) \
-         VALUES ($1::uuid, $2, $2, $3, $4, $5::jsonb, $6, 'STANDARD'::\"ApprovalMode\", $7, $8, \
-                 $9::uuid, 'PENDING_REVIEW'::\"ApprovalState\")",
+    write_support::create_approval_on(
+        connection,
+        maker_user_id,
+        subject_type,
+        subject_id,
+        payload_diff_json,
+        maker_reason,
+        mode,
+        base_version,
+        expires_at,
+        state,
     )
-    .bind(id)
-    .bind(now)
-    .bind(subject_type)
-    .bind(subject_id)
-    .bind(payload_diff_json)
-    .bind(maker_reason)
-    .bind(base_version)
-    .bind(expires_at.map(|value| value.naive_utc()))
-    .bind(maker_user_id)
-    .execute(&mut *connection)
     .await
-    .map_err(crate::routes::common::database_error)?;
-    Ok(id)
 }
 
 /* -------------------------------------------------------- request helpers */

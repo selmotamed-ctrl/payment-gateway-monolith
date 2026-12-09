@@ -3,8 +3,8 @@ id: testing.suites
 title: Test Suite Catalog
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-09
+verified_against: approvals-drawers-2026-12-09
 code:
   - backend-rs/crates/pg-db
   - backend-rs/crates/pg-ledger
@@ -107,7 +107,11 @@ Current totals (2026-12-02):
 
 `backend-rs/bins/core-rs/tests` contains:
 
-- `evolution_e2e.rs` — JWKS/config v1 scope+rollback, worker controls, money-critical approvals, flags, policies, sandbox sync, v2 merchant tokens and the external event feed, against PostgreSQL.
+- `evolution_e2e.rs` — JWKS/config v1 scope+rollback, worker controls, money-critical approvals, flags, policies, sandbox sync, v2 merchant tokens and the external event feed, against PostgreSQL. Also covers duplicate staff activation (`409 APPROVAL_ALREADY_PENDING`), `pendingApproval` and human `subjectContext` on the approval list/detail, execution/expiry of superseded requests, and the one-open-per-record unique index.
+- `admin-front/src/pages/approvals/__tests__/approvalPresentation.test.ts` — human descriptors for staff activation, merchant suspension, cash-out, adjustment and platform settings, plus the generic fallback (no raw UUID as a title or subject label).
+- `tests/e2e/admin/approvals-subjects.spec.ts` — the table shows **Activate staff user** + `o@pg.dev` + `INVITED → ACTIVE` with no raw UUID, the 1000 px drawer stacks one card per row at 20 px body padding, the technical payload is collapsed, and the subject deep links still open the right tab.
+- `tests/unit/drawer-single-column.test.ts` — source guard that the eight converted side inspectors and the approvals drawer cannot regress to a two-column card grid.
+- `tests/e2e/admin/users.spec.ts` — a user with an open activation request shows **Activation already requested** and **Open approval**, never a second **Request activation** button.
 - `migrate_pg.rs` — migrations, schema gates and SQL-only objects.
 - `seed_base_db.rs` — base seed and reference catalog.
 - `admin_ledger.rs` — GL/admin ledger reads and writes through the mounted routers.

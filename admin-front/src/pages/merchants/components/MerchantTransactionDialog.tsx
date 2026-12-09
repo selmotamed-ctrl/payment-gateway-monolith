@@ -254,7 +254,7 @@ const MerchantTransactionDialog = dc(
                             {attempt.substatus}
                         </PgAlert>
                     )}
-                    <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "16px" }}>
+                    <ThemedView style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                         <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                             {sectionHeading(t("Payment"))}
                             <DescriptionList items={paymentItems} />
@@ -530,7 +530,7 @@ const MerchantTransactionDialog = dc(
                         onUpdate:modelValue={(value: boolean) => props.onUpdate(value)}
                         title={t("Transaction detail")}
                         subtitle={detail.value?.attempt.reference ?? props.transaction?.reference ?? ""}
-                        width={720}
+                        width={900}
                         v-slots={{
                             default: bodyContent,
                             footer: () => (

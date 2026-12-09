@@ -1111,3 +1111,177 @@ html[dir="rtl"] .pg-nav__section {
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
+
+/* === Approvals: human request cell and current -> proposed summary ========= */
+.pg-approval-request {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pg-approval-request__title {
+  color: var(--pg-ink-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.pg-approval-request__subject {
+  color: var(--pg-ink-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.pg-approval-request__meta {
+  color: var(--pg-ink-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.pg-approval-request__reason {
+  color: var(--pg-ink-muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  max-width: 46ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pg-approval-change-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pg-approval-change-summary__row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  color: var(--pg-ink-secondary);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.pg-approval-change-summary__label {
+  flex: 0 0 auto;
+  color: var(--pg-ink-muted);
+}
+.pg-approval-change-summary__from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 16ch;
+}
+.pg-approval-change-summary__arrow {
+  flex: 0 0 auto;
+  color: var(--pg-ink-faint);
+}
+.pg-approval-change-summary__to {
+  color: var(--pg-ink-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 20ch;
+}
+.pg-approval-change-summary__more {
+  color: var(--pg-ink-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.pg-approval-change-table-wrap {
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--pg-border-subtle);
+  border-radius: var(--pg-radius-md);
+}
+.pg-approval-change-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.pg-approval-change-table th,
+.pg-approval-change-table td {
+  padding: 8px 12px;
+  border-top: 1px solid var(--pg-border-subtle);
+  text-align: start;
+  vertical-align: top;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.pg-approval-change-table thead th {
+  border-top: 0;
+  color: var(--pg-ink-muted);
+  background: var(--pg-bg-surface-subtle);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.pg-approval-change-table tbody th {
+  color: var(--pg-ink-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pg-approval-change-table td {
+  color: var(--pg-ink-muted);
+  overflow-wrap: anywhere;
+}
+.pg-approval-change-table tr.is-changed td {
+  color: var(--pg-ink-primary);
+}
+.pg-approval-change-table__to {
+  color: var(--pg-ink-primary);
+  font-weight: 650;
+}
+.pg-approval-decision-brief {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pg-approval-decision-brief__action {
+  color: var(--pg-ink-primary);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.pg-approval-decision-brief__subject {
+  color: var(--pg-ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.pg-approval-decision-brief__impact {
+  color: var(--pg-ink-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pg-approval-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pg-approval-technical {
+  border: 1px solid var(--pg-border-subtle);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-bg-surface);
+}
+.pg-approval-technical > summary {
+  cursor: pointer;
+  padding: 10px 12px;
+  color: var(--pg-ink-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  list-style: none;
+}
+.pg-approval-technical > summary::-webkit-details-marker { display: none; }
+.pg-approval-technical > summary::after {
+  content: "+";
+  float: inline-end;
+  color: var(--pg-ink-muted);
+  font-weight: 700;
+}
+.pg-approval-technical[open] > summary::after { content: "–"; }
+.pg-approval-technical__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 12px 12px;
+}

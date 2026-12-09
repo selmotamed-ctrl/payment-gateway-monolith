@@ -99,7 +99,7 @@ async fn insert_staff_user(state: &AppState) -> Uuid {
         "INSERT INTO users (id, updated_at, email, role, authorities_map, is_maker, is_checker,
                             mfa_required, status)
          VALUES ($1, now(), $2, 'GATEWAY_ADMIN'::\"UserRole\",
-                 '{\"settings:read\":true,\"settings:write\":true,\"system:read\":true,\"system:write\":true,\"ops:read\":true,\"ops:write\":true,\"operations:read\":true,\"operations:write\":true,\"security:read\":true,\"sandbox:sync\":true,\"sandbox:write\":true}'::jsonb,
+                 '{\"settings:read\":true,\"settings:write\":true,\"system:read\":true,\"system:write\":true,\"ops:read\":true,\"ops:write\":true,\"operations:read\":true,\"operations:write\":true,\"security:read\":true,\"security:write\":true,\"user:write\":true,\"approval:read\":true,\"approval:check\":true,\"approval:write\":true,\"sandbox:sync\":true,\"sandbox:write\":true}'::jsonb,
                  true, true, false, 'ACTIVE'::\"UserStatus\")",
     )
     .bind(id)
@@ -111,8 +111,12 @@ async fn insert_staff_user(state: &AppState) -> Uuid {
 }
 
 fn admin_token(user_id: Uuid) -> String {
+    admin_token_with_role(user_id, "GATEWAY_ADMIN")
+}
+
+fn admin_token_with_role(user_id: Uuid, role: &str) -> String {
     let now = Utc::now();
-    let mut claims = SessionClaims::new(user_id.to_string(), "GATEWAY_ADMIN")
+    let mut claims = SessionClaims::new(user_id.to_string(), role)
         .with_authorities([
             "settings:read",
             "settings:write",
@@ -123,6 +127,11 @@ fn admin_token(user_id: Uuid) -> String {
             "operations:read",
             "operations:write",
             "security:read",
+            "security:write",
+            "user:write",
+            "approval:read",
+            "approval:check",
+            "approval:write",
             "sandbox:sync",
             "sandbox:write",
         ])
@@ -628,6 +637,261 @@ async fn merchant_api_token_v2_and_external_event_feed_work() {
         .await;
     let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
         .bind(merchant_id)
+        .execute(&state.pools.main)
+        .await;
+}
+
+async fn insert_security_admin(state: &AppState) -> Uuid {
+    let id = Uuid::new_v4();
+    let email = format!("{id}@evolution.test");
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, authorities_map, is_maker, is_checker,
+                            mfa_required, status)
+         VALUES ($1, now(), $2, 'SECURITY_ADMIN'::\"UserRole\",
+                 '{\"user:write\":true,\"security:write\":true,\"approval:check\":true,\"approval:write\":true}'::jsonb,
+                 true, true, false, 'ACTIVE'::\"UserStatus\")",
+    )
+    .bind(id)
+    .bind(email)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert security admin");
+    id
+}
+
+async fn insert_invited_staff_user(state: &AppState) -> (Uuid, String) {
+    let id = Uuid::new_v4();
+    let email = format!("{id}@evolution.test");
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, authorities_map, is_maker, is_checker,
+                            mfa_required, status, password_hash)
+         VALUES ($1, now(), $2, 'OPERATOR'::\"UserRole\", '[]'::jsonb, false, false,
+                 true, 'INVITED'::\"UserStatus\", '$2b$12$evolution.invited')",
+    )
+    .bind(id)
+    .bind(&email)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert invited staff user");
+    (id, email)
+}
+
+#[tokio::test]
+async fn duplicate_staff_activation_requests_are_rejected_and_superseded() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let maker_id = insert_staff_user(&state).await;
+    let maker_email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(maker_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("maker email");
+    let (target_id, target_email) = insert_invited_staff_user(&state).await;
+    let target_version = pg_gov_exec::commerce::user_state_version(
+        "OPERATOR",
+        "INVITED",
+        &json!([]),
+        false,
+        false,
+        true,
+    );
+    let maker_token = format!("Bearer {}", admin_token(maker_id));
+    let maker_headers = [("authorization", maker_token.as_str())];
+    let body = json!({
+        "status": "ACTIVE",
+        "reason": "activate an accepted staff invitation",
+        "baseVersion": target_version
+    });
+
+    let first = call_json(
+        &state,
+        "PATCH",
+        &format!("/internal/admin/users/{target_id}"),
+        &maker_headers,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(
+        first.status, 202,
+        "first activation: {} {}",
+        first.status, first.body
+    );
+    let approval_id = first.json()["approvalRequestId"]
+        .as_str()
+        .expect("approval id")
+        .to_owned();
+
+    let duplicate = call_json(
+        &state,
+        "PATCH",
+        &format!("/internal/admin/users/{target_id}"),
+        &maker_headers,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(
+        duplicate.status, 409,
+        "duplicate: {} {}",
+        duplicate.status, duplicate.body
+    );
+    let duplicate_json = duplicate.json();
+    assert_eq!(duplicate_json["code"], "APPROVAL_ALREADY_PENDING");
+    assert_eq!(
+        duplicate_json["details"]["approvalRequestId"],
+        json!(approval_id)
+    );
+
+    let list = call_json(
+        &state,
+        "GET",
+        "/internal/admin/approvals?state=PENDING_REVIEW&pageSize=200",
+        &maker_headers,
+        None,
+    )
+    .await;
+    assert_eq!(
+        list.status, 200,
+        "approval list: {} {}",
+        list.status, list.body
+    );
+    let listed = list.json()["approvals"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["id"] == json!(approval_id))
+                .cloned()
+        })
+        .expect("the pending activation is in the approval list");
+    assert_eq!(listed["subjectContext"]["email"], json!(target_email));
+    assert_eq!(listed["subjectContext"]["invitationAccepted"], json!(true));
+
+    let detail = call_json(
+        &state,
+        "GET",
+        &format!("/internal/admin/users/{target_id}"),
+        &maker_headers,
+        None,
+    )
+    .await;
+    assert_eq!(
+        detail.status, 200,
+        "detail: {} {}",
+        detail.status, detail.body
+    );
+    let detail_json = detail.json();
+    assert_eq!(detail_json["pendingApproval"]["id"], json!(approval_id));
+    assert_eq!(
+        detail_json["pendingApproval"]["makerEmail"],
+        json!(maker_email)
+    );
+    assert_eq!(detail_json["user"]["email"], json!(target_email));
+
+    // A different security administrator approves the one open request.
+    let checker_id = insert_security_admin(&state).await;
+    let checker_token = format!(
+        "Bearer {}",
+        admin_token_with_role(checker_id, "SECURITY_ADMIN")
+    );
+    let checker_headers = [("authorization", checker_token.as_str())];
+    let approved = call_json(
+        &state,
+        "POST",
+        &format!("/internal/admin/approvals/{approval_id}/approve"),
+        &checker_headers,
+        Some(&json!({ "notes": "activation verified" })),
+    )
+    .await;
+    assert_eq!(
+        approved.status, 200,
+        "approve: {} {}",
+        approved.status, approved.body
+    );
+
+    let after = call_json(
+        &state,
+        "GET",
+        &format!("/internal/admin/users/{target_id}"),
+        &maker_headers,
+        None,
+    )
+    .await;
+    assert_eq!(after.status, 200, "after: {} {}", after.status, after.body);
+    assert_eq!(after.json()["user"]["status"], "ACTIVE");
+    assert!(after.json()["pendingApproval"].is_null());
+
+    let expired = call_json(
+        &state,
+        "POST",
+        &format!("/internal/admin/approvals/{approval_id}/approve"),
+        &checker_headers,
+        Some(&json!({ "notes": "second decision" })),
+    )
+    .await;
+    assert_eq!(
+        expired.status, 409,
+        "re-decision: {} {}",
+        expired.status, expired.body
+    );
+
+    for id in [target_id, maker_id, checker_id] {
+        let _ = sqlx::query("DELETE FROM approval_requests WHERE subject_id = $1 OR maker_user_id = $1 OR checker_user_id = $1")
+            .bind(id.to_string())
+            .execute(&state.pools.main)
+            .await;
+        let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(id)
+            .execute(&state.pools.main)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn the_database_allows_only_one_open_approval_per_record() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let maker_id = insert_staff_user(&state).await;
+    let subject = format!("single-open-{}", Uuid::new_v4());
+    async fn insert_open(
+        state: &AppState,
+        subject: &str,
+        id: Uuid,
+        maker_id: Uuid,
+        approval_state: &str,
+    ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO approval_requests
+               (id, updated_at, subject_type, subject_id, payload_diff_json, maker_user_id,
+                state, mode, base_version)
+             VALUES ($1, now(), 'WORKER_CONTROL', $2, '{}'::jsonb, $3,
+                     $4::\"ApprovalState\", 'STANDARD', NULL)",
+        )
+        .bind(id)
+        .bind(subject)
+        .bind(maker_id)
+        .bind(approval_state)
+        .execute(&state.pools.main)
+        .await
+    }
+    let first = Uuid::new_v4();
+    insert_open(&state, &subject, first, maker_id, "PENDING_REVIEW")
+        .await
+        .expect("first open approval");
+    let second = insert_open(&state, &subject, Uuid::new_v4(), maker_id, "DRAFT").await;
+    let error = second.expect_err("only one open approval per record");
+    let sqlstate = match error {
+        sqlx::Error::Database(database) => database.code().map(|code| code.into_owned()),
+        other => panic!("expected a database error, got {other:?}"),
+    };
+    assert_eq!(sqlstate.as_deref(), Some("23505"));
+
+    let _ = sqlx::query("DELETE FROM approval_requests WHERE subject_id = $1")
+        .bind(subject)
+        .execute(&state.pools.main)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(maker_id)
         .execute(&state.pools.main)
         .await;
 }

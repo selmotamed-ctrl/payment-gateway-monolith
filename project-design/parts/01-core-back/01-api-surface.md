@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-08
-verified_against: users-console-2026-12-08
+last_verified: 2026-12-09
+verified_against: approvals-human-read-model-2026-12-09
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -179,6 +179,10 @@ Keyset adoption (2026-12-02): merchant payments and links, AML cases/reports/rul
 Exports reuse the list filters, fetch at most 5,000 rows without OFFSET, include `exported`/`truncated` (and sometimes `total`), write an audit row and return JSON. The portals render XLSX/CSV through the shared frontend export pipeline; core does not stream a server-side spreadsheet from these routes.
 
 ### 3.7 Maker-checker subjects and execution
+
+The approval read model explains the request in human terms. `GET /internal/admin/approvals` hydrates a `subjectContext` for every list row (bounded by `pageSize`, max 200, resolved concurrently), and `GET /internal/admin/approvals/:id` returns the same context in full. The context is a subject-specific projection: `USER` includes e-mail, role, status, maker/checker flags, MFA, `passwordSet`, `invitationAccepted`, invitation expiry, authority map, invited-by and timestamps; cash-out includes the merchant, amount, currency and wallet; AML, reporting, credential-set, legal-hold, shard-repair and the other modelled subjects carry their own human fields. No password hash, MFA secret, credential ciphertext or token hash is ever selected. AML case context keeps the confidential AML gate. `GET /internal/admin/users/:id` also returns `pendingApproval` (the open `USER` approval for that account, when one exists) so the console can link to the existing request instead of offering another one.
+
+Approval concurrency is enforced by the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `state IN ('DRAFT','PENDING_REVIEW','APPROVED')`. `write_support::create_approval_on` checks first and maps a concurrent unique violation to `409 APPROVAL_ALREADY_PENDING` with the existing `approvalRequestId` when available; the other producers that insert directly use the same helper. Executing a `USER` approval expires every other open request for that account, and a no-op `PATCH /users/:id` (the proposed values already match the row) answers `409 USER_NO_CHANGES` instead of creating an empty request.
 
 Approvals live in `approval_requests` and are executed by `pg_gov_exec::execute_approval_subject` inside the checker's transaction. The dispatcher enforces a checker, system-automation refusal, maker ≠ checker and a domain checker role before dispatch. **27 subject types are executable**:
 

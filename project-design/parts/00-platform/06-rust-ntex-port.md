@@ -175,7 +175,7 @@ Core `/health` reports queue, leader, worker health, release and commit. The opt
 
 - `pg-db` parses the URL, opens bounded `sqlx` pools, opens read replicas with lag-aware routing, validates the schema gate `[N-1, N]`, checks the execution plane and provides the leader-election connection.
 - Migrations are `backend-rs/db/migrations/*/migration.sql`, checksummed in `migrations.sha256` and applied by the checksummed migration runner in `bins/core-rs/src/migrate` (compatible with the historical migration layout). `migrate status|rehearse|lint|deploy|resolve|reset` are the operator commands. The audit and log histories are separate.
-- Schema 48 has 73 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current.
+- Schema 48 has 74 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current.
 - `README.md`/`schema-snapshot.sql` are the introspection source for the generated schema catalogue used by the report engine.
 
 ### 4.2 Money

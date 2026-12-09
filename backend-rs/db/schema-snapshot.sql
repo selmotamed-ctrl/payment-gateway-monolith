@@ -9830,6 +9830,12 @@ CREATE INDEX approval_requests_created_id_idx ON public.approval_requests USING 
 CREATE INDEX approval_requests_maker_user_id_idx ON public.approval_requests USING btree (maker_user_id);
 
 --
+-- Name: approval_requests_one_open_subject_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX approval_requests_one_open_subject_idx ON public.approval_requests USING btree (upper(subject_type), subject_id) WHERE (state = ANY (ARRAY['PENDING_REVIEW'::public."ApprovalState", 'DRAFT'::public."ApprovalState", 'APPROVED'::public."ApprovalState"]));
+
+--
 -- Name: approval_requests_state_created_at_idx; Type: INDEX; Schema: public; Owner: -
 --
 

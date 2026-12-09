@@ -327,6 +327,28 @@ async fn approve(
     .execute(&mut *tx)
     .await
     .map_err(crate::routes::common::database_error)?;
+    // A staff account has exactly one open approval. Once one request executes, every other open
+    // request for the same account is stale (its `baseVersion` no longer matches); close it as
+    // expired instead of leaving duplicate activation rows in the checker queue.
+    if subject_type == "USER" && state_name == "EXECUTED" {
+        sqlx::query(
+            "UPDATE approval_requests
+                SET state = 'EXPIRED'::\"ApprovalState\",
+                    rejection_reason = COALESCE(rejection_reason,
+                        'Superseded by approval ' || $2::text),
+                    updated_at = $3
+              WHERE subject_type = 'USER' AND subject_id = $4
+                AND state IN ('PENDING_REVIEW', 'DRAFT')
+                AND id <> $1::uuid",
+        )
+        .bind(approval_id)
+        .bind(approval_id.to_string())
+        .bind(now.naive_utc())
+        .bind(&approval.subject_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    }
     tx.commit()
         .await
         .map_err(crate::routes::common::database_error)?;

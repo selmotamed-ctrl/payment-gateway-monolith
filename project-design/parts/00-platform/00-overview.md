@@ -219,7 +219,7 @@ cargo run -p core-rs -- schema check-sql-objects --strict
 ### Implemented
 
 - The Rust workspace, nine binaries, 30 crates and the four Vapor portals.
-- PostgreSQL 18 schema version 48 with 73 migrations and the full platform domain.
+- PostgreSQL 18 schema version 48 with 74 migrations and the full platform domain.
 - The 653-route core surface, the edge pools and the three mTLS channels plus the Sandbox channel.
 - The double-entry ledger, sharded checkpoints, repair and the shard scaler.
 - Onboarding, KYB, AML, disputes, adjustments, cash-outs, reconciliation and regulatory reporting.

@@ -280,5 +280,6 @@ cd fake-rails-front && bun run type-check && bun run build
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.
 - 2026-11-27 — `@pg/ui` implementation, interaction audits, `dc` re-render and one-shot render fixes, drawer brand lockup, sidebar scroll/focus, row menus, checklists, KPI strip and dashboard cards.
+- 2026-12-09 — side inspectors: 1000 px approvals drawer, 860-900 px record drawers, 16 px/20 px header and 20 px body padding, 14 px section gap, one content card per row; the approvals drawer adds the decision brief, current-to-proposed table and collapsed technical payload.
 - 2026-11-26 — vael-ui Vapor intermediate migration (superseded 2026-11-27).
 - 2026-11-09 — System/light/dark theme modes across the four portals.

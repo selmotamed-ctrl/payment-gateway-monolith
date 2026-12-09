@@ -421,17 +421,69 @@ fn row(approval: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
+/// Attach the human-readable subject context to list rows. The queue page is bounded to
+/// `pageSize` (max 200) and every lookup is a primary-key/projection query; resolving the rows
+/// concurrently keeps the list responsive without denormalising approval state into a second
+/// table. AML case context keeps the confidential-access gate used by the detail route.
+async fn hydrate_subject_contexts(
+    state: &AppState,
+    items: Vec<Value>,
+    principal: Option<&Principal>,
+) -> Result<Vec<Value>, ApiError> {
+    let calls = items.iter().map(|item| {
+        let subject_type = item
+            .get("subjectType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let subject_id = item
+            .get("subjectId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let payload = item.get("payloadDiff").cloned().unwrap_or(Value::Null);
+        async move {
+            if normalize_subject_type(&subject_type) == "AML_CASE"
+                && require_confidential_aml(principal).is_err()
+            {
+                return Ok::<Value, ApiError>(json!({
+                    "contextType": "AML_CASE",
+                    "confidential": true,
+                }));
+            }
+            subject_context(state, &subject_type, &subject_id, &payload).await
+        }
+    });
+    // Bounded concurrency: a 200-row page must not open one query per row against the pool at
+    // once. Eight in flight keeps the queue page responsive without starving other requests.
+    use futures_util::StreamExt;
+    let mut stream = futures_util::stream::iter(calls).buffer_unordered(8);
+    let mut contexts = Vec::with_capacity(items.len());
+    while let Some(context) = stream.next().await {
+        contexts.push(context?);
+    }
+    drop(stream);
+    let mut hydrated = Vec::with_capacity(items.len());
+    for (mut item, context) in items.into_iter().zip(contexts) {
+        if let Some(object) = item.as_object_mut() {
+            object.insert("subjectContext".to_owned(), context);
+        }
+        hydrated.push(item);
+    }
+    Ok(hydrated)
+}
+
 async fn list(
     state: &AppState,
     request: &HttpRequest,
-    _principal: Option<&Principal>,
+    principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     validate_filters(request)?;
     let built = build_list(request, &spec(), &columns())?;
     let extra = approval_extra(request, &built)?;
     let rows = fetch_list(&state.pools.main, &built, PROJECTION, FROM, Some(&extra)).await?;
     let total = count_list(&state.pools.main, &built, FROM, Some(&extra)).await?;
-    let items: Vec<Value> = rows.iter().map(row).collect();
+    let items = hydrate_subject_contexts(state, rows.iter().map(row).collect(), principal).await?;
     let response = list_envelope("approvals", Value::Array(items), total, &built);
     Ok(super::support::with_cursor(
         response,
@@ -663,11 +715,30 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
              FROM pos_terminals pt JOIN applications ap ON ap.id = pt.application_id
              JOIN merchants m ON m.id = ap.merchant_id WHERE pt.id = $1",
         ),
+        "KYB_DOCUMENT" => Some(
+            "SELECT jsonb_build_object('contextType','KYB_DOCUMENT','id',d.id,
+                    'docType',d.doc_type::text,'status',d.status::text,
+                    'avStatus',d.av_status::text,'originalFileName',d.original_file_name,
+                    'mime',d.mime,'sizeBytes',d.size_bytes,'joinRequestId',d.join_request_id,
+                    'expiresOn',to_char(d.expires_on,'YYYY-MM-DD'),
+                    'reviewedAt',to_char(d.reviewed_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                    'merchant',jsonb_build_object('id',m.id,'tradeName',m.trade_name,
+                        'legalName',m.legal_name,'status',m.status::text)) AS data
+             FROM kyb_documents d JOIN merchants m ON m.id = d.merchant_id WHERE d.id = $1",
+        ),
         "GATEWAY_VERSION" => Some(
             "SELECT jsonb_build_object('contextType','GATEWAY_VERSION','id',gv.id,'versionNumber',gv.version_number,
                     'state',gv.state::text,'gatewayId',gv.gateway_id,
                     'gateway',jsonb_build_object('code',g.code,'name',g.name)) AS data
              FROM gateway_versions gv JOIN gateways g ON g.id = gv.gateway_id WHERE gv.id = $1",
+        ),
+        "GATEWAY" => Some(
+            "SELECT jsonb_build_object('contextType','GATEWAY','id',g.id,'code',g.code,
+                    'name',g.name,'status',g.status::text,'kind',g.kind::text,
+                    'operator',g.operator,'country',g.country,
+                    'verificationState',g.verification_state::text,
+                    'riskClass',g.risk_class::text) AS data
+             FROM gateways g WHERE g.id = $1",
         ),
         "COMMISSION_PROFILE" => Some(
             "SELECT jsonb_build_object('contextType','COMMISSION_PROFILE','id',cp.id,'railCode',cp.rail_code,
@@ -687,8 +758,18 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
         "USER" => Some(
             "SELECT jsonb_build_object('contextType','USER','id',u.id,'email',u.email,'role',u.role::text,
                     'status',u.status::text,'isMaker',u.is_maker,'isChecker',u.is_checker,
-                    'phone',u.phone,'invitedById',u.invited_by) AS data
-             FROM users u WHERE u.id = $1",
+                    'mfaRequired',u.mfa_required,
+                    'phoneMasked',CASE WHEN u.phone IS NULL THEN NULL
+                        ELSE '*******' || right(u.phone, 4) END,
+                    'passwordSet',(u.password_hash IS NOT NULL),
+                    'invitationAccepted',(u.password_hash IS NOT NULL AND u.invitation_token_hash IS NULL),
+                    'invitationExpiresAt',to_char(u.invitation_expires_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                    'invitedById',u.invited_by,'invitedByEmail',inviter.email,
+                    'authoritiesMap',u.authorities_map,
+                    'createdAt',to_char(u.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                    'updatedAt',to_char(u.updated_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
+             FROM users u LEFT JOIN users inviter ON inviter.id = u.invited_by
+             WHERE u.id = $1",
         ),
         "ROUTE_HEALTH_OVERRIDE" => Some(
             "SELECT jsonb_build_object('contextType','ROUTE_HEALTH_OVERRIDE','id',rr.id,
@@ -708,6 +789,84 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
                     'slaDueAt',to_char(ac.sla_due_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
                     'subjectType',ac.subject_type::text,'subjectId',ac.subject_id) AS data
              FROM aml_cases ac WHERE ac.id = $1",
+        ),
+        "AML_RULE" => Some(
+            "SELECT jsonb_build_object('contextType','AML_RULE','id',r.id,'code',r.code,'name',r.name,
+                    'ruleType',r.rule_type::text,'action',r.action::text,
+                    'severity',r.base_severity::text,'active',r.active,'version',r.version,
+                    'effectiveFrom',to_char(r.effective_from,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                    'effectiveTo',to_char(r.effective_to,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
+             FROM aml_rules r WHERE r.id = $1",
+        ),
+        "REPORTING_RULE" => Some(
+            "SELECT jsonb_build_object('contextType','REPORTING_RULE','id',r.id,
+                    'authority',r.authority,'reportType',r.report_type::text,
+                    'thresholdAmount',to_char(r.threshold_amount,'FM999999999999990.0000'),
+                    'currency',r.currency,'status',r.status::text,
+                    'effectiveFrom',to_char(r.effective_from,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                    'effectiveTo',to_char(r.effective_to,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
+             FROM reporting_rules r WHERE r.id = $1",
+        ),
+        "REPORTING_RULE_SCHEMA_BINDING" => Some(
+            "SELECT jsonb_build_object('contextType','REPORTING_RULE_SCHEMA_BINDING','id',r.id,
+                    'authority',r.authority,'reportType',r.report_type::text,
+                    'reportCode',r.source_reference,'status',r.status::text,
+                    'bindings',COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'format',b.format::text,'schemaCode',sc.schema_code,'version',sc.version)
+                            ORDER BY b.format::text)
+                          FROM regulatory_rule_schema_bindings b
+                          JOIN regulatory_report_schemas sc ON sc.id = b.schema_id
+                         WHERE b.rule_id = r.id), '[]'::jsonb)) AS data
+             FROM reporting_rules r WHERE r.id = $1",
+        ),
+        "REGULATORY_REPORT_SCHEMA" => Some(
+            "SELECT jsonb_build_object('contextType','REGULATORY_REPORT_SCHEMA','id',sc.id,
+                    'authority',sc.authority,'reportType',sc.report_type::text,
+                    'reportCode',sc.report_code,'format',sc.format::text,
+                    'schemaCode',sc.schema_code,'name',sc.name,'version',sc.version,
+                    'revision',sc.revision,'status',sc.status::text) AS data
+             FROM regulatory_report_schemas sc WHERE sc.id = $1",
+        ),
+        "REGULATORY_REPORT" => Some(
+            "SELECT jsonb_build_object('contextType','REGULATORY_REPORT','id',r.id,
+                    'reportType',r.report_type::text,'authority',r.authority,
+                    'status',r.status::text,'reportCode',r.report_code,
+                    'periodKey',r.period_key,'confidential',r.confidential,
+                    'subjectType',r.subject_type,'subjectId',r.subject_id,
+                    'dueAt',to_char(r.due_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
+             FROM regulatory_reports r WHERE r.id = $1",
+        ),
+        "FILING_ADAPTER" => Some(
+            "SELECT jsonb_build_object('contextType','FILING_ADAPTER','id',a.id,
+                    'name',a.name,'authority',a.authority,'kind',a.kind::text,
+                    'status',a.status::text,'lastUsedAt',
+                        to_char(a.last_used_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
+             FROM external_filing_adapters a WHERE a.id = $1",
+        ),
+        "CREDENTIAL_SET" => Some(
+            "SELECT jsonb_build_object('contextType','CREDENTIAL_SET','id',c.id,
+                    'gatewayCode',g.code,'env',c.env::text,'ownerType',c.owner_type::text,
+                    'externalMerchantId',c.external_merchant_id,'status',c.status::text,
+                    'settlementTarget',c.settlement_target::text,
+                    'expiresAt',to_char(c.expires_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
+             FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id WHERE c.id = $1",
+        ),
+        "STORAGE_LEGAL_HOLD" => Some(
+            "SELECT jsonb_build_object('contextType','STORAGE_LEGAL_HOLD','id',o.id,
+                    'namespace',o.namespace::text,'status',o.status::text,
+                    'originalFilename',o.original_filename,'byteSize',o.byte_size,
+                    'legalHold',o.legal_hold,'legalHoldReason',o.legal_hold_reason,
+                    'confidentialityTier',o.confidentiality_tier) AS data
+             FROM storage_objects o WHERE o.id = $1",
+        ),
+        "GL_SHARD_REPAIR" => Some(
+            "SELECT jsonb_build_object('contextType','GL_SHARD_REPAIR','id',h.id,
+                    'glAccountId',h.gl_account_id,'shardId',h.shard_id,'kind',h.kind,
+                    'mode',h.mode,'planHash',h.plan_hash,'beforeBalance',to_char(h.before_balance,'FM999999999999990.0000'),
+                    'afterBalance',to_char(h.after_balance,'FM999999999999990.0000'),
+                    'delta',to_char(h.delta,'FM999999999999990.0000'),'reason',h.reason) AS data
+             FROM gl_shard_repairs h WHERE h.id = $1",
         ),
         "CASHOUT_REQUEST" => Some(
             "SELECT jsonb_build_object('contextType','CASHOUT_REQUEST','id',c.id,
@@ -802,6 +961,39 @@ async fn subject_context(
     payload: &Value,
 ) -> Result<Value, ApiError> {
     let subject = normalize_subject_type(subject_type);
+    if subject == "GL_SHARD_REPAIR" {
+        // The approval subject is `glAccountId:shardId`; the repair row does not exist yet.
+        let Some(account_id) = payload.get("glAccountId").and_then(Value::as_str) else {
+            return Ok(Value::Null);
+        };
+        let Ok(account_id) = uuid::Uuid::parse_str(account_id) else {
+            return Ok(Value::Null);
+        };
+        let shard_id = payload
+            .get("shardId")
+            .and_then(Value::as_i64)
+            .and_then(|value| i16::try_from(value).ok())
+            .unwrap_or(0);
+        let row = sqlx::query(
+            "SELECT jsonb_build_object(
+                    'contextType','GL_SHARD_REPAIR','glAccountId',ga.id,
+                    'accountType',ga.account_type::text,'ownerId',ga.owner_id,
+                    'gatewayId',ga.gateway_id,'currency',trim(ga.currency),
+                    'shardId',s.shard_id,
+                    'currentBalance',to_char(s.current_balance,'FM999999999999990.0000'),
+                    'lineSeq',s.line_seq) AS data
+               FROM gl_accounts ga
+               LEFT JOIN gl_account_shards s
+                 ON s.gl_account_id = ga.id AND s.shard_id = $2
+              WHERE ga.id = $1",
+        )
+        .bind(account_id)
+        .bind(shard_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(super::support::database_error)?;
+        return Ok(row.map_or(Value::Null, |row| jsonb(&row, "data")));
+    }
     if let Some(sql) = uuid_context_sql(&subject) {
         let Ok(id) = uuid::Uuid::parse_str(subject_id.trim()) else {
             return Ok(Value::Null);

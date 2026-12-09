@@ -799,7 +799,7 @@ const AdjustmentsPage = dc(() => {
                 }}
                 title={[selected.value?.type, "·", formatMoney(selected.value?.amount, selected.value?.currency)].filter(Boolean).join(" · ")}
                 subtitle={selected.value ? selected.value.merchantName || selected.value.merchantId || "" : ""}
-                width={660}
+                width={880}
                 v-slots={{
                     footer: () => (
                         <>
@@ -830,7 +830,7 @@ const AdjustmentsPage = dc(() => {
                             </ThemedView>
                         </ThemedView>
 
-                        <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px" }}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                             <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Adjustment context")}</ThemedText>
                                 <DescriptionList items={[

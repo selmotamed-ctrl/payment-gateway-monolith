@@ -206,6 +206,40 @@ pub async fn enqueue_outbox_on(
     Ok(id)
 }
 
+/// The open (`DRAFT`/`PENDING_REVIEW`) approval for one record, compared case-insensitively so
+/// legacy `backup-policy`-style subject types and their enum spellings cannot create a second row.
+pub async fn pending_approval_on(
+    connection: &mut PgConnection,
+    subject_type: &str,
+    subject_id: &str,
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM approval_requests
+          WHERE upper(subject_type) = upper($1) AND subject_id = $2
+            AND state IN ('PENDING_REVIEW', 'DRAFT', 'APPROVED')
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1",
+    )
+    .bind(subject_type)
+    .bind(subject_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::routes::common::database_error)
+}
+
+/// One open approval per record. Re-proposing a change that is already waiting for a checker is a
+/// conflict, not a second queue row: the first row already carries the decision the checker needs.
+/// The partial unique index `approval_requests_one_open_subject_idx` closes the concurrent race;
+/// this check provides the existing approval id for a clean `409` in the normal case.
+fn approval_already_pending(existing: Uuid) -> ApiError {
+    ApiError::new(
+        409,
+        "APPROVAL_ALREADY_PENDING",
+        "This record already has a pending approval request",
+    )
+    .with_details(json!({ "approvalRequestId": existing }))
+}
+
 /// Insert a `DRAFT`/`PENDING_REVIEW` approval request (`approval_requests`).
 #[allow(clippy::too_many_arguments)]
 pub async fn create_approval_on(
@@ -220,9 +254,16 @@ pub async fn create_approval_on(
     expires_at: Option<DateTime<Utc>>,
     state: &str,
 ) -> Result<Uuid, ApiError> {
+    if matches!(state, "DRAFT" | "PENDING_REVIEW" | "APPROVED") {
+        if let Some(existing) =
+            pending_approval_on(&mut *connection, subject_type, subject_id).await?
+        {
+            return Err(approval_already_pending(existing));
+        }
+    }
     let id = pg_types::new_v7();
     let now = Utc::now();
-    sqlx::query(
+    let insert = sqlx::query(
         r#"INSERT INTO approval_requests (id, created_at, updated_at, subject_type, subject_id,
                                        payload_diff_json, maker_reason, mode, base_version,
                                        expires_at, maker_user_id, state)
@@ -242,9 +283,28 @@ pub async fn create_approval_on(
     .bind(maker_user_id)
     .bind(state)
     .execute(&mut *connection)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    Ok(id)
+    .await;
+    match insert {
+        Ok(_) => Ok(id),
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
+            // A concurrent maker won the partial unique index. A transaction that has already
+            // failed cannot be queried for the winner's id; return the stable conflict envelope
+            // and let the caller roll back.
+            let existing = pending_approval_on(&mut *connection, subject_type, subject_id)
+                .await
+                .ok()
+                .flatten();
+            match existing {
+                Some(existing) => Err(approval_already_pending(existing)),
+                None => Err(ApiError::new(
+                    409,
+                    "APPROVAL_ALREADY_PENDING",
+                    "This record already has a pending approval request",
+                )),
+            }
+        }
+        Err(error) => Err(crate::routes::common::database_error(error)),
+    }
 }
 
 /// The checklist evidence a route accepts in its body (`z.array(z.enum([...])).optional()`).

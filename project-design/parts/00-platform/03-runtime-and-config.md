@@ -331,7 +331,7 @@ The production worker runtime reads these in addition to the `core/config.rs` ke
 | `WORKER_OUTBOX_NOTIFICATION_INTERVAL_MS` / `_BATCH_SIZE` | `5000` / `50` | Outbox notification worker cadence/batch (Campaign v2 R2). |
 | `AUTH_MFA_CACHE_TTL_MS` | `5000` | Bounded (16k, ≤30 s) cache of `users.mfa_required` used by the staff/merchant MFA guard; `0` disables. |
 
-`migrate deploy` applies the 73 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
+`migrate deploy` applies the 74 migrations; `seed base` loads the reference catalog. A fresh database that has not been migrated fails the schema gate before serving.
 
 ### 6.2 Configure storage
 

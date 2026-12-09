@@ -106,6 +106,19 @@ type ApprovalHistoryRow = {
     checker: { id: string; email: string } | null;
 };
 
+type PendingApproval = {
+    id: string;
+    subjectType: string;
+    subjectId: string;
+    state: string;
+    mode: string;
+    makerUserId: string;
+    makerEmail: string;
+    makerReason: string | null;
+    createdAt: string;
+    expiresAt: string | null;
+};
+
 type AuditRow = {
     id: string;
     createdAt: string;
@@ -171,6 +184,7 @@ const UserDetailPage = dc(() => {
     const router = useRouter();
     const user = ref<UserDetail | null>(null);
     const approvals = ref<ApprovalHistoryRow[]>([]);
+    const pendingApproval = ref<PendingApproval | null>(null);
     const auditTrail = ref<AuditRow[]>([]);
     const auditSubjectTrail = ref<AuditRow[]>([]);
     const authenticationEvents = ref<AuthenticationEvent[]>([]);
@@ -198,6 +212,9 @@ const UserDetailPage = dc(() => {
     const resendChecklistComplete = computed(() => !showChecklists || RESEND_INVITATION_CHECKS.every((check) => resendChecklist.value[check.key] === true));
     const accessChecklistComplete = computed(
         () => !showChecklists || USER_EDIT_CHECKS.every((check) => accessChecklist.value[check.key] === true),
+    );
+    const pendingActivation = computed(() =>
+        pendingApproval.value?.state === "PENDING_REVIEW" ? pendingApproval.value : null,
     );
     const capabilities = computed<UserAccessCapabilities>(
         () => user.value?.capabilities ?? userAccessCapabilities(currentUser.value?.userInfo?.authoritiesMap),
@@ -327,6 +344,7 @@ const UserDetailPage = dc(() => {
             entry.capabilities = (payload.capabilities ?? entry.capabilities) as UserAccessCapabilities | undefined;
             user.value = entry;
             approvals.value = (payload.approvalHistory ?? []) as ApprovalHistoryRow[];
+            pendingApproval.value = (payload.pendingApproval ?? null) as PendingApproval | null;
             auditTrail.value = (payload.auditTrail ?? []) as AuditRow[];
             auditSubjectTrail.value = (payload.auditSubjectTrail ?? []) as AuditRow[];
             authenticationEvents.value = (payload.authenticationEvents ?? []) as AuthenticationEvent[];
@@ -585,24 +603,46 @@ const UserDetailPage = dc(() => {
                         {user.value.status === "INVITED" && user.value.invitationAccepted && (
                             <SurfaceCard>
                                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "15px" }}>{t("Invitation accepted")}</ThemedText>
-                                    <PgAlert tone="info" density="compact">
-                                        {t("The invitee set a password. A different security administrator must approve activation.")}
-                                    </PgAlert>
-                                    {canManage.value && (
+                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "15px" }}>
+                                        {pendingActivation.value ? t("Activation already requested") : t("Invitation accepted")}
+                                    </ThemedText>
+                                    {pendingActivation.value ? (
                                         <>
-                                            <FormChecklist
-                                                checks={[...USER_EDIT_CHECKS]}
-                                                modelValue={accessChecklist.value}
-                                                onUpdate:modelValue={(value: Record<string, boolean>) => (accessChecklist.value = value)}
-                                                show={showChecklists}
-                                                title={t("Activation checklist")}
-                                                complete={accessChecklistComplete.value}
-                                                incompleteMessage={t("Complete all edit checklist items before saving")}
-                                            />
-                                            <PgButton size="small" color="primary" variant="flat" loading={savingAccess.value} disabled={!accessChecklistComplete.value} onClick={() => void requestActivation()}>
-                                                {t("Request activation")}
+                                            <PgAlert tone="info" density="compact">
+                                                {t("An activation request is already waiting for a different security administrator.")}
+                                                {" "}
+                                                {pendingActivation.value.makerEmail} · {formatDateTime(pendingActivation.value.createdAt)}
+                                            </PgAlert>
+                                            <PgButton
+                                                size="small"
+                                                variant="tonal"
+                                                prependIcon="mdi-file-compare"
+                                                onClick={() => void router.push({ name: "Approvals", query: { open: pendingActivation.value?.id ?? "" } })}
+                                            >
+                                                {t("Open approval")}
                                             </PgButton>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <PgAlert tone="info" density="compact">
+                                                {t("The invitee set a password. A different security administrator must approve activation.")}
+                                            </PgAlert>
+                                            {canManage.value && (
+                                                <>
+                                                    <FormChecklist
+                                                        checks={[...USER_EDIT_CHECKS]}
+                                                        modelValue={accessChecklist.value}
+                                                        onUpdate:modelValue={(value: Record<string, boolean>) => (accessChecklist.value = value)}
+                                                        show={showChecklists}
+                                                        title={t("Activation checklist")}
+                                                        complete={accessChecklistComplete.value}
+                                                        incompleteMessage={t("Complete all edit checklist items before saving")}
+                                                    />
+                                                    <PgButton size="small" color="primary" variant="flat" loading={savingAccess.value} disabled={!accessChecklistComplete.value} onClick={() => void requestActivation()}>
+                                                        {t("Request activation")}
+                                                    </PgButton>
+                                                </>
+                                            )}
                                         </>
                                     )}
                                 </SurfaceCardText>

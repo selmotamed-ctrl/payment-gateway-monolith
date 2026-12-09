@@ -112,7 +112,7 @@ The deploy/CI gate runs:
 
 - `core-rs migrate lint` (71 migrations, 0 failing);
 - `core-rs routes check` (653 mounted routes against `routes-policy.json`);
-- `core-rs schema check-sql-objects --strict` (526 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
+- `core-rs schema check-sql-objects --strict` (527 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
 

@@ -32,7 +32,7 @@ gaps:
   - The migration history is forward-only; there are no down migrations. Recovery is restore/PITR or a new forward migration.
   - Schema 48 is the version constant; migrations 56–60 add tables/columns/indexes inside the 48 window without bumping the version, so the boot gate accepts the same `[47,48]` band for all of them.
   - Legacy tables use `timestamp(3)` without time zone; new/Evolution tables use `timestamptz(3)`. `core-rs schema list-naive-timestamps` reports the remaining naive columns by relation size.
-  - The SQL-only allowlist fingerprints 526 objects; a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
+  - The SQL-only allowlist fingerprints 527 objects; a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
   - The generated metadata/codegen is a parity bridge; there is no runtime Prisma client.
 ---
 
@@ -45,10 +45,10 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **73 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **74 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
-- **526 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
+- **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
 
@@ -75,7 +75,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 | `backend-rs/db/migrations/**` | forward-only migration history (Prisma-shaped names/checksums) |
 | `backend-rs/db/migrations.sha256` | checksum manifest |
 | `backend-rs/db/schema-snapshot.sql` | canonical DDL snapshot; `core-rs schema snapshot --check` |
-| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (526) |
+| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (527) |
 | `backend-rs/db/lint-baseline.json` | allowed findings for the imported history (155) |
 | `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 153 table metadata entries, model structs and 131 enums generated from the live catalog |
 | `backend-rs/db/schema/introspected.rs` | read-only catalog introspection (`schema codegen`) |
@@ -224,7 +224,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -254,10 +254,10 @@ Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 73 migrations and a boot gate.
+- Schema 48 with 74 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
-- SQL-only object fingerprints (526) and DDL snapshot/codegen gates.
+- SQL-only object fingerprints (527) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
 - Monthly journal partitions + worker, covering/BRIN/trigram indexes, insert autovacuum.
 - Balanced-entry trigger, append-only guards, maker-checker/slot/shard constraints, RLS roles.
@@ -319,4 +319,5 @@ Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base
 - 2026-11-03: Initial canonical data part.
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
 
+- 2026-12-09 — additive migration 74 (`20261209120000_approval_single_open_subject`): expires duplicate open approvals, expires stale USER activation requests for active accounts, and installs the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `DRAFT`/`PENDING_REVIEW`/`APPROVED`. `-- pgw:no-transaction` with `CREATE UNIQUE INDEX CONCURRENTLY`; no schema-version bump. The SQL-only allowlist gained the index fingerprint (527).
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).

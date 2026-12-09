@@ -93,3 +93,55 @@ test("users console shows filter-matching cards and a working inspect footer", a
     await expect(page.getByText("Changes to this user", { exact: true })).toBeVisible();
     await expect(page.getByText("Authentication events", { exact: true }).nth(1)).toBeVisible();
 });
+
+test("a user with an open activation request shows the pending approval instead of another request", async ({ page }) => {
+    await seedSession(page, ADMIN_KEY, adminSession);
+    await page.route("**/api/v1/**", (route) => {
+        const path = new URL(route.request().url()).pathname;
+        const body =
+            path === "/api/v1/admin/users/summary"
+                ? {
+                      summary: {
+                          total: 1,
+                          active: 0,
+                          invited: 1,
+                          activationPending: 1,
+                          suspended: 0,
+                          disabled: 0,
+                          makers: 0,
+                          checkers: 0,
+                          fourEyes: 0,
+                          byRole: {},
+                          byStatus: { INVITED: 1 },
+                      },
+                  }
+                : path === "/api/v1/admin/users"
+                  ? { users: [user], total: 1, page: 1, pageSize: 20 }
+                  : path.startsWith("/api/v1/admin/users/")
+                    ? {
+                          ...detail,
+                          pendingApproval: {
+                              id: "apr-user-1",
+                              subjectType: "USER",
+                              subjectId: user.id,
+                              state: "PENDING_REVIEW",
+                              mode: "STANDARD",
+                              makerUserId: "security-1",
+                              makerEmail: "security@pg.dev",
+                              makerReason: "activate an accepted staff invitation",
+                              createdAt: "2026-12-08T05:20:00.000Z",
+                              expiresAt: "2026-12-15T05:20:00.000Z",
+                          },
+                      }
+                    : {};
+        void route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    });
+
+    await page.goto("/users");
+    await page.locator("table tbody tr").first().getByRole("button", { name: "Open", exact: true }).click();
+    const modal = page.locator(".pg-form-modal").last();
+    await expect(modal.getByText("Activation already requested", { exact: true })).toBeVisible();
+    await expect(modal.getByText("security@pg.dev", { exact: false })).toBeVisible();
+    await expect(modal.getByRole("button", { name: "Open approval", exact: true })).toBeVisible();
+    await expect(modal.getByRole("button", { name: "Request activation", exact: true })).toHaveCount(0);
+});

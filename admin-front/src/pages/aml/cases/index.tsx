@@ -733,7 +733,7 @@ const AmlCasesPage = dc(() => {
                 }}
                 title={selected.value?.caseRef ?? t("AML case")}
                 subtitle={selected.value ? `${selected.value.subjectName} · ${selected.value.triggerReason}` : ""}
-                width={640}
+                width={900}
                 v-slots={{
                     footer: () => (
                         <ThemedView style={{ flexDirection: "row", gap: "10px", flexWrap: "wrap" }}>
@@ -761,7 +761,7 @@ const AmlCasesPage = dc(() => {
                             </ThemedView>
                         </ThemedView>
 
-                        <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px", marginBottom: "16px" }}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "18px", marginBottom: "16px" }}>
                             <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Case context")}</ThemedText>
                                 <DescriptionList items={[

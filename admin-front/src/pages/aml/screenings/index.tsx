@@ -554,7 +554,7 @@ const AmlScreeningsPage = dc(() => {
                 }}
                 title={selected.value?.subjectName ?? t("AML screening")}
                 subtitle={selected.value ? `${selected.value.subjectType} · ${selected.value.subjectReference}` : ""}
-                width={640}
+                width={860}
                 v-slots={{
                     footer: () => (
                         <ThemedView style={{ flexDirection: "row", gap: "10px", flexWrap: "wrap" }}>
@@ -580,7 +580,7 @@ const AmlScreeningsPage = dc(() => {
                                 <StatusBadge status="MATCH_COUNT" label={`${selected.value.matchCount} ${t("matches")}`} toneOverride="neutral" />
                             </ThemedView>
                         </ThemedView>
-                        <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px", marginBottom: "16px" }}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "18px", marginBottom: "16px" }}>
                             <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Screening context")}</ThemedText>
                                 <DescriptionList items={[

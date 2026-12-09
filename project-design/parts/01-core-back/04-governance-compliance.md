@@ -3,8 +3,8 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-08
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-09
+verified_against: single-open-approval-2026-12-09
 code:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/src/**
@@ -221,7 +221,7 @@ AML reads are gated by `has_confidential_aml_access` on every `/admin/aml/*` rou
 
 1. Maker and checker are different users; the database enforces this on insert/update and the application re-checks.
 2. `SYSTEM_AUTOMATION` can be a maker but never a checker, ratifier or human actor.
-3. An approval executes only from a decidable state, unexpired and with a matching base version; otherwise `APPROVAL_NOT_PENDING`/`BASE_VERSION_MISMATCH`.
+3. An approval executes only from a decidable state, unexpired and with a matching base version; otherwise `APPROVAL_NOT_PENDING`/`BASE_VERSION_MISMATCH`. A record can have only one open (`DRAFT`/`PENDING_REVIEW`/`APPROVED`) approval: the partial unique index `approval_requests_one_open_subject_idx` enforces it at the database, `create_approval_on` returns `409 APPROVAL_ALREADY_PENDING`, and successful `USER` execution expires any other open request for the same account. A repeated staff PATCH that proposes the current values is refused as `USER_NO_CHANGES` rather than queued.
 4. A rejection requires a reason and never executes.
 5. An approved subject executes atomically with its state change and ledger posting where money moves.
 6. AML release/void is the only writer for an `AML_HOLD` attempt; expiry/cancel exclude held attempts.

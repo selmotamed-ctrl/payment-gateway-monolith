@@ -345,7 +345,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 ## Core API Surface
 
-> Status: `implemented` · Last verified: 2026-12-08
+> Status: `implemented` · Last verified: 2026-12-09
 
 ## 1. Purpose and scope
 
@@ -489,6 +489,10 @@ Keyset adoption (2026-12-02): merchant payments and links, AML cases/reports/rul
 Exports reuse the list filters, fetch at most 5,000 rows without OFFSET, include `exported`/`truncated` (and sometimes `total`), write an audit row and return JSON. The portals render XLSX/CSV through the shared frontend export pipeline; core does not stream a server-side spreadsheet from these routes.
 
 ### 3.7 Maker-checker subjects and execution
+
+The approval read model explains the request in human terms. `GET /internal/admin/approvals` hydrates a `subjectContext` for every list row (bounded by `pageSize`, max 200, resolved concurrently), and `GET /internal/admin/approvals/:id` returns the same context in full. The context is a subject-specific projection: `USER` includes e-mail, role, status, maker/checker flags, MFA, `passwordSet`, `invitationAccepted`, invitation expiry, authority map, invited-by and timestamps; cash-out includes the merchant, amount, currency and wallet; AML, reporting, credential-set, legal-hold, shard-repair and the other modelled subjects carry their own human fields. No password hash, MFA secret, credential ciphertext or token hash is ever selected. AML case context keeps the confidential AML gate. `GET /internal/admin/users/:id` also returns `pendingApproval` (the open `USER` approval for that account, when one exists) so the console can link to the existing request instead of offering another one.
+
+Approval concurrency is enforced by the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `state IN ('DRAFT','PENDING_REVIEW','APPROVED')`. `write_support::create_approval_on` checks first and maps a concurrent unique violation to `409 APPROVAL_ALREADY_PENDING` with the existing `approvalRequestId` when available; the other producers that insert directly use the same helper. Executing a `USER` approval expires every other open request for that account, and a no-op `PATCH /users/:id` (the proposed values already match the row) answers `409 USER_NO_CHANGES` instead of creating an empty request.
 
 Approvals live in `approval_requests` and are executed by `pg_gov_exec::execute_approval_subject` inside the checker's transaction. The dispatcher enforces a checker, system-automation refusal, maker ≠ checker and a domain checker role before dispatch. **27 subject types are executable**:
 
@@ -1410,7 +1414,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 ## Governance and Compliance
 
-> Status: `implemented` · Last verified: 2026-12-08
+> Status: `implemented` · Last verified: 2026-12-09
 
 ## 1. Purpose and scope
 
@@ -1591,7 +1595,7 @@ AML reads are gated by `has_confidential_aml_access` on every `/admin/aml/*` rou
 
 1. Maker and checker are different users; the database enforces this on insert/update and the application re-checks.
 2. `SYSTEM_AUTOMATION` can be a maker but never a checker, ratifier or human actor.
-3. An approval executes only from a decidable state, unexpired and with a matching base version; otherwise `APPROVAL_NOT_PENDING`/`BASE_VERSION_MISMATCH`.
+3. An approval executes only from a decidable state, unexpired and with a matching base version; otherwise `APPROVAL_NOT_PENDING`/`BASE_VERSION_MISMATCH`. A record can have only one open (`DRAFT`/`PENDING_REVIEW`/`APPROVED`) approval: the partial unique index `approval_requests_one_open_subject_idx` enforces it at the database, `create_approval_on` returns `409 APPROVAL_ALREADY_PENDING`, and successful `USER` execution expires any other open request for the same account. A repeated staff PATCH that proposes the current values is refused as `USER_NO_CHANGES` rather than queued.
 4. A rejection requires a reason and never executes.
 5. An approved subject executes atomically with its state change and ledger posting where money moves.
 6. AML release/void is the only writer for an `AML_HOLD` attempt; expiry/cancel exclude held attempts.
@@ -2313,10 +2317,10 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 48** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **73 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **74 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
-- **526 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
+- **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
 
@@ -2343,7 +2347,7 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 | `backend-rs/db/migrations/**` | forward-only migration history (Prisma-shaped names/checksums) |
 | `backend-rs/db/migrations.sha256` | checksum manifest |
 | `backend-rs/db/schema-snapshot.sql` | canonical DDL snapshot; `core-rs schema snapshot --check` |
-| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (526) |
+| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (527) |
 | `backend-rs/db/lint-baseline.json` | allowed findings for the imported history (155) |
 | `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 153 table metadata entries, model structs and 131 enums generated from the live catalog |
 | `backend-rs/db/schema/introspected.rs` | read-only catalog introspection (`schema codegen`) |
@@ -2492,7 +2496,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -2522,10 +2526,10 @@ Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 73 migrations and a boot gate.
+- Schema 48 with 74 migrations and a boot gate.
 - 157 tables / 153 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
-- SQL-only object fingerprints (526) and DDL snapshot/codegen gates.
+- SQL-only object fingerprints (527) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
 - Monthly journal partitions + worker, covering/BRIN/trigram indexes, insert autovacuum.
 - Balanced-entry trigger, append-only guards, maker-checker/slot/shard constraints, RLS roles.
@@ -2587,6 +2591,7 @@ Fresh install: `migrate deploy` runs the 73 migrations in order, then `seed base
 - 2026-11-03: Initial canonical data part.
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
 
+- 2026-12-09 — additive migration 74 (`20261209120000_approval_single_open_subject`): expires duplicate open approvals, expires stale USER activation requests for active accounts, and installs the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `DRAFT`/`PENDING_REVIEW`/`APPROVED`. `-- pgw:no-transaction` with `CREATE UNIQUE INDEX CONCURRENTLY`; no schema-version bump. The SQL-only allowlist gained the index fingerprint (527).
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 
 ## Global Search
@@ -3811,7 +3816,7 @@ The deploy/CI gate runs:
 
 - `core-rs migrate lint` (71 migrations, 0 failing);
 - `core-rs routes check` (653 mounted routes against `routes-policy.json`);
-- `core-rs schema check-sql-objects --strict` (526 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
+- `core-rs schema check-sql-objects --strict` (527 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
 

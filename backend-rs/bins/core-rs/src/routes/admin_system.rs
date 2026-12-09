@@ -579,6 +579,12 @@ mod tests {
         };
         let user_id = insert_user(&state, json!(["user:read"])).await;
         let email = format!("{user_id}@admin-system.test");
+        // This fixture models an accepted invitation that still awaits activation.
+        sqlx::query("UPDATE users SET status = 'INVITED'::\"UserStatus\" WHERE id = $1")
+            .bind(user_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("mark invited");
 
         let list = users::list_users(
             &state,
@@ -598,8 +604,10 @@ mod tests {
         assert!(row.get("passwordHash").is_none());
         assert!(row.get("mfaSecretCiphertext").is_none());
         assert!(row.get("invitationTokenHash").is_none());
-        assert_eq!(row["passwordSet"], false);
-        assert_eq!(row["invitationAccepted"], false);
+        // The fixture deliberately stores a password hash (and no invitation token) to prove
+        // the value is never exposed; the derived booleans still report that state honestly.
+        assert_eq!(row["passwordSet"], true);
+        assert_eq!(row["invitationAccepted"], true);
         assert_eq!(list["page"], 1);
         assert_eq!(list["pageSize"], 200);
 
@@ -623,8 +631,8 @@ mod tests {
         assert!(detail["auditSubjectTrail"].is_array());
         assert!(detail["authenticationEvents"].is_array());
         assert_eq!(detail["capabilities"]["viewSecurity"], true);
-        assert_eq!(detail["user"]["passwordSet"], false);
-        assert_eq!(detail["user"]["invitationAccepted"], false);
+        assert_eq!(detail["user"]["passwordSet"], true);
+        assert_eq!(detail["user"]["invitationAccepted"], true);
 
         // Invitation acceptance persists the password and clears the token while the status
         // remains INVITED until a different security administrator approves activation.

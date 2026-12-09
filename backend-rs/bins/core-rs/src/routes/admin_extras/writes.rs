@@ -63,6 +63,7 @@ use crate::routes::admin_writes::settings::{
 };
 use crate::routes::common::{json_body, json_ok, json_response};
 use crate::routes::object_store::BlobStoreUnavailable;
+use crate::routes::write_support::create_approval_on;
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 
@@ -991,23 +992,19 @@ pub fn put_policy<'a>(
             let mut tx = state.pools.main.begin().await.map_err(database_error)?;
             let mut payload_json = policy.as_object().cloned().unwrap_or_default();
             payload_json.insert("checklist".to_owned(), json!(parsed.checklist));
-            let approval = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO approval_requests
-                   (id, created_at, updated_at, subject_type, subject_id, payload_diff_json,
-                    mode, expires_at, maker_user_id, state)
-                 VALUES ($1::uuid, $2, $3, 'BACKUP_POLICY', 'backup-policy', $4::jsonb,
-                         'STANDARD', $5, $6::uuid, 'PENDING_REVIEW')",
+            let approval = create_approval_on(
+                &mut tx,
+                actor_id,
+                "BACKUP_POLICY",
+                "backup-policy",
+                Value::Object(payload_json),
+                None,
+                "STANDARD",
+                None,
+                Some(now + Duration::days(7)),
+                "PENDING_REVIEW",
             )
-            .bind(approval)
-            .bind(now.naive_utc())
-            .bind(now.naive_utc())
-            .bind(Value::Object(payload_json))
-            .bind((now + Duration::days(7)).naive_utc())
-            .bind(actor_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
+            .await?;
             tx.commit().await.map_err(database_error)?;
             return Ok(json_response(
                 StatusCode::ACCEPTED,
@@ -1456,41 +1453,37 @@ pub fn lift_legal_hold<'a>(
         let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
         let (reason, checklist) = legal_hold_body(&body)?;
         let actor = audit_actor(principal, request)?;
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM approval_requests
-              WHERE subject_type = 'STORAGE_LEGAL_HOLD' AND subject_id = $1
-                AND state = 'PENDING_REVIEW'::\"ApprovalState\"
-              ORDER BY created_at DESC LIMIT 1",
+        let now = Utc::now();
+        let mut approval_connection = state.pools.main.acquire().await.map_err(database_error)?;
+        let approval_id = match create_approval_on(
+            &mut approval_connection,
+            actor.id,
+            "STORAGE_LEGAL_HOLD",
+            &object_id.to_string(),
+            json!({ "action": "LIFT", "reason": reason, "checklist": checklist }),
+            Some(&reason),
+            "STANDARD",
+            None,
+            Some(now + Duration::days(7)),
+            "PENDING_REVIEW",
         )
-        .bind(object_id.to_string())
-        .fetch_optional(&state.pools.main)
         .await
-        .map_err(database_error)?;
-        let approval_id = match existing {
-            Some(id) => id,
-            None => {
-                let now = Utc::now();
-                let id = Uuid::now_v7();
-                sqlx::query(
-                    "INSERT INTO approval_requests
-                       (id, created_at, updated_at, subject_type, subject_id, payload_diff_json,
-                        maker_reason, mode, expires_at, maker_user_id, state)
-                     VALUES ($1::uuid, $2, $3, 'STORAGE_LEGAL_HOLD', $4, $5::jsonb, $6,
-                             'STANDARD', $7, $8::uuid, 'PENDING_REVIEW')",
+        {
+            Ok(id) => id,
+            Err(error) if error.code == "APPROVAL_ALREADY_PENDING" => {
+                let existing: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM approval_requests
+                      WHERE subject_type = 'STORAGE_LEGAL_HOLD' AND subject_id = $1
+                        AND state = 'PENDING_REVIEW'::\"ApprovalState\"
+                      ORDER BY created_at DESC LIMIT 1",
                 )
-                .bind(id)
-                .bind(now.naive_utc())
-                .bind(now.naive_utc())
                 .bind(object_id.to_string())
-                .bind(json!({ "action": "LIFT", "reason": reason, "checklist": checklist }))
-                .bind(&reason)
-                .bind((now + Duration::days(7)).naive_utc())
-                .bind(actor.id)
-                .execute(&state.pools.main)
+                .fetch_optional(&state.pools.main)
                 .await
                 .map_err(database_error)?;
-                id
+                existing.ok_or(error)?
             }
+            Err(error) => return Err(error),
         };
         // The request is always recorded, whether it was created here or already pending.
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;

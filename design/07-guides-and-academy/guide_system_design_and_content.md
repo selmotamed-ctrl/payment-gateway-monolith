@@ -1068,7 +1068,7 @@ Your menu only shows screens you may open. Buttons you cannot use are hidden or 
 :::
 
 ### The Admin Users screen
-`SECURITY_ADMIN` can list, invite, edit and disable staff accounts on **Admin Users**. The status cards match the table filters: Active, Invited, Suspended and Disabled are separate counts, so a disabled system account never appears as a suspended operator. Changing a role, an authority, a maker/checker flag or disabling MFA creates an approval for a different `SECURITY_ADMIN`; enabling MFA and restrictive status changes apply immediately and are audited. Nobody can change their own account. The inspect drawer and the full user page show the account, its authorities, approvals, audit events performed by and about the user, and recent MFA challenges; security history and the MFA/maker/checker controls appear only when your own role has `security:read` or `security:write`. After an invitee sets a password the record shows **Invitation accepted**, **Password set** and **Activation pending**; the resend button is offered only while the invitation is still pending, and **Request activation** submits the approval that a different security administrator must approve.
+`SECURITY_ADMIN` can list, invite, edit and disable staff accounts on **Admin Users**. The status cards match the table filters: Active, Invited, Suspended and Disabled are separate counts, so a disabled system account never appears as a suspended operator. Changing a role, an authority, a maker/checker flag or disabling MFA creates an approval for a different `SECURITY_ADMIN`; enabling MFA and restrictive status changes apply immediately and are audited. Nobody can change their own account. The inspect drawer and the full user page show the account, its authorities, approvals, audit events performed by and about the user, and recent MFA challenges; security history and the MFA/maker/checker controls appear only when your own role has `security:read` or `security:write`. After an invitee sets a password the record shows **Invitation accepted**, **Password set** and **Activation pending**; the resend button is offered only while the invitation is still pending, and **Request activation** submits the approval that a different security administrator must approve. Once that request exists, the user shows **Activation already requested** with the maker and an **Open approval** link instead of a second request button.
 @@end
 
 @@article id=b03-03 book=3 order=3 title="The menu, screen by screen" roles=ALL minutes=5 ui=AVAILABLE related=b03-05,b03-02,b03-07,b13-02
@@ -1766,7 +1766,7 @@ A pending sensitive change leaves the **current value in force** until it is app
 
 @@article id=b04-03 book=4 order=3 title="The life of an approval request" roles=ALL minutes=2 ui=AVAILABLE related=b04-06,b03-07
 :::summary Big picture in 20 seconds
-An approval request is drafted by a maker with an exact before-and-after diff and a reason. A different checker then approves or rejects it. Most approvals execute in the same transaction. An ADJUSTMENT approval can instead queue an execution job and return `202 QUEUED`; check the job and the adjustment state, because a queued execution can fail after the approval.
+An approval request is drafted by a maker with an exact before-and-after change and a reason. A different checker then approves or rejects it. Most approvals execute in the same transaction. An ADJUSTMENT approval can instead queue an execution job and return `202 QUEUED`; check the job and the adjustment state, because a queued execution can fail after the approval.
 :::
 
 An approval request is a formal question: "May we make this change?" It travels through a few states, and each state tells you who must act next.
@@ -1781,8 +1781,8 @@ DRAFT ──submit──► PENDING_REVIEW ──checker approves──► APPRO
 ```
 
 ### What each person does
-* **Maker** creates a request. It holds a *diff* and a reason. A diff shows exactly what would change, from the old value to the new value.
-* **Checker** sees the diff, the reason and the field class. Most approvals execute in the same transaction; an ADJUSTMENT approval may queue a `202` execution job. Check the job and the target record, because a queued execution can still fail.
+* **Maker** creates a request. It holds the proposed change and a reason. The change table shows exactly what would change, from the current value to the proposed value.
+* **Checker** sees what the request is about, why it exists, the full current-to-proposed table and the subject details. Most approvals execute in the same transaction; an ADJUSTMENT approval may queue a `202` execution job. Check the job and the target record, because a queued execution can still fail.
 * **Rejecting** requires a written reason. The maker sees it.
 * **Withdrawing:** the maker may withdraw a request while it is `PENDING_REVIEW`, before a checker acts. Open the request in **Approvals** and choose **Withdraw**. The request closes as `REJECTED` with the reason `WITHDRAWN_BY_MAKER` (plus any note you add), the subject is returned to its draft or review state, and the withdrawal is audited. Nothing is applied.
 
@@ -1794,10 +1794,21 @@ DRAFT ──submit──► PENDING_REVIEW ──checker approves──► APPRO
 Ali drafts a request to change Noon Mart's payout bank details. The diff shows the old account and the new account. His reason says that the owner asked by phone. The request is now `PENDING_REVIEW`. Huda from Compliance (or the MLRO) opens it, compares the old and new values and approves. The new bank details take effect in the same step. If Huda had rejected it, she would have written a reason, and Ali would see it.
 
 ### What you see on the Approvals screen
-On the **Approvals** screen you see the requests that are waiting for a checker. Each row shows the **Maker**, the subject and the **Details**. The buttons are **Approve** and **Reject**, and a **Decision Reason** field goes with them.
+The table now leads with the answer to four questions:
+
+| Column | What it tells you |
+| :--- | :--- |
+| **Request** | The human action, for example **Activate staff user**, and the subject, for example `o@pg.dev`, with the maker's reason. |
+| **What changes** | The three most important current → proposed values, with a count of any remaining fields. |
+| **Requested by** | The maker and how long the request has waited. |
+| **State & expiry** | The state badge, domain, emergency flag and remaining time. |
+
+Open a row to see the **decision brief** first: what you are reviewing, who it affects, why it exists, what it changes and the badges that matter. Below it, **What will change** is a full current-to-proposed table, changed fields first, followed by **Subject details**, **Approval details**, the **Checker decision** and a collapsed **Technical payload and identifiers** section for the raw JSON and exact references. The raw payload is for advanced review; it is not the primary explanation.
+
+A record can have only **one open approval request**, including one that is approved but still executing. If a second maker tries to propose another change while the first is still waiting, the system refuses it and points to the existing request. Approving the first request expires any duplicate that existed from before this rule. This is why the queue never shows two identical activation requests for the same account.
 
 :::do Before you approve
-Open **Details**. Compare old and new values. Check that the maker's reason makes sense. Check the merchant name, amount and currency. Then open the checklist [[c:sg-approve-request|Approve a request from another person]].
+Open the request. Read the decision brief and the **What will change** table. Confirm that the subject details match the request, that the maker's reason makes sense, and that the amount and currency are correct. Then open the checklist [[c:sg-approve-request|Approve a request from another person]].
 :::
 @@end
 

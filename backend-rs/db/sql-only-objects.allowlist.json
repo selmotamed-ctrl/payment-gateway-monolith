@@ -544,6 +544,11 @@
     },
     {
       "kind": "INDEX",
+      "name": "approval_requests_one_open_subject_idx",
+      "fingerprint": "4714841e43ff4d3f799da9a72b6105b5"
+    },
+    {
+      "kind": "INDEX",
       "name": "approval_requests_trgm_subject_idx",
       "fingerprint": "9e0bd8afbf76592798b09b265a9190f5"
     },

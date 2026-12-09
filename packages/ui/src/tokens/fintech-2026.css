@@ -92,6 +92,13 @@
   --pg-space-dialog-header: 20px 24px;
   --pg-space-dialog-body: 24px;
   --pg-space-dialog-footer: 16px 24px;
+  /* Side inspectors have one scroll region and one card per row; their padding is
+     intentionally tighter than a centered dialog so a 900-1000px drawer reads as a
+     dense review surface rather than a stack of nested cards. */
+  --pg-space-drawer-header: 16px 20px;
+  --pg-space-drawer-body: 20px;
+  --pg-space-drawer-footer: 12px 20px;
+  --pg-space-drawer-gap: 14px;
   --pg-space-form-gap: 20px;
   --pg-space-inline-gap: 12px;
   --pg-control-h-sm: 36px;

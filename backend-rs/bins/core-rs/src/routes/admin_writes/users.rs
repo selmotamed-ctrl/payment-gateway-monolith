@@ -369,6 +369,121 @@ fn assert_staff_invitation_completed(user: &AuthUser) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// A PATCH that proposes the state the user already has is not an approval request. This is the
+/// common duplicate-activation case: an earlier checker already activated the account, or a second
+/// maker clicks **Request activation** after the first request was submitted.
+fn user_patch_changes_anything(user: &AuthUser, body: &UserPatchBody) -> bool {
+    if let Some(role) = &body.role {
+        if role != &user.role {
+            return true;
+        }
+    }
+    if let Some(status) = &body.status {
+        if status != &user.status {
+            return true;
+        }
+    }
+    if body
+        .mfa_required
+        .is_some_and(|value| value != user.mfa_required)
+    {
+        return true;
+    }
+    if body.is_maker.is_some_and(|value| value != user.is_maker) {
+        return true;
+    }
+    if body
+        .is_checker
+        .is_some_and(|value| value != user.is_checker)
+    {
+        return true;
+    }
+    if let Some(requested) = &body.authorities_map {
+        let mut requested = requested.clone();
+        requested.sort();
+        requested.dedup();
+        let mut current = user
+            .authorities_map
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+        current.sort();
+        current.dedup();
+        if requested != current {
+            return true;
+        }
+    }
+    false
+}
+
+/// Only one open approval may exist per staff account. Without this guard, two security
+/// administrators (or the same administrator twice) each create an activation request for the same
+/// invitee, and the queue shows several identical pending rows. The user row lock serialises
+/// concurrent makers, so the second request loses even when both read the queue at the same time.
+async fn create_user_approval_once(
+    state: &AppState,
+    user_id: Uuid,
+    actor_id: Uuid,
+    payload_diff_json: Value,
+    maker_reason: Option<&str>,
+    base_version: Option<i32>,
+    expires_at: chrono::DateTime<Utc>,
+) -> Result<Uuid, ApiError> {
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM approval_requests
+          WHERE subject_type = 'USER' AND subject_id = $1
+            AND state IN ('PENDING_REVIEW', 'DRAFT', 'APPROVED')
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1",
+    )
+    .bind(user_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    if let Some(existing) = existing {
+        return Err(ApiError::new(
+            409,
+            "APPROVAL_ALREADY_PENDING",
+            "This staff account already has a pending approval request",
+        )
+        .with_details(json!({ "approvalRequestId": existing })));
+    }
+    let approval_id = create_approval_on(
+        &mut tx,
+        actor_id,
+        "USER",
+        &user_id.to_string(),
+        payload_diff_json,
+        maker_reason,
+        "STANDARD",
+        base_version,
+        Some(expires_at),
+        "PENDING_REVIEW",
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    Ok(approval_id)
+}
+
 /// `loadManagedStaffUser`: a staff-only target that is not the caller.
 async fn load_managed_staff_user(
     state: &AppState,
@@ -1829,6 +1944,14 @@ async fn patch_user(
         assert_grantable_authorities(&principal.authorities, authorities)?;
     }
     let is_active = body.status.as_deref() == Some("ACTIVE");
+    if !user_patch_changes_anything(&user, &body) {
+        return Err(ApiError::new(
+            409,
+            "USER_NO_CHANGES",
+            "The requested access state is already in effect",
+        )
+        .with_details(json!({ "status": user.status, "role": user.role })));
+    }
     if requires_user_approval(
         body.authorities_map.is_some(),
         body.role.is_some(),
@@ -1837,24 +1960,14 @@ async fn patch_user(
         is_active,
         body.mfa_required == Some(false),
     ) {
-        let now = Utc::now();
-        let mut connection = state
-            .pools
-            .main
-            .acquire()
-            .await
-            .map_err(crate::routes::common::database_error)?;
-        let approval_id = create_approval_on(
-            &mut connection,
+        let approval_id = create_user_approval_once(
+            state,
+            user.id,
             actor_id,
-            "USER",
-            &user.id.to_string(),
             Value::Object(body.payload.clone()),
             body.reason.as_deref(),
-            "STANDARD",
             Some(staff_user_version(&user)),
-            Some(now + Duration::days(7)),
-            "PENDING_REVIEW",
+            Utc::now() + Duration::days(7),
         )
         .await?;
         return Ok(json_response(
@@ -1942,6 +2055,14 @@ async fn patch_user_by_id(
     if is_active {
         assert_staff_invitation_completed(&user)?;
     }
+    if !user_patch_changes_anything(&user, &body) {
+        return Err(ApiError::new(
+            409,
+            "USER_NO_CHANGES",
+            "The requested access state is already in effect",
+        )
+        .with_details(json!({ "status": user.status, "role": user.role })));
+    }
     if requires_user_approval(
         body.authorities_map.is_some(),
         body.role.is_some(),
@@ -1950,24 +2071,14 @@ async fn patch_user_by_id(
         is_active,
         body.mfa_required == Some(false),
     ) {
-        let now = Utc::now();
-        let mut connection = state
-            .pools
-            .main
-            .acquire()
-            .await
-            .map_err(crate::routes::common::database_error)?;
-        let approval_id = create_approval_on(
-            &mut connection,
+        let approval_id = create_user_approval_once(
+            state,
+            user.id,
             actor_id,
-            "USER",
-            &user.id.to_string(),
             Value::Object(body.payload.clone()),
             body.reason.as_deref(),
-            "STANDARD",
             Some(staff_user_version(&user)),
-            Some(now + Duration::days(7)),
-            "PENDING_REVIEW",
+            Utc::now() + Duration::days(7),
         )
         .await?;
         return Ok(json_response(
@@ -2484,5 +2595,59 @@ mod tests {
             ),
             "2026-11-28T01:02:03.045Z"
         );
+    }
+
+    #[test]
+    fn a_repeated_activation_request_is_not_a_change() {
+        let user = AuthUser {
+            id: Uuid::nil(),
+            email: "o@pg.dev".to_owned(),
+            phone: None,
+            status: "INVITED".to_owned(),
+            role: "OPERATOR".to_owned(),
+            merchant_id: None,
+            password_hash: Some("$2b$12$x".to_owned()),
+            authorities_map: json!(["user:read", "merchant:read"]),
+            app_scope_ids: None,
+            is_maker: false,
+            is_checker: false,
+            mfa_required: true,
+            sessions_invalid_before: None,
+        };
+        let activation = parse_user_patch(
+            Some(&json!({"status": "ACTIVE", "checklist": ["SELECTION_REVIEWED"]})),
+            false,
+            true,
+        )
+        .expect("valid");
+        assert!(user_patch_changes_anything(&user, &activation));
+
+        let already_active = AuthUser {
+            status: "ACTIVE".to_owned(),
+            ..user.clone()
+        };
+        assert!(!user_patch_changes_anything(&already_active, &activation));
+
+        let same_access = parse_user_patch(
+            Some(&json!({
+                "role": "OPERATOR",
+                "isMaker": false,
+                "isChecker": false,
+                "mfaRequired": true,
+                "authoritiesMap": ["merchant:read", "user:read"]
+            })),
+            false,
+            true,
+        )
+        .expect("valid");
+        assert!(!user_patch_changes_anything(&user, &same_access));
+
+        let different_authorities = parse_user_patch(
+            Some(&json!({"authoritiesMap": ["user:read", "finance:write"]})),
+            false,
+            true,
+        )
+        .expect("valid");
+        assert!(user_patch_changes_anything(&user, &different_authorities));
     }
 }

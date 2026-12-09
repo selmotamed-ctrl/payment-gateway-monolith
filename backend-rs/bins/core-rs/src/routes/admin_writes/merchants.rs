@@ -1366,9 +1366,23 @@ async fn insert_approval(
     expires_at: Option<NaiveDateTime>,
     ratify_due_at: Option<NaiveDateTime>,
 ) -> Result<Uuid, ApiError> {
+    if let Some(existing) = crate::routes::write_support::pending_approval_on(
+        &mut *connection,
+        subject_type,
+        subject_id,
+    )
+    .await?
+    {
+        return Err(ApiError::new(
+            409,
+            "APPROVAL_ALREADY_PENDING",
+            "This record already has a pending approval request",
+        )
+        .with_details(json!({ "approvalRequestId": existing })));
+    }
     let id = pg_types::new_v7();
     let now = now_ms().naive_utc();
-    sqlx::query(
+    let insert = sqlx::query(
         "INSERT INTO approval_requests (id, created_at, updated_at, subject_type, subject_id, \
                                          payload_diff_json, maker_reason, mode, base_version, \
                                          expires_at, maker_user_id, state, ratify_due_at) \
@@ -1387,9 +1401,18 @@ async fn insert_approval(
     .bind(maker_user_id)
     .bind(ratify_due_at)
     .execute(&mut *connection)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    Ok(id)
+    .await;
+    match insert {
+        Ok(_) => Ok(id),
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
+            Err(ApiError::new(
+                409,
+                "APPROVAL_ALREADY_PENDING",
+                "This record already has a pending approval request",
+            ))
+        }
+        Err(error) => Err(crate::routes::common::database_error(error)),
+    }
 }
 
 async fn has_pending_approval(

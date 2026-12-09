@@ -634,7 +634,7 @@ const CashoutsPage = dc(() => {
                 }}
                 title={formatMoney(selected.value?.amount, selected.value?.currency)}
                 subtitle={selected.value ? selected.value.merchantName || selected.value.merchantId : ""}
-                width={640}
+                width={880}
                 v-slots={{
                     footer: () => (
                         <ThemedView style={{ flexDirection: "row", gap: "10px", flexWrap: "wrap" }}>
@@ -668,7 +668,7 @@ const CashoutsPage = dc(() => {
                             </PgAlert>
                         )}
 
-                        <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px" }}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                             <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Request context")}</ThemedText>
                                 <DescriptionList items={[

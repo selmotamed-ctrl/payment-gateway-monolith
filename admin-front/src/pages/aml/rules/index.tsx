@@ -582,7 +582,7 @@ const AmlRulesPage = dc(() => {
                 }}
                 title={selected.value?.code ?? t("AML rule")}
                 subtitle={selected.value ? `${selected.value.name} · v${selected.value.version}` : ""}
-                width={620}
+                width={860}
                 v-slots={{
                     footer: () => (
                         <PgButton variant="text" onClick={closeDetails}>{t("Close")}</PgButton>
@@ -601,7 +601,7 @@ const AmlRulesPage = dc(() => {
                             <StatusBadge status={selected.value.action} toneOverride={selected.value.action === "BLOCK" || selected.value.action === "HOLD" ? "danger" : "warning"} />
                             <StatusBadge status={selected.value.baseSeverity} toneOverride={badgeTone(selected.value.baseSeverity)} />
                         </ThemedView>
-                        <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px", marginBottom: "16px" }}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "18px", marginBottom: "16px" }}>
                             <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Rule context")}</ThemedText>
                                 <DescriptionList items={[

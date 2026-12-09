@@ -903,7 +903,7 @@ const AmlReportsPage = dc(() => {
                 }}
                 title={selected.value?.reportRef ?? t("AML report")}
                 subtitle={selected.value ? `${selected.value.reportType} · ${selected.value.authority}` : ""}
-                width={660}
+                width={900}
                 v-slots={{
                     footer: () => (
                         <ThemedView style={{ flexDirection: "row", gap: "10px", flexWrap: "wrap" }}>
@@ -943,7 +943,7 @@ const AmlReportsPage = dc(() => {
                             <StatusBadge status={selected.value.status} toneOverride={badgeTone(selected.value.status)} />
                             {selected.value.confidential && <StatusBadge status="AML_CONFIDENTIAL" label="AML-CONFIDENTIAL" toneOverride="danger" />}
                         </ThemedView>
-                        <ThemedView style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "20px", marginBottom: "16px" }}>
+                        <ThemedView style={{ display: "flex", flexDirection: "column", gap: "18px", marginBottom: "16px" }}>
                             <ThemedView style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                                 <ThemedText type="defaultSemiBold" style={{ fontSize: "13px" }}>{t("Report context")}</ThemedText>
                                 <DescriptionList items={[

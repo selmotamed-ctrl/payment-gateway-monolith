@@ -5,7 +5,7 @@
 - Models: **153**
 - Enums: **131**
 - Schema version: **48**
-- Migrations: **73**
+- Migrations: **74**
 
 ## Models
 
@@ -372,3 +372,4 @@
 - `20261207122000_v2_r1_search_recency_indexes`
 - `20261207124000_v2_r2_grace_expiry_index`
 - `20261207125000_v2_r4_drop_unused_tz_index`
+- `20261209120000_approval_single_open_subject`

@@ -76,6 +76,19 @@ type UserDetail = UserRow & {
     capabilities?: UserAccessCapabilities;
 };
 
+type PendingApproval = {
+    id: string;
+    subjectType: string;
+    subjectId: string;
+    state: string;
+    mode: string;
+    makerUserId: string;
+    makerEmail: string;
+    makerReason: string | null;
+    createdAt: string;
+    expiresAt: string | null;
+};
+
 const formatDateTime = (value: string | null | undefined): string => {
     if (!value) return "—";
     const date = new Date(value);
@@ -156,6 +169,7 @@ const UsersPage = dc(() => {
     let filterTimer: ReturnType<typeof setTimeout> | undefined;
 
     const detailOpen = ref(false);
+    const pendingApproval = ref<PendingApproval | null>(null);
     const detailLoading = ref(false);
     const detailError = ref<string | null>(null);
     const detail = ref<UserDetail | null>(null);
@@ -449,6 +463,7 @@ const UsersPage = dc(() => {
             const user = (payload.user ?? payload) as UserDetail;
             user.capabilities = (payload.capabilities ?? user.capabilities) as UserAccessCapabilities | undefined;
             detail.value = user;
+            pendingApproval.value = (payload.pendingApproval ?? null) as PendingApproval | null;
             editForm.value = buildUserAccessDraft(user);
             detailChecklist.value = {};
         } catch (e) {
@@ -463,6 +478,9 @@ const UsersPage = dc(() => {
     };
 
     const detailChecklistComplete = computed(() => !showChecklists || USER_EDIT_CHECKS.every((check) => detailChecklist.value[check.key] === true));
+    const pendingActivation = computed(() =>
+        pendingApproval.value?.state === "PENDING_REVIEW" ? pendingApproval.value : null,
+    );
 
     const resendingInvitation = ref(false);
     const resendChecklist = ref<Record<string, boolean>>({});
@@ -564,10 +582,10 @@ const UsersPage = dc(() => {
             // The core computes the authoritative fingerprint and returns 409 when another
             // operator changed the user in the meantime (never silently overwriting).
             const response = await api.patch(urlsMap.userDetail(user.id), payload);
-            const pendingApproval = response.status === 202;
+            const submitted = response.status === 202;
             showSnackBar({
-                type: pendingApproval ? "primary" : "success",
-                message: pendingApproval
+                type: submitted ? "primary" : "success",
+                message: submitted
                     ? t("Change submitted for checker approval.")
                     : t("User updated"),
             });
@@ -1028,32 +1046,57 @@ const UsersPage = dc(() => {
 
                         {detail.value.status === "INVITED" && detail.value.invitationAccepted && (
                             <PgAlert tone="info" density="compact">
-                                <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>{t("Invitation accepted")}</ThemedText>
-                                <ThemedText style={{ fontSize: "11px", opacity: 0.75 }}>
-                                    {t("The invitee set a password. A different security administrator must approve activation.")}
+                                <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>
+                                    {pendingActivation.value ? t("Activation already requested") : t("Invitation accepted")}
                                 </ThemedText>
-                                {detailCapabilities.value.manageAccess && (
+                                {pendingActivation.value ? (
                                     <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                                        <FormChecklist
-                                            checks={[...USER_EDIT_CHECKS]}
-                                            modelValue={detailChecklist.value}
-                                            onUpdate:modelValue={(value: Record<string, boolean>) => (detailChecklist.value = value)}
-                                            show={showChecklists}
-                                            title={t("Activation checklist")}
-                                            complete={detailChecklistComplete.value}
-                                            incompleteMessage={t("Complete all edit checklist items before saving")}
-                                        />
+                                        <ThemedText style={{ fontSize: "11px", opacity: 0.75 }}>
+                                            {t("An activation request is already waiting for a different security administrator.")}
+                                            {" "}
+                                            {pendingActivation.value.makerEmail} · {formatDateTime(pendingActivation.value.createdAt)}
+                                        </ThemedText>
                                         <PgButton
                                             size="small"
-                                            color="primary"
-                                            variant="flat"
-                                            loading={saving.value}
-                                            disabled={!detailChecklistComplete.value}
-                                            onClick={() => void requestActivation()}
+                                            variant="tonal"
+                                            prependIcon="mdi-file-compare"
+                                            onClick={() => {
+                                                detailOpen.value = false;
+                                                void router.push({ name: "Approvals", query: { open: pendingActivation.value?.id ?? "" } });
+                                            }}
                                         >
-                                            {t("Request activation")}
+                                            {t("Open approval")}
                                         </PgButton>
                                     </div>
+                                ) : (
+                                    <>
+                                        <ThemedText style={{ fontSize: "11px", opacity: 0.75 }}>
+                                            {t("The invitee set a password. A different security administrator must approve activation.")}
+                                        </ThemedText>
+                                        {detailCapabilities.value.manageAccess && (
+                                            <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                                                <FormChecklist
+                                                    checks={[...USER_EDIT_CHECKS]}
+                                                    modelValue={detailChecklist.value}
+                                                    onUpdate:modelValue={(value: Record<string, boolean>) => (detailChecklist.value = value)}
+                                                    show={showChecklists}
+                                                    title={t("Activation checklist")}
+                                                    complete={detailChecklistComplete.value}
+                                                    incompleteMessage={t("Complete all edit checklist items before saving")}
+                                                />
+                                                <PgButton
+                                                    size="small"
+                                                    color="primary"
+                                                    variant="flat"
+                                                    loading={saving.value}
+                                                    disabled={!detailChecklistComplete.value}
+                                                    onClick={() => void requestActivation()}
+                                                >
+                                                    {t("Request activation")}
+                                                </PgButton>
+                                            </div>
+                                        )}
+                                    </>
                                 )}
                             </PgAlert>
                         )}

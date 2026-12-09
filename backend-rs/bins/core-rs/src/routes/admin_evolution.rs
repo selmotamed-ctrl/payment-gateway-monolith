@@ -1556,33 +1556,28 @@ fn put_worker_v1<'a>(
                         ),
                     ));
                 }
-                let approval_id = pg_types::new_v7();
-                let now_naive = Utc::now().naive_utc();
-                let expires_at = (Utc::now() + chrono::Duration::hours(24)).naive_utc();
-                sqlx::query(
-                    "INSERT INTO approval_requests (
-                        id, created_at, updated_at, subject_type, subject_id,
-                        maker_user_id, state, payload_diff_json, expires_at
-                     ) VALUES ($1::uuid, $2, $2, 'WORKER_CONTROL', $3,
-                               $4::uuid, 'PENDING_REVIEW'::\"ApprovalState\", $5::jsonb, $6)",
+                let expires_at = Utc::now() + chrono::Duration::hours(24);
+                let approval_id = create_approval_on(
+                    &mut tx,
+                    actor.id,
+                    "WORKER_CONTROL",
+                    worker_name.as_str(),
+                    json!({
+                        "name": worker_name,
+                        "enabled": next.enabled,
+                        "intervalMs": next.interval_ms,
+                        "batchSize": next.batch_size,
+                        "concurrency": next.concurrency,
+                        "dryRun": next.dry_run,
+                        "pausedUntil": next.paused_until,
+                    }),
+                    None,
+                    "STANDARD",
+                    None,
+                    Some(expires_at),
+                    "PENDING_REVIEW",
                 )
-                .bind(approval_id)
-                .bind(now_naive)
-                .bind(worker_name.as_str())
-                .bind(actor.id)
-                .bind(json!({
-                    "name": worker_name,
-                    "enabled": next.enabled,
-                    "intervalMs": next.interval_ms,
-                    "batchSize": next.batch_size,
-                    "concurrency": next.concurrency,
-                    "dryRun": next.dry_run,
-                    "pausedUntil": next.paused_until,
-                }))
-                .bind(expires_at)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
+                .await?;
 
                 write_audit_on(
                     &mut tx,

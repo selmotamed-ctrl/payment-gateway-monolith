@@ -21,17 +21,26 @@ export type ApprovalRow = {
     expired: boolean;
     ageHours: number;
     expiresInHours: number | null;
+    /** Present on list rows and details; the human subject snapshot resolved by core. */
+    subjectContext?: ApprovalSubjectContext | null;
 };
 
 export type ApprovalSubjectContext = Record<string, unknown> & {
     contextType?: string;
     id?: string;
+    label?: string;
     legalName?: string;
     tradeName?: string;
     displayName?: string;
+    email?: string;
+    role?: string;
     status?: string;
     kybStatus?: string;
     riskTier?: string;
+    mfaRequired?: boolean;
+    passwordSet?: boolean;
+    invitationAccepted?: boolean;
+    authoritiesMap?: unknown;
     merchant?: { id?: string; tradeName?: string; legalName?: string } | null;
 };
 
