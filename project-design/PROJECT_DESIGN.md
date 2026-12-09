@@ -679,7 +679,7 @@ The topology gains a second, isolated core process, `pg-core-sandbox` (now `core
 
 <a id="platformsecurity"></a>
 
-> **Part ID:** `platform.security` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-2026-12-02`
+> **Part ID:** `platform.security` · **Status:** `implemented` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-2026-12-08`
 
 # Security and mTLS
 
@@ -760,6 +760,9 @@ MFA is enforced after login by the central authoriser (`security::mfa`), not onl
 - A merchant session is refused on the sensitive families (`cashouts`, `tokens`, `webhooks`, `users`, `onboarding`) under the same rule.
 - API tokens are exempt because they cannot reach those routes.
 - The MFA challenge itself is a `mfa_challenges` row (opaque id, HMAC-stored code, 5-minute expiry, attempt counter, per-IP throttle, single-use). Resend supersedes the previous challenge and suppresses its queued notification so a late SMS cannot deliver an old code.
+- The admin console's staff-user PATCH accepts `mfaRequired`, `isMaker` and `isChecker` only with `security:write` (or `*`). Enabling MFA is a strengthening change applied immediately and audited (`ADMIN_USER_MFA_REQUIREMENT_UPDATED`); disabling MFA is a loosening change that goes through a `USER` maker-checker approval. The user version fingerprint includes the MFA flag, so a stale approval cannot flip it after another change.
+- The user detail response carries `capabilities` derived from the caller (`manageAccess`, `manageSecurity`, `viewSecurity`, `viewApprovals`). Approval history is returned only with security/approval read, and audit trails plus recent `mfa_challenges` (masked IP, channel, purpose, status) only with `security:read`/`security:write`.
+- **Invitation acceptance is not activation.** Accepting a staff invitation writes the invitee's own password and optional phone, clears the invitation token and expiry, and records `INTERNAL_USER_INVITATION_ACCEPTED`; the status deliberately remains `INVITED` until a different `SECURITY_ADMIN` approves activation. The list/detail projection exposes `passwordSet` and `invitationAccepted` booleans (never the hash), and the console labels the record **Invitation accepted / Password set / Activation pending** instead of treating it as an unaccepted invitation.
 
 ### 3.4 Authority enforcement and tenancy
 
@@ -777,7 +780,7 @@ There are three enforcement layers:
 2. **Middleware.** `actorFromRequest` requires a human user id, rejects the system automation principal as a checker, computes `isChecker` from `approval:check` and rejects equal/missing maker and checker ids.
 3. **Execution.** `pg-gov-exec` re-checks the checker domain role and maker ≠ checker before dispatching. It executes **27 subject families**, including commerce, finance, AML rule/case/screening, reporting rule/schema/binding, regulatory report, filing adapter, storage legal hold, gateway version, POS terminal, `WORKER_CONTROL`, `FEATURE_FLAG`, `CONFIG_DEFINITION_OVERRIDE`, `PLATFORM_SETTING` and `CASHOUT_REQUEST`.
 
-System automation may draft but never check. The approval decision carries a version check so a stale approval cannot be applied after the underlying row changed.
+System automation may draft but never check. The approval decision carries a version check so a stale approval cannot be applied after the underlying row changed. `USER` approvals cover role, authority, maker/checker and MFA-disable changes; restrictive status changes apply directly with an audit row, and nobody may approve a change to their own account.
 
 ### 3.6 Secrets and cryptographic material
 
@@ -2504,7 +2507,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-07 · **Verified against:** `campaign-v2-r1-2026-12-07`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-2026-12-08`
 
 # Core API Surface
 
@@ -2551,7 +2554,7 @@ The admin surface is grouped by URL prefix. Counts are route rows, including lis
 | Family | Routes | Representative routes | Authorities |
 | :--- | ---: | :--- | :--- |
 | Auth | 10 | `POST /auth/login`, `/auth/mfa`, `/auth/mfa/resend`, `/auth/password/forgot`, `/auth/password/reset`, `/auth/logout`, `/auth/change-password`, `/auth/accept-invitation`, `POST /auth/refresh`, `GET /auth/me` | public entry points; `me` session |
-| Users | 9 | `GET/POST /users`, `PATCH /users`, `GET/PATCH/DELETE` variants, summaries/exports | `user:*` / `security:*` |
+| Users | 9 | `GET/POST /users`, `PATCH /users` (bulk by id), `GET/PATCH /users/:id`, summaries/exports; detail returns authority-scoped `capabilities`, audit events by/about the user and recent MFA challenges | `user:*` / `security:*` (`security:write` for MFA and maker/checker fields) |
 | Join requests / KYB | 28 | list/export/summary, `admin-assisted`, profile, beneficial owners, documents, `submit`, `withdraw`, `checklist`, `screening/retry`, `assign`, `request-info`, `decide`; `/kyb-documents/:id/{review,request-replacement,request-revalidation}` | `kyb:*` / `compliance:*` |
 | Merchants / 360 | 28 | list/export/summary, detail, transactions, applications, wallets, cash-outs, disputes, adjustments, notifications, audit events, stats, pending/detail changes, owners, `propose-edit`, `suspend`, `reinstate`, `close`, `revalidations` | `merchant:*` |
 | Approvals | 9 | list/export/summary/detail, `approve`, `reject`, `extend-emergency`, `withdraw` | `approval:read`, `approval:check` + domain checker |
@@ -7299,7 +7302,7 @@ The admin surface is intentionally broad: users, join requests and KYB, merchant
 | Validation / translation | Strict schemas reject unknown keys before any core call; contract mappers emit only canonical core fields; scalar query values only. |
 | Forward / response | Core envelope and status relay, request-id echo, rate-limit headers, cookie capture on login/MFA. |
 
-Handlers that are not a single forwarded request: `POST /auth/logout` forwards to core to revoke the session `jti` and always clears the cookie; `POST /approvals/bulk-reject` fans out and aggregates per-subject results; `PATCH /users` bulk fans out and reports partial success.
+Handlers that are not a single forwarded request: `POST /auth/logout` forwards to core to revoke the session `jti` and always clears the cookie; `POST /approvals/bulk-reject` fans out and aggregates per-subject results; `PATCH /users` bulk fans out and reports partial success. `PATCH /users/:id` preserves the path id and forwards the governed fields (`role`, `status`, `authorities`→`authoritiesMap`, `isMaker`, `isChecker`, `mfaRequired`, `reason`, `checklist`, `baseVersion`); an explicit empty authority list clears the map. MFA and maker/checker fields are accepted by the strict schema and re-checked by core for `security:write`.
 
 ### 3.3 Forwarding, translation and uploads
 
@@ -8259,7 +8262,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-f1-f5+working-tree`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-2026-12-08`
 
 # Admin Route and Page Catalog
 
@@ -8309,8 +8312,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, Payment Links, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
 | `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts, inbound webhooks, step logs and retry group. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue with diffs, subject links, approve/reject, **withdraw by the maker**, bulk reject, export. |
-| `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list, invitation, edit, status. |
-| `/users/:id` | `AdminUserDetail` | same | Operator identity, authorities, access history and field history. |
+| `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
+| `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
 | `/audit-logs` | `AuditLog` | `security:read` | Immutable operator/system activity, detail drawer, export. |
 | `/aml/cases` | `AmlCases` | `aml.read_confidential` (+ role) | AML case investigation and maker-checker proposal. |
 | `/aml/screenings` | `AmlScreenings` | `aml.read_confidential` (+ role) | Screening queue and match disposition. |
@@ -8674,7 +8677,7 @@ The geometry Playwright suites require the preview stack; the package/unit check
 
 <a id="admin-uiguide"></a>
 
-> **Part ID:** `admin-ui.guide` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `system-finalization-f1-f5+working-tree`
+> **Part ID:** `admin-ui.guide` · **Status:** `implemented` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-guide-2026-12-08`
 
 # Admin Guide and Academy
 
@@ -16669,7 +16672,7 @@ Real-PostgreSQL tests with a small archive:
 
 <a id="companionoffline"></a>
 
-> **Part ID:** `companion.offline` · **Status:** `partial` · **Last verified:** 2026-12-02 · **Verified against:** `f1-f5-finalization`
+> **Part ID:** `companion.offline` · **Status:** `partial` · **Last verified:** 2026-12-08 · **Verified against:** `users-console-guide-2026-12-08`
 
 # Offline Android Companion
 

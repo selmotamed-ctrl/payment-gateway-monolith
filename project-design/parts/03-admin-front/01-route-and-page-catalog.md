@@ -92,8 +92,8 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/applications` | `Applications` | `merchants.read` or `support.read_merchant` | Tabs Applications, API Tokens, Payment Links, POS Terminals; rail allowlists, token/IP posture, suspend/reactivate. |
 | `/transactions` | `Transactions` | `merchants.read`, `support.read_merchant` or `attempt:read` | Payment attempts, inbound webhooks, step logs and retry group. |
 | `/approvals` | `Approvals` | `approvals.approve` or `approvals.reject` | Maker-checker queue with diffs, subject links, approve/reject, **withdraw by the maker**, bulk reject, export. |
-| `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
-| `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
+| `/users` | `AdminUsers` | `security:read`, `user:read`, `user:write`, `security:write`, `users_admin.propose` | Operator list with filter-matching status cards, invitation sent/accepted/password-set state, per-user/bulk status, and an inspect drawer whose access/security controls follow the viewer's authorities. |
+| `/users/:id` | `AdminUserDetail` | same | Operator identity and lifecycle, invitation acceptance/password state with activation action, authority/security management, approvals, audit events by and about the user, and recent MFA challenges (security history only with `security:read`). |
 | `/audit-logs` | `AuditLog` | `security:read` | Immutable operator/system activity, detail drawer, export. |
 | `/aml/cases` | `AmlCases` | `aml.read_confidential` (+ role) | AML case investigation and maker-checker proposal. |
 | `/aml/screenings` | `AmlScreenings` | `aml.read_confidential` (+ role) | Screening queue and match disposition. |

@@ -4,6 +4,7 @@ export type UserSummary = {
     total: number;
     active: number;
     invited: number;
+    activationPending: number;
     suspended: number;
     disabled: number;
     makers: number;
@@ -28,6 +29,13 @@ export const userMetricItems = (data: UserSummary, t: Translate): MetricItem[] =
         value: String(data.invited),
         badge: data.invited > 0 ? t("Watch") : t("Clear"),
         badgeTone: data.invited > 0 ? "warning" : "success",
+    },
+    {
+        key: "activation",
+        label: t("Activation pending"),
+        value: String(data.activationPending),
+        badge: data.activationPending > 0 ? t("Watch") : t("Clear"),
+        badgeTone: data.activationPending > 0 ? "warning" : "success",
     },
     {
         key: "suspended",

@@ -65,6 +65,8 @@ type UserDetail = {
     isMaker: boolean;
     isChecker: boolean;
     mfaRequired: boolean;
+    passwordSet: boolean;
+    invitationAccepted: boolean;
     status: string;
     invitedById: string | null;
     invitedByEmail: string | null;
@@ -225,6 +227,8 @@ const UserDetailPage = dc(() => {
                 ["maker", entry.isMaker],
                 ["checker", entry.isChecker],
                 ["mfa_required", entry.mfaRequired],
+                ["password_set", entry.passwordSet],
+                ["invitation_accepted", entry.invitationAccepted],
                 ["merchant_id", entry.merchantId ?? ""],
                 ["invited_by", entry.invitedById ?? ""],
                 ["invitation_expires", entry.invitationExpiresAt ?? ""],
@@ -266,6 +270,8 @@ const UserDetailPage = dc(() => {
             role: entry.role,
             status: entry.status,
             mfaRequired: entry.mfaRequired,
+            passwordSet: entry.passwordSet,
+            invitationAccepted: entry.invitationAccepted,
             maker: entry.isMaker,
             checker: entry.isChecker,
             authorities: authorityList.value,
@@ -346,8 +352,38 @@ const UserDetailPage = dc(() => {
             auditSubjectTrail.value[0]?.createdAt,
             authenticationEvents.value[0]?.createdAt,
         ].filter((value): value is string => Boolean(value));
-        return values.sort().at(-1) ?? null;
+        return values.length > 0 ? values.sort()[values.length - 1]! : null;
     });
+
+    const requestActivation = async () => {
+        const entry = user.value;
+        if (!entry || savingAccess.value || !canManage.value || !entry.invitationAccepted) return;
+        if (!accessChecklistComplete.value) {
+            accessError.value = t("Complete all edit checklist items before saving");
+            return;
+        }
+        savingAccess.value = true;
+        accessError.value = null;
+        accessNotice.value = null;
+        try {
+            const response = await api.patch(urlsMap.userDetail(entry.id), {
+                status: "ACTIVE",
+                reason: "activate an accepted staff invitation",
+                checklist: USER_EDIT_CHECKS.filter((check) => accessChecklist.value[check.key]).map((check) => check.key),
+                ...(Number.isSafeInteger(entry.version) && entry.version > 0 ? { baseVersion: entry.version } : {}),
+            });
+            accessNotice.value = response.status === 202
+                ? t("Activation submitted for checker approval.")
+                : t("User updated");
+            showSnackBar({ type: response.status === 202 ? "primary" : "success", message: accessNotice.value });
+            await load();
+        } catch (cause) {
+            accessError.value = extractApiErrorMessage(cause);
+            showSnackBar({ type: "error", message: accessError.value });
+        } finally {
+            savingAccess.value = false;
+        }
+    };
 
     const saveAccess = async () => {
         const entry = user.value;
@@ -401,6 +437,8 @@ const UserDetailPage = dc(() => {
             { label: t("Maker"), value: entry.isMaker ? t("Yes") : t("No") },
             { label: t("Checker"), value: entry.isChecker ? t("Yes") : t("No") },
             { label: t("MFA required"), value: entry.mfaRequired ? t("Yes") : t("No") },
+            { label: t("Invitation"), value: entry.invitationAccepted ? t("Accepted") : t("Invitation sent") },
+            { label: t("Password"), value: entry.passwordSet ? t("Password set") : t("Password not set") },
         ];
     });
 
@@ -544,7 +582,34 @@ const UserDetailPage = dc(() => {
                             </PgAlert>
                         )}
 
-                        {user.value.status === "INVITED" && canManage.value && (
+                        {user.value.status === "INVITED" && user.value.invitationAccepted && (
+                            <SurfaceCard>
+                                <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "15px" }}>{t("Invitation accepted")}</ThemedText>
+                                    <PgAlert tone="info" density="compact">
+                                        {t("The invitee set a password. A different security administrator must approve activation.")}
+                                    </PgAlert>
+                                    {canManage.value && (
+                                        <>
+                                            <FormChecklist
+                                                checks={[...USER_EDIT_CHECKS]}
+                                                modelValue={accessChecklist.value}
+                                                onUpdate:modelValue={(value: Record<string, boolean>) => (accessChecklist.value = value)}
+                                                show={showChecklists}
+                                                title={t("Activation checklist")}
+                                                complete={accessChecklistComplete.value}
+                                                incompleteMessage={t("Complete all edit checklist items before saving")}
+                                            />
+                                            <PgButton size="small" color="primary" variant="flat" loading={savingAccess.value} disabled={!accessChecklistComplete.value} onClick={() => void requestActivation()}>
+                                                {t("Request activation")}
+                                            </PgButton>
+                                        </>
+                                    )}
+                                </SurfaceCardText>
+                            </SurfaceCard>
+                        )}
+
+                        {user.value.status === "INVITED" && !user.value.invitationAccepted && canManage.value && (
                             <SurfaceCard>
                                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                                     <ThemedText type="defaultSemiBold" style={{ fontSize: "15px" }}>{t("Pending invitation")}</ThemedText>

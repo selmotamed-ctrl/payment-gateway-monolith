@@ -598,6 +598,8 @@ mod tests {
         assert!(row.get("passwordHash").is_none());
         assert!(row.get("mfaSecretCiphertext").is_none());
         assert!(row.get("invitationTokenHash").is_none());
+        assert_eq!(row["passwordSet"], false);
+        assert_eq!(row["invitationAccepted"], false);
         assert_eq!(list["page"], 1);
         assert_eq!(list["pageSize"], 200);
 
@@ -621,6 +623,35 @@ mod tests {
         assert!(detail["auditSubjectTrail"].is_array());
         assert!(detail["authenticationEvents"].is_array());
         assert_eq!(detail["capabilities"]["viewSecurity"], true);
+        assert_eq!(detail["user"]["passwordSet"], false);
+        assert_eq!(detail["user"]["invitationAccepted"], false);
+
+        // Invitation acceptance persists the password and clears the token while the status
+        // remains INVITED until a different security administrator approves activation.
+        sqlx::query(
+            "UPDATE users SET password_hash = 'accepted-hash', invitation_token_hash = NULL,
+                    invitation_expires_at = NULL WHERE id = $1",
+        )
+        .bind(user_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("mark invitation accepted");
+        let accepted = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&detail_principal),
+        )
+        .await
+        .expect("accepted detail");
+        assert_eq!(accepted["user"]["passwordSet"], true);
+        assert_eq!(accepted["user"]["invitationAccepted"], true);
+        assert_eq!(accepted["user"]["status"], "INVITED");
+        let summary = users::users_summary(&state, &request("/internal/admin/users/summary"))
+            .await
+            .expect("summary");
+        assert!(summary["summary"]["activationPending"]
+            .as_i64()
+            .is_some_and(|value| value >= 1));
 
         let read_only_principal = staff_principal(&["user:read"]);
         let read_only = users::user_detail(

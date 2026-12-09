@@ -1502,7 +1502,7 @@ async fn execute_user(
     let user_id = parse_subject_uuid(input, "USER_NOT_FOUND", "The user does not exist")?;
     let row = sqlx::query(
         "SELECT role::text AS role, authorities_map, is_maker, is_checker, status::text AS status,
-                password_hash, mfa_required, phone
+                password_hash, mfa_required, phone, email
            FROM users WHERE id = $1::uuid
           FOR UPDATE",
     )

@@ -13,6 +13,8 @@ const user = {
     isMaker: false,
     isChecker: false,
     mfaRequired: true,
+    passwordSet: true,
+    invitationAccepted: true,
     invitationExpiresAt: null,
     createdAt: "2026-12-08T04:49:00.000Z",
     updatedAt: "2026-12-08T05:17:00.000Z",
@@ -54,6 +56,7 @@ test("users console shows filter-matching cards and a working inspect footer", a
                           total: 29,
                           active: 19,
                           invited: 9,
+                          activationPending: 1,
                           suspended: 0,
                           disabled: 1,
                           makers: 17,
@@ -80,6 +83,9 @@ test("users console shows filter-matching cards and a working inspect footer", a
     const modal = page.locator(".pg-form-modal").last();
     await expect(modal.getByRole("button", { name: "Save changes", exact: true })).toBeVisible();
     await expect(modal.getByText("Require MFA", { exact: true })).toBeVisible();
+    await expect(modal.getByText("Invitation accepted", { exact: true }).first()).toBeVisible();
+    await expect(modal.getByText("Password set", { exact: true })).toBeVisible();
+    await expect(modal.getByRole("button", { name: "Request activation", exact: true })).toBeVisible();
 
     await modal.getByRole("button", { name: "View full profile", exact: true }).click();
     await expect(page).toHaveURL(/\/users\/01a255b3/);

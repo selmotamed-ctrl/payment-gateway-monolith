@@ -61,6 +61,8 @@ type UserRow = {
     isMaker: boolean;
     isChecker: boolean;
     mfaRequired: boolean;
+    passwordSet: boolean;
+    invitationAccepted: boolean;
     invitationExpiresAt: string | null;
     createdAt: string;
     updatedAt: string;
@@ -385,7 +387,7 @@ const UsersPage = dc(() => {
                 return;
             }
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-            const columns = ["id", "email", "phone", "role", "status", "isMaker", "isChecker", "mfaRequired", "authorities", "version", "invitationExpiresAt", "createdAt", "updatedAt"];
+            const columns = ["id", "email", "phone", "role", "status", "isMaker", "isChecker", "mfaRequired", "passwordSet", "invitationAccepted", "authorities", "version", "invitationExpiresAt", "createdAt", "updatedAt"];
             const lines = [
                 columns.map(escape).join(","),
                 ...rowsData.map((row) =>
@@ -398,6 +400,8 @@ const UsersPage = dc(() => {
                         row.isMaker,
                         row.isChecker,
                         row.mfaRequired,
+                        row.passwordSet,
+                        row.invitationAccepted,
                         authorityKeys(row.authoritiesMap).join(";"),
                         row.version,
                         row.invitationExpiresAt ?? "",
@@ -498,6 +502,37 @@ const UsersPage = dc(() => {
             return;
         }
         detailOpen.value = false;
+    };
+
+    const requestActivation = async () => {
+        const user = detail.value;
+        if (!user || saving.value || !detailCapabilities.value.manageAccess) return;
+        if (!detailChecklistComplete.value) {
+            showSnackBar({ type: "warning", message: t("Complete all edit checklist items before saving") });
+            return;
+        }
+        saving.value = true;
+        detailError.value = null;
+        try {
+            const response = await api.patch(urlsMap.userDetail(user.id), {
+                status: "ACTIVE",
+                reason: "activate an accepted staff invitation",
+                checklist: USER_EDIT_CHECKS.filter((check) => detailChecklist.value[check.key]).map((check) => check.key),
+                ...(Number.isSafeInteger(user.version) && user.version > 0 ? { baseVersion: user.version } : {}),
+            });
+            showSnackBar({
+                type: "primary",
+                message: response.status === 202 ? t("Activation submitted for checker approval.") : t("User updated"),
+            });
+            detailOpen.value = false;
+            refreshAll();
+        } catch (e) {
+            const message = extractApiErrorMessage(e);
+            detailError.value = message;
+            showSnackBar({ type: "error", message });
+        } finally {
+            saving.value = false;
+        }
     };
 
     const saveDetail = async () => {
@@ -653,6 +688,27 @@ const UsersPage = dc(() => {
             sortKey: "status",
             value: (row) => row.status,
             Value: ({ row }: { row: UserRow }) => <StatusBadge status={row.status} toneOverride={statusTone(row.status) === "error" ? "danger" : (statusTone(row.status) as any)} />,
+        },
+        {
+            key: "invitation",
+            label: "Invitation",
+            value: (row) => (row.status === "INVITED" ? (row.invitationAccepted ? "Accepted" : "Sent") : ""),
+            Value: ({ row }: { row: UserRow }) =>
+                row.status === "INVITED" ? (
+                    <ThemedView style={{ gap: "2px" }}>
+                        <StatusBadge
+                            status={row.invitationAccepted ? "ACCEPTED" : "SENT"}
+                            label={row.invitationAccepted ? t("Accepted") : t("Invitation sent")}
+                            toneOverride={row.invitationAccepted ? "success" : "warning"}
+                            showDot={false}
+                        />
+                        {row.invitationAccepted && (
+                            <ThemedText style={{ fontSize: "10px", opacity: 0.6 }}>{t("Awaiting activation")}</ThemedText>
+                        )}
+                    </ThemedView>
+                ) : (
+                    <ThemedText style={{ fontSize: "11px", opacity: 0.55 }}>—</ThemedText>
+                ),
         },
         {
             key: "authorities",
@@ -946,6 +1002,11 @@ const UsersPage = dc(() => {
                                 { label: t("MFA required"), value: detail.value.mfaRequired ? t("Yes") : t("No") },
                                 { label: t("Maker"), value: detail.value.isMaker ? t("Yes") : t("No") },
                                 { label: t("Checker"), value: detail.value.isChecker ? t("Yes") : t("No") },
+                                {
+                                    label: t("Invitation"),
+                                    value: detail.value.invitationAccepted ? t("Accepted") : t("Invitation sent"),
+                                },
+                                { label: t("Password"), value: detail.value.passwordSet ? t("Password set") : t("Password not set") },
                                 { label: t("Created"), value: formatDateTime(detail.value.createdAt) },
                                 { label: t("Invitation expires"), value: formatDateTime(detail.value.invitationExpiresAt) },
                             ]}
@@ -965,7 +1026,39 @@ const UsersPage = dc(() => {
                             </PgButton>
                         </ThemedView>
 
-                        {detail.value.status === "INVITED" && detailCapabilities.value.manageAccess && (
+                        {detail.value.status === "INVITED" && detail.value.invitationAccepted && (
+                            <PgAlert tone="info" density="compact">
+                                <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>{t("Invitation accepted")}</ThemedText>
+                                <ThemedText style={{ fontSize: "11px", opacity: 0.75 }}>
+                                    {t("The invitee set a password. A different security administrator must approve activation.")}
+                                </ThemedText>
+                                {detailCapabilities.value.manageAccess && (
+                                    <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                                        <FormChecklist
+                                            checks={[...USER_EDIT_CHECKS]}
+                                            modelValue={detailChecklist.value}
+                                            onUpdate:modelValue={(value: Record<string, boolean>) => (detailChecklist.value = value)}
+                                            show={showChecklists}
+                                            title={t("Activation checklist")}
+                                            complete={detailChecklistComplete.value}
+                                            incompleteMessage={t("Complete all edit checklist items before saving")}
+                                        />
+                                        <PgButton
+                                            size="small"
+                                            color="primary"
+                                            variant="flat"
+                                            loading={saving.value}
+                                            disabled={!detailChecklistComplete.value}
+                                            onClick={() => void requestActivation()}
+                                        >
+                                            {t("Request activation")}
+                                        </PgButton>
+                                    </div>
+                                )}
+                            </PgAlert>
+                        )}
+
+                        {detail.value.status === "INVITED" && !detail.value.invitationAccepted && detailCapabilities.value.manageAccess && (
                             <PgAlert tone="warning" density="compact">
                                 {t("Invitation pending: the invitee has not set a password yet")}
                                 <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>

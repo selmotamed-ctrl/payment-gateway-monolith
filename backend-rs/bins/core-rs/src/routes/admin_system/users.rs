@@ -61,6 +61,8 @@ const USER_SELECT: &[&str] = &[
     "u.is_maker AS is_maker",
     "u.is_checker AS is_checker",
     "u.mfa_required AS mfa_required",
+    "(u.password_hash IS NOT NULL) AS password_set",
+    "(u.password_hash IS NOT NULL AND u.invitation_token_hash IS NULL) AS invitation_accepted",
     "u.invitation_expires_at AS invitation_expires_at",
     "u.created_at AS created_at",
     "u.updated_at AS updated_at",
@@ -97,6 +99,12 @@ fn user_row(row: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
     let mfa_required: bool = row
         .try_get("mfa_required")
         .map_err(crate::routes::common::database_error)?;
+    let password_set: bool = row
+        .try_get("password_set")
+        .map_err(crate::routes::common::database_error)?;
+    let invitation_accepted: bool = row
+        .try_get("invitation_accepted")
+        .map_err(crate::routes::common::database_error)?;
     let invitation_expires_at: Option<NaiveDateTime> = row
         .try_get("invitation_expires_at")
         .map_err(crate::routes::common::database_error)?;
@@ -128,6 +136,8 @@ fn user_row(row: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
         "isMaker": is_maker,
         "isChecker": is_checker,
         "mfaRequired": mfa_required,
+        "passwordSet": password_set,
+        "invitationAccepted": invitation_accepted,
         "invitationExpiresAt": iso_or_null(invitation_expires_at),
         "createdAt": iso(created_at),
         "updatedAt": iso(updated_at),
@@ -208,7 +218,8 @@ pub async fn list_users(state: &AppState, request: &HttpRequest) -> Result<Value
 /// `GET /internal/admin/users/summary`.
 pub async fn users_summary(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
     let rows = sqlx::query(
-        "SELECT role::text AS role, status::text AS status, is_maker, is_checker
+        "SELECT role::text AS role, status::text AS status, is_maker, is_checker,
+                (password_hash IS NOT NULL AND invitation_token_hash IS NULL) AS invitation_accepted
            FROM users
           WHERE merchant_id IS NULL",
     )
@@ -220,6 +231,7 @@ pub async fn users_summary(state: &AppState, _request: &HttpRequest) -> Result<V
     let mut makers = 0i64;
     let mut checkers = 0i64;
     let mut four_eyes = 0i64;
+    let mut activation_pending = 0i64;
     for row in &rows {
         let role: String = row
             .try_get("role")
@@ -233,6 +245,12 @@ pub async fn users_summary(state: &AppState, _request: &HttpRequest) -> Result<V
         let is_checker: bool = row
             .try_get("is_checker")
             .map_err(crate::routes::common::database_error)?;
+        let invitation_accepted: bool = row
+            .try_get("invitation_accepted")
+            .map_err(crate::routes::common::database_error)?;
+        if status == "INVITED" && invitation_accepted {
+            activation_pending += 1;
+        }
         let role_count = by_role.get(&role).and_then(Value::as_i64).unwrap_or(0) + 1;
         by_role.insert(role, json!(role_count));
         let status_count = by_status.get(&status).and_then(Value::as_i64).unwrap_or(0) + 1;
@@ -253,6 +271,7 @@ pub async fn users_summary(state: &AppState, _request: &HttpRequest) -> Result<V
             "total": rows.len(),
             "active": count("ACTIVE"),
             "invited": count("INVITED"),
+            "activationPending": activation_pending,
             "suspended": count("SUSPENDED"),
             "disabled": count("DISABLED"),
             "makers": makers,
@@ -477,9 +496,11 @@ pub async fn user_detail(
     let row = sqlx::query(
         "SELECT u.id, u.created_at, u.updated_at, u.merchant_id, u.email, u.phone,
                 u.role::text AS role, u.authorities_map, u.app_scope_ids, u.is_maker,
-                u.is_checker, u.mfa_required, u.status::text AS status, u.invited_by,
-                u.invitation_expires_at, u.academy_progress_json, u.last_activity_at,
-                u.sessions_invalid_before, inviter.email AS invited_by_email
+                u.is_checker, u.mfa_required, (u.password_hash IS NOT NULL) AS password_set,
+                (u.password_hash IS NOT NULL AND u.invitation_token_hash IS NULL) AS invitation_accepted,
+                u.status::text AS status, u.invited_by, u.invitation_expires_at,
+                u.academy_progress_json, u.last_activity_at, u.sessions_invalid_before,
+                inviter.email AS invited_by_email
            FROM users u
            LEFT JOIN users inviter ON inviter.id = u.invited_by
           WHERE u.id = $1",
@@ -525,6 +546,12 @@ pub async fn user_detail(
         .map_err(crate::routes::common::database_error)?;
     let mfa_required: bool = row
         .try_get("mfa_required")
+        .map_err(crate::routes::common::database_error)?;
+    let password_set: bool = row
+        .try_get("password_set")
+        .map_err(crate::routes::common::database_error)?;
+    let invitation_accepted: bool = row
+        .try_get("invitation_accepted")
         .map_err(crate::routes::common::database_error)?;
     let status: String = row
         .try_get("status")
@@ -720,6 +747,8 @@ pub async fn user_detail(
         "isMaker": is_maker,
         "isChecker": is_checker,
         "mfaRequired": mfa_required,
+        "passwordSet": password_set,
+        "invitationAccepted": invitation_accepted,
         "status": status,
         "invitedById": invited_by,
         "invitedByEmail": invited_by_email,

@@ -5,6 +5,7 @@ const summary: UserSummary = {
     total: 29,
     active: 19,
     invited: 9,
+    activationPending: 2,
     suspended: 0,
     disabled: 1,
     makers: 17,
@@ -37,11 +38,17 @@ describe("admin user summary cards", () => {
             "total",
             "active",
             "invited",
+            "activation",
             "suspended",
             "disabled",
             "makers",
             "checkers",
         ]);
+        expect(items.find((item) => item.key === "activation")).toMatchObject({
+            label: "Activation pending",
+            value: "2",
+            badgeTone: "warning",
+        });
         expect(items.find((item) => item.key === "total")?.value).toBe("29");
         expect(items.find((item) => item.key === "makers")?.value).toBe("17");
     });

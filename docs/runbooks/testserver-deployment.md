@@ -176,9 +176,17 @@ roles, MFA off, maker + checker and the full admin authority set.
 | :--- | :--- |
 | Admin | `alaa@pg.dev`, `ayoub@pg.dev`, `moatasem@pg.dev`, `salem@pg.dev` |
 | Admin (security) | `security@pg.dev` (`SECURITY_ADMIN`, MFA off; created with `core-rs admin create --no-mfa`) |
+| Admin (security checker) | `security-checker@pg.dev` (`SECURITY_ADMIN`, MFA off; the different checker for user activation and MFA-disabling approvals) |
 | Admin (dev) | `dev-admin@payment-gateway.local`, `dev-checker@payment-gateway.local` |
 | Merchant | `dev-merchant@payment-gateway.local` |
 | Fake Rails tester | `tester_admin` (same dev password) |
+
+Staff invitations keep the four-eyes rule: accepting an invitation stores the invitee's own
+password and optional phone and clears the invitation token, but the account stays `INVITED`
+until a **different** `SECURITY_ADMIN` approves activation. The Admin Users screen shows
+`Invitation accepted`, `Password set` and `Activation pending`; use **Request activation** or set
+the status to `ACTIVE` in the access form, then approve the resulting request as
+`security-checker@pg.dev`. Resending the invitation is only offered before acceptance.
 
 ## Known test-environment caveats
 
