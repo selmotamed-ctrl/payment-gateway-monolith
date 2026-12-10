@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { dc } from "@/utils/dc";
 import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
@@ -50,7 +50,6 @@ const ROLE_CHECKS = [
     { key: "SOD_WARNINGS_REVIEWED", label: "Segregation-of-duties warnings reviewed" },
     { key: "AUTHORITY_CONFIRMED", label: "Authority to grant these permissions confirmed" },
 ] as const;
-
 const slugify = (value: string) =>
     value
         .trim()
@@ -147,11 +146,13 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
         if (role.value.defaultIsMaker !== isMaker.value) changes.defaultIsMaker = isMaker.value;
         if (role.value.defaultIsChecker !== isChecker.value) changes.defaultIsChecker = isChecker.value;
         if (role.value.name !== name.value) changes.name = name.value;
+        if (role.value.slug !== slug.value) changes.slug = slug.value;
         if (role.value.description !== description.value) changes.description = description.value;
         return changes;
     });
 
     const checklistComplete = computed(() => ROLE_CHECKS.every((check) => checklist.value[check.key]));
+    const roleChecks = computed(() => ROLE_CHECKS.map((check) => ({ key: check.key, label: t(check.label) })));
 
     const load = async () => {
         loading.value = true;
@@ -171,7 +172,17 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                 authorities.value = [...detail.authorities];
                 baseline.value = [...detail.authorities];
             } else {
+                role.value = null;
                 templateId.value = null;
+                name.value = "";
+                slug.value = "";
+                slugTouched.value = false;
+                description.value = "";
+                track.value = "";
+                isMaker.value = false;
+                isChecker.value = false;
+                authorities.value = [];
+                baseline.value = [];
             }
         } catch (caught) {
             error.value = extractApiErrorMessage(caught);
@@ -180,6 +191,17 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
         }
     };
 
+    watch(
+        () => props.roleId,
+        () => {
+            activeTab.value = "authorities";
+            notice.value = null;
+            error.value = "";
+            reason.value = "";
+            checklist.value = {};
+            void load();
+        },
+    );
     const applyTemplate = (id: string | null) => {
         templateId.value = id;
         if (!id) return;
@@ -259,6 +281,9 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                 checklist.value = {};
                 showSnackBar({ type: "success", message: t("Pending approval") });
             } else if (role.value) {
+                if (!role.value.isSystem && slug.value && slug.value !== role.value.slug) {
+                    payload.slug = slug.value;
+                }
                 payload.baseVersion = role.value.version;
                 const result = await patchRole(role.value.id, payload);
                 notice.value = result;
@@ -512,8 +537,9 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
 
                 {editing.value && role.value ? (
                     <PgSegmentedTabs
-                        items={tabs.value}
+                        tabs={tabs.value}
                         modelValue={activeTab.value}
+                        ariaLabel={t("Role workspace")}
                         onUpdate:modelValue={(value: string) => (activeTab.value = value as "authorities" | "users" | "audit")}
                     />
                 ) : null}
@@ -536,7 +562,7 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                                                 slugTouched.value = true;
                                                 slug.value = value;
                                             }}
-                                            disabled={formDisabled.value || editing.value}
+                                            disabled={formDisabled.value || Boolean(editing.value && role.value?.isSystem)}
                                         />
                                     </FormField>
                                     <FormField label={t("Default governance track")}>
@@ -665,7 +691,7 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                             />
                         </FormField>
                         <FormChecklist
-                            checks={[...ROLE_CHECKS]}
+                            checks={roleChecks.value}
                             modelValue={archiveChecklist.value}
                             onUpdate:modelValue={(value: Record<string, boolean>) => (archiveChecklist.value = value)}
                             title={t("Change review")}

@@ -12191,7 +12191,8 @@
     "authn": "session",
     "authorities": [
       "user:write",
-      "security:write"
+      "security:write",
+      "role:assign"
     ],
     "merchantScope": "not_applicable",
     "mfa": "not_required",
@@ -12211,7 +12212,8 @@
     "authn": "session",
     "authorities": [
       "user:write",
-      "security:write"
+      "security:write",
+      "role:assign"
     ],
     "merchantScope": "not_applicable",
     "mfa": "not_required",

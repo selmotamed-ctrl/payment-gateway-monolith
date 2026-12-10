@@ -88,7 +88,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1154 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 918 | 6 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1494 | 11 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1504 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 491 | 15 |
@@ -138,7 +138,7 @@
 | `backend-rs/crates/pg-domain-gov/src/error.rs` | 224 | 2 |
 | `backend-rs/crates/pg-domain-gov/src/lib.rs` | 88 | 2 |
 | `backend-rs/crates/pg-domain-gov/src/states.rs` | 501 | 5 |
-| `backend-rs/crates/pg-domain-gov/src/subject.rs` | 638 | 6 |
+| `backend-rs/crates/pg-domain-gov/src/subject.rs` | 639 | 6 |
 | `backend-rs/crates/pg-domain-gov/src/subject_v2.rs` | 251 | 1 |
 | `backend-rs/crates/pg-domain-ledger/src/fold.rs` | 175 | 5 |
 | `backend-rs/crates/pg-domain-ledger/src/repair.rs` | 378 | 11 |
@@ -323,8 +323,8 @@
 | `backend-rs/crates/pg-spec-importer/tests/transcript_parity.rs` | 164 | 5 |
 | `backend-rs/crates/pg-types/src/cursor.rs` | 94 | 3 |
 | `backend-rs/crates/pg-types/src/generated/enums.rs` | 8123 | 132 |
-| `backend-rs/crates/pg-types/src/generated/meta.rs` | 1432 | 2 |
-| `backend-rs/crates/pg-types/src/generated/models.rs` | 4553 | 2 |
+| `backend-rs/crates/pg-types/src/generated/meta.rs` | 1459 | 2 |
+| `backend-rs/crates/pg-types/src/generated/models.rs` | 4611 | 2 |
 | `backend-rs/crates/pg-types/src/ids.rs` | 93 | 2 |
 | `backend-rs/crates/pg-types/src/js_number.rs` | 56 | 1 |
 | `backend-rs/crates/pg-types/src/json_order.rs` | 83 | 2 |
@@ -407,7 +407,7 @@
 | `backend-rs/bins/admin-edge/src/error.rs` | 277 | 3 |
 | `backend-rs/bins/admin-edge/src/limits.rs` | 308 | 3 |
 | `backend-rs/bins/admin-edge/src/metrics.rs` | 148 | 4 |
-| `backend-rs/bins/admin-edge/src/routes.rs` | 2636 | 7 |
+| `backend-rs/bins/admin-edge/src/routes.rs` | 2654 | 7 |
 | `backend-rs/bins/admin-edge/src/sandbox.rs` | 274 | 4 |
 | `backend-rs/bins/admin-edge/src/schema.rs` | 1387 | 9 |
 | `backend-rs/bins/admin-edge/src/upload.rs` | 524 | 8 |
@@ -479,7 +479,7 @@
 | `backend-rs/bins/core-rs/src/app.rs` | 121 | 1 |
 | `backend-rs/bins/core-rs/src/auth/sandbox_mirror.rs` | 511 | 4 |
 | `backend-rs/bins/core-rs/src/auth.rs` | 1456 | 11 |
-| `backend-rs/bins/core-rs/src/cli/admin.rs` | 957 | 6 |
+| `backend-rs/bins/core-rs/src/cli/admin.rs` | 1049 | 6 |
 | `backend-rs/bins/core-rs/src/cli/cases.rs` | 341 | 2 |
 | `backend-rs/bins/core-rs/src/cli/comms.rs` | 788 | 6 |
 | `backend-rs/bins/core-rs/src/cli/ledger.rs` | 602 | 6 |
@@ -531,7 +531,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360/support.rs` | 604 | 8 |
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360.rs` | 600 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/approval_actions.rs` | 2895 | 10 |
-| `backend-rs/bins/core-rs/src/routes/admin_operations/approvals.rs` | 1268 | 2 |
+| `backend-rs/bins/core-rs/src/routes/admin_operations/approvals.rs` | 1270 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/onboarding.rs` | 1723 | 1 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/support.rs` | 729 | 3 |
 | `backend-rs/bins/core-rs/src/routes/admin_operations/tests.rs` | 1064 | 15 |
@@ -541,13 +541,14 @@
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/tests.rs` | 1352 | 13 |
 | `backend-rs/bins/core-rs/src/routes/admin_report_engine/writes.rs` | 3928 | 13 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/dashboard.rs` | 555 | 1 |
-| `backend-rs/bins/core-rs/src/routes/admin_system/helpers.rs` | 683 | 10 |
+| `backend-rs/bins/core-rs/src/routes/admin_system/helpers.rs` | 688 | 10 |
+| `backend-rs/bins/core-rs/src/routes/admin_system/roles.rs` | 1450 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/settings.rs` | 1021 | 3 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/storage.rs` | 1123 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/system.rs` | 904 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/users.rs` | 1343 | 4 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/writes.rs` | 998 | 4 |
-| `backend-rs/bins/core-rs/src/routes/admin_system.rs` | 973 | 10 |
+| `backend-rs/bins/core-rs/src/routes/admin_system.rs` | 975 | 10 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml.rs` | 10018 | 30 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml_context.rs` | 916 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/catalog.rs` | 9321 | 22 |
@@ -556,7 +557,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_writes/ops.rs` | 9485 | 20 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/settings.rs` | 3182 | 10 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/spec_importer.rs` | 1279 | 7 |
-| `backend-rs/bins/core-rs/src/routes/admin_writes/users.rs` | 2936 | 14 |
+| `backend-rs/bins/core-rs/src/routes/admin_writes/users.rs` | 3141 | 14 |
 | `backend-rs/bins/core-rs/src/routes/auth.rs` | 154 | 3 |
 | `backend-rs/bins/core-rs/src/routes/auth_v2.rs` | 655 | 2 |
 | `backend-rs/bins/core-rs/src/routes/checkout/academy.rs` | 323 | 4 |
@@ -762,7 +763,7 @@
 | `backend-rs/bins/pgctl/src/preflight.rs` | 844 | 3 |
 | `backend-rs/bins/pgctl/src/provision_exec.rs` | 1349 | 14 |
 | `backend-rs/bins/pgctl/src/redact.rs` | 174 | 5 |
-| `backend-rs/bins/pgctl/src/release/build.rs` | 644 | 4 |
+| `backend-rs/bins/pgctl/src/release/build.rs` | 668 | 4 |
 | `backend-rs/bins/pgctl/src/release/handoff.rs` | 2970 | 14 |
 | `backend-rs/bins/pgctl/src/release/manifest.rs` | 232 | 3 |
 | `backend-rs/bins/pgctl/src/release/sign.rs` | 153 | 2 |
@@ -838,7 +839,7 @@
 | `admin-front/src/pages/system/jobs-outbox/components/__tests__/MonitorTable.test.ts` | 31 | 2 |
 | `admin-front/src/pages/transactions/payloadRows.ts` | 189 | 2 |
 | `admin-front/src/pages/users/__tests__/metrics.test.ts` | 56 | 2 |
-| `admin-front/src/pages/users/__tests__/userAccess.test.ts` | 110 | 4 |
+| `admin-front/src/pages/users/__tests__/userAccess.test.ts` | 132 | 5 |
 | `admin-front/src/state/api/index.ts` | 97 | 1 |
 | `admin-front/src/utils/arabic.ts` | 92 | 1 |
 | `admin-front/src/utils/backupsGuard.ts` | 99 | 2 |
@@ -998,5 +999,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **993**
-- Total literal test declarations: **6478**
+- Total files: **994**
+- Total literal test declarations: **6481**

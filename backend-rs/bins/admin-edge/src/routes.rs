@@ -47,6 +47,13 @@ pub const G_USERS: Guard = rw(
     &["user:write", "security:write"],
     &[],
 );
+/// Role assignment is a narrower permission than the full user-patch surface; core enforces the
+/// field boundary and this guard lets `role:assign` holders reach those PATCH routes.
+pub const G_USERS_ASSIGN: Guard = rw(
+    &["user:read", "security:read"],
+    &["user:write", "security:write", "role:assign"],
+    &[],
+);
 pub const G_KYB: Guard = rw(
     &["kyb:read", "compliance:read"],
     &["kyb:write", "compliance:write"],
@@ -557,7 +564,7 @@ fn users(routes: &mut Vec<Route>) {
             .kind(Kind::Local(Local::UserBulkPatch)),
     );
     routes.push(
-        patch("/users/:id", G_USERS)
+        patch("/users/:id", G_USERS_ASSIGN)
             .params(schemas::user_id_params())
             .body(schemas::user_patch())
             .map(contract::to_core_user_update)
@@ -2432,7 +2439,7 @@ mod tests {
         // (`uploads()`), so the JSON table is the auth routes + forwarding/raw/local routes + the
         // Evolution routes. `POST /auth/refresh` and the staff settlement-fetch route are
         // post-inventory additions.
-        assert_eq!(routes.len(), 433, "route count");
+        assert_eq!(routes.len(), 443, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2574,6 +2581,17 @@ mod tests {
             ("POST", "/approvals/:id/withdraw"),
             ("POST", "/adjustments/:id/reverse"),
             ("GET", "/gateways/:id/wire-logs"),
+            // Access-role and authority governance (2026-12-10).
+            ("GET", "/roles"),
+            ("GET", "/roles/summary"),
+            ("GET", "/roles/export"),
+            ("GET", "/roles/authority-catalog"),
+            ("GET", "/roles/:id"),
+            ("POST", "/roles"),
+            ("PATCH", "/roles/:id"),
+            ("POST", "/roles/:id/archive"),
+            ("DELETE", "/roles/:id"),
+            ("GET", "/authorities/:key/holders"),
         ];
         let raw = include_str!("../../../tests/golden-vectors/route-inventory/edge-routes.json");
         let inventory: Vec<serde_json::Value> =

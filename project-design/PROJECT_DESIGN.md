@@ -3588,7 +3588,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 <a id="coregovernance"></a>
 
-> **Part ID:** `core.governance` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
+> **Part ID:** `core.governance` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
 
 # Governance and Compliance
 
@@ -4495,7 +4495,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `pg-dev-schema-49-2026-12-09`
+> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
 
 # Data Schema and Migrations
 
@@ -4507,7 +4507,7 @@ As-built:
 
 - **schema version 49** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
 - **76 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
-- **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
+- **160 tables** (156 metadata-modelled domain tables plus 4 migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
 
@@ -4717,7 +4717,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 ### Implemented
 
 - Schema 48 with 74 migrations and a boot gate.
-- 157 tables / 153 metadata entries / 131 enums.
+- 160 tables / 156 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (527) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
@@ -4782,6 +4782,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
 
 - 2026-12-09 — additive migration 74 (`20261209120000_approval_single_open_subject`): expires duplicate open approvals, expires stale USER activation requests for active accounts, and installs the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `DRAFT`/`PENDING_REVIEW`/`APPROVED`. `-- pgw:no-transaction` with `CREATE UNIQUE INDEX CONCURRENTLY`; no schema-version bump. The SQL-only allowlist gained the index fingerprint (527).
+- 2026-12-10 — access-role migration kept immutable: `20261210000000_access_roles_and_direct_authorities` remains byte-identical (`dae87720…`) because it is already applied on deployed databases; its two historical findings (`LOCK_TIMEOUT_MISSING`, `CREATE_INDEX_NOT_CONCURRENT`) are now allowed in `db/lint-baseline.json`. `db/schema-snapshot.sql`, `db/schema/introspected.rs`, `crates/pg-types/src/generated/**` and `db/report-schema-catalog.json` were regenerated from a fresh PostgreSQL 18 migration run (160 tables, 156 models, 131 enums; the original single-open access-role index is retained in the snapshot). The deploy engine was hardened so Redis restarts before the TLS `CONFIG SET` (with timeouts) and release archives are extracted with traversable directories. `core-rs migrate lint` (0 failing) and `schema snapshot --check` pass.
 - 2026-12-09 — migrations 75–76 and schema 49: migration 75 (`20261210000000_access_roles_and_direct_authorities`) added `access_roles`, `access_role_authorities`, `user_access_roles`, and `users.{direct,denied}_authorities` with lossless backfill while `meta.rs` bumped `REQUIRED_SCHEMA_VERSION = 49`; migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to `49` without modifying the immutable migration 75 script.
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 
@@ -8057,7 +8058,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 <a id="admin-uisystem"></a>
 
-> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
+> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
 
 # Admin UI System
 
@@ -8272,7 +8273,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
 
 # Admin Route and Page Catalog
 
@@ -8471,7 +8472,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 ## 10. Change history
 
-- 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
+- 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): replaced unsupported `header.actions` on the Roles table with `@pg/ui` `TableRowActions` (Inspect, Edit role, Duplicate as template, Assigned users, Open approval, Archive/Unarchive reason modal, Delete confirmation), wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
 - 2026-12-02 — Current document: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
 - 2026-11-27 — Admin route count/tables refreshed after the `@pg/ui` and detail-page fixes.
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.
@@ -12576,7 +12577,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `access-roles-release-deploy-2026-12-10`
 
 # Deployment Pipeline
 
@@ -13022,6 +13023,7 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-06: **remaining-gaps phase 1.** `UpCheckpoints` carries a fingerprint of the effective config, source, `--only`/`--nodes` and PKI rotation; a mismatch or a pre-fingerprint file resets completed stages, and fresh/force-fresh always reset. `--allow-migration-without-backup` logs the failure instead of blocking, with a production guard. `SSH_ALLOWED_CIDRS` is a first-class SSH-only allowlist (fallback `LAN_ALLOWED_CIDRS`); firewall and validation use it, while LAN vhosts keep the LAN list. The workflow restores `DEPLOY_KNOWN_HOSTS` into a 0600 job-local store and only uses `--accept-new-host-keys` when the store is absent.
 - 2026-12-05: **manual GitHub Actions fresh deploy.** Added `.github/workflows/fresh.yml` (`Fresh deploy`, `workflow_dispatch` only): it writes `deploy/deploy.env` from the `DEPLOY_ENV` secret and `~/.ssh/deploy_key` from the `SSH_KEY` secret (both 0600, CRLF/BOM stripped, key validated with `ssh-keygen -y`), installs Rust 1.100.1, Bun 1.4.5 and `zstd`, caches Bun installs, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio`, and runs `./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes --skip-build` with prebuilt binaries. Optional `skip_preflight` / `skip_watch` inputs map to the corresponding `pgctl up` flags; a `fresh-deploy` concurrency group serialises destructive runs; an `if: always()` step removes the SSH key, env file, state store and host pins; secrets are never echoed. The production `--i-know-what-i-am-doing` guard is unchanged.
 - 2026-12-05: **first fully successful hosted fresh run.** Run `47543618338` on `76f03d58` finished 14/14 in 1671 s. The stack had 14,885 synthetic attempts, all Live/Sandbox cores/edges/Fake Rails healthy, public admin/merchant/checkout 200, admin login 200, and the backup overview healthy with a full 43.6 MB backup PASSED (local repository + shared object vault). The run exposed and fixed four generated-config defects: PgBouncer needs plaintext credentials for the PostgreSQL SCRAM handshake; the pooled owner rule must be `verify-ca` like the app rule; the Redis ACL verification must read the ACL file instead of `ACL LIST`; and the co-located backup daemon needs loopback PostgreSQL plus `pg_hba` replication lines for its local WAL stream.
+- 2026-12-10: **role/authority release deployment hardening.** Verified `v0.1.0-21ce9a0e-dirty` to the single-host test server with `--update --rotate-certs` after preserving the generated DB/KMS/Redis/KEK/backup secrets from the target and rotating the explicit app credentials plus the internal CA/leaves. Fixed two generated-script defects exposed by the run: `redis_apply_script` now restarts Redis before the TLS `CONFIG SET` and wraps every `redis-cli` probe in `timeout` (the old order hung against the previous leaf during `--rotate-certs`), and `release::build` makes the staging tree traversable (`0755` directories, world-readable files) before creating the archive (extracted releases were `0754`, causing `203/EXEC` for `pg-object-storage-daemon` and other service users). Result: 16/16 fleet verify, all four portals 200, admin/UAT/Fake Rails old passwords 401 and new passwords 200, catalog 54 authorities/10 groups, 7 system roles, reverse lookup 200.
 - 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`. Without them the core refused the seeded Fake Rails base URLs (`Only HTTPS URLs are allowed`), all routes stayed `OPEN_BREAKER` and the checkout had no visible rails even though Fake Rails itself was healthy. Together with the Fake Rails `GET /rails/<gateway>` 200 probe and the executor's `allowed_hosts: None` Fake Rails scoping, this restored the live checkout to 9 visible rails and a successful end-to-end payment. A `service_env` unit test covers the HTTP test case and the host list.
 
 ---

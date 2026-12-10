@@ -82,6 +82,7 @@ layout classes that existed before the migration.
 | `PgApiAutocomplete` | Async/debounced server search using `PgUiConfig.api`. |
 | `PgDateInput` / `PgDateRangeInput` / `VDateInput` | Typed `YYYY-MM-DD`, calendar grid, month jump, min/max, today, clear, range presets (`Today`, 7/30 days, this/last month, YTD). `sheet` (`"auto"` default, `true`/`"always"`, `false`/`"never"`): on phones (`PG_SHEET_MEDIA_QUERY`: ≤640 px, or a coarse pointer ≤520 px tall) the panel becomes a bottom sheet with a scrim, swipe-down grab handle, 44 px day cells, horizontal preset chips, Start/End endpoint selector (range) and full-width actions; the single input turns read-only with `inputmode="none"` so no virtual keyboard covers the calendar. Desktop popover unchanged. |
 | `PgCheckbox` / `VCheckbox` | 2026 animated check, indeterminate, `variant="card"` safeguard row. |
+| `PgAuthorityMatrix` | Grouped role/user authority picker. `mode="role"` grants authority bundles; `mode="user"` supports inherited-from-role provenance, direct grants and direct deny overrides. Search, level/state filters, expand/collapse, technical-key toggle, SoD warnings, optimistic `+ Added`/`− Removed` badges and escalation locks (`grantableKeys`). |
 | `PgChoice` | Accessible radio/checkbox card used by exams, labs and safeguard lists. The native control lives inside the package. |
 | `PgSwitch`, `PgRadioGroup`, `PgRadio` | Tactile switch and radio group. |
 | `PgFileUpload` / `VFileInput` | Drag-and-drop, file pills, accept/max size validation. |
@@ -122,6 +123,7 @@ layout classes that existed before the migration.
 | `PgMetaPill`, `PgStatusBadge`, `PgChip` | Pills and removable chips. |
 | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter` | Shared 48 px data table, toolbar, filters, pagination, row context menu and XLSX hook. |
 | `PgFormChecklist`, `PgSummaryExportCard` | Maker-checker checklist and summary/export card. |
+| `PgAuthorityDiff` | Human-readable access diff for role/user approvals: blast-radius banner, role before/after, grouped granted/revoked authorities, direct deny changes, governance fields and SoD warnings. |
 | `JsonDiffViewer`, `JsonValueList`, `JsonValueCell` | Human-readable RFC-6902/compare/payload diffs. |
 | `PgAuthorityDiff` | Visualizes authority and role changes between two RBAC snapshots (added, denied/removed, inherited via roles, and SoD flags) for approval drawers and pre-submit previews. |
 

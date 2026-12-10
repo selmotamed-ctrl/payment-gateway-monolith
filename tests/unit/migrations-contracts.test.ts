@@ -84,14 +84,14 @@ describe("Schema v49 migration contracts", () => {
         expect(sql).toContain('WHERE "revoked" = false');
     });
 
-    test("the generated schema catalog and snapshot agree on version 48 and 153 models", () => {
+    test("the generated schema catalog and snapshot agree on version 49 and 156 models", () => {
         const catalog = readJson<{
             schemaVersion: number;
             models: Array<{ name: string; table: string }>;
             enums: Array<{ name: string }>;
         }>("backend-rs/db/report-schema-catalog.json");
-        expect(catalog.schemaVersion).toBe(48);
-        expect(catalog.models).toHaveLength(153);
+        expect(catalog.schemaVersion).toBe(49);
+        expect(catalog.models).toHaveLength(156);
         expect(catalog.enums.length).toBe(131);
 
         const snapshot = read("backend-rs/db/schema-snapshot.sql");
@@ -115,14 +115,14 @@ describe("Schema v49 migration contracts", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
         expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 49;");
         expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 49;");
-        expect(meta).toContain("assert_eq!(TABLES.len(), 153);");
+        expect(meta).toContain("assert_eq!(TABLES.len(), 156);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");
         expect(history).toContain(`${MIGRATION_NAMES.length},`);
         expect(history).toContain(`"${LAST_MIGRATION}"`);
 
         const schemaCheck = read("backend-rs/bins/core-rs/src/migrate/schema_check.rs");
-        expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 153);");
+        expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 156);");
     });
 
     test("runtime reliability migration adds the attempt detail and inbound lease columns", () => {

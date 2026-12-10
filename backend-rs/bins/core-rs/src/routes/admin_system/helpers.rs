@@ -395,7 +395,10 @@ pub fn approval_domain(subject_type: &str) -> &'static str {
                 "ROUTE_HEALTH_OVERRIDE",
             ],
         ),
-        ("SECURITY", &["USER", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"]),
+        (
+            "SECURITY",
+            &["USER", "ACCESS_ROLE", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"],
+        ),
         (
             "SETTINGS",
             &[
@@ -449,6 +452,7 @@ pub fn normalize_approval_subject_type(value: &str) -> String {
         "VELOCITYRULE" => "VELOCITY_RULE",
         "CASHOUTREQUEST" => "CASHOUT_REQUEST",
         "CREDENTIALSET" => "CREDENTIAL_SET",
+        "ACCESSROLE" => "ACCESS_ROLE",
         "POSTERMINAL" => "POS_TERMINAL",
         _ => return normalized,
     }
@@ -630,6 +634,7 @@ mod tests {
         assert_eq!(approval_domain("JoinRequest"), "ONBOARDING");
         assert_eq!(approval_domain("POS_TERMINAL"), "MERCHANT");
         assert_eq!(approval_domain("cashout-request"), "FINANCE");
+        assert_eq!(approval_domain("AccessRole"), "SECURITY");
         assert_eq!(approval_domain("UNKNOWN_THING"), "OTHER");
     }
 

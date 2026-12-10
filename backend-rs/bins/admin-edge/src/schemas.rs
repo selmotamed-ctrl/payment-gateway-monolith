@@ -3248,7 +3248,7 @@ fn role_checklist() -> Schema {
             "SOD_WARNINGS_REVIEWED",
             "AUTHORITY_CONFIRMED",
         ]),
-        0,
+        1,
         10,
     )
 }
@@ -3272,6 +3272,7 @@ pub fn role_create() -> Schema {
 pub fn role_patch() -> Schema {
     object()
         .opt("name", text(2, 120))
+        .opt("slug", pattern(2, 64, "^[a-z0-9][a-z0-9_-]{1,63}$"))
         .null_opt("description", text(0, 1000))
         .null_opt("governanceTrack", admin_role())
         .opt("defaultIsMaker", boolean())

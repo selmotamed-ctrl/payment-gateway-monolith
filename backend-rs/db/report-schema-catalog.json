@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 48,
+  "schemaVersion": 49,
   "models": [
     {
       "name": "Merchant",
@@ -435,6 +435,18 @@
           "column": "last_activity_at",
           "type": "datetime",
           "nullable": true
+        },
+        {
+          "name": "directAuthorities",
+          "column": "direct_authorities",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "deniedAuthorities",
+          "column": "denied_authorities",
+          "type": "json",
+          "nullable": false
         }
       ]
     },
@@ -13310,6 +13322,151 @@
           "column": "created_at",
           "type": "datetime",
           "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "AccessRoleAuthority",
+      "table": "access_role_authorities",
+      "fields": [
+        {
+          "name": "roleId",
+          "column": "role_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "authorityKey",
+          "column": "authority_key",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "AccessRole",
+      "table": "access_roles",
+      "fields": [
+        {
+          "name": "id",
+          "column": "id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "slug",
+          "column": "slug",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "column": "name",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "description",
+          "column": "description",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "governanceTrack",
+          "column": "governance_track",
+          "type": "enum",
+          "nullable": true,
+          "enum": "UserRole"
+        },
+        {
+          "name": "defaultIsMaker",
+          "column": "default_is_maker",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "defaultIsChecker",
+          "column": "default_is_checker",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "isSystem",
+          "column": "is_system",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "status",
+          "column": "status",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "version",
+          "column": "version",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "createdBy",
+          "column": "created_by",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "updatedBy",
+          "column": "updated_by",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updatedAt",
+          "column": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "UserAccessRole",
+      "table": "user_access_roles",
+      "fields": [
+        {
+          "name": "userId",
+          "column": "user_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "roleId",
+          "column": "role_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "assignedAt",
+          "column": "assigned_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "assignedBy",
+          "column": "assigned_by",
+          "type": "uuid",
+          "nullable": true
         }
       ]
     }

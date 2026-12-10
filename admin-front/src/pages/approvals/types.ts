@@ -34,6 +34,9 @@ export type ApprovalSubjectContext = Record<string, unknown> & {
     displayName?: string;
     email?: string;
     role?: string;
+    name?: string;
+    slug?: string;
+    governanceTrack?: unknown;
     status?: string;
     kybStatus?: string;
     riskTier?: string;
@@ -41,6 +44,9 @@ export type ApprovalSubjectContext = Record<string, unknown> & {
     passwordSet?: boolean;
     invitationAccepted?: boolean;
     authoritiesMap?: unknown;
+    directAuthorities?: unknown;
+    deniedAuthorities?: unknown;
+    assignedRoles?: unknown;
     merchant?: { id?: string; tradeName?: string; legalName?: string } | null;
 };
 

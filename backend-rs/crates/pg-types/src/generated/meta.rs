@@ -1403,6 +1403,33 @@ pub const TABLES: &[TableMeta] = &[
         json_nullable_columns: &[],
         default_now_columns: &["created_at"],
     },
+    TableMeta {
+        model: "AccessRoleAuthority",
+        table: "access_role_authorities",
+        id_column: "role_id,authority_key",
+        id_kind: IdKind::None,
+        updated_at_column: None,
+        json_nullable_columns: &[],
+        default_now_columns: &["created_at"],
+    },
+    TableMeta {
+        model: "AccessRole",
+        table: "access_roles",
+        id_column: "id",
+        id_kind: IdKind::UuidV7,
+        updated_at_column: Some("updated_at"),
+        json_nullable_columns: &[],
+        default_now_columns: &["created_at", "updated_at"],
+    },
+    TableMeta {
+        model: "UserAccessRole",
+        table: "user_access_roles",
+        id_column: "user_id,role_id",
+        id_kind: IdKind::None,
+        updated_at_column: None,
+        json_nullable_columns: &[],
+        default_now_columns: &["assigned_at"],
+    },
 ];
 
 #[cfg(test)]
@@ -1418,7 +1445,7 @@ mod tests {
 
     #[test]
     fn table_metadata_is_unique() {
-        assert_eq!(TABLES.len(), 153);
+        assert_eq!(TABLES.len(), 156);
         let mut table_names = TABLES.iter().map(|entry| entry.table).collect::<Vec<_>>();
         table_names.sort_unstable();
         table_names.dedup();

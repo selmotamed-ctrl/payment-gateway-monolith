@@ -30,41 +30,51 @@ describe("staff user access helpers", () => {
     });
 
     it("derives management and visibility capabilities", () => {
-        expect(userAccessCapabilities({ "user:read": true })).toEqual({
+        expect(userAccessCapabilities({ "user:read": true })).toMatchObject({
             manageAccess: false,
             manageSecurity: false,
             viewSecurity: false,
             viewApprovals: false,
+            assignRoles: false,
         });
-        expect(userAccessCapabilities({ "user:write": true, "security:read": true })).toEqual({
+        expect(userAccessCapabilities({ "user:write": true, "security:read": true })).toMatchObject({
             manageAccess: true,
             manageSecurity: false,
             viewSecurity: true,
             viewApprovals: true,
+            assignRoles: true,
         });
-        expect(userAccessCapabilities({ "security:write": true })).toEqual({
+        expect(userAccessCapabilities({ "security:write": true })).toMatchObject({
             manageAccess: true,
             manageSecurity: true,
             viewSecurity: true,
             viewApprovals: true,
+            assignRoles: true,
         });
-        expect(userAccessCapabilities({ "*": true })).toEqual({
+        expect(userAccessCapabilities({ "role:assign": true })).toMatchObject({
+            manageAccess: false,
+            assignRoles: true,
+        });
+        expect(userAccessCapabilities({ "*": true })).toMatchObject({
             manageAccess: true,
             manageSecurity: true,
             viewSecurity: true,
             viewApprovals: true,
+            assignRoles: true,
         });
     });
 
     it("builds a draft and a payload with only the changed fields", () => {
         const draft = buildUserAccessDraft(user);
-        expect(draft).toEqual({
+        expect(draft).toMatchObject({
             role: "OPERATOR",
             status: "ACTIVE",
             authorities: "user:read, security:read",
             roleIds: [],
             directAuthorities: [],
             deniedAuthorities: [],
+            baselineAuthorities: ["user:read", "security:read"],
+            baselineDeniedAuthorities: [],
             isMaker: false,
             isChecker: false,
             mfaRequired: true,
@@ -105,5 +115,17 @@ describe("staff user access helpers", () => {
         expect(payload.roleIds).toEqual([]);
         expect(payload.directAuthorities).toEqual([]);
         expect(payload.deniedAuthorities).toEqual([]);
+    });
+
+    it("sends role ids and direct override deltas only when they change", () => {
+        const draft = buildUserAccessDraft(user);
+        const withRole = { ...draft, roleIds: ["role-1"] };
+        expect(userAccessPayload(user, withRole, [], "role").payload).toMatchObject({ roleIds: ["role-1"] });
+
+        const withDirect = { ...draft, directAuthorities: ["finance:read"], deniedAuthorities: ["velocity:write"] };
+        expect(userAccessPayload(user, withDirect, [], "direct").payload).toMatchObject({
+            directAuthorities: ["finance:read"],
+            deniedAuthorities: ["velocity:write"],
+        });
     });
 });

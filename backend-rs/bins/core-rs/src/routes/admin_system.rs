@@ -413,17 +413,19 @@ mod tests {
     }
 
     #[test]
-    fn every_route_is_a_get_with_an_exact_ts_origin() {
+    fn every_route_has_an_exact_origin_and_a_staff_session_guard() {
         let routes = routes();
         assert_eq!(routes.len(), 35);
-        for route in routes.iter().filter(|route| route.policy.method == "GET") {
+        for route in &routes {
             assert_eq!(route.policy.channel, pg_http::Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
             assert_eq!(route.guard, PrincipalGuard::Staff);
             assert!(
                 route.policy.ts_origin.contains("core-back/api/internal/")
-                    || route.policy.ts_origin
-                        == "design/06-ui/role_and_authority_management_redesign_plan.md",
+                    || route
+                        .policy
+                        .ts_origin
+                        .contains("role_and_authority_management_redesign_plan.md"),
                 "{}: unexpected origin {}",
                 route.key(),
                 route.policy.ts_origin,

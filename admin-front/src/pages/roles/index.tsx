@@ -21,9 +21,9 @@ import {
     PgAuthorityMatrix,
     SlideOverDrawer,
     ApiTable,
+    TableRowActions,
 } from "@pg/ui";
 import type { MetricItem, TableHeader } from "@pg/ui";
-import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
@@ -36,6 +36,7 @@ import {
     deleteRole,
     fetchAuthorityHolders,
     fetchRole,
+    fetchRoleExport,
     fetchRoleSummary,
     loadRoles,
     type AuthorityCatalog,
@@ -54,7 +55,8 @@ type TableHook = {
 
 type CompareMode = "inspect" | "compare" | "holders" | null;
 
-const systemLabel = (role: Role) => (role.isSystem ? "System" : "Custom");
+const systemLabel = (role: Role, t: (key: string) => string) =>
+    role.isSystem ? t("System") : t("Custom");
 const TRACKS = ["GATEWAY_ADMIN", "SECURITY_ADMIN", "FINANCE", "OPERATOR", "COMPLIANCE", "MLRO", "SUPPORT"];
 const ARCHIVE_CHECKS = [
     { key: "SCOPE_VERIFIED", label: "Role scope and use case verified" },
@@ -228,7 +230,7 @@ const RolesPage = dc(() => {
 
     const exportMatrix = async () => {
         try {
-            const rows = await api.get(urlsMap.rolesExport).then((response) => response.data.rows as Record<string, unknown>[]);
+            const rows = await fetchRoleExport();
             const lines = ["role,slug,type,governance_track,status,version,authorities"];
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
             for (const row of rows) {
@@ -328,7 +330,7 @@ const RolesPage = dc(() => {
         {
             key: "type",
             label: t("Type"),
-            value: (row) => systemLabel(row),
+            value: (row) => systemLabel(row, t),
         },
         {
             key: "governanceTrack",
@@ -374,44 +376,89 @@ const RolesPage = dc(() => {
         },
         {
             key: "actions",
-            label: "",
-            actions: [
-                {
-                    label: t("Inspect"),
-                    iconName: "mdi-eye-outline",
-                    action: (row) => openInspect(row),
-                },
-                {
-                    if: () => canWrite.value,
-                    label: t("Edit role"),
-                    iconName: "mdi-pencil-outline",
-                    action: (row) => router.push({ name: "AdminRoleDetail", params: { id: row.id } }),
-                },
-                {
-                    if: () => canWrite.value,
-                    label: t("Duplicate as template"),
-                    iconName: "mdi-content-copy",
-                    action: (row) => router.push({ name: "AdminRoleCreate", query: { template: row.id } }),
-                },
-                {
-                    if: (row) => canWrite.value && !row.isSystem && row.status === "ACTIVE" && !row.pendingApprovalId,
-                    label: t("Archive"),
-                    iconName: "mdi-archive-arrow-down-outline",
-                    action: (row) => openArchiveModal(row, false),
-                },
-                {
-                    if: (row) => canWrite.value && !row.isSystem && row.status === "ARCHIVED" && !row.pendingApprovalId,
-                    label: t("Unarchive"),
-                    iconName: "mdi-archive-arrow-up-outline",
-                    action: (row) => openArchiveModal(row, true),
-                },
-                {
-                    if: (row) => canWrite.value && !row.isSystem && (row.assignedUserCount ?? 0) === 0 && !row.pendingApprovalId,
-                    label: t("Delete"),
-                    iconName: "mdi-delete-outline",
-                    action: (row) => remove(row),
-                },
-            ],
+            label: "Actions",
+            sortable: false,
+            Value: ({ row }: { row: Role }) => (
+                <TableRowActions
+                    primaryAction={
+                        canWrite.value
+                            ? {
+                                  label: t("Edit role"),
+                                  icon: "mdi-pencil-outline",
+                                  onClick: () => void router.push({ name: "AdminRoleDetail", params: { id: row.id } }),
+                              }
+                            : {
+                                  label: t("Inspect"),
+                                  icon: "mdi-eye-outline",
+                                  onClick: () => void openInspect(row),
+                              }
+                    }
+                    items={[
+                        {
+                            key: "inspect",
+                            label: t("Inspect"),
+                            icon: "mdi-eye-outline",
+                            onClick: () => void openInspect(row),
+                        },
+                        {
+                            key: "edit",
+                            label: t("Edit role"),
+                            icon: "mdi-pencil-outline",
+                            hidden: !canWrite.value,
+                            onClick: () => void router.push({ name: "AdminRoleDetail", params: { id: row.id } }),
+                        },
+                        {
+                            key: "duplicate",
+                            label: t("Duplicate as template"),
+                            icon: "mdi-content-copy",
+                            hidden: !canWrite.value,
+                            onClick: () => void router.push({ name: "AdminRoleCreate", query: { template: row.id } }),
+                        },
+                        {
+                            key: "users",
+                            label: t("Assigned users"),
+                            icon: "mdi-account-group-outline",
+                            onClick: () => void router.push({ name: "AdminUsers", query: { roleId: row.id } }),
+                        },
+                        {
+                            key: "open-approval",
+                            label: t("Open approval"),
+                            icon: "mdi-file-compare",
+                            hidden: !row.pendingApprovalId,
+                            onClick: () => void router.push({ name: "Approvals", query: { open: row.pendingApprovalId! } }),
+                        },
+                        {
+                            key: "archive",
+                            label: t("Archive"),
+                            icon: "mdi-archive-arrow-down-outline",
+                            hidden: !canWrite.value || row.isSystem || row.status !== "ACTIVE" || Boolean(row.pendingApprovalId),
+                            dividerBefore: true,
+                            onClick: () => openArchiveModal(row, false),
+                        },
+                        {
+                            key: "unarchive",
+                            label: t("Unarchive"),
+                            icon: "mdi-archive-arrow-up-outline",
+                            hidden: !canWrite.value || row.isSystem || row.status !== "ARCHIVED" || Boolean(row.pendingApprovalId),
+                            dividerBefore: true,
+                            onClick: () => openArchiveModal(row, true),
+                        },
+                        {
+                            key: "delete",
+                            label: t("Delete"),
+                            icon: "mdi-delete-outline",
+                            danger: true,
+                            hidden:
+                                !canWrite.value ||
+                                row.isSystem ||
+                                (row.assignedUserCount ?? 0) > 0 ||
+                                Boolean(row.pendingApprovalId),
+                            dividerBefore: !row.isSystem,
+                            onClick: () => void remove(row),
+                        },
+                    ]}
+                />
+            ),
         },
     ] as TableHeader<Role>[]));
 
@@ -488,6 +535,23 @@ const RolesPage = dc(() => {
                             {t("Duplicate as template")}
                         </PgButton>
                     ) : null}
+                    {canWrite.value && !detail.value.isSystem && !detail.value.pendingApprovalId ? (
+                        <PgButton
+                            variant="tonal"
+                            prependIcon={detail.value.status === "ARCHIVED" ? "mdi-archive-arrow-up-outline" : "mdi-archive-arrow-down-outline"}
+                            onClick={() => openArchiveModal(detail.value!, detail.value!.status === "ARCHIVED")}
+                        >
+                            {detail.value.status === "ARCHIVED" ? t("Unarchive") : t("Archive")}
+                        </PgButton>
+                    ) : null}
+                    {canWrite.value &&
+                    !detail.value.isSystem &&
+                    !detail.value.pendingApprovalId &&
+                    (detail.value.assignedUserCount ?? detail.value.assignedUsers.length) === 0 ? (
+                        <PgButton variant="outlined-danger" prependIcon="mdi-delete-outline" onClick={() => void remove(detail.value!)}>
+                            {t("Delete")}
+                        </PgButton>
+                    ) : null}
                 </div>
             </PgStack>
         ) : (
@@ -506,9 +570,9 @@ const RolesPage = dc(() => {
             <PgCheckbox
                 modelValue={compareDifferences.value}
                 onUpdate:modelValue={(value: boolean | null) => (compareDifferences.value = value === true)}
-                label={t("Show differences only")}
                 density="compact"
                 hideDetails
+                label={t("Show differences only")}
             />
             {compareRows.value.length === 0 ? (
                 <EmptyState title={t("Compare roles")} />
@@ -709,7 +773,7 @@ const RolesPage = dc(() => {
                             />
                         </FormField>
                         <FormChecklist
-                            checks={[...ARCHIVE_CHECKS]}
+                            checks={ARCHIVE_CHECKS.map((check) => ({ key: check.key, label: t(check.label) }))}
                             modelValue={archiveChecklist.value}
                             onUpdate:modelValue={(value: Record<string, boolean>) => (archiveChecklist.value = value)}
                             title={t("Change review")}

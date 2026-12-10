@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import { api } from "@/state/api";
+import { user } from "@/state/user";
 import { urlsMap } from "@/constants/urlsMap";
 
 export type AuthorityItem = {
@@ -87,19 +88,23 @@ export type RoleHolderResponse = {
     }[];
 };
 
-let catalogCache: AuthorityCatalog | null = null;
+let catalogCache: { owner: string; data: AuthorityCatalog } | null = null;
 const catalogRequest = ref<Promise<AuthorityCatalog> | null>(null);
 
+const catalogOwner = () => user.value?.userInfo?.id ?? "";
+
 export const authorityCatalog = async (force = false): Promise<AuthorityCatalog> => {
-    if (catalogCache && !force) return catalogCache;
+    const owner = catalogOwner();
+    if (catalogCache && catalogCache.owner === owner && !force) return catalogCache.data;
     if (!catalogRequest.value) {
         catalogRequest.value = api
             .get(urlsMap.rolesCatalog)
             .then((response) => {
                 const data = response.data as AuthorityCatalog;
                 const groups = (data.groups || []).map((group) => ({ ...group }));
-                catalogCache = { ...data, groups };
-                return catalogCache;
+                const catalog = { ...data, groups };
+                catalogCache = { owner, data: catalog };
+                return catalog;
             })
             .finally(() => {
                 catalogRequest.value = null;

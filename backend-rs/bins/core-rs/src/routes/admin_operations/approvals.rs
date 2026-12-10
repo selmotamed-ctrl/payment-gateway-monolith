@@ -181,6 +181,7 @@ pub fn normalize_subject_type(value: &str) -> String {
         "VELOCITYRULE" => Some("VELOCITY_RULE"),
         "CASHOUTREQUEST" => Some("CASHOUT_REQUEST"),
         "CREDENTIALSET" => Some("CREDENTIAL_SET"),
+        "ACCESSROLE" => Some("ACCESS_ROLE"),
         "POSTERMINAL" => Some("POS_TERMINAL"),
         _ => None,
     };
@@ -780,7 +781,7 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
                     'deniedAuthorities',u.denied_authorities,
                     'assignedRoles',COALESCE((
                         SELECT jsonb_agg(
-                            jsonb_build_object('id',ar.id,'name',ar.name,'slug',ar.slug,'isSystem',ar.is_system)
+                            jsonb_build_object('id',ar.id,'name',ar.name,'slug',ar.slug,'status',ar.status,'isSystem',ar.is_system)
                             ORDER BY ar.is_system DESC, lower(ar.name)
                         )
                         FROM user_access_roles uar
@@ -1235,6 +1236,7 @@ mod tests {
             "COMMISSION_PROFILE",
             "VELOCITY_RULE",
             "USER",
+            "ACCESS_ROLE",
             "ROUTE_HEALTH_OVERRIDE",
             "AML_CASE",
             "CASHOUT_REQUEST",

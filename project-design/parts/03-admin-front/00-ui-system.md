@@ -4,10 +4,13 @@ title: Admin UI System
 status: implemented
 confidence: high
 last_verified: 2026-12-10
-verified_against: roles-and-authorities-audit-2026-12-10
+verified_against: access-roles-direct-authorities-2026-12-10
 code:
   - packages/ui/src/**
   - packages/ui/src/tokens/**
+  - packages/ui/src/inputs/PgAuthorityMatrix.tsx
+  - packages/ui/src/data/PgAuthorityDiff.tsx
+  - packages/ui/src/tokens/parts/authority.css
   - packages/ui/test/**
   - packages/ui/CATALOG.md
   - package.json

@@ -404,8 +404,11 @@ const ApprovalsPage = dc(() => {
                 return { name: "Adjustments", query: { open: row.subjectId } };
             case "USER":
                 return { name: "AdminUserDetail", params: { id: row.subjectId } };
-            case "ACCESS_ROLE":
+            case "ACCESS_ROLE": {
+                const payload = payloadRecord(row.payloadDiff);
+                if (String(payload.action || "").toUpperCase() === "CREATE") return null;
                 return { name: "AdminRoleDetail", params: { id: row.subjectId } };
+            }
             case "AML_CASE":
                 return { name: "AmlCases", query: { open: row.subjectId } };
             case "AML_RULE":

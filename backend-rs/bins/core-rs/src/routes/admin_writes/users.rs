@@ -52,14 +52,14 @@ use crate::http;
 use crate::routes::common::json_response;
 use crate::routes::merchant::auth_writes::{
     actor_for_user, assert_login_allowed, assert_mfa_allowed, assert_scope_not_throttled,
-    audit_standalone, find_login_user, has_real_email, hash_password, is_email, is_invite_id,
-    iso_naive, issue_admin_session, issue_login_challenge, issue_staff_invitation, load_user_by_id,
-    mark_email_verified, normalize_email, optional_bool, optional_string, parse_email_only,
-    parse_login, parse_mfa_resend, parse_mfa_verify, parse_password_reset, read_body,
-    record_login_failure, record_login_success, record_mfa_failure, record_scope_failure,
-    reject_unknown, request_password_reset, required_string, reset_password_with_code,
-    status_is_merchant, string_array, string_len, verify_mfa_challenge, verify_password_or_dummy,
-    AuthChannel, AuthUser, Issues,
+    audit_standalone, authorities_from_map, find_login_user, has_real_email, hash_password,
+    is_email, is_invite_id, iso_naive, issue_admin_session, issue_login_challenge,
+    issue_staff_invitation, load_user_by_id, mark_email_verified, normalize_email, optional_bool,
+    optional_string, parse_email_only, parse_login, parse_mfa_resend, parse_mfa_verify,
+    parse_password_reset, read_body, record_login_failure, record_login_success,
+    record_mfa_failure, record_scope_failure, reject_unknown, request_password_reset,
+    required_string, reset_password_with_code, status_is_merchant, string_array, string_len,
+    verify_mfa_challenge, verify_password_or_dummy, AuthChannel, AuthUser, Issues,
 };
 use crate::routes::write_support::{create_approval_on, write_audit_on};
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
@@ -213,7 +213,7 @@ pub fn routes() -> Vec<MountedRoute> {
             Authn::Session,
             PrincipalGuard::Staff,
             HttpRateClass::Default,
-            Some(&["user:write", "security:write"]),
+            Some(&["user:write", "security:write", "role:assign"]),
             "core-back/api/internal/admin.ts:2081",
             patch_user_handler,
         ),
@@ -223,7 +223,7 @@ pub fn routes() -> Vec<MountedRoute> {
             Authn::Session,
             PrincipalGuard::Staff,
             HttpRateClass::Default,
-            Some(&["user:write", "security:write"]),
+            Some(&["user:write", "security:write", "role:assign"]),
             "core-back/api/internal/admin.ts:2148",
             patch_user_by_id_handler,
         ),
@@ -649,6 +649,11 @@ async fn role_set_authorities(
     state: &AppState,
     role_ids: &[String],
 ) -> Result<Vec<String>, ApiError> {
+    let parsed = parse_role_ids(role_ids)?;
+    role_authorities_for_ids(state, &parsed).await
+}
+
+fn parse_role_ids(role_ids: &[String]) -> Result<Vec<Uuid>, ApiError> {
     let mut parsed = Vec::with_capacity(role_ids.len());
     for role_id in role_ids {
         parsed.push(Uuid::parse_str(role_id).map_err(|_| {
@@ -657,7 +662,14 @@ async fn role_set_authorities(
                                       "message": "Invalid UUID" }]))
         })?);
     }
-    if parsed.is_empty() {
+    Ok(parsed)
+}
+
+async fn role_authorities_for_ids(
+    state: &AppState,
+    role_ids: &[Uuid],
+) -> Result<Vec<String>, ApiError> {
+    if role_ids.is_empty() {
         return Ok(Vec::new());
     }
     let rows = sqlx::query(
@@ -666,7 +678,7 @@ async fn role_set_authorities(
            JOIN access_roles ar ON ar.id = ara.role_id
           WHERE ar.id = ANY($1::uuid[]) AND ar.status = 'ACTIVE'",
     )
-    .bind(&parsed)
+    .bind(role_ids)
     .fetch_all(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
@@ -674,6 +686,185 @@ async fn role_set_authorities(
         .map(|row| row.try_get::<String, _>("authority_key"))
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::routes::common::database_error)
+}
+
+async fn role_names_for_ids(state: &AppState, role_ids: &[Uuid]) -> Result<Vec<Value>, ApiError> {
+    if role_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT id, name, slug, status FROM access_roles
+          WHERE id = ANY($1::uuid[]) ORDER BY lower(name)",
+    )
+    .bind(role_ids)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let mut roles = Vec::with_capacity(rows.len());
+    for row in &rows {
+        roles.push(json!({
+            "id": row.try_get::<Uuid, _>("id").map_err(crate::routes::common::database_error)?,
+            "name": row.try_get::<String, _>("name").map_err(crate::routes::common::database_error)?,
+            "slug": row.try_get::<String, _>("slug").map_err(crate::routes::common::database_error)?,
+            "status": row.try_get::<String, _>("status").map_err(crate::routes::common::database_error)?,
+        }));
+    }
+    Ok(roles)
+}
+
+/// Attach the exact before/after access-role and effective-authority sets to a USER approval so
+/// an approvals checker sees a truthful diff instead of a raw JSON payload.
+async fn user_approval_payload(
+    state: &AppState,
+    user: &AuthUser,
+    body: &UserPatchBody,
+) -> Result<Value, ApiError> {
+    let mut payload = body.payload.clone();
+    if !has_rbac_fields(
+        &body.role_ids,
+        &body.direct_authorities,
+        &body.denied_authorities,
+    ) {
+        return Ok(Value::Object(payload));
+    }
+    let mut connection = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let current_roles = pg_gov_exec::access_roles::assigned_role_ids(&mut connection, user.id)
+        .await
+        .map_err(gov_error)?;
+    let (current_direct, current_denied) =
+        pg_gov_exec::access_roles::direct_and_denied(&mut connection, user.id)
+            .await
+            .map_err(gov_error)?;
+    drop(connection);
+    let after_roles = match &body.role_ids {
+        Some(ids) => parse_role_ids(ids)?,
+        None => current_roles.clone(),
+    };
+    let after_direct = body.direct_authorities.clone().unwrap_or(current_direct);
+    let after_denied = body.denied_authorities.clone().unwrap_or(current_denied);
+    let grants = role_authorities_for_ids(state, &after_roles).await?;
+    let mut after_effective: Vec<String> = grants
+        .into_iter()
+        .chain(after_direct.iter().cloned())
+        .filter(|key| !after_denied.iter().any(|denied| denied == key))
+        .collect();
+    after_effective.sort();
+    after_effective.dedup();
+    payload.insert(
+        "rolesBefore".to_owned(),
+        Value::Array(role_names_for_ids(state, &current_roles).await?),
+    );
+    payload.insert(
+        "rolesAfter".to_owned(),
+        Value::Array(role_names_for_ids(state, &after_roles).await?),
+    );
+    payload.insert(
+        "effectiveAuthoritiesBefore".to_owned(),
+        json!(authorities_from_map(&user.authorities_map)),
+    );
+    let after_sod = pg_domain_auth::sod_warnings(&after_effective);
+    payload.insert(
+        "effectiveAuthoritiesAfter".to_owned(),
+        json!(after_effective),
+    );
+    payload.insert(
+        "sodWarnings".to_owned(),
+        serde_json::Value::Array(after_sod),
+    );
+    Ok(Value::Object(payload))
+}
+
+/// Current role ids, role-derived authorities, direct grants and denies for a staff user.
+async fn current_access_layers(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<(Vec<Uuid>, Vec<String>, Vec<String>, Vec<String>), ApiError> {
+    let mut connection = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let roles = pg_gov_exec::access_roles::assigned_role_ids(&mut connection, user_id)
+        .await
+        .map_err(gov_error)?;
+    let (direct, denied) = pg_gov_exec::access_roles::direct_and_denied(&mut connection, user_id)
+        .await
+        .map_err(gov_error)?;
+    drop(connection);
+    let grants = role_authorities_for_ids(state, &roles).await?;
+    Ok((roles, grants, direct, denied))
+}
+
+fn sorted_unique(mut keys: Vec<String>) -> Vec<String> {
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Anti-escalation compares the **requested effective set** with the current effective set and
+/// requires the maker to hold only the authorities this change adds. Keeping existing high-impact
+/// grants that the maker does not personally hold is not escalation; removing them is allowed.
+async fn assert_user_access_not_escalated(
+    state: &AppState,
+    principal: &Principal,
+    user: &AuthUser,
+    body: &UserPatchBody,
+) -> Result<(), ApiError> {
+    let current_effective = sorted_unique(authorities_from_map(&user.authorities_map));
+    let requested_effective: Vec<String> = if has_rbac_fields(
+        &body.role_ids,
+        &body.direct_authorities,
+        &body.denied_authorities,
+    ) {
+        let (current_roles, _current_grants, current_direct, current_denied) =
+            current_access_layers(state, user.id).await?;
+        let requested_roles = match &body.role_ids {
+            Some(ids) => parse_role_ids(ids)?,
+            None => current_roles,
+        };
+        if body.role_ids.is_some() {
+            let active: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM access_roles
+                  WHERE id = ANY($1::uuid[]) AND status = 'ACTIVE'",
+            )
+            .bind(&requested_roles)
+            .fetch_one(&state.pools.main)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            if active as usize != requested_roles.len() {
+                return Err(ApiError::new(
+                    409,
+                    "ROLE_NOT_FOUND",
+                    "An assigned access role does not exist or is archived",
+                ));
+            }
+        }
+        let grants = role_authorities_for_ids(state, &requested_roles).await?;
+        let direct = body.direct_authorities.clone().unwrap_or(current_direct);
+        let denied = body.denied_authorities.clone().unwrap_or(current_denied);
+        sorted_unique(
+            grants
+                .into_iter()
+                .chain(direct)
+                .filter(|key| !denied.iter().any(|deny| deny == key))
+                .collect(),
+        )
+    } else if let Some(map) = &body.authorities_map {
+        sorted_unique(map.clone())
+    } else {
+        current_effective.clone()
+    };
+    let added: Vec<String> = requested_effective
+        .into_iter()
+        .filter(|key| !current_effective.iter().any(|current| current == key))
+        .collect();
+    assert_grantable_authorities(&principal.authorities, &added)
 }
 
 fn assert_no_grant_deny_overlap(
@@ -2149,6 +2340,36 @@ fn assert_security_controls_authority(
     }
 }
 
+/// `role:assign` may change roles and direct overrides, but every other PATCH field still needs
+/// `user:write`/`security:write`. Otherwise a custom role with only `role:assign` would inherit the
+/// whole user-patch surface (status, governance track, legacy authority map).
+fn assert_role_assign_field_scope(
+    principal: &Principal,
+    body: &UserPatchBody,
+) -> Result<(), ApiError> {
+    let broad = principal
+        .authorities
+        .iter()
+        .any(|authority| matches!(authority.as_str(), "user:write" | "security:write" | "*"));
+    if broad {
+        return Ok(());
+    }
+    let touches_non_role_fields = body.authorities_map.is_some()
+        || body.role.is_some()
+        || body.status.is_some()
+        || body.is_maker.is_some()
+        || body.is_checker.is_some()
+        || body.mfa_required.is_some();
+    if touches_non_role_fields {
+        return Err(ApiError::new(
+            403,
+            "USER_WRITE_REQUIRED",
+            "role:assign may only change assigned roles and direct authority overrides",
+        ));
+    }
+    Ok(())
+}
+
 fn patch_user_handler<'a>(
     state: &'a AppState,
     request: &'a HttpRequest,
@@ -2189,18 +2410,10 @@ async fn patch_user(
     let current_version = staff_user_version_async(state, &user).await?;
     assert_staff_user_version_value(current_version, body.base_version)?;
     assert_security_controls_authority(principal, &body)?;
+    assert_role_assign_field_scope(principal, &body)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
-    if let Some(authorities) = &body.authorities_map {
-        assert_grantable_authorities(&principal.authorities, authorities)?;
-    }
-    if let Some(direct) = &body.direct_authorities {
-        assert_grantable_authorities(&principal.authorities, direct)?;
-    }
+    assert_user_access_not_escalated(state, principal, &user, &body).await?;
     assert_no_grant_deny_overlap(&body.direct_authorities, &body.denied_authorities)?;
-    if let Some(role_ids) = &body.role_ids {
-        let grants = role_set_authorities(state, role_ids).await?;
-        assert_grantable_authorities(&principal.authorities, &grants)?;
-    }
     let is_active = body.status.as_deref() == Some("ACTIVE");
     let rbac = has_rbac_fields(
         &body.role_ids,
@@ -2228,7 +2441,7 @@ async fn patch_user(
             state,
             user.id,
             actor_id,
-            Value::Object(body.payload.clone()),
+            user_approval_payload(state, &user, &body).await?,
             body.reason.as_deref(),
             Some(current_version),
             Utc::now() + Duration::days(7),
@@ -2312,18 +2525,10 @@ async fn patch_user_by_id(
     let current_version = staff_user_version_async(state, &user).await?;
     assert_staff_user_version_value(current_version, body.base_version)?;
     assert_security_controls_authority(principal, &body)?;
+    assert_role_assign_field_scope(principal, &body)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
-    if let Some(authorities) = &body.authorities_map {
-        assert_grantable_authorities(&principal.authorities, authorities)?;
-    }
-    if let Some(direct) = &body.direct_authorities {
-        assert_grantable_authorities(&principal.authorities, direct)?;
-    }
+    assert_user_access_not_escalated(state, principal, &user, &body).await?;
     assert_no_grant_deny_overlap(&body.direct_authorities, &body.denied_authorities)?;
-    if let Some(role_ids) = &body.role_ids {
-        let grants = role_set_authorities(state, role_ids).await?;
-        assert_grantable_authorities(&principal.authorities, &grants)?;
-    }
     let is_active = body.status.as_deref() == Some("ACTIVE");
     let rbac = has_rbac_fields(
         &body.role_ids,
@@ -2354,7 +2559,7 @@ async fn patch_user_by_id(
             state,
             user.id,
             actor_id,
-            Value::Object(body.payload.clone()),
+            user_approval_payload(state, &user, &body).await?,
             body.reason.as_deref(),
             Some(current_version),
             Utc::now() + Duration::days(7),
