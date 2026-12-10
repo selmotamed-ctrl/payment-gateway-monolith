@@ -160,6 +160,8 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
     };
 
     // 6. Archive.
+    #[cfg(unix)]
+    make_release_tree_readable(staging.path())?;
     let archive = options.out_dir.join(manifest.archive_name());
     create_archive(staging.path(), &archive, options.built_at_unix)?;
 
@@ -194,6 +196,28 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
         checksum_path,
         deploy_plan_path,
     })
+}
+
+#[cfg(unix)]
+fn make_release_tree_readable(root: &std::path::Path) -> Result<(), ReleaseError> {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(root).map_err(|error| ReleaseError::io(root.display(), error))? {
+        let entry = entry.map_err(|error| ReleaseError::io(root.display(), error))?;
+        let path = entry.path();
+        let metadata = entry
+            .metadata()
+            .map_err(|error| ReleaseError::io(path.display(), error))?;
+        if metadata.is_dir() {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|error| ReleaseError::io(path.display(), error))?;
+            make_release_tree_readable(&path)?;
+        } else if metadata.is_file() {
+            let mode = metadata.permissions().mode() | 0o444;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .map_err(|error| ReleaseError::io(path.display(), error))?;
+        }
+    }
+    Ok(())
 }
 
 fn render_configuration(

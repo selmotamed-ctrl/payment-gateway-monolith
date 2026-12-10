@@ -764,15 +764,25 @@ elif [ {force} = 1 ] || [ {changed} = 1 ]; then
   CLI=$(command -v redis-cli || command -v valkey-cli || true)
   if [ -z \"$CLI\" ] && [ -x /usr/bin/valkey-cli ]; then CLI=/usr/bin/valkey-cli; fi
   if [ -n \"$CLI\" ] && ! command -v redis-cli >/dev/null 2>&1; then ln -sf \"$CLI\" /usr/local/bin/redis-cli || true; fi
-  if [ -n \"$CLI\" ]; then REDISCLI_AUTH={auth} \"$CLI\" {tls_args} {user_args} -p {port} CONFIG SET save \"\" >/dev/null 2>&1 || true; fi
   systemctl restart \"$unit\"
   echo __PG_APPLY__=restarted
 else
   echo __PG_APPLY__=unchanged
 fi
 CLI=$(command -v redis-cli || command -v valkey-cli || echo redis-cli)
-for i in $(seq 1 30); do REDISCLI_AUTH={auth} \"$CLI\" {tls_args} {user_args} -p {port} PING 2>/dev/null | grep -qx PONG && exit 0; sleep 1; done
-echo 'Redis did not answer PING within 30s' >&2; exit 1"
+ok=0
+for i in $(seq 1 30); do
+  if REDISCLI_AUTH={auth} timeout 5 \"$CLI\" {tls_args} {user_args} -p {port} PING 2>/dev/null | grep -qx PONG; then ok=1; break; fi
+  sleep 1
+done
+if [ \"$ok\" != 1 ]; then
+  echo 'Redis did not answer PING within 30s' >&2
+  exit 1
+fi
+# Disable RDB snapshots only after the restarted server is reachable with the current TLS/auth
+# material. Doing it before the restart hangs when --rotate-certs replaced the old leaf.
+REDISCLI_AUTH={auth} timeout 5 \"$CLI\" {tls_args} {user_args} -p {port} CONFIG SET save \"\" >/dev/null 2>&1 || true
+exit 0"
     )
 }
 
