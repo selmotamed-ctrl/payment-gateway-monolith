@@ -3,8 +3,8 @@ id: admin-ui.routes
 title: Admin Route and Page Catalog
 status: implemented
 confidence: high
-last_verified: 2026-12-09
-verified_against: invitation-and-users-console-2026-12-09
+last_verified: 2026-12-10
+verified_against: access-roles-direct-authorities-2026-12-10
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
@@ -13,6 +13,12 @@ code:
   - admin-front/src/pages/sandbox/**
   - admin-front/src/pages/settings/platform/**
   - admin-front/src/pages/approvals/**
+  - admin-front/src/pages/roles/**
+  - admin-front/src/pages/users/**
+  - admin-front/src/components/users/**
+  - admin-front/src/api/roles.ts
+  - admin-front/src/constants/i18n/roles.ts
+  - admin-front/src/constants/urlsMap/index.ts
   - admin-front/src/pages/system/**
   - merchant-front/src/router/index.ts
   - merchant-front/src/layouts/sections.tsx

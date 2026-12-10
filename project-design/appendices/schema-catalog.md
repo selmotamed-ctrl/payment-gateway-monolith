@@ -2,7 +2,7 @@
 
 <!-- GENERATED FILE. Edit backend-rs/db/report-schema-catalog.json, backend-rs/db/schema-snapshot.sql instead. Do not hand-edit this file. -->
 
-- Models: **153**
+- Models: **156**
 - Enums: **131**
 - Schema version: **49**
 - Migrations: **76**
@@ -162,6 +162,9 @@
 - `WorkerControl` (`worker_controls`)
 - `GatewayWireLog` (`gateway_wire_logs`)
 - `InboundEventDedupe` (`inbound_event_dedupe`)
+- `AccessRoleAuthority` (`access_role_authorities`)
+- `AccessRole` (`access_roles`)
+- `UserAccessRole` (`user_access_roles`)
 
 ## Enums
 

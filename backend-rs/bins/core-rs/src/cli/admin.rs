@@ -411,6 +411,8 @@ pub async fn run_create(
             .execute(pool)
             .await
             .map_err(|error| error.to_string())?;
+            let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
+            sync_user_access_roles(&mut connection, id, &plan.role, &authorities).await?;
         } else {
             sqlx::query(
                 "UPDATE users SET password_hash = $2, phone = $3, status = 'ACTIVE'::\"UserStatus\",
@@ -436,6 +438,7 @@ pub async fn run_create(
             if plan.mfa_required { "required" } else { "off" }
         );
     } else {
+        let user_id = pg_types::new_v7();
         sqlx::query(
             "INSERT INTO users (id, created_at, updated_at, email, phone, password_hash, role,
                                 authorities_map, is_maker, is_checker, mfa_required, status,
@@ -443,7 +446,7 @@ pub async fn run_create(
              VALUES ($1, now(), now(), $2, $3, $4, $5::\"UserRole\", $6::jsonb, $7, $8, $9,
                      'ACTIVE'::\"UserStatus\", '[]'::jsonb)",
         )
-        .bind(pg_types::new_v7())
+        .bind(user_id)
         .bind(&plan.email)
         .bind(&plan.phone)
         .bind(&hash)
@@ -455,6 +458,8 @@ pub async fn run_create(
         .execute(pool)
         .await
         .map_err(|error| error.to_string())?;
+        let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
+        sync_user_access_roles(&mut connection, user_id, &plan.role, &authorities).await?;
         println!(
             "Created {} (role {}, status ACTIVE, mfa {}).",
             plan.email,
@@ -718,6 +723,87 @@ pub async fn run_dev_users(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Keep the two access layers in step for accounts provisioned by the CLI. Without this, a staff
+/// account created after the access-role migration would carry a legacy `authorities_map` with no
+/// `user_access_roles` row, so later role edits would silently miss it.
+async fn sync_user_access_roles(
+    connection: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    role: &str,
+    authorities: &Value,
+) -> Result<(), String> {
+    let system_role: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM access_roles WHERE is_system AND slug = lower($1)")
+            .bind(role)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| error.to_string())?;
+    let Some(role_id) = system_role else {
+        return Ok(());
+    };
+    let mut map_keys: Vec<String> = match authorities {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        Value::Object(entries) => entries
+            .iter()
+            .filter(|(_, enabled)| enabled.as_bool() == Some(true))
+            .map(|(key, _)| key.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    map_keys.sort();
+    map_keys.dedup();
+    let role_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT authority_key FROM access_role_authorities WHERE role_id = $1::uuid ORDER BY authority_key",
+    )
+    .bind(role_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    let direct: Vec<String> = map_keys
+        .iter()
+        .filter(|key| !role_keys.contains(key))
+        .cloned()
+        .collect();
+    let denied: Vec<String> = role_keys
+        .iter()
+        .filter(|key| !map_keys.contains(key))
+        .cloned()
+        .collect();
+    sqlx::query("DELETE FROM user_access_roles WHERE user_id = $1::uuid")
+        .bind(user_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO user_access_roles (user_id, role_id, assigned_at)
+         VALUES ($1::uuid, $2::uuid, now()) ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(role_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "UPDATE users
+            SET direct_authorities = $2::jsonb, denied_authorities = $3::jsonb,
+                authorities_map = $4::jsonb, updated_at = now()
+          WHERE id = $1::uuid",
+    )
+    .bind(user_id)
+    .bind(json!(direct))
+    .bind(json!(denied))
+    .bind(json!(map_keys))
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn upsert_user(
     connection: &mut sqlx::PgConnection,
     email: &str,
@@ -755,6 +841,9 @@ async fn upsert_user(
         .execute(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
+        if merchant_id.is_none() {
+            sync_user_access_roles(connection, id, role, authorities).await?;
+        }
         return Ok(id);
     }
     let id = pg_types::new_v7();
@@ -777,6 +866,9 @@ async fn upsert_user(
     .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
+    if merchant_id.is_none() {
+        sync_user_access_roles(connection, id, role, authorities).await?;
+    }
     Ok(id)
 }
 

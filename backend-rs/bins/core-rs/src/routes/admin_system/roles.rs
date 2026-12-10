@@ -18,7 +18,9 @@
 use chrono::Utc;
 use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
-use pg_domain_auth::{Principal, ADMIN_AUTHORITY_CATALOGUE, ADMIN_AUTHORITY_GROUPS, ADMIN_SOD_RULES};
+use pg_domain_auth::{
+    Principal, ADMIN_AUTHORITY_CATALOGUE, ADMIN_AUTHORITY_GROUPS, ADMIN_SOD_RULES,
+};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -174,15 +176,6 @@ fn accepted(body: &Value) -> Result<ntex::web::HttpResponse, ApiError> {
     ))
 }
 
-fn path_segments(request: &HttpRequest) -> Vec<String> {
-    request
-        .path()
-        .trim_matches('/')
-        .split('/')
-        .map(str::to_owned)
-        .collect()
-}
-
 fn path_uuid(path: &str, from_end: usize) -> Result<Uuid, ApiError> {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let raw = segments
@@ -213,6 +206,18 @@ fn decode_component(value: &str) -> String {
         .unwrap_or_else(|| value.to_owned())
 }
 
+/// The authority key in `/internal/admin/authorities/:key/holders` is the segment before the
+/// literal `holders` tail, not the last segment itself.
+fn authority_key_from_path(path: &str) -> String {
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    segments
+        .iter()
+        .rev()
+        .nth(1)
+        .map(|raw| decode_component(raw))
+        .unwrap_or_default()
+}
+
 async fn read_json(
     request: &HttpRequest,
     payload: Payload,
@@ -220,11 +225,7 @@ async fn read_json(
     let body = crate::routes::merchant::auth_writes::read_body(request, payload).await?;
     match body {
         Some(Value::Object(map)) => Ok(map),
-        _ => Err(ApiError::new(
-            400,
-            "INVALID_BODY",
-            "Invalid request data",
-        )),
+        _ => Err(ApiError::new(400, "INVALID_BODY", "Invalid request data")),
     }
 }
 
@@ -281,7 +282,11 @@ fn require_checklist(map: &Map<String, Value>) -> Result<Vec<String>, ApiError> 
 
 fn require_reason(map: &Map<String, Value>) -> Result<String, ApiError> {
     let reason = string_field(map, "reason").ok_or_else(|| {
-        ApiError::new(400, "INVALID_BODY", "A reason of at least 3 characters is required")
+        ApiError::new(
+            400,
+            "INVALID_BODY",
+            "A reason of at least 3 characters is required",
+        )
     })?;
     if reason.chars().count() < 3 {
         return Err(ApiError::new(
@@ -304,15 +309,44 @@ fn role_slug_ok(slug: &str) -> bool {
     if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return false;
     }
-    bytes
-        .iter()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_'))
+    bytes.iter().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_')
+    })
 }
 
-fn validate_authorities(
-    principal: &Principal,
-    authorities: &[String],
-) -> Result<(), ApiError> {
+/// Stabilise a display name into the slug shape the database CHECK enforces.
+fn slugify_role_name(name: &str) -> String {
+    let mut slug: String = name
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_lowercase() || character.is_ascii_digit() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while slug.contains("__") {
+        slug = slug.replace("__", "_");
+    }
+    slug = slug.trim_matches('_').to_owned();
+    slug.chars().take(64).collect()
+}
+
+fn validated_role_status(map: &Map<String, Value>) -> Result<Option<String>, ApiError> {
+    let Some(status) = string_field(map, "status") else {
+        return Ok(None);
+    };
+    if ROLE_STATUSES.contains(&status.as_str()) {
+        Ok(Some(status))
+    } else {
+        Err(ApiError::new(400, "INVALID_BODY", "Invalid role status"))
+    }
+}
+
+fn validate_known_authorities(authorities: &[String]) -> Result<(), ApiError> {
     if let Some(unknown) = pg_domain_auth::unknown_admin_authorities(authorities)
         .into_iter()
         .next()
@@ -324,7 +358,15 @@ fn validate_authorities(
         )
         .with_details(json!({ "authority": unknown })));
     }
-    let excess = pg_domain_auth::non_grantable_admin_authorities(&principal.authorities, authorities);
+    Ok(())
+}
+
+fn validate_grantable_authorities(
+    principal: &Principal,
+    authorities: &[String],
+) -> Result<(), ApiError> {
+    let excess =
+        pg_domain_auth::non_grantable_admin_authorities(&principal.authorities, authorities);
     if !excess.is_empty() {
         return Err(ApiError::new(
             403,
@@ -334,6 +376,11 @@ fn validate_authorities(
         .with_details(json!({ "authorities": excess })));
     }
     Ok(())
+}
+
+fn validate_authorities(principal: &Principal, authorities: &[String]) -> Result<(), ApiError> {
+    validate_known_authorities(authorities)?;
+    validate_grantable_authorities(principal, authorities)
 }
 
 fn validate_governance_track(value: Option<&String>) -> Result<(), ApiError> {
@@ -358,20 +405,13 @@ fn authority_catalog_handler<'a>(
     _payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let wildcard = principal.authorities.iter().any(|key| key == "*");
         let grantable: Vec<&str> = ADMIN_AUTHORITY_CATALOGUE
             .iter()
             .map(|entry| entry.key)
-            .filter(|key| {
-                wildcard
-                    || principal
-                        .authorities
-                        .iter()
-                        .any(|held| held == key)
-            })
+            .filter(|key| wildcard || principal.authorities.iter().any(|held| held == key))
             .collect();
         let authorities: Vec<&pg_domain_auth::AdminAuthority> =
             ADMIN_AUTHORITY_CATALOGUE.iter().collect();
@@ -455,7 +495,8 @@ fn list_roles_handler<'a>(
         let total: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM access_roles
               WHERE ($1::text IS NULL OR lower(name) LIKE '%' || $1 || '%'
-                     OR slug LIKE '%' || $1 || '%')
+                     OR slug LIKE '%' || $1 || '%'
+                     OR lower(description) LIKE '%' || $1 || '%')
                 AND ($2::text IS NULL OR status = $2)
                 AND ($3::boolean IS NULL OR is_system = $3)
                 AND ($4::text IS NULL OR governance_track::text = $4)",
@@ -695,11 +736,7 @@ fn authority_holders_handler<'a>(
     _payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let key = path_segments(request)
-            .last()
-            .cloned()
-            .map(|raw| decode_component(&raw))
-            .unwrap_or_default();
+        let key = authority_key_from_path(request.path());
         if !pg_domain_auth::is_known_admin_authority(&key) {
             return Err(ApiError::new(
                 404,
@@ -738,9 +775,9 @@ fn authority_holders_handler<'a>(
                       AND ara.authority_key = $1
                LEFT JOIN access_roles ar ON ar.id = ara.role_id AND ar.status = 'ACTIVE'
               WHERE u.merchant_id IS NULL AND u.status = 'ACTIVE'
-                AND (u.authorities_map @> to_jsonb($1::text)
-                     OR u.direct_authorities @> to_jsonb($1::text)
-                     OR u.denied_authorities @> to_jsonb($1::text))
+                AND (jsonb_exists(u.authorities_map, $1)
+                     OR jsonb_exists(u.direct_authorities, $1))
+                AND NOT jsonb_exists(u.denied_authorities, $1)
               GROUP BY u.id
               ORDER BY lower(u.email) LIMIT 500",
         )
@@ -850,13 +887,11 @@ fn create_role_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let map = read_json(request, payload).await?;
-        let name = string_field(&map, "name").ok_or_else(|| {
-            ApiError::new(400, "INVALID_BODY", "'name' is required")
-        })?;
+        let name = string_field(&map, "name")
+            .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "'name' is required"))?;
         if name.chars().count() < 2 || name.chars().count() > 120 {
             return Err(ApiError::new(
                 400,
@@ -864,9 +899,7 @@ fn create_role_handler<'a>(
                 "'name' must be 2-120 characters",
             ));
         }
-        let slug = string_field(&map, "slug").unwrap_or_else(|| {
-            name.to_ascii_lowercase().replace([' ', '.'], "_")
-        });
+        let slug = string_field(&map, "slug").unwrap_or_else(|| slugify_role_name(&name));
         if !role_slug_ok(&slug) {
             return Err(ApiError::new(
                 400,
@@ -874,6 +907,7 @@ fn create_role_handler<'a>(
                 "'slug' must match ^[a-z0-9][a-z0-9_-]{1,63}$",
             ));
         }
+        let status = validated_role_status(&map)?.unwrap_or_else(|| "ACTIVE".to_owned());
         let authorities = string_list(&map, "authorities")?.unwrap_or_default();
         validate_authorities(principal, &authorities)?;
         let track = string_field(&map, "governanceTrack");
@@ -896,8 +930,30 @@ fn create_role_handler<'a>(
             )
             .with_details(json!({ "roleId": existing })));
         }
+        let pending_clash: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM approval_requests
+              WHERE subject_type = 'ACCESS_ROLE'
+                AND state IN ('PENDING_REVIEW','DRAFT','APPROVED')
+                AND (payload_diff_json->>'slug' = $1
+                     OR lower(payload_diff_json->>'name') = lower($2))
+              LIMIT 1",
+        )
+        .bind(&slug)
+        .bind(&name)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        if let Some(existing) = pending_clash {
+            return Err(ApiError::new(
+                409,
+                "APPROVAL_ALREADY_PENDING",
+                "Another role with this name or slug is already proposed",
+            )
+            .with_details(json!({ "approvalRequestId": existing })));
+        }
         let actor_id = principal_uuid(Some(principal))?;
         let role_id = pg_types::new_v7();
+        let sod_warnings = pg_domain_auth::sod_warnings(&authorities);
         let payload = json!({
             "action": "CREATE",
             "roleId": role_id,
@@ -907,11 +963,13 @@ fn create_role_handler<'a>(
             "governanceTrack": track,
             "defaultIsMaker": bool_field(&map, "defaultIsMaker").unwrap_or(false),
             "defaultIsChecker": bool_field(&map, "defaultIsChecker").unwrap_or(false),
-            "status": string_field(&map, "status").unwrap_or_else(|| "ACTIVE".to_owned()),
+            "status": status,
             "authorities": authorities,
+            "sodWarnings": sod_warnings,
             "checklist": checklist,
         });
-        let approval = create_role_approval(state, actor_id, role_id, payload, &reason, None).await?;
+        let approval =
+            create_role_approval(state, actor_id, role_id, payload, &reason, None).await?;
         accepted(&json!({
             "status": "PENDING_REVIEW",
             "approvalRequestId": approval,
@@ -927,9 +985,8 @@ fn patch_role_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let role_id = path_uuid(request.path(), 0)?;
         let map = read_json(request, payload).await?;
         let (version, is_system, pending) = role_version(state, role_id).await?;
@@ -964,16 +1021,69 @@ fn patch_role_handler<'a>(
                 "A system role slug is immutable",
             ));
         }
+        if let Some(slug) = &slug {
+            if !role_slug_ok(slug) {
+                return Err(ApiError::new(
+                    400,
+                    "INVALID_BODY",
+                    "'slug' must match ^[a-z0-9][a-z0-9_-]{1,63}$",
+                ));
+            }
+            let clash: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM access_roles WHERE id <> $1::uuid AND slug = $2",
+            )
+            .bind(role_id)
+            .bind(slug)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            if let Some(clash) = clash {
+                return Err(ApiError::new(
+                    409,
+                    "ROLE_ALREADY_EXISTS",
+                    "A role with this slug already exists",
+                )
+                .with_details(json!({ "roleId": clash })));
+            }
+        }
+        let status = validated_role_status(&map)?;
+        if is_system && status.as_deref() == Some("ARCHIVED") {
+            return Err(ApiError::new(
+                403,
+                "SYSTEM_ROLE_IMMUTABLE",
+                "A system role cannot be archived",
+            ));
+        }
+        if let Some(name) = &name {
+            let clash: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM access_roles WHERE id <> $1::uuid AND lower(name) = lower($2)",
+            )
+            .bind(role_id)
+            .bind(name)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            if let Some(clash) = clash {
+                return Err(ApiError::new(
+                    409,
+                    "ROLE_ALREADY_EXISTS",
+                    "A role with this name already exists",
+                )
+                .with_details(json!({ "roleId": clash })));
+            }
+        }
         let authorities = string_list(&map, "authorities")?;
         if let Some(authorities) = &authorities {
-            validate_authorities(principal, authorities)?;
+            validate_known_authorities(authorities)?;
         }
         let track = string_field(&map, "governanceTrack");
         validate_governance_track(track.as_ref())?;
         let reason = require_reason(&map)?;
         let checklist = require_checklist(&map)?;
         let affected: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid",
+            "SELECT count(*) FROM user_access_roles uar
+               JOIN users u ON u.id = uar.user_id
+              WHERE uar.role_id = $1::uuid AND u.status = 'ACTIVE'",
         )
         .bind(role_id)
         .fetch_one(&state.pools.main)
@@ -987,13 +1097,85 @@ fn patch_role_handler<'a>(
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-        let new_authorities = authorities.clone().unwrap_or_else(|| old_authorities.clone());
-        let (added, removed) = pg_domain_auth::admin_authority_diff_keys(&old_authorities, &new_authorities);
+        let new_authorities = authorities
+            .clone()
+            .unwrap_or_else(|| old_authorities.clone());
+        let (added, removed) =
+            pg_domain_auth::admin_authority_diff_keys(&old_authorities, &new_authorities);
+        // Anti-escalation applies to the authorities this change *adds*. Keeping an authority the
+        // role already had is not a new grant, so a security administrator can still rename or
+        // describe a Finance/Compliance/MLRO role without holding every authority in it.
+        validate_grantable_authorities(principal, &added)?;
+        let current = sqlx::query(
+            "SELECT name, slug, description, coalesce(governance_track::text, '') AS governance_track,
+                    default_is_maker, default_is_checker, status
+               FROM access_roles WHERE id = $1::uuid",
+        )
+        .bind(role_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?
+        .ok_or_else(|| ApiError::new(404, "ROLE_NOT_FOUND", "The access role does not exist"))?;
+        let current_name: String = current
+            .try_get("name")
+            .map_err(crate::routes::common::database_error)?;
+        let current_slug: String = current
+            .try_get("slug")
+            .map_err(crate::routes::common::database_error)?;
+        let current_description: String = current
+            .try_get("description")
+            .map_err(crate::routes::common::database_error)?;
+        let current_track: String = current
+            .try_get("governance_track")
+            .map_err(crate::routes::common::database_error)?;
+        let current_maker: bool = current
+            .try_get("default_is_maker")
+            .map_err(crate::routes::common::database_error)?;
+        let current_checker: bool = current
+            .try_get("default_is_checker")
+            .map_err(crate::routes::common::database_error)?;
+        let current_status: String = current
+            .try_get("status")
+            .map_err(crate::routes::common::database_error)?;
+        let description_changed = map
+            .get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value != current_description);
+        let track_changed = map.contains_key("governanceTrack")
+            && track.as_deref().unwrap_or_default() != current_track;
+        let maker_changed =
+            bool_field(&map, "defaultIsMaker").is_some_and(|value| value != current_maker);
+        let checker_changed =
+            bool_field(&map, "defaultIsChecker").is_some_and(|value| value != current_checker);
+        let name_changed = name.as_deref().is_some_and(|value| value != current_name);
+        let slug_changed = slug.as_deref().is_some_and(|value| value != current_slug);
+        let status_changed = status
+            .as_deref()
+            .is_some_and(|value| value != current_status);
+        if !description_changed
+            && !track_changed
+            && !maker_changed
+            && !checker_changed
+            && !name_changed
+            && !slug_changed
+            && !status_changed
+            && added.is_empty()
+            && removed.is_empty()
+        {
+            return Err(ApiError::new(
+                409,
+                "ROLE_NO_CHANGES",
+                "The requested role state is already in effect",
+            ));
+        }
         let mut payload_map = Map::new();
         payload_map.insert("action".to_owned(), json!("UPDATE"));
         payload_map.insert("roleId".to_owned(), json!(role_id));
         if let Some(name) = name {
             payload_map.insert("name".to_owned(), json!(name));
+        }
+        if let Some(slug) = slug {
+            payload_map.insert("slug".to_owned(), json!(slug));
         }
         if let Some(description) = map.get("description").and_then(Value::as_str) {
             payload_map.insert("description".to_owned(), json!(description));
@@ -1007,10 +1189,7 @@ fn patch_role_handler<'a>(
         if let Some(value) = bool_field(&map, "defaultIsChecker") {
             payload_map.insert("defaultIsChecker".to_owned(), json!(value));
         }
-        if let Some(status) = string_field(&map, "status") {
-            if !ROLE_STATUSES.contains(&status.as_str()) {
-                return Err(ApiError::new(400, "INVALID_BODY", "Invalid role status"));
-            }
+        if let Some(status) = status {
             payload_map.insert("status".to_owned(), json!(status));
         }
         if authorities.is_some() {
@@ -1018,6 +1197,10 @@ fn patch_role_handler<'a>(
         }
         payload_map.insert("addedAuthorities".to_owned(), json!(added));
         payload_map.insert("removedAuthorities".to_owned(), json!(removed));
+        payload_map.insert(
+            "sodWarnings".to_owned(),
+            json!(pg_domain_auth::sod_warnings(&new_authorities)),
+        );
         payload_map.insert("affectedUserCount".to_owned(), json!(affected));
         payload_map.insert("checklist".to_owned(), json!(checklist));
         let actor_id = principal_uuid(Some(principal))?;
@@ -1045,9 +1228,8 @@ fn archive_role_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let role_id = path_uuid(request.path(), 1)?;
         let map = read_json(request, payload).await?;
         let (_version, is_system, pending) = role_version(state, role_id).await?;
@@ -1094,9 +1276,8 @@ fn delete_role_handler<'a>(
     _payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let role_id = path_uuid(request.path(), 0)?;
         let (_version, is_system, pending) = role_version(state, role_id).await?;
         if is_system {
@@ -1114,13 +1295,12 @@ fn delete_role_handler<'a>(
             )
             .with_details(json!({ "approvalRequestId": pending })));
         }
-        let assigned: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid",
-        )
-        .bind(role_id)
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(crate::routes::common::database_error)?;
+        let assigned: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid")
+                .bind(role_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .map_err(crate::routes::common::database_error)?;
         if assigned > 0 {
             return Err(ApiError::new(
                 409,
@@ -1141,4 +1321,35 @@ fn delete_role_handler<'a>(
         .await?;
         accepted(&json!({ "status": "PENDING_REVIEW", "approvalRequestId": approval }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holder_route_reads_the_key_before_the_holders_tail() {
+        assert_eq!(
+            authority_key_from_path("/internal/admin/authorities/finance:write/holders"),
+            "finance:write"
+        );
+        assert_eq!(
+            authority_key_from_path("/internal/admin/authorities/role%3Aassign/holders"),
+            "role:assign"
+        );
+        assert_eq!(
+            authority_key_from_path("/internal/admin/authorities/*/holders"),
+            "*"
+        );
+    }
+
+    #[test]
+    fn slug_normalisation_and_validation_agree() {
+        assert_eq!(slugify_role_name("KYB Reviewer"), "kyb_reviewer");
+        assert_eq!(slugify_role_name("Finance & Ops"), "finance_ops");
+        assert_eq!(slugify_role_name("  --Report Studio-- "), "report_studio");
+        assert!(role_slug_ok(&slugify_role_name("KYB Reviewer")));
+        assert!(!role_slug_ok(" "));
+        assert!(!role_slug_ok("UPPER"));
+    }
 }

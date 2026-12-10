@@ -50,6 +50,7 @@ pub struct AdminAuthorityGroup {
     pub authority_keys: &'static [&'static str],
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn a(
     key: &'static str,
     group: &'static str,
@@ -145,7 +146,8 @@ pub const ADMIN_AUTHORITY_GROUPS: &[AdminAuthorityGroup] = &[
     AdminAuthorityGroup {
         id: "onboarding",
         title: "Onboarding & Merchants",
-        description: "Merchant directory, onboarding applications, KYB evidence and lifecycle decisions.",
+        description:
+            "Merchant directory, onboarding applications, KYB evidence and lifecycle decisions.",
         icon: "mdi-storefront-outline",
         accent_token: "--pg-cat-onboarding",
         authority_keys: &["merchant:read", "merchant:write", "kyb:read", "kyb:write"],
@@ -170,7 +172,8 @@ pub const ADMIN_AUTHORITY_GROUPS: &[AdminAuthorityGroup] = &[
     AdminAuthorityGroup {
         id: "finance",
         title: "Finance & Settlement",
-        description: "Adjustments, cash-outs, pricing/velocity proposals and ledger reconciliation.",
+        description:
+            "Adjustments, cash-outs, pricing/velocity proposals and ledger reconciliation.",
         icon: "mdi-cash-multiple",
         accent_token: "--pg-cat-finance",
         authority_keys: &[
@@ -278,13 +281,18 @@ pub const ADMIN_AUTHORITY_GROUPS: &[AdminAuthorityGroup] = &[
 /// Every canonical key, in catalogue order.
 #[must_use]
 pub fn catalogue_keys() -> Vec<&'static str> {
-    ADMIN_AUTHORITY_CATALOGUE.iter().map(|entry| entry.key).collect()
+    ADMIN_AUTHORITY_CATALOGUE
+        .iter()
+        .map(|entry| entry.key)
+        .collect()
 }
 
 /// True when the key belongs to the closed catalogue.
 #[must_use]
 pub fn is_known_admin_authority(key: &str) -> bool {
-    ADMIN_AUTHORITY_CATALOGUE.iter().any(|entry| entry.key == key)
+    ADMIN_AUTHORITY_CATALOGUE
+        .iter()
+        .any(|entry| entry.key == key)
 }
 
 /// Unknown keys, de-duplicated and sorted.
@@ -373,10 +381,16 @@ pub fn sod_warnings(keys: &[String]) -> Vec<Value> {
     let has = |key: &str| keys.iter().any(|entry| entry == key);
     let any = |list: &[&str]| list.iter().any(|key| has(key));
     let mut warnings = Vec::new();
-    if any(&["finance:write", "commission:write", "reconciliation:write"]) && has("approval:check") {
+    if any(&["finance:write", "commission:write", "reconciliation:write"]) && has("approval:check")
+    {
         warnings.push(sod_json(
             "SOD_FINANCE_MAKER_CHECKER",
-            &["finance:write", "commission:write", "reconciliation:write", "approval:check"],
+            &[
+                "finance:write",
+                "commission:write",
+                "reconciliation:write",
+                "approval:check",
+            ],
         ));
     }
     if has("aml:write") && (has("aml:release") || has("report:approve")) {
@@ -462,7 +476,10 @@ mod tests {
             non_grantable_admin_authorities(&["user:read".into()], &["user:write".into()]),
             vec!["user:write".to_owned()]
         );
-        assert!(non_grantable_admin_authorities(&["user:read".into()], &["user:read".into()]).is_empty());
+        assert!(
+            non_grantable_admin_authorities(&["user:read".into()], &["user:read".into()])
+                .is_empty()
+        );
         assert_eq!(
             non_grantable_admin_authorities(&["*".into()], &["user:write".into()]),
             Vec::<String>::new()

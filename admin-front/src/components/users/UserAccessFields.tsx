@@ -88,10 +88,15 @@ export const UserAccessFields = dc(
             emit?.("update:modelValue", { ...props.modelValue, ...patch });
         const updateChecklist = (value: Record<string, boolean>) =>
             emit?.("update:checklist", value);
+        const canAssign = computed(() => Boolean(props.capabilities.manageAccess || props.capabilities.assignRoles));
+        const canManageProfile = computed(() => Boolean(props.capabilities.manageAccess));
 
         const selectedRoles = computed(() =>
-            roles.value.filter((role) => (props.modelValue.roleIds || []).includes(role.id)),
+            roles.value.filter(
+                (role) => role.status !== "ARCHIVED" && (props.modelValue.roleIds || []).includes(role.id),
+            ),
         );
+        const assignableRoles = computed(() => roles.value.filter((role) => role.status !== "ARCHIVED"));
         const inherited = computed<Record<string, { roleId: string; roleName: string }[]>>(() => {
             const map: Record<string, { roleId: string; roleName: string }[]> = {};
             for (const role of selectedRoles.value) {
@@ -118,15 +123,19 @@ export const UserAccessFields = dc(
                 : [],
         );
         const sodWarnings = computed(() => sodFor(effective.value, catalog.value?.sodRules || []));
-        const governanceChanges = computed(() => ({
-            governanceTrack: props.modelValue.role,
-            defaultIsMaker: props.modelValue.isMaker,
-            defaultIsChecker: props.modelValue.isChecker,
-            status: props.modelValue.status,
-        }));
+        const governanceChanges = computed(() => {
+            const draft = props.modelValue;
+            const changes: Record<string, unknown> = {};
+            if (draft.baselineRole === undefined || draft.baselineRole !== draft.role) changes.governanceTrack = draft.role;
+            if (draft.baselineStatus === undefined || draft.baselineStatus !== draft.status) changes.status = draft.status;
+            if (draft.baselineIsMaker === undefined || draft.baselineIsMaker !== draft.isMaker) changes.isMaker = draft.isMaker;
+            if (draft.baselineIsChecker === undefined || draft.baselineIsChecker !== draft.isChecker) changes.isChecker = draft.isChecker;
+            if (draft.baselineMfaRequired === undefined || draft.baselineMfaRequired !== draft.mfaRequired) changes.mfaRequired = draft.mfaRequired;
+            return changes;
+        });
 
         const roleItems = computed(() =>
-            roles.value.map((role) => ({
+            assignableRoles.value.map((role) => ({
                 title: `${role.name}${role.authorityCount ? ` · ${role.authorityCount}` : ""}`,
                 value: role.id,
                 subtitle: role.slug,
@@ -146,7 +155,7 @@ export const UserAccessFields = dc(
                             items={roleItems.value}
                             modelValue={props.modelValue.roleIds}
                             onUpdate:modelValue={(value: string[]) => update({ roleIds: value || [] })}
-                            disabled={!props.capabilities.manageAccess || loading.value}
+                            disabled={!canAssign.value || loading.value}
                         />
                     </FormField>
                     <FormField
@@ -158,7 +167,7 @@ export const UserAccessFields = dc(
                             items={[...ADMIN_ROLES] as string[]}
                             modelValue={props.modelValue.role}
                             onUpdate:modelValue={(value: string | null) => update({ role: value ?? "OPERATOR" })}
-                            disabled={!props.capabilities.manageAccess}
+                            disabled={!canManageProfile.value}
                         />
                     </FormField>
                     <FormField label={t("Status")} sensitiveMakerChecker>
@@ -166,7 +175,7 @@ export const UserAccessFields = dc(
                             items={[...USER_STATUSES] as string[]}
                             modelValue={props.modelValue.status}
                             onUpdate:modelValue={(value: string | null) => update({ status: value ?? "ACTIVE" })}
-                            disabled={!props.capabilities.manageAccess}
+                            disabled={!canManageProfile.value}
                         />
                     </FormField>
                 </SectionFields>
@@ -181,24 +190,24 @@ export const UserAccessFields = dc(
                     <PgAuthorityMatrix
                         catalog={groups.value}
                         mode="user"
-                        modelValue={props.modelValue.directAuthorities}
-                        denied={props.modelValue.deniedAuthorities}
+                        modelValue={props.modelValue.directAuthorities || []}
+                        denied={props.modelValue.deniedAuthorities || []}
                         inherited={inherited.value}
-                        baseline={props.modelValue.directAuthorities}
-                        baselineDenied={props.modelValue.deniedAuthorities}
+                        baseline={props.modelValue.directAuthorities || []}
+                        baselineDenied={props.modelValue.deniedAuthorities || []}
                         grantableKeys={catalog.value?.grantableKeys}
                         sodWarnings={sodWarnings.value}
-                        disabled={!props.capabilities.manageAccess || loading.value}
+                        disabled={!canAssign.value || loading.value}
                         density="compact"
                     />
                 </FormField>
 
                 <PgAuthorityDiff
                     catalog={groups.value}
-                    beforeAuthorities={inheritedKeys.value}
+                    beforeAuthorities={props.modelValue.baselineAuthorities || inheritedKeys.value}
                     afterAuthorities={effective.value}
-                    beforeDenied={[]}
-                    afterDenied={props.modelValue.deniedAuthorities}
+                    beforeDenied={props.modelValue.baselineDeniedAuthorities || []}
+                    afterDenied={props.modelValue.deniedAuthorities || []}
                     governanceChanges={governanceChanges.value}
                     sodWarnings={sodWarnings.value}
                     title={t("Change review")}

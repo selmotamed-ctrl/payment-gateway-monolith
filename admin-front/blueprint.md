@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-05
+> Status: `implemented` · Last verified: 2026-12-10
 
 ## 1. Purpose and scope
 
@@ -216,7 +216,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## Admin Route and Page Catalog
 
-> Status: `implemented` · Last verified: 2026-12-09
+> Status: `implemented` · Last verified: 2026-12-10
 
 ## 1. Purpose and scope
 

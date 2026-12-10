@@ -9,6 +9,14 @@ export type UserAccessDraft = {
     roleIds: string[];
     directAuthorities: string[];
     deniedAuthorities: string[];
+    /** Effective authorities when the form was opened, for an honest change preview. */
+    baselineAuthorities?: string[];
+    baselineDeniedAuthorities?: string[];
+    baselineRole?: string;
+    baselineStatus?: string;
+    baselineIsMaker?: boolean;
+    baselineIsChecker?: boolean;
+    baselineMfaRequired?: boolean;
     isMaker: boolean;
     isChecker: boolean;
     mfaRequired: boolean;
@@ -29,6 +37,7 @@ export type UserAccessCapabilities = {
     manageSecurity: boolean;
     viewSecurity: boolean;
     viewApprovals: boolean;
+    assignRoles?: boolean;
 };
 
 export type UserAccessSource = {
@@ -107,11 +116,13 @@ const holds = (map: unknown, authority: string): boolean => {
 export const userAccessCapabilities = (map: unknown): UserAccessCapabilities => {
     const wildcard = record(map)?.["*"] === true;
     const viewSecurity = wildcard || holds(map, "security:read") || holds(map, "security:write");
+    const manageAccess = wildcard || holds(map, "user:write") || holds(map, "security:write");
     return {
-        manageAccess: wildcard || holds(map, "user:write") || holds(map, "security:write"),
+        manageAccess,
         manageSecurity: wildcard || holds(map, "security:write"),
         viewSecurity,
         viewApprovals: viewSecurity || wildcard || holds(map, "approval:read"),
+        assignRoles: manageAccess || wildcard || holds(map, "role:assign"),
     };
 };
 
@@ -122,6 +133,13 @@ export const buildUserAccessDraft = (user: UserAccessSource): UserAccessDraft =>
     roleIds: (user.assignedRoles ?? []).map((role) => role.id),
     directAuthorities: user.directAuthorities ?? [],
     deniedAuthorities: user.deniedAuthorities ?? [],
+    baselineAuthorities: user.effectiveAuthorities ?? authorityKeys(user.authoritiesMap),
+    baselineDeniedAuthorities: user.deniedAuthorities ?? [],
+    baselineRole: user.role,
+    baselineStatus: user.status,
+    baselineIsMaker: Boolean(user.isMaker),
+    baselineIsChecker: Boolean(user.isChecker),
+    baselineMfaRequired: Boolean(user.mfaRequired),
     isMaker: Boolean(user.isMaker),
     isChecker: Boolean(user.isChecker),
     mfaRequired: Boolean(user.mfaRequired),

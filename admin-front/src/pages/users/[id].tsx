@@ -204,7 +204,17 @@ const UserDetailPage = dc(() => {
     const exportOpen = ref(false);
     const exportLoading = ref(false);
     const exportChecklist = ref<Record<string, boolean>>({});
-    const matrixCatalog = ref<any[]>([]);
+    const matrixCatalogSource = ref<{ groups: any[]; authorities: any[] } | null>(null);
+    const matrixCatalog = computed(() =>
+        matrixCatalogSource.value
+            ? localizeAuthorityCatalog(
+                  matrixCatalogSource.value.groups,
+                  current.value,
+                  t,
+                  matrixCatalogSource.value.authorities,
+              )
+            : [],
+    );
     const accessDraft = ref<UserAccessDraft>({
         role: "OPERATOR",
         status: "ACTIVE",
@@ -232,6 +242,7 @@ const UserDetailPage = dc(() => {
         () => user.value?.capabilities ?? userAccessCapabilities(currentUser.value?.userInfo?.authoritiesMap),
     );
     const canManage = computed(() => capabilities.value.manageAccess);
+    const canAssignAccess = computed(() => Boolean(capabilities.value.manageAccess || capabilities.value.assignRoles));
     const canViewSecurity = computed(() => capabilities.value.viewSecurity);
 
     const userId = computed(() => String(route.params.id ?? ""));
@@ -364,9 +375,9 @@ const UserDetailPage = dc(() => {
             accessChecklist.value = {};
             try {
                 const catalog = await authorityCatalog();
-                matrixCatalog.value = localizeAuthorityCatalog(catalog.groups, current.value, t, catalog.authorities);
+                matrixCatalogSource.value = { groups: catalog.groups, authorities: catalog.authorities };
             } catch {
-                matrixCatalog.value = [];
+                matrixCatalogSource.value = null;
             }
         } catch (e) {
             error.value = extractApiErrorMessage(e);
@@ -423,7 +434,7 @@ const UserDetailPage = dc(() => {
 
     const saveAccess = async () => {
         const entry = user.value;
-        if (!entry || savingAccess.value || !canManage.value) return;
+        if (!entry || savingAccess.value || !canAssignAccess.value) return;
         const checklist = USER_EDIT_CHECKS.filter((check) => accessChecklist.value[check.key]).map((check) => check.key);
         const reason = accessDraft.value.status !== entry.status
             ? "admin user status update from user profile"
@@ -579,7 +590,7 @@ const UserDetailPage = dc(() => {
                             </SurfaceCardText>
                         </SurfaceCard>
 
-                        {canManage.value ? (
+                        {canAssignAccess.value ? (
                             <SurfaceCard>
                                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                                     <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Access management")}</ThemedText>

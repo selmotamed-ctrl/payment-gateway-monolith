@@ -6,7 +6,7 @@ import {
     PgAlert,
     PgAutocomplete,
     PgButton,
-    PgTextField,
+    PgCheckbox,
     PgStack,
     PgPage as ScreenContainer,
     PageHeader,
@@ -20,7 +20,6 @@ import {
     ApiTable,
 } from "@pg/ui";
 import type { MetricItem, TableHeader } from "@pg/ui";
-import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
@@ -33,6 +32,7 @@ import {
     deleteRole,
     fetchAuthorityHolders,
     fetchRole,
+    fetchRoleExport,
     fetchRoleSummary,
     loadRoles,
     type AuthorityCatalog,
@@ -51,7 +51,8 @@ type TableHook = {
 
 type CompareMode = "inspect" | "compare" | "holders" | null;
 
-const systemLabel = (role: Role) => (role.isSystem ? "System" : "Custom");
+const systemLabel = (role: Role, t: (key: string) => string) =>
+    role.isSystem ? t("System") : t("Custom");
 
 const RolesPage = dc(() => {
     const { t, current } = useLocale();
@@ -200,7 +201,7 @@ const RolesPage = dc(() => {
 
     const exportMatrix = async () => {
         try {
-            const rows = await api.get(urlsMap.rolesExport).then((response) => response.data.rows as Record<string, unknown>[]);
+            const rows = await fetchRoleExport();
             const lines = ["role,slug,type,governance_track,status,version,authorities"];
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
             for (const row of rows) {
@@ -244,6 +245,7 @@ const RolesPage = dc(() => {
     };
 
     const remove = async (role: Role) => {
+        if (!window.confirm(`${t("Delete")} ${role.name}?`)) return;
         try {
             await deleteRole(role.id);
             showSnackBar({ type: "success", message: t("Pending approval") });
@@ -269,7 +271,7 @@ const RolesPage = dc(() => {
         {
             key: "type",
             label: t("Type"),
-            value: (row) => systemLabel(row),
+            value: (row) => systemLabel(row, t),
         },
         {
             key: "governanceTrack",
@@ -288,7 +290,7 @@ const RolesPage = dc(() => {
         },
         {
             key: "status",
-            label: t("Pending approval"),
+            label: t("Status"),
             value: (row) => (row.pendingApprovalId ? `${row.status} · ${t("Pending approval")}` : row.status),
             Value: ({ row }: { row: Role }) => (
                 <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
@@ -308,7 +310,7 @@ const RolesPage = dc(() => {
             label: "",
             actions: [
                 {
-                    label: t("Role"),
+                    label: t("Inspect"),
                     iconName: "mdi-eye-outline",
                     action: (row) => openInspect(row),
                 },
@@ -319,14 +321,14 @@ const RolesPage = dc(() => {
                     action: (row) => router.push({ name: "AdminRoleDetail", params: { id: row.id } }),
                 },
                 {
-                    if: () => canWrite.value,
-                    label: t("Archive"),
+                    if: (row) => canWrite.value && !row.isSystem,
+                    label: (row) => (row.status === "ARCHIVED" ? t("Unarchive") : t("Archive")),
                     iconName: "mdi-archive-arrow-down-outline",
                     action: (row) => archive(row, row.status === "ARCHIVED"),
                 },
                 {
-                    if: () => canWrite.value,
-                    label: t("Deny"),
+                    if: (row) => canWrite.value && !row.isSystem,
+                    label: t("Delete"),
                     iconName: "mdi-delete-outline",
                     action: (row) => remove(row),
                 },
@@ -387,14 +389,13 @@ const RolesPage = dc(() => {
                 onUpdate:modelValue={(value: string[]) => (compareIds.value = value || [])}
                 label={t("Compare roles")}
             />
-            <label class="pg-auth-chip is-active" style={{ inlineSize: "fit-content" }}>
-                <input
-                    type="checkbox"
-                    checked={compareDifferences.value}
-                    onChange={(event: Event) => (compareDifferences.value = (event.target as HTMLInputElement).checked)}
-                />
-                {t("Show differences only")}
-            </label>
+            <PgCheckbox
+                modelValue={compareDifferences.value}
+                onUpdate:modelValue={(value: boolean | null) => (compareDifferences.value = value === true)}
+                density="compact"
+                hideDetails
+                label={t("Show differences only")}
+            />
             {compareRows.value.length === 0 ? (
                 <EmptyState title={t("Compare roles")} />
             ) : (

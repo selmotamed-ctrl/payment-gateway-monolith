@@ -73,6 +73,20 @@ const authoritySummary = (value: unknown): string | null => {
     return keys.length > 0 ? `${keys.length} keys` : null;
 };
 
+const roleNames = (value: unknown): string[] => {
+    if (!Array.isArray(value)) return [];
+    const names: string[] = [];
+    for (const entry of value) {
+        if (typeof entry === "string") names.push(entry);
+        else {
+            const role = record(entry);
+            const name = text(role?.name);
+            if (name) names.push(name);
+        }
+    }
+    return names;
+};
+
 const short = (value: string, length = 8): string => value.length > length ? value.slice(0, length) : value;
 
 const humanize = (value: string): string =>
@@ -204,6 +218,34 @@ const userPresentation = (row: ApprovalRow, context: ApprovalSubjectContext | nu
         if (added.length > 0) changes.push(change("authorities_added", "Authorities added", "—", added.join(", ")));
         if (removed.length > 0) changes.push(change("authorities_removed", "Authorities removed", "—", removed.join(", ")));
     }
+    const effectiveBefore = Array.isArray(payload.effectiveAuthoritiesBefore) ? approvalAuthorityKeys(payload.effectiveAuthoritiesBefore) : [];
+    const effectiveAfter = Array.isArray(payload.effectiveAuthoritiesAfter) ? approvalAuthorityKeys(payload.effectiveAuthoritiesAfter) : [];
+    if (Array.isArray(payload.effectiveAuthoritiesBefore) || Array.isArray(payload.effectiveAuthoritiesAfter)) {
+        const added = effectiveAfter.filter((key) => !effectiveBefore.includes(key));
+        const removed = effectiveBefore.filter((key) => !effectiveAfter.includes(key));
+        changes.push({
+            key: "effective_authorities",
+            label: "Effective authorities",
+            from: `${effectiveBefore.length} keys`,
+            to: `${effectiveAfter.length} keys`,
+            changed: added.length > 0 || removed.length > 0,
+        });
+        if (added.length > 0) changes.push(change("effective_added", "Effective authorities added", "—", added.join(", ")));
+        if (removed.length > 0) changes.push(change("effective_removed", "Effective authorities removed", "—", removed.join(", ")));
+    }
+    const rolesBefore = roleNames(payload.rolesBefore ?? context?.assignedRoles);
+    const rolesAfter = roleNames(payload.rolesAfter ?? context?.assignedRoles);
+    if (rolesBefore.length > 0 || rolesAfter.length > 0) {
+        const added = rolesAfter.filter((name) => !rolesBefore.includes(name));
+        const removed = rolesBefore.filter((name) => !rolesAfter.includes(name));
+        changes.push({
+            key: "assigned_roles",
+            label: "Assigned roles",
+            from: rolesBefore.join(", ") || "—",
+            to: rolesAfter.join(", ") || "—",
+            changed: added.length > 0 || removed.length > 0,
+        });
+    }
     if (payload.isMaker !== undefined) {
         changes.push(change("isMaker", "Maker flag", context?.isMaker ?? "—", payload.isMaker));
     }
@@ -222,7 +264,8 @@ const userPresentation = (row: ApprovalRow, context: ApprovalSubjectContext | nu
     else if (proposedStatus === "INVITED") title = "Return staff user to invited";
     else if (payload.mfaRequired === false) title = "Disable MFA for staff user";
     else if (payload.mfaRequired === true) title = "Enable MFA for staff user";
-    else if (payload.role !== undefined || payload.authoritiesMap !== undefined) title = "Update staff user access";
+    else if (payload.role !== undefined || payload.authoritiesMap !== undefined
+        || payload.roleIds !== undefined || payload.directAuthorities !== undefined || payload.deniedAuthorities !== undefined) title = "Update staff user access";
     else if (payload.isMaker !== undefined || payload.isChecker !== undefined) title = "Update staff user flags";
 
     const meta = [
@@ -257,6 +300,69 @@ const userPresentation = (row: ApprovalRow, context: ApprovalSubjectContext | nu
         impact,
     };
 };
+
+const accessRolePresentation = (
+    row: ApprovalRow,
+    context: ApprovalSubjectContext | null,
+    payload: RecordValue,
+): ApprovalPresentation => {
+    const action = (text(payload.action) ?? row.kind ?? "UPDATE").toUpperCase();
+    const authorities = approvalAuthorityKeys(payload.authorities);
+    const added = approvalAuthorityKeys(payload.addedAuthorities);
+    const removed = approvalAuthorityKeys(payload.removedAuthorities);
+    const changes: ApprovalChange[] = [];
+    const name = text(payload.name) ?? text(context?.name) ?? "—";
+    changes.push(change("name", "Role name", context?.name ?? "—", name));
+    if (payload.governanceTrack !== undefined) {
+        changes.push(change("governance_track", "Governance track", context?.governanceTrack ?? "—", payload.governanceTrack));
+    }
+    if (payload.status !== undefined) {
+        changes.push(change("status", "Status", context?.status ?? "—", payload.status));
+    }
+    const fromCount = action === "CREATE" ? 0 : authorities.length - added.length + removed.length;
+    changes.push({
+        key: "authorities",
+        label: "Authorities",
+        from: `${fromCount} keys`,
+        to: `${authorities.length} keys`,
+        changed: added.length > 0 || removed.length > 0 || action === "CREATE",
+    });
+    if (added.length > 0) changes.push(change("authorities_added", "Authorities granted", "—", added.join(", ")));
+    if (removed.length > 0) changes.push(change("authorities_removed", "Authorities revoked", "—", removed.join(", ")));
+    if (action !== "UPDATE" && action !== "CREATE") changes.push(change("action", "Action", "—", action));
+
+    const title =
+        action === "CREATE"
+            ? "Create access role"
+            : action === "DELETE"
+              ? "Delete access role"
+              : action === "ARCHIVE"
+                ? "Archive access role"
+                : action === "UNARCHIVE"
+                  ? "Restore access role"
+                  : "Update access role";
+    const affected = Number(payload.affectedUserCount ?? 0);
+    const impact =
+        action === "CREATE"
+            ? "Creates a reusable authority bundle after a different security administrator approves."
+            : action === "DELETE"
+              ? "Deletes an unused access role permanently."
+              : affected > 0
+                ? `Updates effective authorities for ${affected} assigned user${affected === 1 ? "" : "s"} immediately after approval.`
+                : "Updates the reusable role after a different security administrator approves.";
+
+    return {
+        title,
+        subjectLabel: `${name}${payload.slug ? ` · ${payload.slug}` : ""}`,
+        subjectMeta: [text(payload.governanceTrack), text(payload.status), text(payload.action)].filter(Boolean).join(" · "),
+        badges: [text(payload.action), text(payload.status), authorities.length > 0 ? `${authorities.length} authorities` : null].filter(
+            (value): value is string => Boolean(value),
+        ),
+        changes,
+        impact,
+    };
+};
+
 
 const merchantPresentation = (row: ApprovalRow, context: ApprovalSubjectContext | null, payload: RecordValue): ApprovalPresentation => {
     const action = (text(payload.action) ?? text(payload.kind) ?? "EDIT").toUpperCase();
@@ -445,6 +551,8 @@ export const describeApproval = (row: ApprovalRow): ApprovalPresentation => {
     switch (row.subjectType) {
         case "USER":
             return userPresentation(row, context, payload);
+        case "ACCESS_ROLE":
+            return accessRolePresentation(row, context, payload);
         case "MERCHANT":
             return merchantPresentation(row, context, payload);
         case "CASHOUT_REQUEST":

@@ -2384,6 +2384,40 @@ CREATE TABLE public.academy_certificates (
 );
 
 --
+-- Name: access_role_authorities; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.access_role_authorities (
+    role_id uuid NOT NULL,
+    authority_key text NOT NULL,
+    created_at timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+
+--
+-- Name: access_roles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.access_roles (
+    id uuid NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    governance_track public."UserRole",
+    default_is_maker boolean DEFAULT false NOT NULL,
+    default_is_checker boolean DEFAULT false NOT NULL,
+    is_system boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'ACTIVE'::text NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    created_by uuid,
+    updated_by uuid,
+    created_at timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    CONSTRAINT access_roles_governance_track_staff_check CHECK (((governance_track IS NULL) OR (governance_track = ANY (ARRAY['GATEWAY_ADMIN'::public."UserRole", 'SECURITY_ADMIN'::public."UserRole", 'FINANCE'::public."UserRole", 'OPERATOR'::public."UserRole", 'COMPLIANCE'::public."UserRole", 'MLRO'::public."UserRole", 'SUPPORT'::public."UserRole"])))),
+    CONSTRAINT access_roles_slug_format_check CHECK ((slug ~ '^[a-z0-9][a-z0-9_-]{1,63}$'::text)),
+    CONSTRAINT access_roles_status_check CHECK ((status = ANY (ARRAY['ACTIVE'::text, 'ARCHIVED'::text])))
+);
+
+--
 -- Name: access_token_ips; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7161,6 +7195,17 @@ CREATE SEQUENCE public.system_execution_plane_id_seq
 ALTER SEQUENCE public.system_execution_plane_id_seq OWNED BY public.system_execution_plane.id;
 
 --
+-- Name: user_access_roles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_access_roles (
+    user_id uuid NOT NULL,
+    role_id uuid NOT NULL,
+    assigned_at timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    assigned_by uuid
+);
+
+--
 -- Name: user_identities; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7206,7 +7251,9 @@ CREATE TABLE public.users (
     email_enc text,
     phone_bidx bytea,
     phone_enc text,
-    last_activity_at timestamp(3) with time zone
+    last_activity_at timestamp(3) with time zone,
+    direct_authorities jsonb DEFAULT '[]'::jsonb NOT NULL,
+    denied_authorities jsonb DEFAULT '[]'::jsonb NOT NULL
 );
 
 --
@@ -7764,13 +7811,13 @@ ALTER TABLE ONLY public.journal_lines ATTACH PARTITION public.journal_lines_defa
 -- Name: journal_lines_v2_2026_12; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 02:00:00+02') TO ('2027-01-01 02:00:00+02');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
 
 --
 -- Name: journal_lines_v2_2027_01; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 02:00:00+02') TO ('2027-02-01 02:00:00+02');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2027-02-01 00:00:00+00');
 
 --
 -- Name: journal_lines_v2_default; Type: TABLE ATTACH; Schema: public; Owner: -
@@ -7853,6 +7900,20 @@ ALTER TABLE ONLY public.academy_certificates
 
 ALTER TABLE ONLY public.academy_certificates
     ADD CONSTRAINT academy_certificates_public_id_key UNIQUE (public_id);
+
+--
+-- Name: access_role_authorities access_role_authorities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.access_role_authorities
+    ADD CONSTRAINT access_role_authorities_pkey PRIMARY KEY (role_id, authority_key);
+
+--
+-- Name: access_roles access_roles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.access_roles
+    ADD CONSTRAINT access_roles_pkey PRIMARY KEY (id);
 
 --
 -- Name: access_token_ips access_token_ips_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9528,6 +9589,13 @@ ALTER TABLE ONLY public.storage_objects
     ADD CONSTRAINT uq_storage_objects_bucket_key UNIQUE (bucket, storage_key);
 
 --
+-- Name: user_access_roles user_access_roles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_access_roles
+    ADD CONSTRAINT user_access_roles_pkey PRIMARY KEY (user_id, role_id);
+
+--
 -- Name: user_identities user_identities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9594,6 +9662,30 @@ CREATE UNIQUE INDEX academy_certificates_issuance_key ON public.academy_certific
 --
 
 CREATE UNIQUE INDEX academy_certificates_one_active_key ON public.academy_certificates USING btree (user_id, track_id) WHERE (status = 'ACTIVE'::public."AcademyCertificateStatus");
+
+--
+-- Name: access_role_authorities_authority_key_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX access_role_authorities_authority_key_idx ON public.access_role_authorities USING btree (authority_key, role_id);
+
+--
+-- Name: access_roles_name_lower_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX access_roles_name_lower_key ON public.access_roles USING btree (lower(name));
+
+--
+-- Name: access_roles_slug_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX access_roles_slug_key ON public.access_roles USING btree (slug);
+
+--
+-- Name: access_roles_status_system_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX access_roles_status_system_idx ON public.access_roles USING btree (status, is_system);
 
 --
 -- Name: access_token_ips_token_id_cidr_key; Type: INDEX; Schema: public; Owner: -
@@ -13736,6 +13828,12 @@ CREATE UNIQUE INDEX step_outputs_step_id_name_key ON public.step_outputs USING b
 CREATE UNIQUE INDEX step_parameters_step_id_place_key_key ON public.step_parameters USING btree (step_id, place, key);
 
 --
+-- Name: user_access_roles_role_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_access_roles_role_id_idx ON public.user_access_roles USING btree (role_id);
+
+--
 -- Name: user_identities_kind_identifier_normalized_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -17338,6 +17436,13 @@ ALTER TABLE ONLY public.academy_certificates
     ADD CONSTRAINT academy_certificates_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 --
+-- Name: access_role_authorities access_role_authorities_role_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.access_role_authorities
+    ADD CONSTRAINT access_role_authorities_role_id_fkey FOREIGN KEY (role_id) REFERENCES public.access_roles(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
 -- Name: access_token_ips access_token_ips_token_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -18666,6 +18771,20 @@ ALTER TABLE ONLY public.storage_object_access_logs
 
 ALTER TABLE ONLY public.storage_object_locks
     ADD CONSTRAINT storage_object_locks_object_id_fkey FOREIGN KEY (object_id) REFERENCES public.storage_objects(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+--
+-- Name: user_access_roles user_access_roles_role_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_access_roles
+    ADD CONSTRAINT user_access_roles_role_id_fkey FOREIGN KEY (role_id) REFERENCES public.access_roles(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+--
+-- Name: user_access_roles user_access_roles_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_access_roles
+    ADD CONSTRAINT user_access_roles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 --
 -- Name: user_identities user_identities_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

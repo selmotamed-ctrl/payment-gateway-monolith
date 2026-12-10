@@ -74,7 +74,8 @@ export const PgAuthorityDiff = dc(
         deniedRemoved.value.length > 0 ||
         rolesAdded.value.length > 0 ||
         rolesRemoved.value.length > 0 ||
-        governance.value.length > 0,
+        governance.value.length > 0 ||
+        (props.sodWarnings || []).length > 0,
     );
 
     const grouped = (keys: string[]) => {

@@ -31,6 +31,45 @@ pub struct MaterializeOutcome {
     pub sessions_invalidated: bool,
 }
 
+const ROLE_STATUSES: [&str; 2] = ["ACTIVE", "ARCHIVED"];
+
+fn role_status(payload: &Map<String, Value>, default: &str) -> Result<String, GovExecError> {
+    let status = string_field(payload, "status").unwrap_or_else(|| default.to_owned());
+    if ROLE_STATUSES.contains(&status.as_str()) {
+        Ok(status)
+    } else {
+        Err(GovExecError::conflict(
+            "ROLE_INVALID",
+            "'status' must be ACTIVE or ARCHIVED",
+        ))
+    }
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.code().as_deref() == Some("23505"))
+}
+
+fn valid_role_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    (2..=64).contains(&bytes.len())
+        && bytes
+            .first()
+            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_')
+        })
+}
+
+fn approval_maker_uuid(input: &ExecutionInput<'_>) -> Result<Uuid, GovExecError> {
+    Uuid::parse_str(&input.approval.maker_user_id).map_err(|_| {
+        GovExecError::new(
+            400,
+            "APPROVAL_MAKER_MISSING",
+            "The approval has no valid maker identity",
+        )
+    })
+}
+
 fn string_list(value: Option<Value>) -> Vec<String> {
     let mut keys: Vec<String> = match value {
         Some(Value::Array(items)) => items
@@ -60,7 +99,10 @@ pub async fn assigned_role_ids(
     .bind(user_id)
     .fetch_all(&mut *connection)
     .await?;
-    Ok(rows.iter().map(|row| row.get::<Uuid, _>("role_id")).collect())
+    Ok(rows
+        .iter()
+        .map(|row| row.get::<Uuid, _>("role_id"))
+        .collect())
 }
 
 /// Explicit direct grants and deny overrides of a user.
@@ -68,13 +110,12 @@ pub async fn direct_and_denied(
     connection: &mut PgConnection,
     user_id: Uuid,
 ) -> Result<(Vec<String>, Vec<String>), GovExecError> {
-    let row = sqlx::query(
-        "SELECT direct_authorities, denied_authorities FROM users WHERE id = $1::uuid",
-    )
-    .bind(user_id)
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or_else(|| GovExecError::not_found("USER_NOT_FOUND", "The user does not exist"))?;
+    let row =
+        sqlx::query("SELECT direct_authorities, denied_authorities FROM users WHERE id = $1::uuid")
+            .bind(user_id)
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or_else(|| GovExecError::not_found("USER_NOT_FOUND", "The user does not exist"))?;
     Ok((
         string_list(row.try_get("direct_authorities")?),
         string_list(row.try_get("denied_authorities")?),
@@ -278,16 +319,6 @@ pub async fn set_overrides(
     Ok(())
 }
 
-fn parse_uuid(value: &Value, key: &str) -> Result<Uuid, GovExecError> {
-    value
-        .as_str()
-        .and_then(|raw| Uuid::parse_str(raw).ok())
-        .ok_or_else(|| {
-            GovExecError::conflict("ROLE_INVALID", format!("'{key}' must be a UUID"))
-                .with_details(json!({ "field": key }))
-        })
-}
-
 fn string_field(payload: &Map<String, Value>, key: &str) -> Option<String> {
     payload
         .get(key)
@@ -323,7 +354,10 @@ fn authority_list(payload: &Map<String, Value>) -> Result<Option<Vec<String>>, G
     }
     keys.sort();
     keys.dedup();
-    if let Some(unknown) = pg_domain_auth::unknown_admin_authorities(&keys).into_iter().next() {
+    if let Some(unknown) = pg_domain_auth::unknown_admin_authorities(&keys)
+        .into_iter()
+        .next()
+    {
         return Err(GovExecError::conflict(
             "UNKNOWN_AUTHORITY",
             "The authority is not in the closed admin catalogue",
@@ -385,11 +419,10 @@ async fn materialize_role_users(
     role_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<u32, GovExecError> {
-    let rows =
-        sqlx::query("SELECT user_id FROM user_access_roles WHERE role_id = $1::uuid")
-            .bind(role_id)
-            .fetch_all(&mut *connection)
-            .await?;
+    let rows = sqlx::query("SELECT user_id FROM user_access_roles WHERE role_id = $1::uuid")
+        .bind(role_id)
+        .fetch_all(&mut *connection)
+        .await?;
     let mut affected = 0u32;
     for row in &rows {
         let user_id: Uuid = row.try_get("user_id")?;
@@ -405,9 +438,8 @@ pub async fn execute(
     input: &ExecutionInput<'_>,
     _subject_type: &str,
 ) -> Result<GovExecResult, GovExecError> {
-    let role_id = Uuid::parse_str(&input.approval.subject_id).map_err(|_| {
-        GovExecError::conflict("ROLE_INVALID", "The role id is not a UUID")
-    })?;
+    let role_id = Uuid::parse_str(&input.approval.subject_id)
+        .map_err(|_| GovExecError::conflict("ROLE_INVALID", "The role id is not a UUID"))?;
     let payload = as_record(&input.approval.payload_diff_json);
     let action = string_field(payload, "action").unwrap_or_else(|| "UPDATE".to_owned());
     let before = role_snapshot(connection, role_id).await?;
@@ -432,6 +464,29 @@ pub async fn execute(
                         || matches!(character, '-' | '_')
                 })
                 .collect();
+            if slug.len() < 2 || slug.len() > 64 {
+                return Err(GovExecError::conflict(
+                    "ROLE_INVALID",
+                    "'slug' must be 2-64 characters after normalisation",
+                ));
+            }
+            let status = role_status(payload, "ACTIVE")?;
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM access_roles WHERE slug = $1 OR lower(name) = lower($2)",
+            )
+            .bind(&slug)
+            .bind(&name)
+            .fetch_optional(&mut *connection)
+            .await?;
+            if let Some(existing) = existing {
+                return Err(GovExecError::conflict(
+                    "ROLE_ALREADY_EXISTS",
+                    "A role with this name or slug already exists",
+                )
+                .with_details(json!({ "roleId": existing })));
+            }
+            let maker_id = approval_maker_uuid(input)?;
+            let checker_id = input.checker_uuid()?;
             let authorities = authority_list(payload)?.unwrap_or_default();
             let governance: Option<String> = string_field(payload, "governanceTrack");
             sqlx::query(
@@ -440,7 +495,7 @@ pub async fn execute(
                       default_is_checker, is_system, status, version, created_by, updated_by,
                       created_at, updated_at)
                  VALUES ($1::uuid, $2, $3, $4, $5::\"UserRole\", $6, $7, false, $8, 1,
-                         $9::uuid, $9::uuid, $10, $10)",
+                         $9::uuid, $10::uuid, $11, $11)",
             )
             .bind(role_id)
             .bind(&slug)
@@ -449,11 +504,22 @@ pub async fn execute(
             .bind(governance)
             .bind(bool_field(payload, "defaultIsMaker").unwrap_or(false))
             .bind(bool_field(payload, "defaultIsChecker").unwrap_or(false))
-            .bind(string_field(payload, "status").unwrap_or_else(|| "ACTIVE".to_owned()))
-            .bind(input.checker_uuid()?)
+            .bind(&status)
+            .bind(maker_id)
+            .bind(checker_id)
             .bind(input.now.naive_utc())
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(|error| {
+                if is_unique_violation(&error) {
+                    GovExecError::conflict(
+                        "ROLE_ALREADY_EXISTS",
+                        "A role with this name or slug already exists",
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
             for key in &authorities {
                 sqlx::query(
                     "INSERT INTO access_role_authorities (role_id, authority_key, created_at)
@@ -465,7 +531,9 @@ pub async fn execute(
                 .execute(&mut *connection)
                 .await?;
             }
-            let after = role_snapshot(connection, role_id).await?.unwrap_or(Value::Null);
+            let after = role_snapshot(connection, role_id)
+                .await?
+                .unwrap_or(Value::Null);
             write_audit(
                 connection,
                 input,
@@ -486,10 +554,7 @@ pub async fn execute(
                     "The access role does not exist",
                 ));
             };
-            let current_version = before
-                .get("version")
-                .and_then(Value::as_i64)
-                .unwrap_or(1);
+            let current_version = before.get("version").and_then(Value::as_i64).unwrap_or(1);
             let expected = sqlx::query_scalar::<_, Option<i32>>(
                 "SELECT base_version FROM approval_requests WHERE id = $1::uuid",
             )
@@ -509,22 +574,79 @@ pub async fn execute(
                     })));
                 }
             }
-            let old_authorities: Vec<String> = before
-                .get("authorities")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
+            if let Some(slug) = string_field(payload, "slug") {
+                if before.get("isSystem").and_then(Value::as_bool) == Some(true) {
+                    return Err(GovExecError::conflict(
+                        "SYSTEM_ROLE_IMMUTABLE",
+                        "A system role slug is immutable",
+                    ));
+                }
+                if !valid_role_slug(&slug) {
+                    return Err(GovExecError::conflict(
+                        "ROLE_INVALID",
+                        "'slug' must match ^[a-z0-9][a-z0-9_-]{1,63}$",
+                    ));
+                }
+                let clash: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM access_roles WHERE id <> $1::uuid AND slug = $2",
+                )
+                .bind(role_id)
+                .bind(&slug)
+                .fetch_optional(&mut *connection)
+                .await?;
+                if let Some(clash) = clash {
+                    return Err(GovExecError::conflict(
+                        "ROLE_ALREADY_EXISTS",
+                        "A role with this slug already exists",
+                    )
+                    .with_details(json!({ "roleId": clash })));
+                }
+                sqlx::query("UPDATE access_roles SET slug = $2 WHERE id = $1::uuid")
+                    .bind(role_id)
+                    .bind(&slug)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| {
+                        if is_unique_violation(&error) {
+                            GovExecError::conflict(
+                                "ROLE_ALREADY_EXISTS",
+                                "A role with this slug already exists",
+                            )
+                        } else {
+                            error.into()
+                        }
+                    })?;
+            }
             if let Some(name) = string_field(payload, "name") {
+                let clash: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM access_roles WHERE id <> $1::uuid AND lower(name) = lower($2)",
+                )
+                .bind(role_id)
+                .bind(&name)
+                .fetch_optional(&mut *connection)
+                .await?;
+                if let Some(clash) = clash {
+                    return Err(GovExecError::conflict(
+                        "ROLE_ALREADY_EXISTS",
+                        "A role with this name already exists",
+                    )
+                    .with_details(json!({ "roleId": clash })));
+                }
                 sqlx::query("UPDATE access_roles SET name = $2 WHERE id = $1::uuid")
                     .bind(role_id)
                     .bind(name)
                     .execute(&mut *connection)
-                    .await?;
+                    .await
+                    .map_err(|error| {
+                        if is_unique_violation(&error) {
+                            GovExecError::conflict(
+                                "ROLE_ALREADY_EXISTS",
+                                "A role with this name already exists",
+                            )
+                        } else {
+                            error.into()
+                        }
+                    })?;
             }
             if let Some(description) = payload.get("description").and_then(Value::as_str) {
                 sqlx::query("UPDATE access_roles SET description = $2 WHERE id = $1::uuid")
@@ -558,6 +680,15 @@ pub async fn execute(
                     .await?;
             }
             if let Some(status) = string_field(payload, "status") {
+                let status = role_status(payload, &status)?;
+                if before.get("isSystem").and_then(Value::as_bool) == Some(true)
+                    && status == "ARCHIVED"
+                {
+                    return Err(GovExecError::conflict(
+                        "SYSTEM_ROLE_IMMUTABLE",
+                        "A system role cannot be archived",
+                    ));
+                }
                 sqlx::query("UPDATE access_roles SET status = $2 WHERE id = $1::uuid")
                     .bind(role_id)
                     .bind(status)
@@ -580,7 +711,6 @@ pub async fn execute(
                     .execute(&mut *connection)
                     .await?;
                 }
-                let _ = old_authorities;
             }
             sqlx::query(
                 "UPDATE access_roles
@@ -593,7 +723,9 @@ pub async fn execute(
             .execute(&mut *connection)
             .await?;
             let affected = materialize_role_users(connection, role_id, input.now).await?;
-            let after = role_snapshot(connection, role_id).await?.unwrap_or(Value::Null);
+            let after = role_snapshot(connection, role_id)
+                .await?
+                .unwrap_or(Value::Null);
             write_audit(
                 connection,
                 input,
@@ -664,11 +796,12 @@ pub async fn execute(
                     "A system role cannot be deleted",
                 ));
             }
-            let assigned: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid")
-                    .bind(role_id)
-                    .fetch_one(&mut *connection)
-                    .await?;
+            let assigned: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid",
+            )
+            .bind(role_id)
+            .fetch_one(&mut *connection)
+            .await?;
             if assigned > 0 {
                 return Err(GovExecError::conflict(
                     "ROLE_IN_USE",
@@ -765,9 +898,14 @@ pub async fn authority_provenance(
         }
     }
     for key in &direct {
+        let roles_for = provenance
+            .get(key)
+            .and_then(|entry| entry.get("roles"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
         provenance.insert(
             key.clone(),
-            json!({ "state": "DIRECT_GRANT", "roles": [] }),
+            json!({ "state": "DIRECT_GRANT", "roles": roles_for }),
         );
     }
     for key in &denied {

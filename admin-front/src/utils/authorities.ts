@@ -191,6 +191,9 @@ export const mapHasAuthority = (
     if (!map) {
         return false;
     }
+    if (map["*"] === true) {
+        return true;
+    }
     return required.some((authority) => !!map[authority]);
 };
 
@@ -203,6 +206,9 @@ export const mapHasAllAuthorities = (
     }
     if (!map) {
         return false;
+    }
+    if (map["*"] === true) {
+        return true;
     }
     return required.every((authority) => !!map[authority]);
 };

@@ -1483,6 +1483,7 @@ pub fn user_state_version(
 ///
 /// The role ids, direct grants and deny overrides are sorted before hashing so the version does
 /// not depend on insertion or query order.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn user_state_version_with_roles(
     role: &str,

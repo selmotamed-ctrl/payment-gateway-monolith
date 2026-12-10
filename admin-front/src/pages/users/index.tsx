@@ -4,7 +4,7 @@ import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { areChecklistsVisible } from "@/constants/env";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgCheckbox, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
+import {PgAlert, PgButton, PgCheckbox, PgAutocomplete, PgTextField, PgStack, PgAuthorityMatrix} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -33,15 +33,14 @@ import {
     USER_EDIT_CHECKS,
     authorityKeys,
     buildUserAccessDraft,
-    parseAuthorities,
-    authorityRecord,
     userAccessCapabilities,
     userAccessPayload,
     type UserAccessCapabilities,
     type UserAccessDraft,
 } from "@/components/users/userAccess";
 import { userMetricItems, type UserSummary } from "@/pages/users/metrics";
-import { loadRoles, type Role } from "@/api/roles";
+import { loadRoles, authorityCatalog, type Role, type AuthorityCatalog } from "@/api/roles";
+import { localizeAuthorityCatalog } from "@/constants/i18n/roles";
 
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
@@ -58,6 +57,10 @@ type UserRow = {
     role: string;
     merchantId: string | null;
     authoritiesMap: unknown;
+    assignedRoles?: { id: string; name: string; slug?: string; isSystem?: boolean; status?: string; authorityCount?: number }[];
+    directAuthorities?: string[];
+    deniedAuthorities?: string[];
+    effectiveAuthorities?: string[];
     status: string;
     isMaker: boolean;
     isChecker: boolean;
@@ -137,7 +140,7 @@ const INVITE_CHECKS = [
 ] as const;
 
 const UsersPage = dc(() => {
-    const { t } = useLocale();
+    const { t, current } = useLocale();
     const theme = useTheme();
     const showChecklists = areChecklistsVisible();
     const toneColor = (tone: "error" | "warning"): string =>
@@ -191,6 +194,7 @@ const UsersPage = dc(() => {
     const detailCapabilities = computed<UserAccessCapabilities>(
         () => detail.value?.capabilities ?? currentCapabilities.value,
     );
+    const detailCanAssign = computed(() => Boolean(detailCapabilities.value.manageAccess || detailCapabilities.value.assignRoles));
     const canManageList = computed(() => currentCapabilities.value.manageAccess);
 
     const createOpen = ref(false);
@@ -203,8 +207,25 @@ const UsersPage = dc(() => {
         role: "OPERATOR",
         authorities: "",
         roleIds: [] as string[],
+        directAuthorities: [] as string[],
+        deniedAuthorities: [] as string[],
     });
     const roleOptions = ref<Role[]>([]);
+    const inviteCatalog = ref<AuthorityCatalog | null>(null);
+    const inviteCatalogGroups = computed(() =>
+        inviteCatalog.value
+            ? localizeAuthorityCatalog(inviteCatalog.value.groups, current.value, t, inviteCatalog.value.authorities)
+            : [],
+    );
+    const inviteInherited = computed(() => {
+        const inherited: Record<string, { roleId: string; roleName: string }[]> = {};
+        for (const role of roleOptions.value.filter((entry) => createForm.value.roleIds.includes(entry.id))) {
+            for (const key of role.authorityKeys || []) {
+                inherited[key] = [...(inherited[key] || []), { roleId: role.id, roleName: role.name }];
+            }
+        }
+        return inherited;
+    });
 
     const filterDefinitions = computed(() => tableRegistry.Users?.filters ?? []);
     const currentUserId = computed(() => String(currentUser.value?.userInfo?.id ?? ""));
@@ -521,7 +542,7 @@ const UsersPage = dc(() => {
     };
 
     const submitDetail = () => {
-        if (detail.value && detailCapabilities.value.manageAccess) {
+        if (detail.value && detailCanAssign.value) {
             void saveDetail();
             return;
         }
@@ -562,7 +583,7 @@ const UsersPage = dc(() => {
     const saveDetail = async () => {
         const user = detail.value;
         if (!user || saving.value) return;
-        if (!detailCapabilities.value.manageAccess) {
+        if (!detailCanAssign.value) {
             detailOpen.value = false;
             return;
         }
@@ -617,11 +638,15 @@ const UsersPage = dc(() => {
             role: "OPERATOR",
             authorities: "",
             roleIds: [],
+            directAuthorities: [],
+            deniedAuthorities: [],
         };
         inviteChecklist.value = {};
         createOpen.value = true;
         try {
-            roleOptions.value = await loadRoles();
+            const [roles, catalog] = await Promise.all([loadRoles(), authorityCatalog()]);
+            roleOptions.value = roles;
+            inviteCatalog.value = catalog;
         } catch {
             roleOptions.value = [];
         }
@@ -643,6 +668,8 @@ const UsersPage = dc(() => {
                 fullName: createForm.value.fullName.trim() || createForm.value.email.split("@")[0],
                 role: createForm.value.role,
                 ...(createForm.value.roleIds.length > 0 ? { roleIds: createForm.value.roleIds } : {}),
+                ...(createForm.value.directAuthorities.length > 0 ? { directAuthorities: createForm.value.directAuthorities } : {}),
+                ...(createForm.value.deniedAuthorities.length > 0 ? { deniedAuthorities: createForm.value.deniedAuthorities } : {}),
                 checklist: INVITE_CHECKS.filter((check) => inviteChecklist.value[check.key]).map((check) => check.key),
             });
             createOpen.value = false;
@@ -738,6 +765,38 @@ const UsersPage = dc(() => {
                 ) : (
                     <ThemedText style={{ fontSize: "11px", opacity: 0.55 }}>—</ThemedText>
                 ),
+        },
+        {
+            key: "access",
+            label: "Access",
+            value: (row) =>
+                `${(row.assignedRoles ?? []).map((role) => role.name).join(", ")} +${row.directAuthorities?.length ?? 0}/-${row.deniedAuthorities?.length ?? 0}`,
+            Value: ({ row }: { row: UserRow }) => {
+                const assigned = row.assignedRoles ?? [];
+                const direct = row.directAuthorities?.length ?? 0;
+                const denied = row.deniedAuthorities?.length ?? 0;
+                return (
+                    <ThemedView style={{ gap: "3px", maxWidth: "280px" }}>
+                        {assigned.length === 0 ? (
+                            <ThemedText style={{ fontSize: "11px", opacity: 0.55 }}>{t("No assigned roles")}</ThemedText>
+                        ) : (
+                            <ThemedView style={{ flexDirection: "row", gap: "3px", flexWrap: "wrap" }}>
+                                {assigned.slice(0, 3).map((role) => (
+                                    <MetaPill key={role.id} size="x-small" variant="tonal">
+                                        {role.name}
+                                    </MetaPill>
+                                ))}
+                                {assigned.length > 3 ? <MetaPill size="x-small">{`+${assigned.length - 3}`}</MetaPill> : null}
+                            </ThemedView>
+                        )}
+                        {direct > 0 || denied > 0 ? (
+                            <ThemedText style={{ fontSize: "10px", opacity: 0.65 }}>
+                                {`+${direct} ${t("direct")} · −${denied} ${t("denied")}`}
+                            </ThemedText>
+                        ) : null}
+                    </ThemedView>
+                );
+            },
         },
         {
             key: "authorities",
@@ -1132,7 +1191,7 @@ const UsersPage = dc(() => {
                             </PgAlert>
                         )}
 
-                        {detailCapabilities.value.manageAccess ? (
+                        {detailCanAssign.value ? (
                             <>
                                 <UserAccessFields
                                     modelValue={editForm.value}
@@ -1161,7 +1220,7 @@ const UsersPage = dc(() => {
                 modelValue={createOpen.value}
                 onUpdate:modelValue={(value: boolean) => (createOpen.value = value)}
                 title={t("Invite internal user")}
-                size="md"
+                size="xl"
                 onSubmit={() => void createUser()}
                 submitLabel={t("Invite")}
                 loading={creating.value}
@@ -1202,16 +1261,35 @@ const UsersPage = dc(() => {
                     </FormField>
                     <FormField
                         label={t("Assigned roles")}
-                        hint={t("Optional. Composable access roles grant the baseline authorities; direct overrides are set after the user accepts the invitation.")}
+                        hint={t("Optional. Composable access roles grant the baseline authorities. Direct grants and deny overrides refine the result before the invitation is sent.")}
                         sensitiveMakerChecker
                     >
                         <PgAutocomplete
                             multiple
-                            items={roleOptions.value.map((role) => ({ title: `${role.name} · ${role.authorityCount ?? 0}`, value: role.id, subtitle: role.slug }))}
+                            items={roleOptions.value.filter((role) => role.status !== "ARCHIVED").map((role) => ({ title: `${role.name} · ${role.authorityCount ?? 0}`, value: role.id, subtitle: role.slug }))}
                             modelValue={createForm.value.roleIds}
                             onUpdate:modelValue={(value: string[]) => (createForm.value.roleIds = value || [])}
                         />
                     </FormField>
+                    {inviteCatalog.value ? (
+                        <FormField
+                            label={t("Direct authority overrides")}
+                            hint={t("Optional. Direct grants add to the role baseline; deny overrides subtract from it.")}
+                            sensitiveMakerChecker
+                        >
+                            <PgAuthorityMatrix
+                                catalog={inviteCatalogGroups.value}
+                                mode="user"
+                                modelValue={createForm.value.directAuthorities}
+                                denied={createForm.value.deniedAuthorities}
+                                inherited={inviteInherited.value}
+                                grantableKeys={inviteCatalog.value.grantableKeys}
+                                onUpdate:modelValue={(value: string[]) => (createForm.value.directAuthorities = value || [])}
+                                onUpdate:denied={(value: string[]) => (createForm.value.deniedAuthorities = value || [])}
+                                density="compact"
+                            />
+                        </FormField>
+                    ) : null}
                 </SectionFields>
                 <FormChecklist
                     checks={[...INVITE_CHECKS]}

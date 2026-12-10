@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { dc } from "../lib/dc";
 import { PgIcon } from "../actions/PgIcon";
 
@@ -63,6 +63,17 @@ export const PgAuthorityMatrix = dc(
     const expanded = ref<string[]>((props.catalog || []).map((group: PgAuthorityGroup) => group.id));
     const showKeys = ref(Boolean(props.showTechnicalKeys));
 
+    // The catalogue is often fetched after this component mounts (the user console renders the
+    // matrix inside an async-loaded drawer). Expand every group once the real catalogue arrives so
+    // the operator does not land on a fully collapsed matrix.
+    watch(
+      () => (props.catalog || []).map((group: PgAuthorityGroup) => group.id).join("|"),
+      (signature) => {
+        if (signature) expanded.value = String(signature).split("|").filter(Boolean);
+      },
+      { immediate: true },
+    );
+
     const mode = computed(() => (props.mode === "user" ? "user" : "role"));
     const disabled = computed(() => Boolean(props.disabled || props.readonly));
     const catalog = computed<PgAuthorityGroup[]>(() => props.catalog || []);
@@ -101,6 +112,9 @@ export const PgAuthorityMatrix = dc(
         emitDirect(direct.value.filter((entry) => entry !== key));
         return;
       }
+      // In user mode an inherited grant is already effective: a plain card click must not add a
+      // redundant direct grant. The operator uses the explicit Deny / Remove direct actions.
+      if (mode.value === "user" && isInherited(key)) return;
       emitDirect([...direct.value, key]);
     };
 
@@ -187,7 +201,11 @@ export const PgAuthorityMatrix = dc(
       if (disabled.value) return;
       const keys = group.authorities.map((item) => item.key);
       if (mode.value === "role") {
-        emitDirect(Array.from(new Set([...direct.value, ...keys])));
+        const next = new Set(direct.value);
+        for (const key of keys) {
+          if (!isLocked(key)) next.add(key);
+        }
+        emitDirect(Array.from(next));
         return;
       }
       const nextDirect = new Set(direct.value);
@@ -251,6 +269,9 @@ export const PgAuthorityMatrix = dc(
               placeholder={props.searchPlaceholder || "Search by permission name, description, screen or key"}
               aria-label={props.searchPlaceholder || "Search permissions"}
               onInput={(event: Event) => (search.value = (event.target as HTMLInputElement).value)}
+              onKeydown={(event: KeyboardEvent) => {
+                if (event.key === "Enter") event.preventDefault();
+              }}
               disabled={props.loading}
             />
           </label>

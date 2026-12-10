@@ -81,7 +81,10 @@ const DOMAIN_SUBJECTS: &[(&str, &[&str])] = &[
             "ROUTE_HEALTH_OVERRIDE",
         ],
     ),
-    ("SECURITY", &["USER", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"]),
+    (
+        "SECURITY",
+        &["USER", "ACCESS_ROLE", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"],
+    ),
     (
         "SETTINGS",
         &[
@@ -178,6 +181,7 @@ pub fn normalize_subject_type(value: &str) -> String {
         "VELOCITYRULE" => Some("VELOCITY_RULE"),
         "CASHOUTREQUEST" => Some("CASHOUT_REQUEST"),
         "CREDENTIALSET" => Some("CREDENTIAL_SET"),
+        "ACCESSROLE" => Some("ACCESS_ROLE"),
         "POSTERMINAL" => Some("POS_TERMINAL"),
         _ => None,
     };
@@ -773,6 +777,13 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
                     'invitationExpiresAt',to_char(u.invitation_expires_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
                     'invitedById',u.invited_by,'invitedByEmail',inviter.email,
                     'authoritiesMap',u.authorities_map,
+                    'directAuthorities',u.direct_authorities,
+                    'deniedAuthorities',u.denied_authorities,
+                    'assignedRoles',(SELECT coalesce(jsonb_agg(jsonb_build_object(
+                            'id',ar.id,'name',ar.name,'slug',ar.slug,'status',ar.status)
+                            ORDER BY lower(ar.name)), '[]'::jsonb)
+                        FROM user_access_roles uar JOIN access_roles ar ON ar.id = uar.role_id
+                        WHERE uar.user_id = u.id),
                     'createdAt',to_char(u.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
                     'updatedAt',to_char(u.updated_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
              FROM users u LEFT JOIN users inviter ON inviter.id = u.invited_by
@@ -1221,6 +1232,7 @@ mod tests {
             "COMMISSION_PROFILE",
             "VELOCITY_RULE",
             "USER",
+            "ACCESS_ROLE",
             "ROUTE_HEALTH_OVERRIDE",
             "AML_CASE",
             "CASHOUT_REQUEST",

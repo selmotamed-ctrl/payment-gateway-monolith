@@ -3,8 +3,8 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-09
-verified_against: single-open-approval-2026-12-09
+last_verified: 2026-12-10
+verified_against: access-roles-direct-authorities-2026-12-10
 code:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/src/**
@@ -16,6 +16,15 @@ code:
   - backend-rs/bins/core-rs/src/routes/admin_writes/**
   - backend-rs/bins/core-rs/src/routes/admin_aml/**
   - backend-rs/bins/core-rs/src/routes/admin_operations/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/roles.rs
+  - backend-rs/bins/core-rs/src/routes/admin_writes/users.rs
+  - backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs
+  - backend-rs/bins/admin-edge/src/routes.rs
+  - backend-rs/bins/admin-edge/src/schemas.rs
+  - backend-rs/bins/admin-edge/src/contract.rs
+  - backend-rs/crates/pg-domain-auth/src/admin_authorities.rs
+  - backend-rs/crates/pg-gov-exec/src/access_roles.rs
+  - backend-rs/db/migrations/20261210000000_access_roles_and_direct_authorities
   - backend-rs/bins/core-rs/src/routes/merchant/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#part-ix-platform-interfaces-onboarding-governance-compliance-program

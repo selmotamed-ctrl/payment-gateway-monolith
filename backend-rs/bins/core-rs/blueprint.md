@@ -1414,7 +1414,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 ## Governance and Compliance
 
-> Status: `implemented` · Last verified: 2026-12-09
+> Status: `implemented` · Last verified: 2026-12-10
 
 ## 1. Purpose and scope
 
@@ -2308,7 +2308,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 ## Data Schema and Migrations
 
-> Status: `implemented` · Last verified: 2026-12-09
+> Status: `implemented` · Last verified: 2026-12-10
 
 ## 1. Purpose and scope
 
@@ -2318,7 +2318,7 @@ As-built:
 
 - **schema version 49** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
 - **76 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
-- **157 tables** (153 domain tables in the generated metadata plus the migration/schema/queue support tables that are intentionally SQL-only);
+- **160 tables** (156 metadata-modelled domain tables plus 4 migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
 
@@ -2528,7 +2528,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 ### Implemented
 
 - Schema 48 with 74 migrations and a boot gate.
-- 157 tables / 153 metadata entries / 131 enums.
+- 160 tables / 156 metadata entries / 131 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
 - SQL-only object fingerprints (527) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
@@ -2593,6 +2593,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
 
 - 2026-12-09 — additive migration 74 (`20261209120000_approval_single_open_subject`): expires duplicate open approvals, expires stale USER activation requests for active accounts, and installs the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `DRAFT`/`PENDING_REVIEW`/`APPROVED`. `-- pgw:no-transaction` with `CREATE UNIQUE INDEX CONCURRENTLY`; no schema-version bump. The SQL-only allowlist gained the index fingerprint (527).
+- 2026-12-10 — access-role migration hardening: `20261210000000_access_roles_and_direct_authorities` now sets `lock_timeout`, uses a set-returning backfill that reads both JSON array and legacy object `authorities_map` shapes, and relies on the existing platform-wide `approval_requests_one_open_subject_idx` instead of adding a redundant second unique index. The checksum manifest, `db/schema-snapshot.sql`, `db/schema/introspected.rs`, `crates/pg-types/src/generated/**` and `db/report-schema-catalog.json` were regenerated from a fresh PostgreSQL 18 migration run (160 tables, 156 models, 131 enums). `core-rs migrate lint` and `schema snapshot --check` pass.
 - 2026-12-09 — migrations 75–76 and schema 49: migration 75 (`20261210000000_access_roles_and_direct_authorities`) added `access_roles`, `access_role_authorities`, `user_access_roles`, and `users.{direct,denied}_authorities` with lossless backfill while `meta.rs` bumped `REQUIRED_SCHEMA_VERSION = 49`; migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to `49` without modifying the immutable migration 75 script.
 - 2026-12-06 — schema 48, 60th migration: sharded daily-balance projection (base table + summary view), `merchant_events` default-partition dedupe index, and AML covering indexes. Migration is `-- pgw:no-transaction` because the two `payment_attempts` indexes use `CONCURRENTLY`; the codegen/snapshot/SQL-only allowlist were regenerated and verified against the live catalog (157 tables, 131 enums, 2,060 columns, 526 SQL-only objects).
 

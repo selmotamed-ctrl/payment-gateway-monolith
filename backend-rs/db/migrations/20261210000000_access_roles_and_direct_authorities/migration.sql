@@ -12,6 +12,8 @@
 -- current set (zero privilege loss, zero escalation): what a user has but the system role does
 -- not becomes a direct grant; what the system role has but the user does not becomes a deny.
 
+SET lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS "access_roles" (
     "id"                 UUID         NOT NULL,
     "slug"               TEXT         NOT NULL,
@@ -79,11 +81,8 @@ ALTER TABLE "users"
     ADD COLUMN IF NOT EXISTS "direct_authorities" JSONB NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN IF NOT EXISTS "denied_authorities" JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- One open approval per role, mirroring the USER guard.
-CREATE UNIQUE INDEX IF NOT EXISTS "approval_requests_single_open_access_role_idx"
-    ON "approval_requests" ("subject_type", "subject_id")
-    WHERE "subject_type" = 'ACCESS_ROLE'
-      AND "state" IN ('PENDING_REVIEW', 'DRAFT', 'APPROVED');
+-- One open approval per access role is already enforced by the platform-wide
+-- `approval_requests_one_open_subject_idx` (2026-12-09). No second index is needed.
 
 -- ---------------------------------------------------------------------------------------------
 -- Seven system roles, one per staff governance track.
@@ -162,21 +161,35 @@ JOIN "access_roles" ar
 WHERE u."merchant_id" IS NULL
 ON CONFLICT ("user_id", "role_id") DO NOTHING;
 
+WITH "current_keys" AS (
+    SELECT u."id" AS "user_id", keys."k"
+    FROM "users" u
+    CROSS JOIN LATERAL (
+        SELECT jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(u."authorities_map") = 'array'
+                 THEN u."authorities_map" ELSE '[]'::jsonb END
+        ) AS "k"
+        UNION ALL
+        SELECT entry."key"
+        FROM jsonb_each(
+            CASE WHEN jsonb_typeof(u."authorities_map") = 'object'
+                 THEN u."authorities_map" ELSE '{}'::jsonb END
+        ) AS entry("key", "value")
+        WHERE entry."value" = 'true'::jsonb
+    ) AS keys
+    WHERE u."merchant_id" IS NULL
+)
 UPDATE "users" u
 SET "direct_authorities" = COALESCE((
-        SELECT jsonb_agg(k ORDER BY k)
-        FROM (
-            SELECT jsonb_array_elements_text(
-                CASE WHEN jsonb_typeof(u."authorities_map") = 'array'
-                     THEN u."authorities_map" ELSE '[]'::jsonb END
-            ) AS k
-        ) current_keys
-        WHERE k NOT IN (
-            SELECT ara."authority_key"
-            FROM "access_role_authorities" ara
-            JOIN "access_roles" ar ON ar."id" = ara."role_id"
-            WHERE ar."is_system" = true AND ar."slug" = lower(u."role"::text)
-        )
+        SELECT jsonb_agg(DISTINCT k."k" ORDER BY k."k")
+        FROM "current_keys" k
+        WHERE k."user_id" = u."id"
+          AND k."k" NOT IN (
+              SELECT ara."authority_key"
+              FROM "access_role_authorities" ara
+              JOIN "access_roles" ar ON ar."id" = ara."role_id"
+              WHERE ar."is_system" = true AND ar."slug" = lower(u."role"::text)
+          )
     ), '[]'::jsonb),
     "denied_authorities" = COALESCE((
         SELECT jsonb_agg(ara."authority_key" ORDER BY ara."authority_key")
@@ -184,14 +197,14 @@ SET "direct_authorities" = COALESCE((
         JOIN "access_roles" ar ON ar."id" = ara."role_id"
         WHERE ar."is_system" = true
           AND ar."slug" = lower(u."role"::text)
-          AND ara."authority_key" NOT IN (
-              SELECT jsonb_array_elements_text(
-                  CASE WHEN jsonb_typeof(u."authorities_map") = 'array'
-                       THEN u."authorities_map" ELSE '[]'::jsonb END
-              )
+          AND NOT EXISTS (
+              SELECT 1 FROM "current_keys" k
+              WHERE k."user_id" = u."id" AND k."k" = ara."authority_key"
           )
     ), '[]'::jsonb)
 WHERE u."merchant_id" IS NULL;
 
 -- The governance track itself is not duplicated into the new deny list when it was never
 -- materialized in authorities_map; only authorities explicitly absent are denied.
+
+RESET lock_timeout;

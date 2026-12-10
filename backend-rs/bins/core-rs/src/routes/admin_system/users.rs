@@ -558,9 +558,18 @@ async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, 
             &role,
             &status,
             &authorities_map,
-            object.get("isMaker").and_then(Value::as_bool).unwrap_or(false),
-            object.get("isChecker").and_then(Value::as_bool).unwrap_or(false),
-            object.get("mfaRequired").and_then(Value::as_bool).unwrap_or(false),
+            object
+                .get("isMaker")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            object
+                .get("isChecker")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            object
+                .get("mfaRequired")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             &role_ids,
             &direct,
             &denied,

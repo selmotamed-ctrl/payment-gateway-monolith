@@ -601,8 +601,9 @@ mod tests {
             .iter()
             .filter(|subject| subject.is_executable_by_dispatcher())
             .count();
-        // 25 legacy branches + PLATFORM_SETTING (evolution) + BENEFICIAL_OWNER (commerce).
-        assert_eq!(executable, 27);
+        // 25 legacy branches + PLATFORM_SETTING (evolution) + BENEFICIAL_OWNER (commerce)
+        // + ACCESS_ROLE (access-role governance).
+        assert_eq!(executable, 28);
         assert!(ApprovalSubjectType::Application.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::Wallet.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::PosTerminal.is_executable_by_dispatcher());

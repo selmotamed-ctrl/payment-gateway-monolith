@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { dc } from "@/utils/dc";
 import { useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
@@ -16,7 +16,10 @@ import {
     FormChecklist,
     PgAuthorityMatrix,
     PgAuthorityDiff,
+    PgSegmentedTabs,
     StatusBadge,
+    MetaPill,
+    EmptyState,
 } from "@pg/ui";
 import { authorityCatalog, createRole, fetchRole, loadRoles, patchRole, type AuthorityCatalog, type Role, type RoleDetail, type SodWarning } from "@/api/roles";
 import { localizeAuthorityCatalog } from "@/constants/i18n/roles";
@@ -32,7 +35,6 @@ const ROLE_CHECKS = [
     { key: "SOD_WARNINGS_REVIEWED", label: "Segregation-of-duties warnings reviewed" },
     { key: "AUTHORITY_CONFIRMED", label: "Authority to grant these permissions confirmed" },
 ] as const;
-
 const slugify = (value: string) =>
     value
         .trim()
@@ -96,6 +98,17 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
     const baseline = ref<string[]>([]);
     const reason = ref("");
     const checklist = ref<Record<string, boolean>>({});
+    const activeTab = ref("details");
+
+    const tabs = computed(() =>
+        editing.value
+            ? [
+                  { value: "details", label: t("Authorities") },
+                  { value: "users", label: t("Assigned users"), count: role.value?.assignedUserCount ?? role.value?.assignedUsers?.length ?? 0 },
+                  { value: "audit", label: t("Audit & approvals"), count: role.value?.auditTrail?.length ?? 0 },
+              ]
+            : [],
+    );
 
     const groups = computed(() =>
         catalog.value
@@ -118,11 +131,13 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
         if (role.value.defaultIsMaker !== isMaker.value) changes.defaultIsMaker = isMaker.value;
         if (role.value.defaultIsChecker !== isChecker.value) changes.defaultIsChecker = isChecker.value;
         if (role.value.name !== name.value) changes.name = name.value;
+        if (role.value.slug !== slug.value) changes.slug = slug.value;
         if (role.value.description !== description.value) changes.description = description.value;
         return changes;
     });
 
     const checklistComplete = computed(() => ROLE_CHECKS.every((check) => checklist.value[check.key]));
+    const roleChecks = computed(() => ROLE_CHECKS.map((check) => ({ key: check.key, label: t(check.label) })));
 
     const load = async () => {
         loading.value = true;
@@ -156,6 +171,17 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
     };
 
     onMounted(load);
+    watch(
+        () => props.roleId,
+        () => {
+            activeTab.value = "details";
+            notice.value = null;
+            error.value = "";
+            reason.value = "";
+            checklist.value = {};
+            void load();
+        },
+    );
 
     const applyTemplate = (id: string | null) => {
         templateId.value = id;
@@ -215,6 +241,9 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                 notice.value = result;
                 showSnackBar({ type: "success", message: t("Pending approval") });
             } else if (role.value) {
+                if (!role.value.isSystem && slug.value && slug.value !== role.value.slug) {
+                    payload.slug = slug.value;
+                }
                 payload.baseVersion = role.value.version;
                 const result = await patchRole(role.value.id, payload);
                 notice.value = result;
@@ -236,7 +265,7 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                 <PageHeader
                     title={editing.value ? t("Edit role") : t("Create role")}
                     subtitle={editing.value ? role.value?.slug || "" : t("Role workspace")}
-                    badge={editing.value && role.value ? t("Custom") : t("Create role")}
+                    badge={editing.value && role.value ? (role.value.isSystem ? t("System") : t("Custom")) : t("Create role")}
                     badgeTone="info"
                 >
                     <PgButton variant="tonal" onClick={() => router.push({ name: "AdminRoles" })}>
@@ -255,7 +284,27 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                     </PgAlert>
                 ) : null}
                 {error.value ? <PgAlert type="error">{error.value}</PgAlert> : null}
+                {role.value?.pendingApprovalId ? (
+                    <PgAlert type="info">
+                        {t("Pending approval")}
+                        {" · "}
+                        <PgButton size="sm" variant="text" onClick={() => router.push({ name: "Approvals" })}>
+                            {t("Open approval")}
+                        </PgButton>
+                    </PgAlert>
+                ) : null}
 
+                {editing.value ? (
+                    <PgSegmentedTabs
+                        modelValue={activeTab.value}
+                        tabs={tabs.value}
+                        onUpdate:modelValue={(value: string) => (activeTab.value = value)}
+                        ariaLabel={t("Role workspace")}
+                    />
+                ) : null}
+
+                {!editing.value || activeTab.value === "details" ? (
+                    <>
                 <SurfaceCard title={t("Role profile")} subtitle={t("Default governance track")}>
                     <PgStack gap="md">
                         <div class="pg-auth-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}>
@@ -347,7 +396,7 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                             />
                         </FormField>
                         <FormChecklist
-                            checks={[...ROLE_CHECKS]}
+                            checks={roleChecks.value}
                             modelValue={checklist.value}
                             onUpdate:modelValue={(value: Record<string, boolean>) => (checklist.value = value)}
                             title={t("Change review")}
@@ -358,12 +407,62 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                             <PgButton variant="tonal" onClick={() => router.push({ name: "AdminRoles" })} disabled={saving.value}>
                                 {t("Roles")}
                             </PgButton>
-                            <PgButton variant="primary" onClick={submit} disabled={saving.value || !canWrite.value}>
+                            <PgButton variant="primary" onClick={submit} disabled={saving.value || !canWrite.value || Boolean(notice.value) || Boolean(role.value?.pendingApprovalId)}>
                                 {editing.value ? t("Submit for approval") : t("Create role")}
                             </PgButton>
                         </div>
                     </PgStack>
                 </SurfaceCard>
+                    </>
+                ) : activeTab.value === "users" ? (
+                    <SurfaceCard title={t("Assigned users")} subtitle={t("Blast radius")}>
+                        {role.value && role.value.assignedUsers.length > 0 ? (
+                            <PgStack gap="sm">
+                                {role.value.assignedUsers.map((user) => (
+                                    <div
+                                        key={user.id}
+                                        style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "6px 0", borderBottom: "1px solid var(--pg-border-subtle)" }}
+                                    >
+                                        <PgButton size="sm" variant="text" onClick={() => router.push({ name: "AdminUserDetail", params: { id: user.id } })}>
+                                            {user.email}
+                                        </PgButton>
+                                        <MetaPill size="x-small">{user.role}</MetaPill>
+                                        <StatusBadge status={user.status} />
+                                    </div>
+                                ))}
+                                {(role.value.assignedUserCount ?? 0) > role.value.assignedUsers.length ? (
+                                    <div class="pg-auth-empty">
+                                        {t("Affected users")}: {role.value.assignedUserCount}
+                                    </div>
+                                ) : null}
+                            </PgStack>
+                        ) : (
+                            <EmptyState title={t("No records yet")} />
+                        )}
+                    </SurfaceCard>
+                ) : (
+                    <SurfaceCard title={t("Audit & approvals")} subtitle={t("Four-eyes")}>
+                        {role.value && role.value.auditTrail.length > 0 ? (
+                            <PgStack gap="sm">
+                                {role.value.auditTrail.map((entry) => (
+                                    <div
+                                        key={entry.id}
+                                        style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", padding: "6px 0", borderBottom: "1px solid var(--pg-border-subtle)" }}
+                                    >
+                                        <MetaPill size="x-small">{entry.action}</MetaPill>
+                                        <span style={{ fontSize: "12px" }}>{entry.actorId}</span>
+                                        <span style={{ fontSize: "11px", color: "var(--pg-ink-muted)" }}>{entry.createdAt}</span>
+                                        <PgButton size="sm" variant="text" onClick={() => router.push({ name: "Approvals" })}>
+                                            {t("Open approval")}
+                                        </PgButton>
+                                    </div>
+                                ))}
+                            </PgStack>
+                        ) : (
+                            <EmptyState title={t("No records yet")} />
+                        )}
+                    </SurfaceCard>
+                )}
             </PgStack>
         );
     };

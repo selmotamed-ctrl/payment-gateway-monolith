@@ -78,5 +78,5 @@
 | `20261207124000_v2_r2_grace_expiry_index` | 22 | pgw:no-transaction |
 | `20261207125000_v2_r4_drop_unused_tz_index` | 16 | pgw:no-transaction |
 | `20261209120000_approval_single_open_subject` | 71 | pgw:no-transaction |
-| `20261210000000_access_roles_and_direct_authorities` | 198 | Access roles, additive/direct authority overrides and lossless backfill. |
+| `20261210000000_access_roles_and_direct_authorities` | 211 | Access roles, additive/direct authority overrides and lossless backfill. |
 | `20261210010000_schema_version_49` | 8 | Advance singleton schema_versions row to 49 for 20261210000000_access_roles_and_direct_authorities. |
