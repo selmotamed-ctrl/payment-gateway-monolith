@@ -552,6 +552,7 @@ mod tests {
             ("CREDENTIAL_SET", ApprovalDomain::Gateway),
             ("ROUTE_HEALTH_OVERRIDE", ApprovalDomain::Gateway),
             ("USER", ApprovalDomain::Security),
+            ("ACCESS_ROLE", ApprovalDomain::Security),
             ("BACKUP_POLICY", ApprovalDomain::Security),
             ("STORAGE_LEGAL_HOLD", ApprovalDomain::Security),
             ("PLATFORM_SETTING", ApprovalDomain::Settings),
@@ -601,8 +602,9 @@ mod tests {
             .iter()
             .filter(|subject| subject.is_executable_by_dispatcher())
             .count();
-        // 25 legacy branches + PLATFORM_SETTING (evolution) + BENEFICIAL_OWNER (commerce).
-        assert_eq!(executable, 27);
+        // 25 legacy branches + PLATFORM_SETTING (evolution) + BENEFICIAL_OWNER (commerce) + ACCESS_ROLE (security).
+        assert_eq!(executable, 28);
+        assert!(ApprovalSubjectType::AccessRole.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::Application.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::Wallet.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::PosTerminal.is_executable_by_dispatcher());

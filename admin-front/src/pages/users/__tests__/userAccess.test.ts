@@ -62,6 +62,9 @@ describe("staff user access helpers", () => {
             role: "OPERATOR",
             status: "ACTIVE",
             authorities: "user:read, security:read",
+            roleIds: [],
+            directAuthorities: [],
+            deniedAuthorities: [],
             isMaker: false,
             isChecker: false,
             mfaRequired: true,
@@ -85,9 +88,22 @@ describe("staff user access helpers", () => {
         expect(payload).not.toHaveProperty("authorities");
     });
 
-    it("sends an explicit empty authority map when every authority is cleared", () => {
-        const draft = { ...buildUserAccessDraft(user), authorities: "" };
-        const { payload } = userAccessPayload(user, draft, [], "clear");
-        expect(payload.authorities).toEqual({});
+    it("sends explicit empty RBAC arrays when roles, direct grants, or denies are cleared", () => {
+        const rbacUser = {
+            ...user,
+            assignedRoles: [{ id: "role-1", name: "Viewer" }],
+            directAuthorities: ["user:read"],
+            deniedAuthorities: ["merchant:write"],
+        };
+        const draft = {
+            ...buildUserAccessDraft(rbacUser),
+            roleIds: [],
+            directAuthorities: [],
+            deniedAuthorities: [],
+        };
+        const { payload } = userAccessPayload(rbacUser, draft, [], "clear");
+        expect(payload.roleIds).toEqual([]);
+        expect(payload.directAuthorities).toEqual([]);
+        expect(payload.deniedAuthorities).toEqual([]);
     });
 });

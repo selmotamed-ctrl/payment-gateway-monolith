@@ -6,6 +6,7 @@ import {
     PgAlert,
     PgAutocomplete,
     PgButton,
+    PgCheckbox,
     PgTextField,
     PgStack,
     PgPage as ScreenContainer,
@@ -14,8 +15,10 @@ import {
     StatusBadge,
     MetaPill,
     EmptyState,
+    FormChecklist,
+    FormField,
+    FormModal,
     PgAuthorityMatrix,
-    PgAuthorityDiff,
     SlideOverDrawer,
     ApiTable,
 } from "@pg/ui";
@@ -25,11 +28,11 @@ import { urlsMap } from "@/constants/urlsMap";
 import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
+import { showConfirm } from "@/utils/confirm";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 import {
     archiveRole,
     authorityCatalog,
-    clearCatalog,
     deleteRole,
     fetchAuthorityHolders,
     fetchRole,
@@ -52,6 +55,13 @@ type TableHook = {
 type CompareMode = "inspect" | "compare" | "holders" | null;
 
 const systemLabel = (role: Role) => (role.isSystem ? "System" : "Custom");
+const TRACKS = ["GATEWAY_ADMIN", "SECURITY_ADMIN", "FINANCE", "OPERATOR", "COMPLIANCE", "MLRO", "SUPPORT"];
+const ARCHIVE_CHECKS = [
+    { key: "SCOPE_VERIFIED", label: "Role scope and use case verified" },
+    { key: "LEAST_PRIVILEGE_REVIEWED", label: "Least privilege reviewed" },
+    { key: "SOD_WARNINGS_REVIEWED", label: "Segregation-of-duties warnings reviewed" },
+    { key: "AUTHORITY_CONFIRMED", label: "Authority to grant these permissions confirmed" },
+] as const;
 
 const RolesPage = dc(() => {
     const { t, current } = useLocale();
@@ -62,6 +72,16 @@ const RolesPage = dc(() => {
     const catalog = ref<AuthorityCatalog | null>(null);
     const roles = ref<Role[]>([]);
     const hook = ref<TableHook | null>(null);
+
+    const statusFilter = ref<string | null>(null);
+    const typeFilter = ref<string | null>(null);
+    const trackFilter = ref<string | null>(null);
+
+    const archiveTarget = ref<{ role: Role; unarchive: boolean } | null>(null);
+    const archiveReason = ref("");
+    const archiveChecklist = ref<Record<string, boolean>>({});
+    const archiveError = ref("");
+    const archiving = ref(false);
 
     const inspectOpen = ref(false);
     const inspectLoading = ref(false);
@@ -76,14 +96,22 @@ const RolesPage = dc(() => {
         if (!catalog.value || selected.length === 0) return [];
         const groups = localizedGroups.value;
         return groups
-            .map((group: any) => ({
-                group,
-                rows: group.authorities.map((authority: any) => {
+            .map((group: any) => {
+                const allRows = group.authorities.map((authority: any) => {
                     const cells = selected.map((role) => (role.authorityKeys || []).includes(authority.key));
-                    return { authority, cells, any: cells.some(Boolean) };
-                }),
-            }))
-            .filter((entry: any) => !compareDifferences.value || entry.rows.some((row: any) => row.any));
+                    return {
+                        authority,
+                        cells,
+                        any: cells.some(Boolean),
+                        differs: selected.length > 1 ? cells.some((cell) => cell !== cells[0]) : cells.some(Boolean),
+                    };
+                });
+                return {
+                    group,
+                    rows: compareDifferences.value ? allRows.filter((row: any) => row.differs) : allRows,
+                };
+            })
+            .filter((entry: any) => entry.rows.length > 0);
     });
     const compareColumns = computed(() => roles.value.filter((role) => compareIds.value.includes(role.id)));
 
@@ -228,22 +256,53 @@ const RolesPage = dc(() => {
         }
     };
 
-    const archive = async (role: Role, unarchive = false) => {
+    const openArchiveModal = (role: Role, unarchive = false) => {
+        archiveTarget.value = { role, unarchive };
+        archiveReason.value = "";
+        archiveChecklist.value = {};
+        archiveError.value = "";
+    };
+
+    const submitArchive = async () => {
+        const target = archiveTarget.value;
+        if (!target) return;
+        archiveError.value = "";
+        if (archiveReason.value.trim().length < 3) {
+            archiveError.value = t("Reason");
+            return;
+        }
+        if (!ARCHIVE_CHECKS.every((check) => archiveChecklist.value[check.key])) {
+            archiveError.value = t("Complete the checklist");
+            return;
+        }
+        archiving.value = true;
         try {
-            const reason = unarchive ? "Unarchive access role" : "Archive access role";
-            await archiveRole(role.id, {
-                action: unarchive ? "UNARCHIVE" : "ARCHIVE",
-                reason,
-                checklist: ["SCOPE_VERIFIED", "SOD_WARNINGS_REVIEWED"],
+            const checklist = Object.entries(archiveChecklist.value)
+                .filter(([, value]) => value)
+                .map(([key]) => key);
+            await archiveRole(target.role.id, {
+                action: target.unarchive ? "UNARCHIVE" : "ARCHIVE",
+                reason: archiveReason.value.trim(),
+                checklist,
             });
+            archiveTarget.value = null;
             showSnackBar({ type: "success", message: t("Pending approval") });
             refreshAll();
         } catch (error) {
-            showSnackBar({ type: "error", message: extractApiErrorMessage(error) });
+            archiveError.value = extractApiErrorMessage(error);
+        } finally {
+            archiving.value = false;
         }
     };
 
     const remove = async (role: Role) => {
+        const confirmed = await showConfirm({
+            title: t("Delete unused access role"),
+            message: `${role.name} (${role.slug})`,
+            type: "error",
+            requireText: role.slug,
+        });
+        if (!confirmed) return;
         try {
             await deleteRole(role.id);
             showSnackBar({ type: "success", message: t("Pending approval") });
@@ -285,14 +344,24 @@ const RolesPage = dc(() => {
             key: "assignedUserCount",
             label: t("Assigned users"),
             value: (row) => `${row.assignedUserCount ?? 0}`,
+            Value: ({ row }: { row: Role }) => (
+                <PgButton
+                    size="sm"
+                    variant="text"
+                    onClick={() => router.push({ name: "AdminUsers", query: { roleId: row.id } })}
+                >
+                    {String(row.assignedUserCount ?? 0)}
+                </PgButton>
+            ),
         },
         {
             key: "status",
-            label: t("Pending approval"),
+            label: t("Status"),
             value: (row) => (row.pendingApprovalId ? `${row.status} · ${t("Pending approval")}` : row.status),
             Value: ({ row }: { row: Role }) => (
-                <div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
                     <StatusBadge status={row.status} />
+                    <MetaPill size="x-small" variant="tonal">{`v${row.version}`}</MetaPill>
                     {row.pendingApprovalId ? <MetaPill size="x-small" variant="tonal">{t("Pending approval")}</MetaPill> : null}
                 </div>
             ),
@@ -308,7 +377,7 @@ const RolesPage = dc(() => {
             label: "",
             actions: [
                 {
-                    label: t("Role"),
+                    label: t("Inspect"),
                     iconName: "mdi-eye-outline",
                     action: (row) => openInspect(row),
                 },
@@ -320,13 +389,25 @@ const RolesPage = dc(() => {
                 },
                 {
                     if: () => canWrite.value,
-                    label: t("Archive"),
-                    iconName: "mdi-archive-arrow-down-outline",
-                    action: (row) => archive(row, row.status === "ARCHIVED"),
+                    label: t("Duplicate as template"),
+                    iconName: "mdi-content-copy",
+                    action: (row) => router.push({ name: "AdminRoleCreate", query: { template: row.id } }),
                 },
                 {
-                    if: () => canWrite.value,
-                    label: t("Deny"),
+                    if: (row) => canWrite.value && !row.isSystem && row.status === "ACTIVE" && !row.pendingApprovalId,
+                    label: t("Archive"),
+                    iconName: "mdi-archive-arrow-down-outline",
+                    action: (row) => openArchiveModal(row, false),
+                },
+                {
+                    if: (row) => canWrite.value && !row.isSystem && row.status === "ARCHIVED" && !row.pendingApprovalId,
+                    label: t("Unarchive"),
+                    iconName: "mdi-archive-arrow-up-outline",
+                    action: (row) => openArchiveModal(row, true),
+                },
+                {
+                    if: (row) => canWrite.value && !row.isSystem && (row.assignedUserCount ?? 0) === 0 && !row.pendingApprovalId,
+                    label: t("Delete"),
                     iconName: "mdi-delete-outline",
                     action: (row) => remove(row),
                 },
@@ -336,7 +417,7 @@ const RolesPage = dc(() => {
 
     const inspectBody = () =>
         inspectLoading.value ? (
-            <div class="pg-auth-empty">{t("Read-only")}…</div>
+            <div class="pg-auth-empty">{t("Loading...")}</div>
         ) : inspectError.value ? (
             <PgAlert type="error">{inspectError.value}</PgAlert>
         ) : detail.value ? (
@@ -344,7 +425,23 @@ const RolesPage = dc(() => {
                 <div class="pg-auth-diff__banner">
                     <strong>{detail.value.name}</strong> · <code>{detail.value.slug}</code>
                     {detail.value.governanceTrack ? ` · ${detail.value.governanceTrack}` : ""} · {detail.value.status}
+                    {` · v${detail.value.version}`}
                 </div>
+                {detail.value.description ? <PgAlert type="info">{detail.value.description}</PgAlert> : null}
+                {detail.value.pendingApprovalId ? (
+                    <PgAlert type="warning">
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            <span>{t("This role has a pending approval request")}</span>
+                            <PgButton
+                                size="sm"
+                                variant="tonal"
+                                onClick={() => router.push({ name: "Approvals", query: { open: detail.value!.pendingApprovalId! } })}
+                            >
+                                {t("Open approval")}
+                            </PgButton>
+                        </div>
+                    </PgAlert>
+                ) : null}
                 <PgAuthorityMatrix
                     catalog={localizedCatalogForMatrix.value}
                     mode="role"
@@ -361,18 +458,37 @@ const RolesPage = dc(() => {
                         ) : (
                             detail.value.assignedUsers.map((user) => (
                                 <div class="pg-auth-diff__row" key={user.id}>
-                                    <span class="pg-auth-diff__title">{user.email}</span>
+                                    <span class="pg-auth-diff__title">
+                                        <PgButton
+                                            size="sm"
+                                            variant="text"
+                                            onClick={() => router.push({ name: "AdminUserDetail", params: { id: user.id } })}
+                                        >
+                                            {user.email}
+                                        </PgButton>
+                                    </span>
                                     <MetaPill size="x-small">{user.role}</MetaPill>
                                 </div>
                             ))
                         )}
                     </div>
                 </div>
-                {canWrite.value ? (
-                    <PgButton variant="primary" onClick={() => router.push({ name: "AdminRoleDetail", params: { id: detail.value!.id } })}>
-                        {t("Edit role")}
-                    </PgButton>
-                ) : null}
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    {canWrite.value ? (
+                        <PgButton variant="primary" onClick={() => router.push({ name: "AdminRoleDetail", params: { id: detail.value!.id } })}>
+                            {t("Edit role")}
+                        </PgButton>
+                    ) : null}
+                    {canWrite.value ? (
+                        <PgButton
+                            variant="tonal"
+                            prependIcon="mdi-content-copy"
+                            onClick={() => router.push({ name: "AdminRoleCreate", query: { template: detail.value!.id } })}
+                        >
+                            {t("Duplicate as template")}
+                        </PgButton>
+                    ) : null}
+                </div>
             </PgStack>
         ) : (
             <EmptyState title={t("Role")} />
@@ -387,14 +503,13 @@ const RolesPage = dc(() => {
                 onUpdate:modelValue={(value: string[]) => (compareIds.value = value || [])}
                 label={t("Compare roles")}
             />
-            <label class="pg-auth-chip is-active" style={{ inlineSize: "fit-content" }}>
-                <input
-                    type="checkbox"
-                    checked={compareDifferences.value}
-                    onChange={(event: Event) => (compareDifferences.value = (event.target as HTMLInputElement).checked)}
-                />
-                {t("Show differences only")}
-            </label>
+            <PgCheckbox
+                modelValue={compareDifferences.value}
+                onUpdate:modelValue={(value: boolean | null) => (compareDifferences.value = value === true)}
+                label={t("Show differences only")}
+                density="compact"
+                hideDetails
+            />
             {compareRows.value.length === 0 ? (
                 <EmptyState title={t("Compare roles")} />
             ) : (
@@ -434,7 +549,7 @@ const RolesPage = dc(() => {
                 label={t("Who holds this authority?")}
                 searchable
             />
-            {holderLoading.value ? <div class="pg-auth-empty">{t("Read-only")}…</div> : null}
+            {holderLoading.value ? <div class="pg-auth-empty">{t("Loading...")}</div> : null}
             {holderError.value ? <PgAlert type="error">{holderError.value}</PgAlert> : null}
             {holders.value ? (
                 <PgStack gap="md">
@@ -495,6 +610,45 @@ const RolesPage = dc(() => {
 
                 {metricItems.value.length > 0 ? <MetricStrip items={metricItems.value} /> : null}
 
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" }}>
+                    <PgAutocomplete
+                        items={[
+                            { title: t("Active"), value: "ACTIVE" },
+                            { title: t("Archived"), value: "ARCHIVED" },
+                        ]}
+                        clearable
+                        modelValue={statusFilter.value}
+                        onUpdate:modelValue={(value: string | null) => {
+                            statusFilter.value = value;
+                            hook.value?.refreshAsIs();
+                        }}
+                        label={t("Status")}
+                    />
+                    <PgAutocomplete
+                        items={[
+                            { title: t("System"), value: "true" },
+                            { title: t("Custom"), value: "false" },
+                        ]}
+                        clearable
+                        modelValue={typeFilter.value}
+                        onUpdate:modelValue={(value: string | null) => {
+                            typeFilter.value = value;
+                            hook.value?.refreshAsIs();
+                        }}
+                        label={t("Type")}
+                    />
+                    <PgAutocomplete
+                        items={[...TRACKS]}
+                        clearable
+                        modelValue={trackFilter.value}
+                        onUpdate:modelValue={(value: string | null) => {
+                            trackFilter.value = value;
+                            hook.value?.refreshAsIs();
+                        }}
+                        label={t("Governance track")}
+                    />
+                </div>
+
                 <ApiTable<Role>
                     title={t("Access roles")}
                     url={urlsMap.rolesList}
@@ -512,6 +666,9 @@ const RolesPage = dc(() => {
                                 page: table.page,
                                 pageSize: (table as any).pageSize ?? 25,
                                 ...(table.search ? { search: table.search } : {}),
+                                ...(statusFilter.value ? { status: statusFilter.value } : {}),
+                                ...(typeFilter.value ? { isSystem: typeFilter.value } : {}),
+                                ...(trackFilter.value ? { governanceTrack: trackFilter.value } : {}),
                                 ...(table.sortKey ? { sortKey: table.sortKey, sortDirection: table.sortDirection } : {}),
                             },
                         });
@@ -529,6 +686,38 @@ const RolesPage = dc(() => {
                         default: () => (drawer.value === "compare" ? compareDrawerBody() : drawer.value === "holders" ? holdersBody() : inspectBody()),
                     }}
                 />
+
+                <FormModal
+                    modelValue={Boolean(archiveTarget.value)}
+                    onUpdate:modelValue={(open: boolean) => {
+                        if (!open) archiveTarget.value = null;
+                    }}
+                    title={archiveTarget.value?.unarchive ? t("Unarchive") : t("Archive")}
+                    subtitle={archiveTarget.value ? `${archiveTarget.value.role.name} (${archiveTarget.value.role.slug})` : ""}
+                    size="md"
+                    loading={archiving.value}
+                    submitLabel={t("Submit for approval")}
+                    onSubmit={submitArchive}
+                >
+                    <PgStack gap="md">
+                        {archiveError.value ? <PgAlert type="error">{archiveError.value}</PgAlert> : null}
+                        <FormField label={archiveTarget.value?.unarchive ? t("Reason for unarchival") : t("Reason for archival")}>
+                            <PgTextField
+                                modelValue={archiveReason.value}
+                                onUpdate:modelValue={(value: string) => (archiveReason.value = value)}
+                                disabled={archiving.value}
+                            />
+                        </FormField>
+                        <FormChecklist
+                            checks={[...ARCHIVE_CHECKS]}
+                            modelValue={archiveChecklist.value}
+                            onUpdate:modelValue={(value: Record<string, boolean>) => (archiveChecklist.value = value)}
+                            title={t("Change review")}
+                            complete={ARCHIVE_CHECKS.every((check) => archiveChecklist.value[check.key])}
+                            show
+                        />
+                    </PgStack>
+                </FormModal>
             </PgStack>
         </ScreenContainer>
     );

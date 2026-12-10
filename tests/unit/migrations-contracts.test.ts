@@ -14,14 +14,14 @@ const MIGRATION_NAMES = readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
     .sort();
 const LAST_MIGRATION = MIGRATION_NAMES.at(-1) as string;
 
-describe("Schema v48 migration contracts", () => {
+describe("Schema v49 migration contracts", () => {
     test("ordered migrations exist and the SHA-256 manifest covers every file", () => {
         // Derive the expected count from the directory so adding a migration only requires
         // updating the manifest and the Rust history; a hard-coded count made the 60th
         // migration fail CI even though every manifest entry was correct.
         expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(LAST_MIGRATION).toBe("20261209120000_approval_single_open_subject");
+        expect(LAST_MIGRATION).toBe("20261210010000_schema_version_49");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");
@@ -111,10 +111,10 @@ describe("Schema v48 migration contracts", () => {
         }
     });
 
-    test("the boot schema gate, migration history test and generated metadata all pin schema 48", () => {
+    test("the boot schema gate, migration history test and generated metadata all pin schema 49", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
-        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 48;");
-        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 48;");
+        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 49;");
+        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 49;");
         expect(meta).toContain("assert_eq!(TABLES.len(), 153);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");

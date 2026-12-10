@@ -204,6 +204,7 @@ export const PgAuthorityDiff = dc(
       sodWarnings: { type: Array, default: () => [] },
       title: { type: String, default: "" },
     },
+    rerender: true,
   },
 );
 

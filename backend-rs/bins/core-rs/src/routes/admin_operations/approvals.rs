@@ -81,7 +81,10 @@ const DOMAIN_SUBJECTS: &[(&str, &[&str])] = &[
             "ROUTE_HEALTH_OVERRIDE",
         ],
     ),
-    ("SECURITY", &["USER", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"]),
+    (
+        "SECURITY",
+        &["USER", "ACCESS_ROLE", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"],
+    ),
     (
         "SETTINGS",
         &[
@@ -773,6 +776,17 @@ fn uuid_context_sql(subject: &str) -> Option<&'static str> {
                     'invitationExpiresAt',to_char(u.invitation_expires_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
                     'invitedById',u.invited_by,'invitedByEmail',inviter.email,
                     'authoritiesMap',u.authorities_map,
+                    'directAuthorities',u.direct_authorities,
+                    'deniedAuthorities',u.denied_authorities,
+                    'assignedRoles',COALESCE((
+                        SELECT jsonb_agg(
+                            jsonb_build_object('id',ar.id,'name',ar.name,'slug',ar.slug,'isSystem',ar.is_system)
+                            ORDER BY ar.is_system DESC, lower(ar.name)
+                        )
+                        FROM user_access_roles uar
+                        JOIN access_roles ar ON ar.id = uar.role_id
+                        WHERE uar.user_id = u.id
+                    ), '[]'::jsonb),
                     'createdAt',to_char(u.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
                     'updatedAt',to_char(u.updated_at,'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS data
              FROM users u LEFT JOIN users inviter ON inviter.id = u.invited_by

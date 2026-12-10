@@ -4916,6 +4916,205 @@
   },
   {
     "method": "GET",
+    "path": "/internal/admin/roles/authority-catalog",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:read",
+      "security:read",
+      "user:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/roles",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:read",
+      "security:read",
+      "user:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/roles/summary",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:read",
+      "security:read",
+      "user:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/roles/export",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:read",
+      "security:read",
+      "user:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/roles/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:read",
+      "security:read",
+      "user:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/roles",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/roles/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/roles/:id/archive",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/roles/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/authorities/:key/holders",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "role:read",
+      "security:read",
+      "user:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "design/06-ui/role_and_authority_management_redesign_plan.md"
+  },
+  {
+    "method": "GET",
     "path": "/internal/admin/stats/recent-activity",
     "channel": "admin",
     "authn": "session",

@@ -3,8 +3,8 @@ id: admin-ui.system
 title: Admin UI System
 status: implemented
 confidence: high
-last_verified: 2026-12-05
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-10
+verified_against: roles-and-authorities-audit-2026-12-10
 code:
   - packages/ui/src/**
   - packages/ui/src/tokens/**
@@ -276,6 +276,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## 10. Change history
 
+- 2026-12-10 — Documented `PgAuthorityMatrix` and `PgAuthorityDiff` in `packages/ui/CATALOG.md`, added anti-escalation lock guards on group selection/restore in `PgAuthorityMatrix`, added `packages/ui/test/authority.test.tsx`, and regenerated `icons.generated.ts` (301 icons, 0 audit violations).
 - 2026-12-08 — Runtime Sandbox visibility and session bootstrap: `sandboxEnabled` from `runtime-config.js` gates the Sandbox menu/routes (`isSandboxEnabled`, fail-closed), a direct `/sandbox/*` load on a deployment without the Sandbox core redirects to the dashboard, `validateLiveSession` probes `/auth/me` once per stored token before a protected route mounts, and the 401 interceptor expires the session once instead of per request.
 - 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.

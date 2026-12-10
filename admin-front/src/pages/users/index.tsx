@@ -1,9 +1,9 @@
 import { dc } from "@/utils/dc";
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { areChecklistsVisible } from "@/constants/env";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {PgAlert, PgButton, PgCheckbox, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -58,6 +58,10 @@ type UserRow = {
     role: string;
     merchantId: string | null;
     authoritiesMap: unknown;
+    assignedRoles?: { id: string; slug?: string; name: string; isSystem?: boolean }[];
+    directAuthorities?: string[];
+    deniedAuthorities?: string[];
+    effectiveAuthorities?: string[];
     status: string;
     isMaker: boolean;
     isChecker: boolean;
@@ -142,7 +146,24 @@ const UsersPage = dc(() => {
     const showChecklists = areChecklistsVisible();
     const toneColor = (tone: "error" | "warning"): string =>
         (theme.current.value.colors as Record<string, string>)[tone] ?? "";
+    const route = useRoute();
     const router = useRouter();
+    const roleFilterId = computed(() => (typeof route.query.roleId === "string" ? route.query.roleId.trim() : ""));
+    const roleFilterLabel = computed(() => {
+        if (!roleFilterId.value) return "";
+        const found = roleOptions.value.find((entry) => entry.id === roleFilterId.value);
+        return found ? `${found.name} (${found.slug})` : roleFilterId.value;
+    });
+    const clearRoleFilter = () => {
+        const nextQuery = { ...route.query };
+        delete nextQuery.roleId;
+        void router.replace({ query: nextQuery }).then(() => refreshHook.value?.reset());
+    };
+    onMounted(() => {
+        if (roleFilterId.value && roleOptions.value.length === 0) {
+            void loadRoles().then((items) => (roleOptions.value = items)).catch(() => {});
+        }
+    });
     const rows = ref<UserRow[]>([]);
     const total = ref(0);
     const summary = ref<UserSummary | null>(null);
@@ -744,14 +765,33 @@ const UsersPage = dc(() => {
             label: "Authorities",
             value: (row) => String(authorityKeys(row.authoritiesMap).length),
             Value: ({ row }: { row: UserRow }) => {
-                const keys = authorityKeys(row.authoritiesMap);
+                const keys = row.effectiveAuthorities ?? authorityKeys(row.authoritiesMap);
+                const roleCount = row.assignedRoles?.length ?? 0;
+                const directCount = row.directAuthorities?.length ?? 0;
+                const deniedCount = row.deniedAuthorities?.length ?? 0;
                 return (
-                    <ThemedView style={{ gap: "2px" }}>
-                        <ThemedText style={{ fontSize: "12px" }}>{keys.length}</ThemedText>
-                        <ThemedText style={{ fontSize: "10px", opacity: 0.55, maxWidth: "260px" }}>
-                            {keys.slice(0, 3).join(", ")}
-                            {keys.length > 3 ? ` +${keys.length - 3}` : ""}
+                    <ThemedView style={{ gap: "3px" }}>
+                        <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>
+                            {keys.length}
+                            {roleCount > 0 ? ` · ${roleCount} ${t("Roles")}` : ""}
+                            {directCount > 0 ? ` · +${directCount}` : ""}
+                            {deniedCount > 0 ? ` · -${deniedCount}` : ""}
                         </ThemedText>
+                        {row.assignedRoles && row.assignedRoles.length > 0 ? (
+                            <ThemedView style={{ flexDirection: "row", gap: "4px", flexWrap: "wrap", maxWidth: "280px" }}>
+                                {row.assignedRoles.slice(0, 2).map((role) => (
+                                    <MetaPill key={role.id} size="x-small" variant="tonal">{role.name}</MetaPill>
+                                ))}
+                                {row.assignedRoles.length > 2 ? (
+                                    <MetaPill size="x-small" variant="tonal">{`+${row.assignedRoles.length - 2}`}</MetaPill>
+                                ) : null}
+                            </ThemedView>
+                        ) : (
+                            <ThemedText style={{ fontSize: "10px", opacity: 0.55, maxWidth: "260px" }}>
+                                {keys.slice(0, 3).join(", ")}
+                                {keys.length > 3 ? ` +${keys.length - 3}` : ""}
+                            </ThemedText>
+                        )}
                     </ThemedView>
                 );
             },
@@ -818,6 +858,15 @@ const UsersPage = dc(() => {
                 <PgAlert tone="info">
                     {t("Role, authority, maker/checker and MFA-disable changes require a different checker. Restrictive status changes and enabling MFA apply immediately.")}
                 </PgAlert>
+
+                {roleFilterId.value ? (
+                    <PgAlert tone="info">
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                            <span>{t("Filtered by role")}: <strong>{roleFilterLabel.value}</strong></span>
+                            <PgButton size="sm" variant="tonal" onClick={clearRoleFilter}>{t("Clear filter")}</PgButton>
+                        </div>
+                    </PgAlert>
+                ) : null}
 
                 {summary.value && (
                     <SummaryExportCard
@@ -903,6 +952,7 @@ const UsersPage = dc(() => {
                                 page: table.page,
                                 pageSize: pageSize.value,
                                 ...(search.value ? { search: search.value } : {}),
+                                ...(roleFilterId.value ? { roleId: roleFilterId.value } : {}),
                                 ...buildFilterQuery(filterDefinitions.value, filters.value),
                                 ...(table.sortKey ? { sortKey: table.sortKey, sortDirection: table.sortDirection } : {}),
                             },
@@ -1003,7 +1053,7 @@ const UsersPage = dc(() => {
                 modelValue={detailOpen.value}
                 onUpdate:modelValue={(value: boolean) => (detailOpen.value = value)}
                 title={detail.value?.email ?? t("User detail")}
-                size="lg"
+                size="xl"
                 onSubmit={submitDetail}
                 submitLabel={canManageList.value ? t("Save changes") : t("Close")}
                 loading={saving.value}
@@ -1136,6 +1186,7 @@ const UsersPage = dc(() => {
                             <>
                                 <UserAccessFields
                                     modelValue={editForm.value}
+                                    source={detail.value}
                                     onUpdate:modelValue={(value: UserAccessDraft) => (editForm.value = value)}
                                     capabilities={detailCapabilities.value}
                                     checklist={detailChecklist.value}

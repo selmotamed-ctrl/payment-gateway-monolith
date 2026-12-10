@@ -183,15 +183,35 @@ fn source_rows(built: &pg_db::BuiltListQuery, rows: &[Value]) -> Vec<Vec<pg_db::
         .collect()
 }
 
+fn append_where(built: &mut pg_db::BuiltListQuery, clause: &str) {
+    if built.where_sql.is_empty() {
+        built.where_sql = format!("WHERE {clause}");
+    } else {
+        built.where_sql = format!("{} AND {clause}", built.where_sql);
+    }
+}
+
+fn role_id_clause(built: &mut pg_db::BuiltListQuery, raw: Option<&str>) -> Result<(), ApiError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let role_uuid = uuid::Uuid::parse_str(trimmed)
+        .map_err(|_| ApiError::new(400, "INVALID_QUERY", "'roleId' must be a valid UUID"))?;
+    let clause = format!(
+        "EXISTS (SELECT 1 FROM user_access_roles uar WHERE uar.user_id = u.id AND uar.role_id = '{role_uuid}'::uuid)"
+    );
+    append_where(built, &clause);
+    Ok(())
+}
+
 /// `GET /internal/admin/users`.
 pub async fn list_users(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let raw = raw_query(request);
     let mut built = pg_db::build_list_query(&raw, &user_spec(), &user_columns())
         .map_err(crate::auth::db_error)?;
-    scope_clause(
-        &mut built,
-        normalize_scope(Params::parse(request.query_string()).string("scope")),
-    );
+    let params = Params::parse(request.query_string());
+    scope_clause(&mut built, normalize_scope(params.string("scope")));
+    role_id_clause(&mut built, params.string("roleId").as_deref())?;
     let sql = built.select_sql("users u", USER_SELECT);
     let rows = built
         .bind_rows(&sql)
@@ -558,9 +578,18 @@ async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, 
             &role,
             &status,
             &authorities_map,
-            object.get("isMaker").and_then(Value::as_bool).unwrap_or(false),
-            object.get("isChecker").and_then(Value::as_bool).unwrap_or(false),
-            object.get("mfaRequired").and_then(Value::as_bool).unwrap_or(false),
+            object
+                .get("isMaker")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            object
+                .get("isChecker")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            object
+                .get("mfaRequired")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             &role_ids,
             &direct,
             &denied,

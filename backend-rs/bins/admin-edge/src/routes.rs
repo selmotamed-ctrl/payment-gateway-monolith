@@ -573,11 +573,7 @@ fn roles(routes: &mut Vec<Route>) {
     routes.push(get("/roles/summary", G_ROLES));
     routes.push(get("/roles/export", G_ROLES));
     routes.push(get("/roles/:id", G_ROLES).params(schemas::role_id_params()));
-    routes.push(
-        post("/roles", G_ROLES)
-            .body(schemas::role_create())
-            .relay(),
-    );
+    routes.push(post("/roles", G_ROLES).body(schemas::role_create()).relay());
     routes.push(
         patch("/roles/:id", G_ROLES)
             .params(schemas::role_id_params())
@@ -591,11 +587,11 @@ fn roles(routes: &mut Vec<Route>) {
             .relay(),
     );
     routes.push(
-        delete("/roles/:id", G_ROLES).params(schemas::role_id_params()),
+        delete("/roles/:id", G_ROLES)
+            .params(schemas::role_id_params())
+            .relay(),
     );
-    routes.push(
-        get("/authorities/:key/holders", G_ROLES).params(schemas::authority_key_params()),
-    );
+    routes.push(get("/authorities/:key/holders", G_ROLES).params(schemas::authority_key_params()));
 }
 
 fn join_requests(routes: &mut Vec<Route>) {

@@ -8222,6 +8222,9 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "Profile",
     "AdminUsers",
     "AdminUserDetail",
+    "AdminRoles",
+    "AdminRoleCreate",
+    "AdminRoleDetail",
     "AuditLog",
     "JobsOutbox"
    ],

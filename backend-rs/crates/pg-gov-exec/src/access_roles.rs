@@ -60,7 +60,10 @@ pub async fn assigned_role_ids(
     .bind(user_id)
     .fetch_all(&mut *connection)
     .await?;
-    Ok(rows.iter().map(|row| row.get::<Uuid, _>("role_id")).collect())
+    Ok(rows
+        .iter()
+        .map(|row| row.get::<Uuid, _>("role_id"))
+        .collect())
 }
 
 /// Explicit direct grants and deny overrides of a user.
@@ -68,13 +71,12 @@ pub async fn direct_and_denied(
     connection: &mut PgConnection,
     user_id: Uuid,
 ) -> Result<(Vec<String>, Vec<String>), GovExecError> {
-    let row = sqlx::query(
-        "SELECT direct_authorities, denied_authorities FROM users WHERE id = $1::uuid",
-    )
-    .bind(user_id)
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or_else(|| GovExecError::not_found("USER_NOT_FOUND", "The user does not exist"))?;
+    let row =
+        sqlx::query("SELECT direct_authorities, denied_authorities FROM users WHERE id = $1::uuid")
+            .bind(user_id)
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or_else(|| GovExecError::not_found("USER_NOT_FOUND", "The user does not exist"))?;
     Ok((
         string_list(row.try_get("direct_authorities")?),
         string_list(row.try_get("denied_authorities")?),
@@ -278,16 +280,6 @@ pub async fn set_overrides(
     Ok(())
 }
 
-fn parse_uuid(value: &Value, key: &str) -> Result<Uuid, GovExecError> {
-    value
-        .as_str()
-        .and_then(|raw| Uuid::parse_str(raw).ok())
-        .ok_or_else(|| {
-            GovExecError::conflict("ROLE_INVALID", format!("'{key}' must be a UUID"))
-                .with_details(json!({ "field": key }))
-        })
-}
-
 fn string_field(payload: &Map<String, Value>, key: &str) -> Option<String> {
     payload
         .get(key)
@@ -323,7 +315,10 @@ fn authority_list(payload: &Map<String, Value>) -> Result<Option<Vec<String>>, G
     }
     keys.sort();
     keys.dedup();
-    if let Some(unknown) = pg_domain_auth::unknown_admin_authorities(&keys).into_iter().next() {
+    if let Some(unknown) = pg_domain_auth::unknown_admin_authorities(&keys)
+        .into_iter()
+        .next()
+    {
         return Err(GovExecError::conflict(
             "UNKNOWN_AUTHORITY",
             "The authority is not in the closed admin catalogue",
@@ -385,11 +380,10 @@ async fn materialize_role_users(
     role_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<u32, GovExecError> {
-    let rows =
-        sqlx::query("SELECT user_id FROM user_access_roles WHERE role_id = $1::uuid")
-            .bind(role_id)
-            .fetch_all(&mut *connection)
-            .await?;
+    let rows = sqlx::query("SELECT user_id FROM user_access_roles WHERE role_id = $1::uuid")
+        .bind(role_id)
+        .fetch_all(&mut *connection)
+        .await?;
     let mut affected = 0u32;
     for row in &rows {
         let user_id: Uuid = row.try_get("user_id")?;
@@ -405,9 +399,8 @@ pub async fn execute(
     input: &ExecutionInput<'_>,
     _subject_type: &str,
 ) -> Result<GovExecResult, GovExecError> {
-    let role_id = Uuid::parse_str(&input.approval.subject_id).map_err(|_| {
-        GovExecError::conflict("ROLE_INVALID", "The role id is not a UUID")
-    })?;
+    let role_id = Uuid::parse_str(&input.approval.subject_id)
+        .map_err(|_| GovExecError::conflict("ROLE_INVALID", "The role id is not a UUID"))?;
     let payload = as_record(&input.approval.payload_diff_json);
     let action = string_field(payload, "action").unwrap_or_else(|| "UPDATE".to_owned());
     let before = role_snapshot(connection, role_id).await?;
@@ -465,7 +458,9 @@ pub async fn execute(
                 .execute(&mut *connection)
                 .await?;
             }
-            let after = role_snapshot(connection, role_id).await?.unwrap_or(Value::Null);
+            let after = role_snapshot(connection, role_id)
+                .await?
+                .unwrap_or(Value::Null);
             write_audit(
                 connection,
                 input,
@@ -486,10 +481,7 @@ pub async fn execute(
                     "The access role does not exist",
                 ));
             };
-            let current_version = before
-                .get("version")
-                .and_then(Value::as_i64)
-                .unwrap_or(1);
+            let current_version = before.get("version").and_then(Value::as_i64).unwrap_or(1);
             let expected = sqlx::query_scalar::<_, Option<i32>>(
                 "SELECT base_version FROM approval_requests WHERE id = $1::uuid",
             )
@@ -593,7 +585,9 @@ pub async fn execute(
             .execute(&mut *connection)
             .await?;
             let affected = materialize_role_users(connection, role_id, input.now).await?;
-            let after = role_snapshot(connection, role_id).await?.unwrap_or(Value::Null);
+            let after = role_snapshot(connection, role_id)
+                .await?
+                .unwrap_or(Value::Null);
             write_audit(
                 connection,
                 input,
@@ -664,11 +658,12 @@ pub async fn execute(
                     "A system role cannot be deleted",
                 ));
             }
-            let assigned: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid")
-                    .bind(role_id)
-                    .fetch_one(&mut *connection)
-                    .await?;
+            let assigned: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid",
+            )
+            .bind(role_id)
+            .fetch_one(&mut *connection)
+            .await?;
             if assigned > 0 {
                 return Err(GovExecError::conflict(
                     "ROLE_IN_USE",
@@ -765,10 +760,7 @@ pub async fn authority_provenance(
         }
     }
     for key in &direct {
-        provenance.insert(
-            key.clone(),
-            json!({ "state": "DIRECT_GRANT", "roles": [] }),
-        );
+        provenance.insert(key.clone(), json!({ "state": "DIRECT_GRANT", "roles": [] }));
     }
     for key in &denied {
         let roles_for = provenance

@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-09
-verified_against: approvals-human-read-model-2026-12-09
+last_verified: 2026-12-10
+verified_against: roles-and-authorities-audit-2026-12-10
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -323,7 +323,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 - `bins/core-rs/tests/evolution_e2e.rs` — Evolution config/flags/worker/policy/events routes against PostgreSQL.
 - `crates/pg-db/tests/golden_cursor.rs` — cursor encoding/decoding and keyset predicates.
 - `crates/pg-gov-exec/tests/cashout_netting_live.rs` — cash-out approval/execution against live PostgreSQL.
-- `routes check` (653) and `cargo nextest run --workspace` are the gates.
+- `routes check` (663) and `cargo nextest run --workspace` are the gates.
 
 Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 failed.
 
@@ -350,4 +350,4 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 ## 10. Change history
 
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
-- 2026-12-02: Rewritten for the Rust implementation: 653 routes across admin/merchant/sandbox/checkout/internal, 27 executable approval subjects, Evolution route families, API token v2/application binding, keyset adoption and the sandbox control plane. Retired TS route counts, Prisma list internals and the "missing handlers" list.
+- 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.

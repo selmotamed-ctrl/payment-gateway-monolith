@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { onMounted, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { PgAlert, PgAuthorityDiff } from "@pg/ui";
-import { authorityCatalog, type AuthorityCatalog } from "@/api/roles";
+import { authorityCatalog, loadRoles, type AuthorityCatalog, type Role } from "@/api/roles";
 import { localizeAuthorityCatalog } from "@/constants/i18n/roles";
 import type { ApprovalDetail } from "./types";
 
@@ -29,12 +29,15 @@ export const AuthorityApprovalDiff = dc((props: { approval: ApprovalDetail | nul
     const { t, current } = useLocale();
     const catalog = ref<AuthorityCatalog | null>(null);
     const groups = ref<any[]>([]);
+    const roles = ref<Role[]>([]);
     const error = ref("");
 
     onMounted(async () => {
         try {
-            catalog.value = await authorityCatalog();
-            groups.value = localizeAuthorityCatalog(catalog.value.groups, current.value, t, catalog.value.authorities);
+            const [catalogData, roleList] = await Promise.all([authorityCatalog(), loadRoles()]);
+            catalog.value = catalogData;
+            roles.value = roleList;
+            groups.value = localizeAuthorityCatalog(catalogData.groups, current.value, t, catalogData.authorities);
         } catch (caught) {
             error.value = caught instanceof Error ? caught.message : String(caught);
         }
@@ -46,10 +49,15 @@ export const AuthorityApprovalDiff = dc((props: { approval: ApprovalDetail | nul
         const payload = record(approval.payloadDiff) || {};
         const context = (approval.subjectContext || {}) as Record<string, unknown>;
         if (approval.subjectType === "ACCESS_ROLE") {
-            const after = strings(payload.authorities);
+            const action = String(payload.action || "").toUpperCase();
             const removed = strings(payload.removedAuthorities);
             const added = strings(payload.addedAuthorities);
-            const before = Array.from(new Set([...after.filter((key) => !added.includes(key)), ...removed]));
+            const afterRaw = strings(payload.authorities);
+            const after = action === "DELETE" ? [] : afterRaw;
+            const before =
+                action === "DELETE"
+                    ? Array.from(new Set([...afterRaw, ...removed]))
+                    : Array.from(new Set([...afterRaw.filter((key) => !added.includes(key)), ...removed]));
             return {
                 beforeAuthorities: before,
                 afterAuthorities: after,
@@ -69,11 +77,36 @@ export const AuthorityApprovalDiff = dc((props: { approval: ApprovalDetail | nul
         const before = keysOf(context.authoritiesMap);
         const beforeDenied = strings(context.deniedAuthorities);
         const beforeDirect = strings(context.directAuthorities);
+        const contextRolesRaw = Array.isArray(context.assignedRoles)
+            ? (context.assignedRoles as Array<Record<string, unknown>>)
+            : [];
+        const rolesBefore = contextRolesRaw.map((entry) => ({
+            id: typeof entry.id === "string" ? entry.id : undefined,
+            slug: typeof entry.slug === "string" ? entry.slug : undefined,
+            name: typeof entry.name === "string" ? entry.name : String(entry.slug ?? entry.id ?? ""),
+        }));
+        const beforeRoleIds = rolesBefore.map((entry) => entry.id).filter((id): id is string => Boolean(id));
+        const hasRoleIds = payload.roleIds !== undefined;
+        const afterRoleIds = hasRoleIds ? strings(payload.roleIds) : beforeRoleIds;
+        const roleById = new Map(roles.value.map((role) => [role.id, role]));
+        const resolvedAfterRoles = afterRoleIds
+            .map((id) => {
+                const found = roleById.get(id) ?? rolesBefore.find((entry) => entry.id === id);
+                return found ? { id, slug: found.slug, name: found.name } : { id, name: id };
+            });
+
         const direct = payload.directAuthorities !== undefined ? strings(payload.directAuthorities) : beforeDirect;
         const denied = payload.deniedAuthorities !== undefined ? strings(payload.deniedAuthorities) : beforeDenied;
-        const roleIds = payload.roleIds !== undefined ? strings(payload.roleIds) : undefined;
         const afterFromPayload = payload.authoritiesMap !== undefined ? keysOf(payload.authoritiesMap) : null;
-        const after = afterFromPayload ?? Array.from(new Set([...before, ...direct])).filter((key) => !denied.includes(key));
+        let after: string[];
+        if (afterFromPayload !== null) {
+            after = afterFromPayload;
+        } else if (hasRoleIds && roles.value.length > 0) {
+            const fromRoles = afterRoleIds.flatMap((id) => roleById.get(id)?.authorityKeys || []);
+            after = Array.from(new Set([...fromRoles, ...direct])).filter((key) => !denied.includes(key));
+        } else {
+            after = Array.from(new Set([...before, ...direct])).filter((key) => !denied.includes(key));
+        }
         return {
             beforeAuthorities: before,
             afterAuthorities: after,
@@ -86,17 +119,15 @@ export const AuthorityApprovalDiff = dc((props: { approval: ApprovalDetail | nul
                 isMaker: payload.isMaker,
                 isChecker: payload.isChecker,
                 mfaRequired: payload.mfaRequired,
-                assignedRoleCount: roleIds?.length,
             },
-            rolesBefore: [],
-            rolesAfter: [],
+            rolesBefore,
+            rolesAfter: resolvedAfterRoles,
         };
     };
 
-    const data = build();
-
-    return () =>
-        error.value ? (
+    return () => {
+        const data = build();
+        return error.value ? (
             <PgAlert type="error">{error.value}</PgAlert>
         ) : data ? (
             <PgAuthorityDiff
@@ -112,6 +143,7 @@ export const AuthorityApprovalDiff = dc((props: { approval: ApprovalDetail | nul
                 title={props.approval?.subjectType === "ACCESS_ROLE" ? t("Role") : t("Authorities")}
             />
         ) : null;
+    };
 }, { props: { approval: { type: Object, default: null } }, rerender: true });
 
 export default AuthorityApprovalDiff;

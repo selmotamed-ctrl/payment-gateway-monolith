@@ -204,6 +204,46 @@ const userPresentation = (row: ApprovalRow, context: ApprovalSubjectContext | nu
         if (added.length > 0) changes.push(change("authorities_added", "Authorities added", "—", added.join(", ")));
         if (removed.length > 0) changes.push(change("authorities_removed", "Authorities removed", "—", removed.join(", ")));
     }
+    if (payload.roleIds !== undefined) {
+        const beforeRoles = Array.isArray(context?.assignedRoles)
+            ? (context?.assignedRoles as Array<Record<string, unknown>>)
+                  .map((entry) => text(entry.name) ?? text(entry.slug) ?? text(entry.id))
+                  .filter((value): value is string => Boolean(value))
+            : [];
+        const afterCount = Array.isArray(payload.roleIds) ? payload.roleIds.length : 0;
+        changes.push(
+            change(
+                "roleIds",
+                "Assigned roles",
+                beforeRoles.length > 0 ? beforeRoles.join(", ") : `${beforeRoles.length} roles`,
+                `${afterCount} roles`,
+            ),
+        );
+    }
+    if (payload.directAuthorities !== undefined) {
+        const beforeDirect = approvalAuthorityKeys(context?.directAuthorities);
+        const afterDirect = approvalAuthorityKeys(payload.directAuthorities);
+        changes.push(
+            change(
+                "directAuthorities",
+                "Direct grants",
+                beforeDirect.length ? `${beforeDirect.length} keys` : "—",
+                `${afterDirect.length} keys`,
+            ),
+        );
+    }
+    if (payload.deniedAuthorities !== undefined) {
+        const beforeDenied = approvalAuthorityKeys(context?.deniedAuthorities);
+        const afterDenied = approvalAuthorityKeys(payload.deniedAuthorities);
+        changes.push(
+            change(
+                "deniedAuthorities",
+                "Denied overrides",
+                beforeDenied.length ? `${beforeDenied.length} keys` : "—",
+                `${afterDenied.length} keys`,
+            ),
+        );
+    }
     if (payload.isMaker !== undefined) {
         changes.push(change("isMaker", "Maker flag", context?.isMaker ?? "—", payload.isMaker));
     }
@@ -222,7 +262,15 @@ const userPresentation = (row: ApprovalRow, context: ApprovalSubjectContext | nu
     else if (proposedStatus === "INVITED") title = "Return staff user to invited";
     else if (payload.mfaRequired === false) title = "Disable MFA for staff user";
     else if (payload.mfaRequired === true) title = "Enable MFA for staff user";
-    else if (payload.role !== undefined || payload.authoritiesMap !== undefined) title = "Update staff user access";
+    else if (
+        payload.role !== undefined ||
+        payload.authoritiesMap !== undefined ||
+        payload.roleIds !== undefined ||
+        payload.directAuthorities !== undefined ||
+        payload.deniedAuthorities !== undefined
+    ) {
+        title = "Update staff user access";
+    }
     else if (payload.isMaker !== undefined || payload.isChecker !== undefined) title = "Update staff user flags";
 
     const meta = [
@@ -439,12 +487,80 @@ const genericPresentation = (row: ApprovalRow, context: ApprovalSubjectContext |
  * the first few changes; the drawer uses the same object and then shows the full subject context.
  * The raw payload stays available in the drawer's technical section only.
  */
+const accessRolePresentation = (
+    _row: ApprovalRow,
+    context: ApprovalSubjectContext | null,
+    payload: RecordValue,
+): ApprovalPresentation => {
+    const action = (text(payload.action) ?? "UPDATE").toUpperCase();
+    const roleName = text(payload.name) ?? text(context?.name) ?? text(payload.slug) ?? text(context?.slug) ?? "Access role";
+    const slug = text(payload.slug) ?? text(context?.slug);
+    const title =
+        action === "CREATE"
+            ? "Create access role"
+            : action === "ARCHIVE"
+              ? "Archive access role"
+              : action === "UNARCHIVE"
+                ? "Unarchive access role"
+                : action === "DELETE"
+                  ? "Delete unused access role"
+                  : "Update access role";
+
+    const changes: ApprovalChange[] = [];
+    if (payload.name !== undefined && text(payload.name) !== text(context?.name)) {
+        changes.push(change("name", "Role name", context?.name ?? "—", payload.name));
+    }
+    if (payload.governanceTrack !== undefined && text(payload.governanceTrack) !== text(context?.governanceTrack)) {
+        changes.push(change("governanceTrack", "Governance track", context?.governanceTrack ?? "Flexible", payload.governanceTrack ?? "Flexible"));
+    }
+    if (payload.status !== undefined) {
+        changes.push(change("status", "Status", context?.status ?? payload.previousStatus ?? "ACTIVE", payload.status));
+    }
+    const added = Array.isArray(payload.addedAuthorities) ? payload.addedAuthorities.length : 0;
+    const removed = Array.isArray(payload.removedAuthorities) ? payload.removedAuthorities.length : 0;
+    const totalAuthorities = Array.isArray(payload.authorities) ? payload.authorities.length : 0;
+    if (action === "CREATE") {
+        changes.push(change("authorities", "Authorities", "0 keys", `${totalAuthorities} keys`));
+    } else if (action === "DELETE") {
+        changes.push(change("authorities", "Authorities", `${totalAuthorities || removed} keys`, "Deleted"));
+    } else if (added > 0 || removed > 0) {
+        changes.push(change("authorities", "Authorities", `${totalAuthorities} keys`, `+${added} / -${removed}`));
+    }
+    if (payload.affectedUserCount !== undefined) {
+        changes.push(change("affectedUserCount", "Affected users", payload.affectedUserCount, payload.affectedUserCount));
+    }
+    if (changes.length === 0) changes.push(...genericChanges(payload, context));
+
+    const affected = Number(payload.affectedUserCount ?? context?.assignedUserCount ?? 0);
+    const badges = [
+        slug,
+        text(payload.governanceTrack) ?? text(context?.governanceTrack) ?? "Flexible",
+        affected > 0 ? `${affected} assigned users` : null,
+    ].filter((value): value is string => Boolean(value));
+
+    return {
+        title,
+        subjectLabel: roleName,
+        subjectMeta: [slug, text(payload.status) ?? text(context?.status)].filter(Boolean).join(" · "),
+        badges,
+        changes,
+        impact:
+            action === "DELETE"
+                ? "Permanently deletes this unused custom access role once approved."
+                : action === "ARCHIVE"
+                  ? "Archives the role so it can no longer grant access after checker approval."
+                  : "Applies the role definition and re-materializes affected users' effective authorities after checker approval.",
+    };
+};
+
 export const describeApproval = (row: ApprovalRow): ApprovalPresentation => {
     const context = (row.subjectContext ?? null) as ApprovalSubjectContext | null;
     const payload = record(row.payloadDiff) ?? {};
     switch (row.subjectType) {
         case "USER":
             return userPresentation(row, context, payload);
+        case "ACCESS_ROLE":
+            return accessRolePresentation(row, context, payload);
         case "MERCHANT":
             return merchantPresentation(row, context, payload);
         case "CASHOUT_REQUEST":

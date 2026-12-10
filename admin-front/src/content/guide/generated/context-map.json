@@ -676,6 +676,9 @@
         "Profile",
         "AdminUsers",
         "AdminUserDetail",
+        "AdminRoles",
+        "AdminRoleCreate",
+        "AdminRoleDetail",
         "AuditLog",
         "JobsOutbox"
       ],

@@ -345,7 +345,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 ## Core API Surface
 
-> Status: `implemented` · Last verified: 2026-12-09
+> Status: `implemented` · Last verified: 2026-12-10
 
 ## 1. Purpose and scope
 
@@ -633,7 +633,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 - `bins/core-rs/tests/evolution_e2e.rs` — Evolution config/flags/worker/policy/events routes against PostgreSQL.
 - `crates/pg-db/tests/golden_cursor.rs` — cursor encoding/decoding and keyset predicates.
 - `crates/pg-gov-exec/tests/cashout_netting_live.rs` — cash-out approval/execution against live PostgreSQL.
-- `routes check` (653) and `cargo nextest run --workspace` are the gates.
+- `routes check` (663) and `cargo nextest run --workspace` are the gates.
 
 Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 failed.
 
@@ -660,7 +660,7 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 ## 10. Change history
 
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
-- 2026-12-02: Rewritten for the Rust implementation: 653 routes across admin/merchant/sandbox/checkout/internal, 27 executable approval subjects, Evolution route families, API token v2/application binding, keyset adoption and the sandbox control plane. Retired TS route counts, Prisma list internals and the "missing handlers" list.
+- 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 
 ## Core Engine
 
@@ -1414,7 +1414,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 ## Governance and Compliance
 
-> Status: `implemented` · Last verified: 2026-12-09
+> Status: `implemented` · Last verified: 2026-12-10
 
 ## 1. Purpose and scope
 
@@ -1716,6 +1716,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 ## 10. Change history
 
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
+- 2026-12-10: Added `ACCESS_ROLE` (`28` executable approval subjects in `SECURITY`) and fixed RBAC-only `USER` approvals in `pg-gov-exec::commerce` (`roleIds` / `directAuthorities` / `deniedAuthorities` execute cleanly without requiring legacy column updates, enforce self-change check before RBAC writes, and record RBAC before/after audit snapshots).
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
 

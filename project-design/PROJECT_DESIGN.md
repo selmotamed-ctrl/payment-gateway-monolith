@@ -2507,7 +2507,7 @@ Verified 2026-12-02: 653 routes, 59 migrations, 5,301 tests passed / 3 skipped /
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `approvals-human-read-model-2026-12-09`
+> **Part ID:** `core.api` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
 
 # Core API Surface
 
@@ -2797,7 +2797,7 @@ A wrong channel certificate fails at the CN guard (`403 FORBIDDEN_SERVICE_IDENTI
 - `bins/core-rs/tests/evolution_e2e.rs` — Evolution config/flags/worker/policy/events routes against PostgreSQL.
 - `crates/pg-db/tests/golden_cursor.rs` — cursor encoding/decoding and keyset predicates.
 - `crates/pg-gov-exec/tests/cashout_netting_live.rs` — cash-out approval/execution against live PostgreSQL.
-- `routes check` (653) and `cargo nextest run --workspace` are the gates.
+- `routes check` (663) and `cargo nextest run --workspace` are the gates.
 
 Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 failed.
 
@@ -2824,7 +2824,7 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 ## 10. Change history
 
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
-- 2026-12-02: Rewritten for the Rust implementation: 653 routes across admin/merchant/sandbox/checkout/internal, 27 executable approval subjects, Evolution route families, API token v2/application binding, keyset adoption and the sandbox control plane. Retired TS route counts, Prisma list internals and the "missing handlers" list.
+- 2026-12-10: Audited and exported the 10 `/internal/admin/roles/**` and `/internal/admin/authorities/:key/holders` routes (`routes-policy.json` 663 routes), added `roleId` list filtering on `GET /internal/admin/users`, added `hasAuthority` filtering and full archive/delete diff metadata on access roles, and added `ACCESS_ROLE` / RBAC user context to approvals.
 
 ---
 
@@ -3588,7 +3588,7 @@ Verified 2026-12-02: schema 48 with `journal_entry_balanced`, payload hash and a
 
 <a id="coregovernance"></a>
 
-> **Part ID:** `core.governance` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `single-open-approval-2026-12-09`
+> **Part ID:** `core.governance` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
 
 # Governance and Compliance
 
@@ -3892,6 +3892,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 ## 10. Change history
 
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
+- 2026-12-10: Added `ACCESS_ROLE` (`28` executable approval subjects in `SECURITY`) and fixed RBAC-only `USER` approvals in `pg-gov-exec::commerce` (`roleIds` / `directAuthorities` / `deniedAuthorities` execute cleanly without requiring legacy column updates, enforce self-change check before RBAC writes, and record RBAC before/after audit snapshots).
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.
 - 2026-12-06: fixed the AML `STRUCTURING` window query. The amount-band predicate used `QueryBuilder::separated(" OR ")`, which inserts the separator before every bind and produced `... >= OR $n OR ...` (PostgreSQL syntax error, HTTP 500 on every payment while a structuring rule was active). `push_amount_band_predicates` now builds one parenthesized `(amount >= $n AND amount < $m)` operand per band and joins them manually; a regression test asserts the SQL. Guard server errors now log SQLSTATE/constraint and the checkout route logs guard refusals with status/code/SQLSTATE, so the next database-side guard failure is diagnosable without turning on debug logging.
 
@@ -8056,7 +8057,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 <a id="admin-uisystem"></a>
 
-> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-05 · **Verified against:** `system-finalization-f1-f5+working-tree`
+> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
 
 # Admin UI System
 
@@ -8257,6 +8258,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## 10. Change history
 
+- 2026-12-10 — Documented `PgAuthorityMatrix` and `PgAuthorityDiff` in `packages/ui/CATALOG.md`, added anti-escalation lock guards on group selection/restore in `PgAuthorityMatrix`, added `packages/ui/test/authority.test.tsx`, and regenerated `icons.generated.ts` (301 icons, 0 audit violations).
 - 2026-12-08 — Runtime Sandbox visibility and session bootstrap: `sandboxEnabled` from `runtime-config.js` gates the Sandbox menu/routes (`isSandboxEnabled`, fail-closed), a direct `/sandbox/*` load on a deployment without the Sandbox core redirects to the dashboard, `validateLiveSession` probes `/auth/me` once per stored token before a protected route mounts, and the 401 interceptor expires the session once instead of per request.
 - 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
 - 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
@@ -8270,7 +8272,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 <a id="admin-uiroutes"></a>
 
-> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-09 · **Verified against:** `invitation-and-users-console-2026-12-09`
+> **Part ID:** `admin-ui.routes` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `roles-and-authorities-audit-2026-12-10`
 
 # Admin Route and Page Catalog
 
@@ -8469,6 +8471,7 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 
 ## 10. Change history
 
+- 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
 - 2026-12-02 — Current document: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
 - 2026-11-27 — Admin route count/tables refreshed after the `@pg/ui` and detail-page fixes.
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.

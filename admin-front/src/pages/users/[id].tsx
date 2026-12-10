@@ -588,6 +588,7 @@ const UserDetailPage = dc(() => {
                                     </PgAlert>
                                     <UserAccessFields
                                         modelValue={accessDraft.value}
+                                        source={user.value}
                                         onUpdate:modelValue={(value: UserAccessDraft) => (accessDraft.value = value)}
                                         capabilities={capabilities.value}
                                         checklist={accessChecklist.value}
@@ -702,7 +703,7 @@ const UserDetailPage = dc(() => {
                                                 .filter(([, entry]) => (entry.roles || []).length > 0)
                                                 .map(([key, entry]) => [key, (entry.roles || []).map((name, index) => ({ roleId: `${key}-${index}`, roleName: name }))]),
                                         )}
-                                        baseline={user.value.directAuthorities || []}
+                                        baseline={user.value.effectiveAuthorities || authorityList.value}
                                         baselineDenied={user.value.deniedAuthorities || []}
                                         readonly
                                         density="compact"

@@ -266,6 +266,16 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/reject` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/extend-emergency` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/withdraw` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/roles/authority-catalog` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/roles` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/roles/summary` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/roles/export` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/roles/:id` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/roles` |
+| `core-rs` | `admin` | `PATCH` | `/internal/admin/roles/:id` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/roles/:id/archive` |
+| `core-rs` | `admin` | `DELETE` | `/internal/admin/roles/:id` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/authorities/:key/holders` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/stats/recent-activity` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/stats/overview` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/options/:kind` |

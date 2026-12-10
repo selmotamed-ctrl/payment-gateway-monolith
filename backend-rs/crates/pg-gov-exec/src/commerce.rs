@@ -1484,6 +1484,7 @@ pub fn user_state_version(
 /// The role ids, direct grants and deny overrides are sorted before hashing so the version does
 /// not depend on insertion or query order.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn user_state_version_with_roles(
     role: &str,
     status: &str,
@@ -1611,44 +1612,17 @@ async fn execute_user(
         &denied_authorities,
     );
     assert_user_version(current_version, base_version)?;
-    let payload = as_record(&input.approval.payload_diff_json);
-    let has_rbac = payload.contains_key("roleIds")
-        || payload.contains_key("directAuthorities")
-        || payload.contains_key("deniedAuthorities");
-    if has_rbac {
-        if let Some(role_ids) = payload_string_list(payload, "roleIds")? {
-            let mut parsed = Vec::with_capacity(role_ids.len());
-            for role_id in &role_ids {
-                parsed.push(Uuid::parse_str(role_id).map_err(|_| {
-                    GovExecError::conflict(
-                        "USER_APPROVAL_INVALID",
-                        "Every assigned role id must be a UUID",
-                    )
-                    .with_details(json!({ "roleId": role_id }))
-                })?);
-            }
-            crate::access_roles::replace_user_roles(
-                connection,
-                user_id,
-                &parsed,
-                Some(input.checker_uuid()?),
-                input.now,
-            )
-            .await?;
-        }
-        let direct = payload_string_list(payload, "directAuthorities")?;
-        let denied = payload_string_list(payload, "deniedAuthorities")?;
-        if direct.is_some() || denied.is_some() {
-            crate::access_roles::set_overrides(
-                connection,
-                user_id,
-                direct.as_deref(),
-                denied.as_deref(),
-                input.now,
-            )
-            .await?;
-        }
+    if input.checker_user_id == user_id.to_string() {
+        return Err(GovExecError::conflict(
+            "APPROVAL_SELF_CHANGE",
+            "A user cannot approve a change to their own account",
+        ));
     }
+    let payload = as_record(&input.approval.payload_diff_json);
+    let rbac_role_ids = payload_string_list(payload, "roleIds")?;
+    let rbac_direct = payload_string_list(payload, "directAuthorities")?;
+    let rbac_denied = payload_string_list(payload, "deniedAuthorities")?;
+    let has_rbac = rbac_role_ids.is_some() || rbac_direct.is_some() || rbac_denied.is_some();
     let authorities = payload
         .get("authoritiesMap")
         .or_else(|| payload.get("authorities_map"));
@@ -1681,6 +1655,11 @@ async fn execute_user(
         "mfaRequired".to_owned(),
         json!(row.try_get::<bool, _>("mfa_required")?),
     );
+    if has_rbac {
+        before.insert("roleIds".to_owned(), json!(role_ids));
+        before.insert("directAuthorities".to_owned(), json!(direct_authorities));
+        before.insert("deniedAuthorities".to_owned(), json!(denied_authorities));
+    }
 
     if let Some(authorities) = authorities {
         if !has_rbac {
@@ -1725,27 +1704,63 @@ async fn execute_user(
             BoundValue::Enum(Some(status.to_owned()), "UserStatus"),
         ));
     }
-    if assignments.is_empty() {
+    if !has_rbac && assignments.is_empty() {
         return Err(GovExecError::conflict(
             "USER_APPROVAL_NO_FIELDS",
             "The approval carries no authorities map, role, maker/checker flag, MFA requirement or status change",
         ));
     }
-    if input.checker_user_id == user_id.to_string() {
-        return Err(GovExecError::conflict(
-            "APPROVAL_SELF_CHANGE",
-            "A user cannot approve a change to their own account",
-        ));
+    if let Some(role_ids) = rbac_role_ids.as_ref() {
+        let mut parsed = Vec::with_capacity(role_ids.len());
+        for role_id in role_ids {
+            parsed.push(Uuid::parse_str(role_id).map_err(|_| {
+                GovExecError::conflict(
+                    "USER_APPROVAL_INVALID",
+                    "Every assigned role id must be a UUID",
+                )
+                .with_details(json!({ "roleId": role_id }))
+            })?);
+        }
+        crate::access_roles::replace_user_roles(
+            connection,
+            user_id,
+            &parsed,
+            Some(input.checker_uuid()?),
+            input.now,
+        )
+        .await?;
     }
-    let mut builder: QueryBuilder<Postgres> = QueryBuilder::new("UPDATE users SET ");
-    push_assignments(&mut builder, &assignments);
-    builder.push(", updated_at = ");
-    builder.push_bind(input.now.naive_utc());
-    builder.push(" WHERE id = ");
-    builder.push_bind(user_id);
-    builder.build().execute(&mut *connection).await?;
+    if rbac_direct.is_some() || rbac_denied.is_some() {
+        crate::access_roles::set_overrides(
+            connection,
+            user_id,
+            rbac_direct.as_deref(),
+            rbac_denied.as_deref(),
+            input.now,
+        )
+        .await?;
+    }
+    if !assignments.is_empty() {
+        let mut builder: QueryBuilder<Postgres> = QueryBuilder::new("UPDATE users SET ");
+        push_assignments(&mut builder, &assignments);
+        builder.push(", updated_at = ");
+        builder.push_bind(input.now.naive_utc());
+        builder.push(" WHERE id = ");
+        builder.push_bind(user_id);
+        builder.build().execute(&mut *connection).await?;
+    }
     if has_rbac {
         crate::access_roles::materialize_user(connection, user_id, input.now).await?;
+        let new_role_ids: Vec<String> = crate::access_roles::assigned_role_ids(connection, user_id)
+            .await?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        let (new_direct, new_denied) =
+            crate::access_roles::direct_and_denied(connection, user_id).await?;
+        after.insert("roleIds".to_owned(), json!(new_role_ids));
+        after.insert("directAuthorities".to_owned(), json!(new_direct));
+        after.insert("deniedAuthorities".to_owned(), json!(new_denied));
     }
 
     let updated = sqlx::query(

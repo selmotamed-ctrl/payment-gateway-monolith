@@ -18,7 +18,9 @@
 use chrono::Utc;
 use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
-use pg_domain_auth::{Principal, ADMIN_AUTHORITY_CATALOGUE, ADMIN_AUTHORITY_GROUPS, ADMIN_SOD_RULES};
+use pg_domain_auth::{
+    Principal, ADMIN_AUTHORITY_CATALOGUE, ADMIN_AUTHORITY_GROUPS, ADMIN_SOD_RULES,
+};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -220,11 +222,7 @@ async fn read_json(
     let body = crate::routes::merchant::auth_writes::read_body(request, payload).await?;
     match body {
         Some(Value::Object(map)) => Ok(map),
-        _ => Err(ApiError::new(
-            400,
-            "INVALID_BODY",
-            "Invalid request data",
-        )),
+        _ => Err(ApiError::new(400, "INVALID_BODY", "Invalid request data")),
     }
 }
 
@@ -281,7 +279,11 @@ fn require_checklist(map: &Map<String, Value>) -> Result<Vec<String>, ApiError> 
 
 fn require_reason(map: &Map<String, Value>) -> Result<String, ApiError> {
     let reason = string_field(map, "reason").ok_or_else(|| {
-        ApiError::new(400, "INVALID_BODY", "A reason of at least 3 characters is required")
+        ApiError::new(
+            400,
+            "INVALID_BODY",
+            "A reason of at least 3 characters is required",
+        )
     })?;
     if reason.chars().count() < 3 {
         return Err(ApiError::new(
@@ -304,15 +306,12 @@ fn role_slug_ok(slug: &str) -> bool {
     if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return false;
     }
-    bytes
-        .iter()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_'))
+    bytes.iter().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_')
+    })
 }
 
-fn validate_authorities(
-    principal: &Principal,
-    authorities: &[String],
-) -> Result<(), ApiError> {
+fn validate_authorities(principal: &Principal, authorities: &[String]) -> Result<(), ApiError> {
     if let Some(unknown) = pg_domain_auth::unknown_admin_authorities(authorities)
         .into_iter()
         .next()
@@ -324,7 +323,8 @@ fn validate_authorities(
         )
         .with_details(json!({ "authority": unknown })));
     }
-    let excess = pg_domain_auth::non_grantable_admin_authorities(&principal.authorities, authorities);
+    let excess =
+        pg_domain_auth::non_grantable_admin_authorities(&principal.authorities, authorities);
     if !excess.is_empty() {
         return Err(ApiError::new(
             403,
@@ -358,20 +358,13 @@ fn authority_catalog_handler<'a>(
     _payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let wildcard = principal.authorities.iter().any(|key| key == "*");
         let grantable: Vec<&str> = ADMIN_AUTHORITY_CATALOGUE
             .iter()
             .map(|entry| entry.key)
-            .filter(|key| {
-                wildcard
-                    || principal
-                        .authorities
-                        .iter()
-                        .any(|held| held == key)
-            })
+            .filter(|key| wildcard || principal.authorities.iter().any(|held| held == key))
             .collect();
         let authorities: Vec<&pg_domain_auth::AdminAuthority> =
             ADMIN_AUTHORITY_CATALOGUE.iter().collect();
@@ -399,8 +392,18 @@ fn list_roles_handler<'a>(
         }
         let search = query.get("search").map(|value| value.trim().to_lowercase());
         let status = query.get("status").map(|value| value.to_uppercase());
-        let is_system = query.get("isSystem").map(|value| value == "true");
+        let is_system = query.get("isSystem").and_then(|value| {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            }
+        });
         let track = query.get("governanceTrack").cloned();
+        let has_authority = query
+            .get("hasAuthority")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let page = query
             .get("page")
             .and_then(|value| value.parse::<i64>().ok())
@@ -439,31 +442,42 @@ fn list_roles_handler<'a>(
                 AND ($2::text IS NULL OR ar.status = $2)
                 AND ($3::boolean IS NULL OR ar.is_system = $3)
                 AND ($4::text IS NULL OR ar.governance_track::text = $4)
+                AND ($5::text IS NULL OR EXISTS (
+                    SELECT 1 FROM access_role_authorities ara2
+                     WHERE ara2.role_id = ar.id AND ara2.authority_key = $5
+                ))
               GROUP BY ar.id
               ORDER BY ar.is_system DESC, lower(ar.name)
-              LIMIT $5 OFFSET $6",
+              LIMIT $6 OFFSET $7",
         )
         .bind(search.clone())
         .bind(status.clone())
         .bind(is_system)
         .bind(track.clone())
+        .bind(has_authority.clone())
         .bind(page_size)
         .bind((page - 1) * page_size)
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::routes::common::database_error)?;
         let total: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM access_roles
-              WHERE ($1::text IS NULL OR lower(name) LIKE '%' || $1 || '%'
-                     OR slug LIKE '%' || $1 || '%')
-                AND ($2::text IS NULL OR status = $2)
-                AND ($3::boolean IS NULL OR is_system = $3)
-                AND ($4::text IS NULL OR governance_track::text = $4)",
+            "SELECT count(*) FROM access_roles ar
+              WHERE ($1::text IS NULL OR lower(ar.name) LIKE '%' || $1 || '%'
+                     OR ar.slug LIKE '%' || $1 || '%'
+                     OR lower(ar.description) LIKE '%' || $1 || '%')
+                AND ($2::text IS NULL OR ar.status = $2)
+                AND ($3::boolean IS NULL OR ar.is_system = $3)
+                AND ($4::text IS NULL OR ar.governance_track::text = $4)
+                AND ($5::text IS NULL OR EXISTS (
+                    SELECT 1 FROM access_role_authorities ara2
+                     WHERE ara2.role_id = ar.id AND ara2.authority_key = $5
+                ))",
         )
         .bind(search.clone())
         .bind(status.clone())
         .bind(is_system)
         .bind(track.clone())
+        .bind(has_authority)
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::routes::common::database_error)?;
@@ -850,13 +864,11 @@ fn create_role_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let map = read_json(request, payload).await?;
-        let name = string_field(&map, "name").ok_or_else(|| {
-            ApiError::new(400, "INVALID_BODY", "'name' is required")
-        })?;
+        let name = string_field(&map, "name")
+            .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "'name' is required"))?;
         if name.chars().count() < 2 || name.chars().count() > 120 {
             return Err(ApiError::new(
                 400,
@@ -865,7 +877,18 @@ fn create_role_handler<'a>(
             ));
         }
         let slug = string_field(&map, "slug").unwrap_or_else(|| {
-            name.to_ascii_lowercase().replace([' ', '.'], "_")
+            let mut normalized = String::with_capacity(name.len());
+            let mut prev_underscore = false;
+            for ch in name.to_ascii_lowercase().chars() {
+                if ch.is_ascii_alphanumeric() || ch == '-' {
+                    normalized.push(ch);
+                    prev_underscore = false;
+                } else if !prev_underscore && !normalized.is_empty() {
+                    normalized.push('_');
+                    prev_underscore = true;
+                }
+            }
+            normalized.trim_matches(|c| c == '_' || c == '-').to_owned()
         });
         if !role_slug_ok(&slug) {
             return Err(ApiError::new(
@@ -911,7 +934,8 @@ fn create_role_handler<'a>(
             "authorities": authorities,
             "checklist": checklist,
         });
-        let approval = create_role_approval(state, actor_id, role_id, payload, &reason, None).await?;
+        let approval =
+            create_role_approval(state, actor_id, role_id, payload, &reason, None).await?;
         accepted(&json!({
             "status": "PENDING_REVIEW",
             "approvalRequestId": approval,
@@ -927,9 +951,8 @@ fn patch_role_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let role_id = path_uuid(request.path(), 0)?;
         let map = read_json(request, payload).await?;
         let (version, is_system, pending) = role_version(state, role_id).await?;
@@ -972,13 +995,12 @@ fn patch_role_handler<'a>(
         validate_governance_track(track.as_ref())?;
         let reason = require_reason(&map)?;
         let checklist = require_checklist(&map)?;
-        let affected: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid",
-        )
-        .bind(role_id)
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(crate::routes::common::database_error)?;
+        let affected: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid")
+                .bind(role_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .map_err(crate::routes::common::database_error)?;
         let old_authorities: Vec<String> = sqlx::query_scalar(
             "SELECT authority_key FROM access_role_authorities
               WHERE role_id = $1::uuid ORDER BY authority_key",
@@ -987,8 +1009,11 @@ fn patch_role_handler<'a>(
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-        let new_authorities = authorities.clone().unwrap_or_else(|| old_authorities.clone());
-        let (added, removed) = pg_domain_auth::admin_authority_diff_keys(&old_authorities, &new_authorities);
+        let new_authorities = authorities
+            .clone()
+            .unwrap_or_else(|| old_authorities.clone());
+        let (added, removed) =
+            pg_domain_auth::admin_authority_diff_keys(&old_authorities, &new_authorities);
         let mut payload_map = Map::new();
         payload_map.insert("action".to_owned(), json!("UPDATE"));
         payload_map.insert("roleId".to_owned(), json!(role_id));
@@ -1045,9 +1070,8 @@ fn archive_role_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let role_id = path_uuid(request.path(), 1)?;
         let map = read_json(request, payload).await?;
         let (_version, is_system, pending) = role_version(state, role_id).await?;
@@ -1069,14 +1093,59 @@ fn archive_role_handler<'a>(
         let reason = require_reason(&map)?;
         let checklist = require_checklist(&map)?;
         let action = string_field(&map, "action").unwrap_or_else(|| "ARCHIVE".to_owned());
+        let normalized_action = if action == "UNARCHIVE" {
+            "UNARCHIVE"
+        } else {
+            "ARCHIVE"
+        };
+        let target_status = if normalized_action == "UNARCHIVE" {
+            "ACTIVE"
+        } else {
+            "ARCHIVED"
+        };
+        let meta = sqlx::query(
+            "SELECT ar.name, ar.slug, ar.status, count(uar.user_id) AS affected_users
+               FROM access_roles ar
+               LEFT JOIN user_access_roles uar ON uar.role_id = ar.id
+              WHERE ar.id = $1::uuid
+              GROUP BY ar.id",
+        )
+        .bind(role_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        let role_name: String = meta
+            .try_get("name")
+            .map_err(crate::routes::common::database_error)?;
+        let role_slug: String = meta
+            .try_get("slug")
+            .map_err(crate::routes::common::database_error)?;
+        let current_status: String = meta
+            .try_get("status")
+            .map_err(crate::routes::common::database_error)?;
+        let affected_user_count: i64 = meta
+            .try_get("affected_users")
+            .map_err(crate::routes::common::database_error)?;
+        if current_status == target_status {
+            return Err(ApiError::new(
+                409,
+                "ROLE_STATUS_UNCHANGED",
+                format!("Role is already {target_status}"),
+            ));
+        }
         let actor_id = principal_uuid(Some(principal))?;
         let approval = create_role_approval(
             state,
             actor_id,
             role_id,
             json!({
-                "action": if action == "UNARCHIVE" { "UNARCHIVE" } else { "ARCHIVE" },
+                "action": normalized_action,
                 "roleId": role_id,
+                "name": role_name,
+                "slug": role_slug,
+                "previousStatus": current_status,
+                "status": target_status,
+                "affectedUserCount": affected_user_count,
                 "checklist": checklist,
             }),
             &reason,
@@ -1094,9 +1163,8 @@ fn delete_role_handler<'a>(
     _payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let principal = principal.ok_or_else(|| {
-            ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required")
-        })?;
+        let principal = principal
+            .ok_or_else(|| ApiError::new(401, "AUTH_REQUIRED", "A bearer token is required"))?;
         let role_id = path_uuid(request.path(), 0)?;
         let (_version, is_system, pending) = role_version(state, role_id).await?;
         if is_system {
@@ -1114,13 +1182,12 @@ fn delete_role_handler<'a>(
             )
             .with_details(json!({ "approvalRequestId": pending })));
         }
-        let assigned: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid",
-        )
-        .bind(role_id)
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(crate::routes::common::database_error)?;
+        let assigned: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM user_access_roles WHERE role_id = $1::uuid")
+                .bind(role_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .map_err(crate::routes::common::database_error)?;
         if assigned > 0 {
             return Err(ApiError::new(
                 409,
@@ -1129,12 +1196,41 @@ fn delete_role_handler<'a>(
             )
             .with_details(json!({ "assignedUsers": assigned })));
         }
+        let meta = sqlx::query(
+            "SELECT ar.name, ar.slug,
+                    coalesce(array_agg(ara.authority_key ORDER BY ara.authority_key)
+                             FILTER (WHERE ara.authority_key IS NOT NULL), '{}') AS authorities
+               FROM access_roles ar
+               LEFT JOIN access_role_authorities ara ON ara.role_id = ar.id
+              WHERE ar.id = $1::uuid
+              GROUP BY ar.id",
+        )
+        .bind(role_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        let role_name: String = meta
+            .try_get("name")
+            .map_err(crate::routes::common::database_error)?;
+        let role_slug: String = meta
+            .try_get("slug")
+            .map_err(crate::routes::common::database_error)?;
+        let authorities: Vec<String> = meta
+            .try_get("authorities")
+            .map_err(crate::routes::common::database_error)?;
         let actor_id = principal_uuid(Some(principal))?;
         let approval = create_role_approval(
             state,
             actor_id,
             role_id,
-            json!({ "action": "DELETE", "roleId": role_id }),
+            json!({
+                "action": "DELETE",
+                "roleId": role_id,
+                "name": role_name,
+                "slug": role_slug,
+                "authorities": authorities,
+                "removedAuthorities": authorities,
+            }),
             "Delete unused access role",
             None,
         )

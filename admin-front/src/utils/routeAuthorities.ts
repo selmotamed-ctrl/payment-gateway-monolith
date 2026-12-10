@@ -141,6 +141,9 @@ export const AUTHORITY_ALIASES: Record<string, string[]> = {
     "operator:read": ["support.read_merchant"],
     "user:write": ["users_admin.propose"],
     "user:read": ["users_admin.read"],
+    "role:read": ["roles.read"],
+    "role:write": ["roles.write"],
+    "role:assign": ["roles.assign"],
     "settings:read": ["settings.read"],
     "settings:write": ["settings.write"],
     // `attempt:read` has no portal equivalent: the Transactions route also lists the portal keys.

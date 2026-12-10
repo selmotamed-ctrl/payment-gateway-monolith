@@ -6,6 +6,7 @@ import {
     PgAutocomplete,
     PgAuthorityMatrix,
     PgAuthorityDiff,
+    PgButton,
     PgSwitch,
     FormChecklist,
     FormField,
@@ -17,12 +18,15 @@ import { localizeAuthorityCatalog } from "@/constants/i18n/roles";
 import {
     USER_EDIT_CHECKS,
     USER_STATUSES,
+    authorityKeys,
     type UserAccessCapabilities,
     type UserAccessDraft,
+    type UserAccessSource,
 } from "./userAccess";
 
 type UserAccessFieldsProps = {
     modelValue: UserAccessDraft;
+    source?: UserAccessSource | null;
     capabilities: UserAccessCapabilities;
     checklist: Record<string, boolean>;
     showChecklists: boolean;
@@ -112,18 +116,43 @@ export const UserAccessFields = dc(
             }
             return Array.from(keys).sort();
         });
+        const baselineEffective = computed(() => {
+            if (props.source?.effectiveAuthorities?.length) return props.source.effectiveAuthorities;
+            if (props.source?.authoritiesMap) return authorityKeys(props.source.authoritiesMap);
+            return effective.value;
+        });
+        const baselineDenied = computed(() => props.source?.deniedAuthorities || []);
+        const baselineRoles = computed(() =>
+            (props.source?.assignedRoles || []).map((role) => ({ id: role.id, slug: role.slug, name: role.name })),
+        );
+        const draftRoles = computed(() =>
+            selectedRoles.value.map((role) => ({ id: role.id, slug: role.slug, name: role.name })),
+        );
         const groups = computed(() =>
             catalog.value
                 ? localizeAuthorityCatalog(catalog.value.groups, current.value, t, catalog.value.authorities)
                 : [],
         );
         const sodWarnings = computed(() => sodFor(effective.value, catalog.value?.sodRules || []));
-        const governanceChanges = computed(() => ({
-            governanceTrack: props.modelValue.role,
-            defaultIsMaker: props.modelValue.isMaker,
-            defaultIsChecker: props.modelValue.isChecker,
-            status: props.modelValue.status,
-        }));
+        const governanceChanges = computed(() => {
+            if (!props.source) {
+                return {
+                    governanceTrack: props.modelValue.role,
+                    defaultIsMaker: props.modelValue.isMaker,
+                    defaultIsChecker: props.modelValue.isChecker,
+                    status: props.modelValue.status,
+                };
+            }
+            const changes: Record<string, unknown> = {};
+            if (props.source.role !== props.modelValue.role) changes.governanceTrack = props.modelValue.role;
+            if (props.source.isMaker !== props.modelValue.isMaker) changes.defaultIsMaker = props.modelValue.isMaker;
+            if (props.source.isChecker !== props.modelValue.isChecker) changes.defaultIsChecker = props.modelValue.isChecker;
+            if (props.source.status !== props.modelValue.status) changes.status = props.modelValue.status;
+            return changes;
+        });
+        const hasDirectOverrides = computed(
+            () => (props.modelValue.directAuthorities?.length ?? 0) > 0 || (props.modelValue.deniedAuthorities?.length ?? 0) > 0,
+        );
 
         const roleItems = computed(() =>
             roles.value.map((role) => ({
@@ -178,27 +207,46 @@ export const UserAccessFields = dc(
                     hint={t("Inherited permissions come from the assigned roles. Direct grants add; deny overrides subtract without cloning a whole role.")}
                     sensitiveMakerChecker
                 >
-                    <PgAuthorityMatrix
-                        catalog={groups.value}
-                        mode="user"
-                        modelValue={props.modelValue.directAuthorities}
-                        denied={props.modelValue.deniedAuthorities}
-                        inherited={inherited.value}
-                        baseline={props.modelValue.directAuthorities}
-                        baselineDenied={props.modelValue.deniedAuthorities}
-                        grantableKeys={catalog.value?.grantableKeys}
-                        sodWarnings={sodWarnings.value}
-                        disabled={!props.capabilities.manageAccess || loading.value}
-                        density="compact"
-                    />
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                        {hasDirectOverrides.value && props.capabilities.manageAccess ? (
+                            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                                <PgButton
+                                    size="sm"
+                                    variant="tonal"
+                                    prependIcon="mdi-restore"
+                                    disabled={!props.capabilities.manageAccess || loading.value}
+                                    onClick={() => update({ directAuthorities: [], deniedAuthorities: [] })}
+                                >
+                                    {t("Reset direct overrides")}
+                                </PgButton>
+                            </div>
+                        ) : null}
+                        <PgAuthorityMatrix
+                            catalog={groups.value}
+                            mode="user"
+                            modelValue={props.modelValue.directAuthorities}
+                            denied={props.modelValue.deniedAuthorities}
+                            inherited={inherited.value}
+                            baseline={baselineEffective.value}
+                            baselineDenied={baselineDenied.value}
+                            grantableKeys={catalog.value?.grantableKeys}
+                            sodWarnings={sodWarnings.value}
+                            disabled={!props.capabilities.manageAccess || loading.value}
+                            density="compact"
+                            onUpdate:modelValue={(value: string[]) => update({ directAuthorities: value || [] })}
+                            onUpdate:denied={(value: string[]) => update({ deniedAuthorities: value || [] })}
+                        />
+                    </div>
                 </FormField>
 
                 <PgAuthorityDiff
                     catalog={groups.value}
-                    beforeAuthorities={inheritedKeys.value}
+                    beforeAuthorities={baselineEffective.value}
                     afterAuthorities={effective.value}
-                    beforeDenied={[]}
+                    beforeDenied={baselineDenied.value}
                     afterDenied={props.modelValue.deniedAuthorities}
+                    rolesBefore={baselineRoles.value}
+                    rolesAfter={draftRoles.value}
                     governanceChanges={governanceChanges.value}
                     sodWarnings={sodWarnings.value}
                     title={t("Change review")}
@@ -258,6 +306,7 @@ export const UserAccessFields = dc(
     {
         props: {
             modelValue: { type: Object, required: true },
+            source: { type: Object, default: null },
             capabilities: { type: Object, required: true },
             checklist: { type: Object, default: () => ({}) },
             showChecklists: { type: Boolean, default: true },

@@ -374,7 +374,11 @@ fn assert_staff_invitation_completed(user: &AuthUser) -> Result<(), ApiError> {
 /// common duplicate-activation case: an earlier checker already activated the account, or a second
 /// maker clicks **Request activation** after the first request was submitted.
 fn user_patch_changes_anything(user: &AuthUser, body: &UserPatchBody) -> bool {
-    if has_rbac_fields(&body.role_ids, &body.direct_authorities, &body.denied_authorities) {
+    if has_rbac_fields(
+        &body.role_ids,
+        &body.direct_authorities,
+        &body.denied_authorities,
+    ) {
         return true;
     }
     if let Some(role) = &body.role {
@@ -666,11 +670,10 @@ async fn role_set_authorities(
     .fetch_all(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|row| row.try_get::<String, _>("authority_key"))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(crate::routes::common::database_error)?)
+        .map_err(crate::routes::common::database_error)
 }
 
 fn assert_no_grant_deny_overlap(
@@ -680,7 +683,10 @@ fn assert_no_grant_deny_overlap(
     let (Some(direct), Some(denied)) = (direct, denied) else {
         return Ok(());
     };
-    if let Some(overlap) = direct.iter().find(|key| denied.iter().any(|deny| deny == *key)) {
+    if let Some(overlap) = direct
+        .iter()
+        .find(|key| denied.iter().any(|deny| deny == *key))
+    {
         return Err(ApiError::new(
             400,
             "AUTHORITY_GRANT_DENY_OVERLAP",
@@ -692,6 +698,7 @@ fn assert_no_grant_deny_overlap(
 }
 
 /// The optimistic-concurrency version of a staff user (see `pg_gov_exec::commerce`).
+#[cfg(test)]
 pub(crate) fn staff_user_version(user: &AuthUser) -> i32 {
     pg_gov_exec::commerce::user_state_version(
         &user.role,
@@ -763,6 +770,7 @@ fn assert_staff_user_version_value(
 }
 
 /// Legacy synchronous version check (fields outside the two access layers).
+#[cfg(test)]
 fn assert_staff_user_version(user: &AuthUser, base_version: Option<i32>) -> Result<(), ApiError> {
     assert_staff_user_version_value(staff_user_version(user), base_version)
 }
@@ -968,8 +976,14 @@ fn parse_user_patch(
         denied_authorities = string_array(map, "deniedAuthorities", 80, &mut issues);
         for (name, list) in [
             ("authoritiesMap", authorities_map.as_deref().unwrap_or(&[])),
-            ("directAuthorities", direct_authorities.as_deref().unwrap_or(&[])),
-            ("deniedAuthorities", denied_authorities.as_deref().unwrap_or(&[])),
+            (
+                "directAuthorities",
+                direct_authorities.as_deref().unwrap_or(&[]),
+            ),
+            (
+                "deniedAuthorities",
+                denied_authorities.as_deref().unwrap_or(&[]),
+            ),
         ] {
             for unknown in pg_domain_auth::unknown_admin_authorities(list) {
                 issues.at(
@@ -1872,7 +1886,10 @@ async fn create_user(
     assert_grantable_staff_role(principal.role.as_deref(), &body.role)?;
     assert_grantable_authorities(&principal.authorities, &body.authorities_map)?;
     assert_grantable_authorities(&principal.authorities, &body.direct_authorities)?;
-    assert_no_grant_deny_overlap(&Some(body.direct_authorities.clone()), &Some(body.denied_authorities.clone()))?;
+    assert_no_grant_deny_overlap(
+        &Some(body.direct_authorities.clone()),
+        &Some(body.denied_authorities.clone()),
+    )?;
     let role_grants = role_set_authorities(state, &body.role_ids).await?;
     assert_grantable_authorities(&principal.authorities, &role_grants)?;
     let has_rbac = !body.role_ids.is_empty()
@@ -1921,9 +1938,11 @@ async fn create_user(
     if has_rbac {
         let mut parsed_roles = Vec::with_capacity(body.role_ids.len());
         for role_id in &body.role_ids {
-            parsed_roles.push(Uuid::parse_str(role_id).map_err(|_| {
-                ApiError::new(400, "INVALID_BODY", "Every role id must be a UUID")
-            })?);
+            parsed_roles.push(
+                Uuid::parse_str(role_id).map_err(|_| {
+                    ApiError::new(400, "INVALID_BODY", "Every role id must be a UUID")
+                })?,
+            );
         }
         pg_gov_exec::access_roles::replace_user_roles(
             &mut tx,
@@ -2183,7 +2202,11 @@ async fn patch_user(
         assert_grantable_authorities(&principal.authorities, &grants)?;
     }
     let is_active = body.status.as_deref() == Some("ACTIVE");
-    let rbac = has_rbac_fields(&body.role_ids, &body.direct_authorities, &body.denied_authorities);
+    let rbac = has_rbac_fields(
+        &body.role_ids,
+        &body.direct_authorities,
+        &body.denied_authorities,
+    );
     if !user_patch_changes_anything(&user, &body) {
         return Err(ApiError::new(
             409,
@@ -2302,7 +2325,11 @@ async fn patch_user_by_id(
         assert_grantable_authorities(&principal.authorities, &grants)?;
     }
     let is_active = body.status.as_deref() == Some("ACTIVE");
-    let rbac = has_rbac_fields(&body.role_ids, &body.direct_authorities, &body.denied_authorities);
+    let rbac = has_rbac_fields(
+        &body.role_ids,
+        &body.direct_authorities,
+        &body.denied_authorities,
+    );
     if is_active {
         assert_staff_invitation_completed(&user)?;
     }

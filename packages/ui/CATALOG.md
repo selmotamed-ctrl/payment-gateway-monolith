@@ -88,6 +88,7 @@ layout classes that existed before the migration.
 | `PgOtpInput` | Segmented one-time code boxes with paste/arrow navigation. |
 | `PgCodeEditor` | Line-numbered code editor for the report/chrome JSON spec (the only sanctioned JSON textarea). |
 | `PgFormField` / `FormField` | ARIA label/hint/error mirroring for composite controls. |
+| `PgAuthorityMatrix` | Grouped RBAC authority matrix supporting `role` (multi-grant) and `user` (inherited role + direct + deny overrides) modes, baseline diff highlighting, search/level/state filters, SoD warnings, and `grantableKeys` anti-escalation locks. |
 
 ## Feedback
 
@@ -122,6 +123,7 @@ layout classes that existed before the migration.
 | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter` | Shared 48 px data table, toolbar, filters, pagination, row context menu and XLSX hook. |
 | `PgFormChecklist`, `PgSummaryExportCard` | Maker-checker checklist and summary/export card. |
 | `JsonDiffViewer`, `JsonValueList`, `JsonValueCell` | Human-readable RFC-6902/compare/payload diffs. |
+| `PgAuthorityDiff` | Visualizes authority and role changes between two RBAC snapshots (added, denied/removed, inherited via roles, and SoD flags) for approval drawers and pre-submit previews. |
 
 ## Patterns
 

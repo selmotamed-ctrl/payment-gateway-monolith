@@ -4,6 +4,8 @@ export interface ConfirmOptions {
     title: string;
     message: string;
     submitButtonLabel?: string;
+    confirmLabel?: string;
+    requireText?: string;
     type: "error" | "warning" | "primary";
     slot?: (props: { form: any }) => any;
     onConfirm?: (form: any) => void | Promise<void>;

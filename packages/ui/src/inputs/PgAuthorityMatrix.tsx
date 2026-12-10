@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { dc } from "../lib/dc";
 import { PgIcon } from "../actions/PgIcon";
 
@@ -61,6 +61,7 @@ export const PgAuthorityMatrix = dc(
     const accessFilter = ref<"all" | "read" | "write">("all");
     const stateFilter = ref<"all" | "effective" | "inherited" | "direct" | "denied" | "changed">("all");
     const expanded = ref<string[]>((props.catalog || []).map((group: PgAuthorityGroup) => group.id));
+    const userToggledExpand = ref(false);
     const showKeys = ref(Boolean(props.showTechnicalKeys));
 
     const mode = computed(() => (props.mode === "user" ? "user" : "role"));
@@ -111,7 +112,7 @@ export const PgAuthorityMatrix = dc(
     };
 
     const restore = (key: string) => {
-      if (disabled.value) return;
+      if (disabled.value || isLocked(key)) return;
       emitDenied(denied.value.filter((entry) => entry !== key));
     };
 
@@ -176,6 +177,7 @@ export const PgAuthorityMatrix = dc(
       expanded.value.includes(group.id) || search.value.trim().length > 0;
 
     const toggleGroup = (group: PgAuthorityGroup) => {
+      userToggledExpand.value = true;
       if (isExpanded(group) && !search.value.trim()) {
         expanded.value = expanded.value.filter((id) => id !== group.id);
       } else {
@@ -183,16 +185,25 @@ export const PgAuthorityMatrix = dc(
       }
     };
 
+    const lockedCount = computed(() =>
+      grantable.value === null
+        ? 0
+        : catalog.value.reduce(
+            (total, group) => total + group.authorities.filter((item) => isLocked(item.key)).length,
+            0,
+          ),
+    );
+
     const selectGroup = (group: PgAuthorityGroup) => {
       if (disabled.value) return;
-      const keys = group.authorities.map((item) => item.key);
+      const keys = group.authorities.filter((item) => !isLocked(item.key)).map((item) => item.key);
       if (mode.value === "role") {
         emitDirect(Array.from(new Set([...direct.value, ...keys])));
         return;
       }
       const nextDirect = new Set(direct.value);
       for (const key of keys) {
-        if (!isInherited(key) && !isLocked(key)) nextDirect.add(key);
+        if (!isInherited(key)) nextDirect.add(key);
       }
       emitDirect(Array.from(nextDirect));
       emitDenied(denied.value.filter((key) => !keys.includes(key)));
@@ -208,11 +219,23 @@ export const PgAuthorityMatrix = dc(
     };
 
     const expandAll = () => {
+      userToggledExpand.value = true;
       expanded.value = catalog.value.map((group) => group.id);
     };
     const collapseAll = () => {
+      userToggledExpand.value = true;
       expanded.value = [];
     };
+
+    watch(
+      () => catalog.value.map((group) => group.id),
+      (ids) => {
+        if (!userToggledExpand.value && ids.length > 0 && expanded.value.length === 0) {
+          expanded.value = ids;
+        }
+      },
+      { immediate: true },
+    );
 
     const stateOf = (item: PgAuthorityItem): "unassigned" | "inherited" | "direct" | "denied" | "inherited-direct" => {
       if (isDenied(item.key)) return "denied";
@@ -294,6 +317,16 @@ export const PgAuthorityMatrix = dc(
         </div>
 
         <div class="pg-auth-body">
+          {lockedCount.value > 0 && !disabled.value ? (
+            <div class="pg-auth-sod is-warning" role="status">
+              <PgIcon name="mdi-lock-outline" size={18} />
+              <div>
+                <strong>{lockedCount.value} permissions locked (anti-escalation)</strong>
+                <p>You can only grant permissions that your own account currently holds.</p>
+              </div>
+            </div>
+          ) : null}
+
           {(props.sodWarnings || []).map((warning: PgSodWarning) => (
             <div key={warning.code} class={["pg-auth-sod", warning.severity === "danger" ? "is-danger" : "is-warning"]} role="status">
               <PgIcon name={warning.severity === "danger" ? "mdi-alert-octagon-outline" : "mdi-alert-outline"} size={18} />
@@ -529,6 +562,7 @@ export const PgAuthorityMatrix = dc(
       searchPlaceholder: { type: String, default: "" },
     },
     emits: ["update:modelValue", "update:denied"],
+    rerender: true,
   },
 );
 

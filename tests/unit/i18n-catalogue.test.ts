@@ -10,6 +10,7 @@ import { formsCatalogue } from "../../admin-front/src/constants/i18n/forms";
 import { buildersCatalogue } from "../../admin-front/src/constants/i18n/builders";
 import { reportsCatalogue } from "../../admin-front/src/constants/i18n/reports";
 import { settingsCatalogue } from "../../admin-front/src/constants/i18n/settings";
+import { rolesCatalogue } from "../../admin-front/src/constants/i18n/roles";
 import { appCatalogue as merchantApp } from "../../merchant-front/src/constants/i18nCatalogue";
 import { landingCatalogue } from "../../merchant-front/src/constants/landingCatalogue";
 import { merchantReportCatalogue } from "../../merchant-front/src/constants/reportCatalogue";
@@ -39,6 +40,7 @@ const fronts: Array<{ name: string; src: string; catalogues: Catalogue[] }> = [
       { name: "builders", entries: buildersCatalogue },
       { name: "reports", entries: reportsCatalogue },
       { name: "settings", entries: settingsCatalogue },
+      { name: "roles", entries: rolesCatalogue },
     ],
   },
   {
