@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn every_default_is_an_object_with_a_unique_key() {
         let settings = load().expect("platform settings");
-        assert_eq!(settings.len(), 20);
+        assert_eq!(settings.len(), 21);
     }
 
     #[test]

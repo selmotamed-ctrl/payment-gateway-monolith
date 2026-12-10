@@ -88,7 +88,7 @@ layout classes that existed before the migration.
 | `PgFileUpload` / `VFileInput` | Drag-and-drop, file pills, accept/max size validation. |
 | `PgOtpInput` | Segmented one-time code boxes with paste/arrow navigation. |
 | `PgCodeEditor` | Line-numbered code editor for the report/chrome JSON spec (the only sanctioned JSON textarea). |
-| `PgFormField` / `FormField` | ARIA label/hint/error mirroring for composite controls. |
+| `PgFormField` / `FormField` | ARIA label/hint/error mirroring for composite controls. `fullWidth` makes the field span every column of a `SectionFields`/grid body (use it for tall composites such as the authority matrix). |
 | `PgAuthorityMatrix` | Grouped RBAC authority matrix supporting `role` (multi-grant) and `user` (inherited role + direct + deny overrides) modes, baseline diff highlighting, search/level/state filters, SoD warnings, and `grantableKeys` anti-escalation locks. |
 
 ## Feedback

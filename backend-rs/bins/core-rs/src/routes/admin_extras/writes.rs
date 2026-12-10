@@ -50,7 +50,7 @@ use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_objstore::{
     decrypt_pgos1, gc_eligible_after_release, orphan_sweep_allowed, BlobStore, BucketTier,
-    KekKeyring, ObjectCryptoMetadata,
+    KekKeyring, ObjectCryptoMetadata, StorageError,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
@@ -1919,21 +1919,61 @@ async fn run_av_scan_batch(state: &AppState, batch_size: i64) -> Result<Value, A
     Ok(json!({ "scannedCount": count }))
 }
 
-async fn decrypt_object(row: &PgRow) -> Result<(), String> {
-    let id: Uuid = row.try_get("id").map_err(|e| e.to_string())?;
-    let bucket_text: String = row.try_get("bucket").map_err(|e| e.to_string())?;
-    let storage_key: String = row.try_get("storage_key").map_err(|e| e.to_string())?;
-    let bucket = BucketTier::parse(&bucket_text).ok_or_else(|| "invalid bucket".to_owned())?;
-    let store = open_store().await.map_err(|error| error.to_string())?;
-    let stream = store
-        .read_bytes(bucket, &storage_key)
-        .await
-        .map_err(|error| error.to_string())?;
-    let keyring = open_keyring()?;
-    let metadata = object_crypto_metadata(row)?;
-    decrypt_pgos1(id, &stream, &keyring, &metadata)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+/// Result of one scrub check.
+///
+/// A backend outage says nothing about the object, so it must not raise the corruption counter;
+/// only a missing blob or a failed decryption is definitive.
+enum ScrubOutcome {
+    Verified,
+    Corrupt(String),
+    Unavailable(String),
+}
+
+async fn check_object(row: &PgRow) -> ScrubOutcome {
+    let id: Uuid = match row.try_get("id") {
+        Ok(id) => id,
+        Err(error) => return ScrubOutcome::Corrupt(error.to_string()),
+    };
+    let bucket_text: String = match row.try_get("bucket") {
+        Ok(value) => value,
+        Err(error) => return ScrubOutcome::Corrupt(error.to_string()),
+    };
+    let storage_key: String = match row.try_get("storage_key") {
+        Ok(value) => value,
+        Err(error) => return ScrubOutcome::Corrupt(error.to_string()),
+    };
+    let Some(bucket) = BucketTier::parse(&bucket_text) else {
+        return ScrubOutcome::Corrupt("invalid bucket".to_owned());
+    };
+    let store = match open_store().await {
+        Ok(store) => store,
+        Err(error) => return ScrubOutcome::Unavailable(error.to_string()),
+    };
+    let stream = match store.read_bytes(bucket, &storage_key).await {
+        Ok(stream) => stream,
+        Err(error) => return scrub_storage_outcome(error),
+    };
+    let keyring = match open_keyring() {
+        Ok(keyring) => keyring,
+        // A missing/unreadable keyring is a deployment problem, not proof a blob is corrupt.
+        Err(error) => return ScrubOutcome::Unavailable(error),
+    };
+    let metadata = match object_crypto_metadata(row) {
+        Ok(metadata) => metadata,
+        Err(error) => return ScrubOutcome::Corrupt(error),
+    };
+    match decrypt_pgos1(id, &stream, &keyring, &metadata) {
+        Ok(_) => ScrubOutcome::Verified,
+        Err(error) => ScrubOutcome::Corrupt(error.to_string()),
+    }
+}
+
+fn scrub_storage_outcome(error: StorageError) -> ScrubOutcome {
+    if error.is_transient() {
+        ScrubOutcome::Unavailable(error.to_string())
+    } else {
+        ScrubOutcome::Corrupt(error.to_string())
+    }
 }
 
 async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, ApiError> {
@@ -1953,8 +1993,8 @@ async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, Api
     let mut corrupted: Vec<String> = Vec::new();
     for row in &rows {
         let id: Uuid = row.try_get("id").map_err(database_error)?;
-        match decrypt_object(row).await {
-            Ok(()) => {
+        match check_object(row).await {
+            ScrubOutcome::Verified => {
                 sqlx::query(
                     "UPDATE storage_objects
                         SET last_scrubbed_at = now(), scrub_error_count = 0, updated_at = now()
@@ -1966,7 +2006,7 @@ async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, Api
                 .map_err(database_error)?;
                 verified += 1;
             }
-            Err(error) => {
+            ScrubOutcome::Corrupt(error) => {
                 tracing::error!(object = %id, error = %error, "object-storage scrub found a corrupt object");
                 corrupted.push(id.to_string());
                 sqlx::query(
@@ -1979,6 +2019,17 @@ async fn run_scrub_batch(state: &AppState, batch_size: i64) -> Result<Value, Api
                 .execute(&state.pools.main)
                 .await
                 .map_err(database_error)?;
+            }
+            ScrubOutcome::Unavailable(error) => {
+                // Stop the batch without touching any counter: the objects are not known to be
+                // corrupt, and the next run retries from the same rows.
+                tracing::warn!(object = %id, error = %error, "object-storage scrub paused: the vault is unavailable");
+                return Ok(json!({
+                    "verifiedCount": verified,
+                    "corruptedObjectIds": corrupted,
+                    "paused": true,
+                    "pauseReason": error,
+                }));
             }
         }
     }

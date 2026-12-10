@@ -85,6 +85,112 @@ impl Fixed {
     }
 }
 
+/// A fixed-window limiter whose policy is refreshed from a Platform Setting at runtime.
+///
+/// The admin sign-in limiter must reflect `security.login_attempt_limit` without a restart. A
+/// policy change clears the counters so a raised/disabled limit applies immediately.
+pub struct DynamicFixed {
+    policy: Mutex<DynamicPolicy>,
+    entries: DashMap<String, Mutex<FailureWindow>>,
+    max_keys: usize,
+}
+
+struct DynamicPolicy {
+    enabled: bool,
+    limit: u64,
+    window: Duration,
+    window_seconds: u64,
+}
+
+impl DynamicFixed {
+    #[must_use]
+    pub fn new(limit: u64, window: Duration) -> Self {
+        let window = window.max(Duration::from_secs(1));
+        Self {
+            policy: Mutex::new(DynamicPolicy {
+                enabled: true,
+                limit: limit.max(1),
+                window,
+                window_seconds: window.as_secs().max(1),
+            }),
+            entries: DashMap::new(),
+            max_keys: 20_000,
+        }
+    }
+
+    #[must_use]
+    pub fn window_seconds(&self) -> u64 {
+        self.policy.lock().window_seconds
+    }
+
+    /// Apply a refreshed policy. Unchanged policies keep their counters; a change resets them.
+    pub fn set_policy(&self, enabled: bool, limit: u64, window: Duration) {
+        let window = window.max(Duration::from_secs(1));
+        let limit = limit.max(1);
+        let mut policy = self.policy.lock();
+        if policy.enabled == enabled && policy.limit == limit && policy.window == window {
+            return;
+        }
+        *policy = DynamicPolicy {
+            enabled,
+            limit,
+            window,
+            window_seconds: window.as_secs().max(1),
+        };
+        drop(policy);
+        self.entries.clear();
+    }
+
+    pub fn check(&self, key: &str) -> Decision {
+        let policy = self.policy.lock();
+        if !policy.enabled {
+            return Decision::allowed(policy.limit, policy.limit);
+        }
+        let limit = policy.limit;
+        let window = policy.window;
+        drop(policy);
+
+        let now = Instant::now();
+        if self.entries.len() >= self.max_keys && !self.entries.contains_key(key) {
+            self.entries.retain(|_, entry| {
+                let entry = entry.lock();
+                entry.reset_at > now
+            });
+            if self.entries.len() >= self.max_keys {
+                return Decision::denied(limit, window.as_secs().max(1));
+            }
+        }
+        let entry = self.entries.entry(key.to_owned()).or_insert_with(|| {
+            Mutex::new(FailureWindow {
+                count: 0,
+                reset_at: now + window,
+            })
+        });
+        let mut entry = entry.lock();
+        if now >= entry.reset_at {
+            entry.count = 0;
+            entry.reset_at = now + window;
+        }
+        entry.count = entry.count.saturating_add(1);
+        let allowed = entry.count <= limit;
+        let retry_after_seconds = if allowed {
+            0
+        } else {
+            entry
+                .reset_at
+                .saturating_duration_since(now)
+                .as_secs()
+                .max(1)
+        };
+        Decision {
+            allowed,
+            limit,
+            remaining: limit.saturating_sub(entry.count),
+            retry_after_seconds,
+        }
+    }
+}
+
 /// Sliding-window limiter (search 120/min, academy 60/min).
 pub struct Sliding {
     window: Duration,
@@ -225,8 +331,8 @@ impl Failures {
 pub struct Limiters {
     /// 600 per `ADMIN_RATE_LIMIT_WINDOW_MS` per client address.
     pub admin: Fixed,
-    /// 10 per `AUTH_RATE_LIMIT_WINDOW_MS` per client address.
-    pub auth: Fixed,
+    /// `security.login_attempt_limit`: attempts per window per client address.
+    pub auth: DynamicFixed,
     /// 20 uploads per `ADMIN_RATE_LIMIT_WINDOW_MS`.
     pub upload: Fixed,
     /// 6 backup jobs per 10 minutes.
@@ -255,7 +361,7 @@ impl Limiters {
         let auth_window = Duration::from_millis(auth_window_ms);
         Self {
             admin: Fixed::new(admin_limit, Duration::from_millis(admin_window_ms)),
-            auth: Fixed::new(auth_limit, auth_window),
+            auth: DynamicFixed::new(auth_limit, auth_window),
             upload: Fixed::new(upload_limit, Duration::from_millis(upload_window_ms)),
             backup: Fixed::new(backup_limit, Duration::from_secs(600)),
             search: Sliding::new(120, Duration::from_secs(60)),
@@ -269,6 +375,28 @@ impl Limiters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamic_auth_policy_can_disable_raise_and_reset() {
+        let limiter = DynamicFixed::new(2, Duration::from_millis(40));
+        assert!(limiter.check("a").allowed);
+        assert!(limiter.check("a").allowed);
+        assert!(!limiter.check("a").allowed);
+
+        // Disabling applies immediately and resets the counters.
+        limiter.set_policy(false, 2, Duration::from_millis(40));
+        for _ in 0..10 {
+            assert!(limiter.check("a").allowed);
+        }
+
+        // Re-enabling with a higher limit starts from an empty window.
+        limiter.set_policy(true, 5, Duration::from_millis(40));
+        for _ in 0..5 {
+            assert!(limiter.check("a").allowed);
+        }
+        assert!(!limiter.check("a").allowed);
+        assert_eq!(limiter.window_seconds(), 1);
+    }
 
     #[test]
     fn fixed_window_enforces_and_resets() {

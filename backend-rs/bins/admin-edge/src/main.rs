@@ -12,6 +12,7 @@
 
 mod access_log;
 mod auth;
+mod auth_policy;
 mod client;
 mod config;
 mod contract;
@@ -134,6 +135,7 @@ async fn serve() -> io::Result<()> {
         routes::table(),
         routes::uploads(),
     ));
+    auth_policy::spawn(state.clone());
     let listener = pg_http::net::service_listener(
         &config.bind_host,
         config.port,

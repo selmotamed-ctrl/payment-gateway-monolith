@@ -5115,6 +5115,22 @@
   },
   {
     "method": "GET",
+    "path": "/internal/admin/runtime/auth-limit",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "feature:security.login_attempt_limit"
+  },
+  {
+    "method": "GET",
     "path": "/internal/admin/stats/recent-activity",
     "channel": "admin",
     "authn": "session",

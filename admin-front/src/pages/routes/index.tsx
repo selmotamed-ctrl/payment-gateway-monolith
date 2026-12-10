@@ -853,21 +853,21 @@ const RoutesPage = dc(() => {
                 </SectionFields>
                 <SectionFields title={t("Cost model")} subtitle={t("How the platform estimates the cost of routing a payment through this route.")}>
                     <div style={{ gridColumn: "1 / -1" }}>
-                        <CostModelBuilder modelValue={costState.value} onUpdate:modelValue={(value: CostModelState) => (costState.value = value)} />
+                        <CostModelBuilder key={editingRoute.value?.id ?? "new"} modelValue={costState.value} onUpdate:modelValue={(value: CostModelState) => (costState.value = value)} />
                     </div>
                 </SectionFields>
                 <SectionFields title={t("Scope and constraints")} subtitle={t("Restrict which traffic may use this route.")}>
                     <div style={{ gridColumn: "1 / -1" }}>
-                        <RouteScopeBuilder modelValue={scopeState.value} onUpdate:modelValue={(value: RouteScopeState) => (scopeState.value = value)} />
+                        <RouteScopeBuilder key={editingRoute.value?.id ?? "new"} modelValue={scopeState.value} onUpdate:modelValue={(value: RouteScopeState) => (scopeState.value = value)} />
                     </div>
                 </SectionFields>
                 <SectionFields title={t("Mismatch policy and maintenance")} subtitle={t("The tolerance applies to settlement reconciliation; a route is hidden from checkout during a maintenance window (UTC).")}>
                     <div style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: "12px" }}>
-                        <MismatchPolicyBuilder modelValue={mismatchState.value} onUpdate:modelValue={(value: MismatchPolicyState) => (mismatchState.value = value)} />
+                        <MismatchPolicyBuilder key={editingRoute.value?.id ?? "new"} modelValue={mismatchState.value} onUpdate:modelValue={(value: MismatchPolicyState) => (mismatchState.value = value)} />
                         {Object.keys(mismatchState.value.extras).length > 0 && (
                             <KeyValueSummary value={mismatchState.value.extras} />
                         )}
-                        <MaintenanceWindowsBuilder modelValue={windowRows.value} onUpdate:modelValue={(value: MaintenanceWindowRow[]) => (windowRows.value = value)} />
+                        <MaintenanceWindowsBuilder key={editingRoute.value?.id ?? "new"} modelValue={windowRows.value} onUpdate:modelValue={(value: MaintenanceWindowRow[]) => (windowRows.value = value)} />
                     </div>
                 </SectionFields>
                 <FormChecklist

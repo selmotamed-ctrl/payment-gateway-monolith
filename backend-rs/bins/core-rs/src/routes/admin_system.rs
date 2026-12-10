@@ -115,6 +115,20 @@ fn route(
 pub fn routes() -> Vec<MountedRoute> {
     let mut routes = roles::routes();
     routes.extend(vec![
+        // Edge-facing runtime policy. The admin edge calls this with its mTLS identity; it is not
+        // reachable through the public edge route table and carries no user session.
+        MountedRoute {
+            policy: Policy::new(
+                "GET",
+                "/internal/admin/runtime/auth-limit",
+                Channel::Admin,
+                Authn::None,
+                "feature:security.login_attempt_limit",
+            )
+            .body(pg_http::BodyRule::None),
+            handler: Handler::Custom(settings::auth_limit_policy_handler),
+            guard: PrincipalGuard::None,
+        },
         route(
             "GET",
             "/internal/admin/stats/recent-activity",

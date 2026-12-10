@@ -694,7 +694,7 @@ const AmlRulesPage = dc(() => {
                 </SectionFields>
                 <SectionFields title={t("Rule parameters")} subtitle={t("The fields below are the ones the selected rule type evaluates.")}>
                     <div style={{ gridColumn: "1 / -1" }}>
-                        <AmlParamsBuilder ruleType={form.value.ruleType as AmlRuleType} modelValue={paramsState.value} onUpdate:modelValue={(value: AmlParamsState) => (paramsState.value = value)} />
+                        <AmlParamsBuilder key={form.value.ruleType} ruleType={form.value.ruleType as AmlRuleType} modelValue={paramsState.value} onUpdate:modelValue={(value: AmlParamsState) => (paramsState.value = value)} />
                     </div>
                 </SectionFields>
                 <SectionFields title={t("Scope")} subtitle={t("Leave empty to apply to all merchants and rails. The current engine stores the scope with the rule but evaluates every effective rule platform-wide.")}>

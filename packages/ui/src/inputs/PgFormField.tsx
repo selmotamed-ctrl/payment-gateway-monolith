@@ -108,6 +108,7 @@ export const PgFormField = dc(
                 class={[
                     "pg-form-field",
                     props.variant === "filter" ? "pg-form-field--filter" : "",
+                    props.fullWidth ? "pg-form-field--full" : "",
                     props.disabled ? "pg-field--disabled" : "",
                     attrs.class,
                 ]}
@@ -173,6 +174,7 @@ export const PgFormField = dc(
             tooltip: { type: String, default: "" },
             sensitiveMakerChecker: { type: Boolean, default: false },
             variant: { type: String, default: "default" },
+            fullWidth: { type: Boolean, default: false },
         },
         inheritAttrs: true,
     },

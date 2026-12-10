@@ -1323,6 +1323,7 @@ const UsersPage = dc(() => {
                             label={t("Direct authority overrides")}
                             hint={t("Optional. Direct grants add to the role baseline; deny overrides subtract from it.")}
                             sensitiveMakerChecker
+                            fullWidth
                         >
                             <PgAuthorityMatrix
                                 catalog={inviteCatalogGroups.value}

@@ -36,7 +36,7 @@ export type SettingFieldKind =
     | "secret";
 
 /** A visual group inside a long setting editor (for example Sampling, Thresholds, Recovery). */
-export type SettingFieldGroup = "General" | "Communication" | "Sampling" | "Thresholds" | "Recovery" | "Canary" | "Overrides" | "Content" | "Contact" | "Identity" | "Stored note";
+export type SettingFieldGroup = "General" | "Communication" | "Sampling" | "Thresholds" | "Recovery" | "Canary" | "Overrides" | "Content" | "Contact" | "Identity" | "Sign-in" | "Stored note";
 
 export type SettingFieldDef = {
     key: string;
@@ -583,6 +583,42 @@ const NAMESPACES: Record<string, SettingNamespaceDef> = {
                 required: true,
                 default: "BLOCK",
                 group: "General",
+            },
+        ],
+    },
+    "security.login_attempt_limit": {
+        id: "security.login_attempt_limit",
+        title: "Sign-in attempt limit",
+        description: "Per-address admin sign-in attempts per window, read by the admin edge.",
+        fields: [
+            {
+                key: "enabled",
+                kind: "boolean",
+                label: "Enforce the limit",
+                hint: "On: the edge refuses sign-in attempts above the configured count. Off: the limit is disabled and the account failed-password lockout is the only throttle.",
+                default: true,
+                group: "Sign-in",
+            },
+            {
+                key: "maxAttempts",
+                kind: "integer",
+                label: "Attempts per window",
+                hint: "Sign-in requests allowed from one client address in the window before the edge answers 429.",
+                min: 1,
+                max: 1000,
+                default: 10,
+                group: "Sign-in",
+            },
+            {
+                key: "windowSeconds",
+                kind: "integer",
+                label: "Window (seconds)",
+                hint: "How long an attempt counts before the window resets. 900 seconds is fifteen minutes.",
+                min: 1,
+                max: 86400,
+                unit: "seconds",
+                default: 900,
+                group: "Sign-in",
             },
         ],
     },

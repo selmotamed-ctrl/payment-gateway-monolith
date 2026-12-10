@@ -1,4 +1,4 @@
-import { type PropType, type VNodeChild } from "vue";
+import { ref, type PropType, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
 import {PgAutocomplete, PgTextField} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
@@ -44,13 +44,26 @@ export const AmlParamsBuilder = defineComponent({
         modelValue: { type: Object as PropType<AmlParamsState>, required: true },
     },
     emits: ["update:modelValue"],
+    // Selects and chip lists bump `renderVersion`; text typing never does, so focus survives.
+    rerender: true,
     setup(props, { emit }) {
         const { t } = useLocale();
-        const setValue = (key: string, value: string | string[]) =>
-            emit("update:modelValue", { ...props.modelValue, form: { ...props.modelValue.form, [key]: value } });
+        const renderVersion = ref(0);
+        // Local plain draft: reading the reactive parent form inside the field map re-rendered the
+        // block on every keystroke and recreated the input.
+        const draft: AmlParamsState = { ...props.modelValue, form: { ...props.modelValue.form } };
+        // Kinds whose visible value is the native input itself. Selects and chip lists need a
+        // structural re-render; the window unit change forces one explicitly.
+        const textKinds = new Set(["text", "currency", "money", "integer", "number", "window"]);
+        const setValue = (key: string, value: string | string[], force = false) => {
+            draft.form[key] = value;
+            const field = AML_PARAM_FIELDS[props.ruleType].find((entry) => entry.key === key);
+            if (force || !textKinds.has(field?.kind ?? "text")) renderVersion.value += 1;
+            emit("update:modelValue", { ...draft, form: { ...draft.form } });
+        };
 
         const control = (field: AmlParamField): VNodeChild => {
-            const value = props.modelValue.form[field.key];
+            const value = draft.form[field.key];
             const text = typeof value === "string" ? value : "";
             switch (field.kind) {
                 case "select":
@@ -96,7 +109,7 @@ export const AmlParamsBuilder = defineComponent({
                                 modelValue={unit}
                                 onUpdate:modelValue={(next: DurationUnit) => {
                                     const current = Number.isNaN(split.value) ? 1 : split.value;
-                                    setValue(field.key, String(joinDuration(current, next)));
+                                    setValue(field.key, String(joinDuration(current, next)), true);
                                 }}
                                 items={DURATION_UNITS.map((entry) => ({ title: t(entry.label), value: entry.value }))}
                                 density="compact"
@@ -114,11 +127,11 @@ export const AmlParamsBuilder = defineComponent({
         };
 
         return (): VNodeChild => {
-            const errors = validateAmlParams(props.ruleType, props.modelValue.form);
-            const extras = props.modelValue.extras;
+            const errors = validateAmlParams(props.ruleType, draft.form);
+            const extras = draft.extras;
             return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "12px", minInlineSize: 0 }}>
-                    {AML_PARAM_FIELDS[props.ruleType].map((field) => {
+                    {renderVersion.value >= 0 ? AML_PARAM_FIELDS[props.ruleType].map((field) => {
                         const found = errors.find((entry) => entry.field === field.key);
                         const message = found ? `${t(AML_PARAM_ERROR_MESSAGES[found.code])}${found.value ? ` (${found.value})` : ""}` : "";
                         return (
@@ -126,7 +139,7 @@ export const AmlParamsBuilder = defineComponent({
                                 <div>{control(field)}</div>
                             </FormField>
                         );
-                    })}
+                    }) : null}
                     {Object.keys(extras).length > 0 && (
                         <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                             <span style={{ fontSize: "13px", fontWeight: 500 }}>{t("Other parameters (kept as they are)")}</span>

@@ -43,6 +43,8 @@ pub struct Config {
     pub backup_job_rate_limit_max: u64,
     pub auth_rate_limit_max: u64,
     pub auth_rate_limit_window_ms: u64,
+    /// How often the edge refreshes `security.login_attempt_limit` from core.
+    pub auth_policy_refresh_ms: u64,
     pub session_cookie_mode: bool,
     pub session_cookie_secure: bool,
     pub reconciliation_timeout_ms: u64,
@@ -254,6 +256,17 @@ impl Config {
             backup_job_rate_limit_max: env.u64("BACKUP_JOB_RATE_LIMIT_MAX", 6)?.max(1),
             auth_rate_limit_max: env.u64("AUTH_RATE_LIMIT_MAX", 10)?.max(1),
             auth_rate_limit_window_ms: env.u64("AUTH_RATE_LIMIT_WINDOW_MS", 900_000)?.max(1000),
+            auth_policy_refresh_ms: {
+                let value = env.u64("AUTH_POLICY_REFRESH_MS", 30_000)?;
+                if !(1_000..=3_600_000).contains(&value) {
+                    return Err(invalid(
+                        env,
+                        "AUTH_POLICY_REFRESH_MS",
+                        "must be between 1000 and 3600000",
+                    ));
+                }
+                value
+            },
             session_cookie_mode: env.bool("SESSION_COOKIE_MODE", false)?,
             session_cookie_secure: env.bool("SESSION_COOKIE_SECURE", true)?,
             reconciliation_timeout_ms: {
@@ -334,6 +347,7 @@ mod tests {
         assert_eq!(config.total_deadline_ms, 300_000);
         assert_eq!(config.admin_rate_limit_max, 600);
         assert_eq!(config.auth_rate_limit_max, 10);
+        assert_eq!(config.auth_policy_refresh_ms, 30_000);
         assert_eq!(config.upload_rate_limit_max, 20);
         assert_eq!(config.backup_job_rate_limit_max, 6);
         assert_eq!(config.core_urls, vec!["https://core.internal:4000"]);

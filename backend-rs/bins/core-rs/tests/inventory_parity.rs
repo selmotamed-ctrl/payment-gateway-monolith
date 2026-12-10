@@ -34,6 +34,19 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
         .collect();
 
     const EVOLUTION_ROUTE_ADDITIONS: &[(&str, &str)] = &[
+        // Runtime policy for the admin-edge sign-in limiter (no TypeScript origin).
+        ("GET", "/internal/admin/runtime/auth-limit"),
+        // Roles & direct authorities (R0-R6, 2026-12-10): Rust-only role management.
+        ("GET", "/internal/admin/roles"),
+        ("GET", "/internal/admin/roles/summary"),
+        ("GET", "/internal/admin/roles/export"),
+        ("GET", "/internal/admin/roles/authority-catalog"),
+        ("GET", "/internal/admin/roles/:id"),
+        ("POST", "/internal/admin/roles"),
+        ("PATCH", "/internal/admin/roles/:id"),
+        ("POST", "/internal/admin/roles/:id/archive"),
+        ("DELETE", "/internal/admin/roles/:id"),
+        ("GET", "/internal/admin/authorities/:key/holders"),
         ("GET", "/internal/admin/config/v1/definitions"),
         ("GET", "/internal/admin/config/v1/values"),
         ("PUT", "/internal/admin/config/v1/values"),

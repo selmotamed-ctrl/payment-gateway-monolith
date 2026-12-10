@@ -221,5 +221,14 @@
       "holidays": [],
       "description": "Public holidays that pause business-hour SLA clocks. Weekends are Sunday to Thursday."
     }
+  },
+  {
+    "key": "security.login_attempt_limit",
+    "valueJson": {
+      "enabled": true,
+      "maxAttempts": 10,
+      "windowSeconds": 900,
+      "description": "Per-address admin sign-in attempts per window. Disable or widen it for shared test/NAT addresses; failed-password account lockout remains independent."
+    }
   }
 ]

@@ -834,10 +834,26 @@ mod tests {
             vec!["primary-s3".to_owned(), "redis".to_owned()]
         );
         let calls = runner.calls();
+        // The advisory `INFO persistence` preflight runs first, then
         // `redis-cli -h <host> -p <port> BGSAVE`, exactly like `buildRedisSnapshotCommand` in TS.
+        let probe = calls
+            .iter()
+            .find(|call| call.command == "redis-cli" && call.args.contains(&"INFO".to_owned()))
+            .expect("redis INFO persistence preflight");
+        assert_eq!(
+            probe.args,
+            vec![
+                "-h".to_owned(),
+                "127.0.0.1".to_owned(),
+                "-p".to_owned(),
+                "6379".to_owned(),
+                "INFO".to_owned(),
+                "persistence".to_owned(),
+            ]
+        );
         let snapshot = calls
             .iter()
-            .find(|call| call.command == "redis-cli")
+            .find(|call| call.command == "redis-cli" && call.args.contains(&"BGSAVE".to_owned()))
             .expect("redis-cli snapshot");
         assert_eq!(
             snapshot.args,

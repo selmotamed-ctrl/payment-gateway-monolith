@@ -48,7 +48,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use pg_objstore::{
     decrypt_pgos1, gc_decision, gc_eligible_after_release, is_executable, orphan_sweep_allowed,
     rewrap_pgos1_dek, BlobStore, BucketTier, GcCandidate, GcDecision, KekKeyring,
-    ObjectCryptoMetadata, StorageNamespace, StorageObjectStatus,
+    ObjectCryptoMetadata, StorageError, StorageNamespace, StorageObjectStatus,
 };
 use sqlx::{PgPool, Row};
 use tracing::{error, info, warn};
@@ -561,6 +561,38 @@ impl HolderType {
     }
 }
 
+/// Why an object could not be verified.
+///
+/// A backend outage says nothing about the object, so it must not increment `scrub_error_count`;
+/// only a missing blob or a failed decryption is a real integrity problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScrubFailure {
+    Unavailable(String),
+    Corrupt(String),
+}
+
+impl ScrubFailure {
+    fn from_storage(error: StorageError) -> Self {
+        if error.is_transient() {
+            Self::Unavailable(error.to_string())
+        } else {
+            Self::Corrupt(error.to_string())
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Unavailable(message) | Self::Corrupt(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for ScrubFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ObjectRow {
     id: Uuid,
@@ -664,22 +696,22 @@ impl ObjectStorageMaintenanceWorker {
         Ok(processed)
     }
 
-    async fn read_plaintext(&self, object: &ObjectRow) -> Result<Vec<u8>, String> {
+    async fn read_plaintext(&self, object: &ObjectRow) -> Result<Vec<u8>, ScrubFailure> {
         let (blob, keyring) = self
             .crypto_ready()
-            .ok_or_else(|| "OBJECT_STORAGE_CRYPTO_UNAVAILABLE".to_owned())?;
+            .ok_or_else(|| ScrubFailure::Corrupt("OBJECT_STORAGE_CRYPTO_UNAVAILABLE".to_owned()))?;
         if object.byte_size > self.config.max_decrypt_bytes {
-            return Err(format!(
+            return Err(ScrubFailure::Corrupt(format!(
                 "OBJECT_STORAGE_TOO_LARGE_TO_DECRYPT: {} bytes",
                 object.byte_size
-            ));
+            )));
         }
         let bucket = BucketTier::parse(&object.bucket)
-            .ok_or_else(|| "OBJECT_STORAGE_BUCKET_INVALID".to_owned())?;
+            .ok_or_else(|| ScrubFailure::Corrupt("OBJECT_STORAGE_BUCKET_INVALID".to_owned()))?;
         let sealed = blob
             .read_bytes(bucket, &object.storage_key)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(ScrubFailure::from_storage)?;
         let metadata = ObjectCryptoMetadata {
             kek_version: u32::try_from(object.kek_key_version.max(1)).unwrap_or(1),
             wrapped_dek: base64_standard(&object.wrapped_dek),
@@ -690,7 +722,8 @@ impl ObjectStorageMaintenanceWorker {
             plaintext_sha256: object.sha256_hex.clone(),
             plaintext_size: u64::try_from(object.byte_size.max(0)).unwrap_or(0),
         };
-        decrypt_pgos1(object.id, &sealed, keyring, &metadata).map_err(|error| error.to_string())
+        decrypt_pgos1(object.id, &sealed, keyring, &metadata)
+            .map_err(|error| ScrubFailure::Corrupt(error.to_string()))
     }
 
     pub async fn av_scan_batch(&self, batch: i64) -> Result<u64, WorkerError> {
@@ -711,9 +744,10 @@ impl ObjectStorageMaintenanceWorker {
             let bytes = match self.read_plaintext(&object).await {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    // A corrupt or unreadable object must not be promoted by accident: leave it PENDING
-                    // (fail closed) and let the scrub/monitor report it.
-                    warn!(object_id = %object.id, error, "object-storage AV fallback could not read the object");
+                    // A corrupt or unreadable object must not be promoted by accident: leave it
+                    // PENDING (fail closed) and let the scrub/monitor report it. A transient outage
+                    // simply retries on the next tick.
+                    warn!(object_id = %object.id, error = %error, "object-storage AV fallback could not read the object");
                     continue;
                 }
             };
@@ -1013,10 +1047,20 @@ impl ObjectStorageMaintenanceWorker {
                         .await
                         .map_err(storage_error)?;
                 }
-                Err(error) => {
-                    // A transient failure keeps the counter; the monitor keeps reporting it until a
-                    // later pass succeeds and resets it.
-                    warn!(object_id = %object.id, error, "object-storage integrity scrub found a problem");
+                Err(ScrubFailure::Unavailable(error)) => {
+                    // The backend is unavailable, so this object's integrity is unknown. Pause the
+                    // batch without touching the counter; the next tick retries from the same rows.
+                    warn!(
+                        object_id = %object.id,
+                        error = %error,
+                        "object-storage integrity scrub paused: the blob store is unavailable"
+                    );
+                    break;
+                }
+                Err(ScrubFailure::Corrupt(error)) => {
+                    // A missing blob or failed decryption is definitive corruption: count it and let
+                    // the monitor/escalation report it until a successful pass resets the counter.
+                    warn!(object_id = %object.id, error = %error, "object-storage integrity scrub found a problem");
                     sqlx::query(SCRUB_ERROR_SQL)
                         .bind(object.id)
                         .bind(now)
@@ -1378,6 +1422,18 @@ fn storage_error(error: sqlx::Error) -> WorkerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrub_classifies_a_backend_outage_as_transient_and_a_missing_blob_as_corrupt() {
+        let unavailable = ScrubFailure::from_storage(StorageError::Io(std::io::Error::other(
+            "connection refused",
+        )));
+        assert!(matches!(unavailable, ScrubFailure::Unavailable(_)));
+
+        let missing = ScrubFailure::from_storage(StorageError::NotFound);
+        assert!(matches!(missing, ScrubFailure::Corrupt(_)));
+        assert_eq!(missing.message(), "BLOB_NOT_FOUND");
+    }
 
     #[test]
     fn base64_matches_the_standard_alphabet_and_padding() {

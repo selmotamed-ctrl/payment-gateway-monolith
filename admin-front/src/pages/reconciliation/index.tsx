@@ -1241,7 +1241,7 @@ const ReconciliationPage = dc(() => {
                 </SectionFields>
                 <SectionFields title={t("Statement parser")} subtitle={t("How uploaded statement files of this source are read.")}>
                     <div style={{ gridColumn: "1 / -1" }}>
-                        <ParserConfigBuilder modelValue={parserState.value} onUpdate:modelValue={(value: ParserConfigState) => (parserState.value = value)} />
+                        <ParserConfigBuilder key={editingSource.value?.id ?? "edit"} modelValue={parserState.value} onUpdate:modelValue={(value: ParserConfigState) => (parserState.value = value)} />
                     </div>
                 </SectionFields>
                 <FormChecklist
@@ -1312,7 +1312,7 @@ const ReconciliationPage = dc(() => {
                 </SectionFields>
                 <SectionFields title={t("Statement parser")} subtitle={t("How uploaded statement files of this source are read.")}>
                     <div style={{ gridColumn: "1 / -1" }}>
-                        <ParserConfigBuilder modelValue={createParserState.value} onUpdate:modelValue={(value: ParserConfigState) => (createParserState.value = value)} />
+                        <ParserConfigBuilder key="new" modelValue={createParserState.value} onUpdate:modelValue={(value: ParserConfigState) => (createParserState.value = value)} />
                     </div>
                 </SectionFields>
                 <FormChecklist

@@ -11,7 +11,7 @@ import type { JsonObject } from "./jsonTree";
  * Adding a setting? Follow `docs/developer/platform-settings.md` and
  * `project-design/parts/03-admin-front/05-backups-settings-and-operations.md`.
  */
-export type SettingSectionId = "payments" | "merchants" | "risk" | "reporting" | "governance" | "operations" | "checkout" | "advanced";
+export type SettingSectionId = "payments" | "merchants" | "risk" | "security" | "reporting" | "governance" | "operations" | "checkout" | "advanced";
 
 export type SettingLifecycle = "RUNTIME" | "FALLBACK" | "DECISION" | "DEPRECATED" | "MANAGED" | "SYSTEM" | "DYNAMIC";
 
@@ -87,6 +87,12 @@ export const SETTING_SECTIONS: readonly SettingSection[] = [
         title: "Risk & screening",
         description: "Sanctions/PEP screening, the internal watch list and self-payment controls.",
         icon: "mdi-shield-search",
+    },
+    {
+        id: "security",
+        title: "Security & sign-in",
+        description: "Admin sign-in throttles, session safeguards and authentication policy.",
+        icon: "mdi-shield-lock-outline",
     },
     {
         id: "reporting",
@@ -418,6 +424,23 @@ const SETTING_CATALOG: readonly SettingDefinition[] = [
         allowEdit: true,
         showWhenUnconfigured: true,
         allowCreate: true,
+    },
+    {
+        id: "security.login_attempt_limit",
+        key: "security.login_attempt_limit",
+        namespaceId: "security.login_attempt_limit",
+        section: "security",
+        lifecycle: "RUNTIME",
+        summary: "Limit sign-in attempts from one address.",
+        description: "The admin edge refuses more than the configured number of sign-in requests from one client address within the window. Disable it on shared test or NAT addresses, or widen the window for operator demos. The per-account failed-password lockout is separate and is not affected.",
+        readBy: "The admin edge on every admin authentication request; it refreshes the policy from core every 30 seconds.",
+        effect: "Applies within the edge refresh interval (about 30 seconds) to new requests. A change clears the current attempt counters.",
+        risk: "high",
+        riskReason: "Disabling the limit removes the edge's burst protection from the public sign-in endpoint.",
+        defaults: { enabled: true, maxAttempts: 10, windowSeconds: 900 },
+        keywords: ["login", "sign in", "rate limit", "throttle", "attempts", "too many", "brute force", "auth"],
+        allowEdit: true,
+        showWhenUnconfigured: true,
     },
     {
         id: "SELF_PAYMENT_POLICY",

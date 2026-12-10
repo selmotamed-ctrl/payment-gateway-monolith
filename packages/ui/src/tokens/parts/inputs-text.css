@@ -233,6 +233,12 @@
   min-width: 0;
 }
 
+/* A composite field (authority matrix, editor, uploads) spans the whole
+   section grid instead of shrinking into one column. */
+.pg-form-field--full {
+  grid-column: 1 / -1;
+}
+
 .pg-form-field__label-row {
   display: flex;
   align-items: center;

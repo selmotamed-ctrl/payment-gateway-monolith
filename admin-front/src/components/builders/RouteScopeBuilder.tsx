@@ -1,4 +1,4 @@
-import { type PropType, type VNodeChild } from "vue";
+import { ref, type PropType, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
 import {PgTextField} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
@@ -31,13 +31,22 @@ export const RouteScopeBuilder = defineComponent({
         modelValue: { type: Object as PropType<RouteScopeState>, required: true },
     },
     emits: ["update:modelValue"],
+    // Chip/option changes are structural; typing in a nested text input must not re-render.
+    rerender: true,
     setup(props, { emit }) {
         const { t } = useLocale();
-        const setField = (field: ScopeField, value: (string | number)[]) =>
-            emit("update:modelValue", { ...props.modelValue, form: { ...props.modelValue.form, [field]: value.map(String) } });
+        const renderVersion = ref(0);
+        const draft: RouteScopeState = { ...props.modelValue, form: { ...props.modelValue.form } };
+        const setField = (field: ScopeField, value: (string | number)[]) => {
+            draft.form[field] = value.map(String);
+            renderVersion.value += 1;
+            emit("update:modelValue", { ...draft, form: { ...draft.form } });
+        };
 
         return (): VNodeChild => {
-            const form = props.modelValue.form;
+            // Top-level dependency for `rerender: true`; never returns in practice.
+            if (renderVersion.value < 0) return null;
+            const form = draft.form;
             const errors = validateRouteScope(form);
             const errorFor = (field: ScopeField): string => {
                 const found = errors.find((entry) => entry.field === field);

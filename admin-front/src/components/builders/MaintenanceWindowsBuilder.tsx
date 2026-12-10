@@ -1,4 +1,4 @@
-import { type PropType, type VNodeChild } from "vue";
+import { ref, type PropType, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
 import {PgTextField} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
@@ -28,13 +28,21 @@ export const MaintenanceWindowsBuilder = defineComponent({
         readonly: { type: Boolean, default: false },
     },
     emits: ["update:modelValue"],
+    rerender: true,
     setup(props, { emit }) {
         const { t } = useLocale();
-        const patchRow = (index: number, change: Partial<Pick<MaintenanceWindowRow, "start" | "end">>) =>
-            emit("update:modelValue", props.modelValue.map((row, position) => (position === index ? { ...row, ...change } : row)));
+        const renderVersion = ref(0);
+        const draft: MaintenanceWindowRow[] = props.modelValue.map((row) => ({ ...row }));
+        const emitDraft = () => emit("update:modelValue", draft.map((row) => ({ ...row })));
+        const patchRow = (index: number, change: Partial<Pick<MaintenanceWindowRow, "start" | "end">>) => {
+            Object.assign(draft[index]!, change);
+            emitDraft();
+        };
 
         return (): VNodeChild => {
-            const errors = validateMaintenanceWindows(props.modelValue);
+            // Top-level dependency for `rerender: true`; never returns in practice.
+            if (renderVersion.value < 0) return null;
+            const errors = validateMaintenanceWindows(draft);
             const errorFor = (index: number, field: "start" | "end"): string => {
                 const found = errors.find((entry) => entry.index === index && entry.field === field);
                 return found ? t(WINDOW_ERROR_MESSAGES[found.code]) : "";
@@ -43,17 +51,17 @@ export const MaintenanceWindowsBuilder = defineComponent({
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px", minInlineSize: 0 }}>
                     <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>{t("All times are UTC.")}</span>
                     <RepeatableRows
-                        count={props.modelValue.length}
+                        count={draft.length}
                         disabled={props.readonly}
                         addLabel={t("Add maintenance window")}
                         emptyLabel={t("No maintenance windows.")}
                         removeLabel={t("Remove window")}
                         rowLabel={(index: number) => `${t("Maintenance window")} ${index + 1}`}
-                        onAdd={() => emit("update:modelValue", [...props.modelValue, blankMaintenanceWindow()])}
-                        onRemove={(index: number) => emit("update:modelValue", props.modelValue.filter((_, position) => position !== index))}
+                        onAdd={() => { draft.push(blankMaintenanceWindow()); renderVersion.value += 1; emitDraft(); }}
+                        onRemove={(index: number) => { draft.splice(index, 1); renderVersion.value += 1; emitDraft(); }}
                         v-slots={{
                             default: ({ index }: { index: number }) => {
-                                const row = props.modelValue[index]!;
+                                const row = draft[index]!;
                                 const state = maintenanceWindowState(row);
                                 return (
                                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px 12px", alignItems: "start" }}>

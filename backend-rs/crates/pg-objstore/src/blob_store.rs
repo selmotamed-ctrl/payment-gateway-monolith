@@ -100,6 +100,17 @@ pub enum StorageError {
     ResponseTooLarge(usize),
 }
 
+impl StorageError {
+    /// True when the backend was unavailable, so retrying later may succeed.
+    ///
+    /// A missing blob (`NotFound`), an unsafe path or an integrity failure is definitive: callers
+    /// such as the scrub must never treat those as transient and hide real corruption.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Self::Io(_))
+    }
+}
+
 #[async_trait]
 pub trait BlobStore: Send + Sync {
     async fn put(
@@ -444,6 +455,14 @@ fn free_bytes(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_errors_are_transient_only_when_the_backend_is_unavailable() {
+        assert!(StorageError::Io(std::io::Error::other("connection reset")).is_transient());
+        assert!(!StorageError::NotFound.is_transient());
+        assert!(!StorageError::InsecureTransport("http://x".to_owned()).is_transient());
+        assert!(!StorageError::BodyTooLarge(1).is_transient());
+    }
 
     #[tokio::test]
     async fn put_read_stat_trash() {

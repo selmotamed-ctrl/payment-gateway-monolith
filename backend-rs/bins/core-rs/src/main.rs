@@ -93,6 +93,12 @@ enum ConfigCommand {
     Validate,
 }
 
+/// Commands that validate the listener environment: the server and the explicit config check.
+/// Every other CLI command is offline and must not require mTLS certificate files.
+const fn command_needs_listener_mtls(command: &Command) -> bool {
+    matches!(command, Command::Serve | Command::Config { .. })
+}
+
 #[derive(Subcommand, Debug)]
 enum RoutesCommand {
     /// Write the route policy table.
@@ -162,7 +168,14 @@ async fn main() -> std::io::Result<()> {
         .init();
     hydrate_runtime_secrets();
     let cli = Cli::parse();
-    let result = match cli.command.unwrap_or(Command::Serve) {
+    let command = cli.command.unwrap_or(Command::Serve);
+    // Only `serve` accepts mTLS connections and `config validate` is the explicit full-environment
+    // check. Offline CLIs (seed, admin, migrate, schema, audit…) never listen, so they must not
+    // demand listener certificates; an operator can still set MTLS_REQUIRED=true explicitly.
+    if !command_needs_listener_mtls(&command) && std::env::var_os("MTLS_REQUIRED").is_none() {
+        std::env::set_var("MTLS_REQUIRED", "false");
+    }
+    let result = match command {
         Command::Serve => serve().await,
         Command::Config {
             command: ConfigCommand::Validate,

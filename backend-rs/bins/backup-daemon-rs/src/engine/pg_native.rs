@@ -40,10 +40,11 @@ use crate::crypto::{
 };
 use crate::engine::{
     build_psql_command, build_redis_ping_command, build_redis_rdb_command,
-    build_redis_snapshot_command, check_target, expand_targets, run_checked, wal_health_for,
-    BackupEngine, BackupExecutionResult, BackupKind, BackupStorageTarget, BackupSummary,
-    BackupTarget, EngineDeps, EngineError, EngineFuture, EngineHealth, PolicyView,
-    RecoverLogicalRequest, RecoverRequest, RecoverResult, WalIngestOutcome,
+    build_redis_snapshot_command, check_target, ensure_redis_snapshot_ready, expand_targets,
+    redis_timeout_hint, run_checked, wal_health_for, BackupEngine, BackupExecutionResult,
+    BackupKind, BackupStorageTarget, BackupSummary, BackupTarget, EngineDeps, EngineError,
+    EngineFuture, EngineHealth, PolicyView, RecoverLogicalRequest, RecoverRequest, RecoverResult,
+    WalIngestOutcome,
 };
 use crate::logical_dump::{logical_manifest_key, LogicalDumpResult, LogicalDumper};
 use crate::pg_tools::{
@@ -795,10 +796,21 @@ impl PgNativeEngine {
     }
 
     async fn backup_redis(&self, kind: BackupKind) -> Result<BackupExecutionResult, EngineError> {
+        // Refuse a snapshot that would wait on a stuck or failed background save instead of
+        // blocking the job (and the scheduler) for the generic command deadline.
+        ensure_redis_snapshot_ready(
+            self.runner.as_ref(),
+            &self.config,
+            BackupTarget::Redis,
+            kind,
+        )
+        .await?;
         let snapshot = build_redis_snapshot_command(&self.config).ok_or_else(|| {
             EngineError::backup("REDIS_URL is not configured", BackupTarget::Redis, kind)
         })?;
-        run_checked(self.runner.as_ref(), &snapshot, BackupTarget::Redis, kind).await?;
+        run_checked(self.runner.as_ref(), &snapshot, BackupTarget::Redis, kind)
+            .await
+            .map_err(|error| redis_snapshot_failure(error, &self.config, kind))?;
         let started_at = (self.clock)();
         let backup_id = make_backup_id(started_at, "redis", kind.as_str());
         let work = Path::new(&self.config.staging_dir).join(&backup_id);
@@ -810,7 +822,9 @@ impl PgNativeEngine {
             let rdb = build_redis_rdb_command(&self.config, &dump).ok_or_else(|| {
                 EngineError::backup("REDIS_URL is not configured", BackupTarget::Redis, kind)
             })?;
-            run_checked(self.runner.as_ref(), &rdb, BackupTarget::Redis, kind).await?;
+            run_checked(self.runner.as_ref(), &rdb, BackupTarget::Redis, kind)
+                .await
+                .map_err(|error| redis_snapshot_failure(error, &self.config, kind))?;
             let key = format!("backups/redis/{backup_id}.rdb.enc");
             let sealed = work.join("dump.rdb.enc");
             let seal = crate::crypto::seal_file(
@@ -1314,6 +1328,18 @@ impl PgNativeEngine {
             }
             self.repository.delete(&key).await;
         }
+    }
+}
+
+/// Make a `redis-cli` deadline failure actionable instead of a bare "command timed out".
+fn redis_snapshot_failure(error: EngineError, config: &Config, kind: BackupKind) -> EngineError {
+    match error {
+        EngineError::Backup { message, .. } => EngineError::backup(
+            redis_timeout_hint(message, config.redis_timeout_ms),
+            BackupTarget::Redis,
+            kind,
+        ),
+        other => other,
     }
 }
 

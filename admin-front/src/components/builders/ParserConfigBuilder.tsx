@@ -1,4 +1,4 @@
-import { type PropType, type VNodeChild } from "vue";
+import { ref, type PropType, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
 import {PgAlert, PgAutocomplete, PgSwitch, PgTextField} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
@@ -48,15 +48,26 @@ export const ParserConfigBuilder = defineComponent({
         modelValue: { type: Object as PropType<ParserConfigState>, required: true },
     },
     emits: ["update:modelValue"],
+    // Text fields never re-render; format/encoding/header changes bump `renderVersion`.
+    rerender: true,
     setup(props, { emit }) {
         const { t } = useLocale();
-        const patch = (change: Partial<ParserConfigForm>) =>
-            emit("update:modelValue", { ...props.modelValue, form: { ...props.modelValue.form, ...change } });
+        const renderVersion = ref(0);
+        const draft: ParserConfigState = {
+            ...props.modelValue,
+            form: { ...props.modelValue.form, columns: { ...props.modelValue.form.columns } },
+        };
+        const patch = (change: Partial<ParserConfigForm>, structural = false) => {
+            draft.form = { ...draft.form, ...change };
+            if (structural) renderVersion.value += 1;
+            emit("update:modelValue", { ...draft, form: draft.form });
+        };
         const patchColumn = (key: ColumnLogicalKey, value: string) =>
-            patch({ columns: { ...props.modelValue.form.columns, [key]: value } });
+            patch({ columns: { ...draft.form.columns, [key]: value } });
 
         return (): VNodeChild => {
-            const form = props.modelValue.form;
+            if (renderVersion.value < 0) return null;
+            const form = draft.form;
             const issues = validateParserConfig(form);
             const errorFor = (field: string): string => {
                 const found = issues.find((entry) => entry.field === field && entry.severity === "error");
@@ -71,10 +82,10 @@ export const ParserConfigBuilder = defineComponent({
                 <div style={{ display: "flex", flexDirection: "column", gap: "14px", minInlineSize: 0 }}>
                     <div style={GRID}>
                         <FormField label={t("Statement format")} error={errorFor("format")}>
-                            <PgAutocomplete modelValue={form.format} onUpdate:modelValue={(value: string) => patch({ format: value })} items={formatItems} density="compact" hideDetails />
+                            <PgAutocomplete modelValue={form.format} onUpdate:modelValue={(value: string) => patch({ format: value }, true)} items={formatItems} density="compact" hideDetails />
                         </FormField>
                         <FormField label={t("Text encoding")} error={errorFor("encoding")}>
-                            <PgAutocomplete modelValue={form.encoding} onUpdate:modelValue={(value: string) => patch({ encoding: value })} items={encodingItems} density="compact" hideDetails />
+                            <PgAutocomplete modelValue={form.encoding} onUpdate:modelValue={(value: string) => patch({ encoding: value }, true)} items={encodingItems} density="compact" hideDetails />
                         </FormField>
                         {form.format === "CSV" && (
                             <FormField label={t("Delimiter")} error={errorFor("delimiter")} hint={t("One character, for example a comma or a semicolon.")}>
@@ -94,7 +105,7 @@ export const ParserConfigBuilder = defineComponent({
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 20px" }}>
                         <PgSwitch
                             modelValue={form.headerRow}
-                            onUpdate:modelValue={(value: boolean | null) => patch({ headerRow: value === true })}
+                            onUpdate:modelValue={(value: boolean | null) => patch({ headerRow: value === true }, true)}
                             label={t("The first row is a header")}
                             color="primary"
                             density="compact"
@@ -102,7 +113,7 @@ export const ParserConfigBuilder = defineComponent({
                         />
                         <PgSwitch
                             modelValue={form.supportsBatchNet}
-                            onUpdate:modelValue={(value: boolean | null) => patch({ supportsBatchNet: value === true })}
+                            onUpdate:modelValue={(value: boolean | null) => patch({ supportsBatchNet: value === true }, true)}
                             label={t("Settlements are paid net of batch fees")}
                             color="primary"
                             density="compact"

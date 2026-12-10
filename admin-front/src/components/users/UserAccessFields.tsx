@@ -210,6 +210,7 @@ export const UserAccessFields = dc(
                     label={t("Direct authority overrides")}
                     hint={t("Inherited permissions come from the assigned roles. Direct grants add; deny overrides subtract without cloning a whole role.")}
                     sensitiveMakerChecker
+                    fullWidth
                 >
                     <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                         {hasDirectOverrides.value && canAssign.value ? (

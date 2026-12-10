@@ -19,8 +19,9 @@ use crate::command_runner::CommandRunner;
 use crate::config::{Config, PgEndpoint};
 use crate::engine::{
     build_psql_command, build_redis_ping_command, build_redis_rdb_command,
-    build_redis_snapshot_command, check_target, error_text, run_checked, BackupKind,
-    BackupStorageTarget, BackupSummary, BackupTarget, EngineError, PolicyView,
+    build_redis_snapshot_command, check_target, ensure_redis_snapshot_ready, error_text,
+    redis_timeout_hint, run_checked, BackupKind, BackupStorageTarget, BackupSummary, BackupTarget,
+    EngineError, PolicyView,
 };
 use crate::pg_tools::ToolCommand;
 
@@ -770,6 +771,23 @@ pub async fn optional_target_checks(
 // Redis snapshot
 // ---------------------------------------------------------------------------
 
+/// Make a `redis-cli` deadline failure actionable instead of a bare "command timed out".
+fn redis_snapshot_failure(
+    error: EngineError,
+    config: &Config,
+    target: BackupTarget,
+    kind: BackupKind,
+) -> EngineError {
+    match error {
+        EngineError::Backup { message, .. } => EngineError::backup(
+            redis_timeout_hint(message, config.redis_timeout_ms),
+            target,
+            kind,
+        ),
+        other => other,
+    }
+}
+
 /// `triggerRedisSnapshot`: `BGSAVE`, dump the RDB to a temp file, upload it to the core S3 prefix.
 /// Both alternate engines use it and report `redis` + `primary-s3`.
 pub async fn trigger_redis_snapshot(
@@ -778,15 +796,20 @@ pub async fn trigger_redis_snapshot(
     target: BackupTarget,
     kind: BackupKind,
 ) -> Result<Vec<String>, EngineError> {
+    ensure_redis_snapshot_ready(runner, config, target, kind).await?;
     let snapshot = build_redis_snapshot_command(config)
         .ok_or_else(|| EngineError::backup("REDIS_URL is not configured", target, kind))?;
-    run_checked(runner, &snapshot, target, kind).await?;
+    run_checked(runner, &snapshot, target, kind)
+        .await
+        .map_err(|error| redis_snapshot_failure(error, config, target, kind))?;
     let dump_path =
         std::env::temp_dir().join(format!("pg-backup-redis-{}.rdb", uuid::Uuid::new_v4()));
     let outcome: Result<Vec<String>, EngineError> = async {
         let rdb = build_redis_rdb_command(config, &dump_path)
             .ok_or_else(|| EngineError::backup("REDIS_URL is not configured", target, kind))?;
-        run_checked(runner, &rdb, target, kind).await?;
+        run_checked(runner, &rdb, target, kind)
+            .await
+            .map_err(|error| redis_snapshot_failure(error, config, target, kind))?;
         let upload = build_redis_upload_command(config, &dump_path);
         match run_checked(runner, &upload, target, kind).await {
             Ok(_) => Ok(vec!["redis".to_owned(), "primary-s3".to_owned()]),

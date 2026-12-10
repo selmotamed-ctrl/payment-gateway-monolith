@@ -9,6 +9,9 @@ import { useLocale } from "@/utils/vael-compat";
  */
 export const RepeatableRows = defineComponent({
     name: "RepeatableRows",
+    // `count` is a prop update from the owning builder; without this the add/remove row never
+    // reaches the DOM because the component's one-shot render is not re-evaluated.
+    rerender: true,
     props: {
         count: { type: Number, required: true },
         addLabel: { type: String, default: "" },

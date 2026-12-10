@@ -1,5 +1,5 @@
-import { ref, type PropType, type VNodeChild } from "vue";
-import { defineComponent } from "@/utils/dc";
+import { ref, shallowRef, toRaw, watch, type PropType, type VNodeChild } from "vue";
+import { dc, defineComponent } from "@/utils/dc";
 import {PgButton, PgAutocomplete, PgSwitch, PgTextField} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
 import { ChipListInput } from "./ChipListInput";
@@ -33,8 +33,71 @@ const TREE_KIND_LABELS: { value: TreeKind; label: string }[] = [
  * repeatable rows, booleans switches and numbers numeric inputs. Nothing is ever
  * rendered as raw JSON, and every key of the input is shown, so nothing is lost.
  */
+/**
+ * Isolated add-field row. Its local state must not be part of the tree render, or typing a new
+ * field name would re-render (and unmount) the row after the first character.
+ */
+const AddFieldRow = dc(
+    (
+        props: { onSubmit: (key: string, kind: TreeKind) => string | null },
+        _expose,
+        _ctx,
+    ) => {
+        const { t } = useLocale();
+        const key = ref("");
+        const kind = ref<TreeKind>("text");
+        const error = ref("");
+        const submitWithKind = () => {
+            const message = props.onSubmit(key.value, kind.value);
+            if (message) {
+                error.value = message;
+                return;
+            }
+            key.value = "";
+            kind.value = "text";
+            error.value = "";
+        };
+        return () => (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "flex-start" }}>
+                <PgTextField
+                    modelValue={key.value}
+                    onUpdate:modelValue={(value: string) => {
+                        key.value = value;
+                        error.value = "";
+                    }}
+                    placeholder={t("New field name")}
+                    aria-label={t("New field name")}
+                    density="compact"
+                    hideDetails={!error.value}
+                    errorMessages={error.value ? [error.value] : []}
+                    style={{ flex: "1 1 160px", minInlineSize: 0 }}
+                    onKeydown={(event: KeyboardEvent) => {
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            submitWithKind();
+                        }
+                    }}
+                />
+                <PgAutocomplete
+                    modelValue={kind.value}
+                    onUpdate:modelValue={(value: TreeKind) => (kind.value = value)}
+                    items={TREE_KIND_LABELS.map((entry) => ({ title: t(entry.label), value: entry.value }))}
+                    aria-label={t("Field type")}
+                    density="compact"
+                    hideDetails
+                    style={{ flex: "0 0 130px" }}
+                />
+                <PgButton variant="tonal" size="small" prependIcon="mdi-plus" onClick={submitWithKind}>{t("Add field")}</PgButton>
+            </div>
+        );
+    },
+    { props: { onSubmit: { type: Function, required: true } } },
+);
+
 export const StructuredValueEditor = defineComponent({
     name: "StructuredValueEditor",
+    // Structural changes (add/remove) re-render this editor; leaf typing never bumps `revision`.
+    rerender: true,
     props: {
         modelValue: { type: null as unknown as PropType<unknown> },
         /** Hide the "add field" row (read-mostly objects). */
@@ -45,9 +108,31 @@ export const StructuredValueEditor = defineComponent({
     emits: ["update:modelValue"],
     setup(props, { emit }) {
         const { t } = useLocale();
-        const newKey = ref("");
-        const newKind = ref<TreeKind>("text");
-        const newKeyError = ref("");
+        // The editor owns a plain (non-reactive) clone of the model. With `rerender: true`,
+        // reading a reactive parent object would track every key and re-render on each keystroke.
+        // Leaf typing mutates this clone in place and emits it; structural changes bump `revision`.
+        const cloneJson = (value: unknown): unknown =>
+            value === undefined ? undefined : (JSON.parse(JSON.stringify(value)) as unknown);
+        const model = shallowRef<unknown>(cloneJson(props.modelValue));
+        const revision = ref(0);
+        watch(
+            () => props.modelValue,
+            (next) => {
+                // Our own emits carry the object already stored in `model`; an external reset or a
+                // newly opened record has a different identity and must replace the draft.
+                if (toRaw(next) === model.value) return;
+                model.value = cloneJson(next);
+                revision.value += 1;
+            },
+        );
+        const emitModel = (next: unknown) => emit("update:modelValue", next);
+        const bump = () => {
+            revision.value += 1;
+        };
+        const updateField = (target: JsonObject, key: string, next: unknown) => {
+            target[key] = next;
+            emitModel(target);
+        };
 
         const scalarEditor = (value: unknown, onChange: (next: unknown) => void, label: string): VNodeChild => {
             const kind = treeKindOf(value);
@@ -55,7 +140,10 @@ export const StructuredValueEditor = defineComponent({
                 return (
                     <PgSwitch
                         modelValue={value === true}
-                        onUpdate:modelValue={(next: boolean | null) => onChange(next === true)}
+                        onUpdate:modelValue={(next: boolean | null) => {
+                            onChange(next === true);
+                            bump();
+                        }}
                         color="primary"
                         density="compact"
                         hideDetails
@@ -98,15 +186,30 @@ export const StructuredValueEditor = defineComponent({
             if (kind === "list") {
                 const list = value as unknown[];
                 if (list.every((entry) => entry === null || typeof entry !== "object")) {
-                    return <ChipListInput modelValue={list as (string | number)[]} onUpdate:modelValue={onChange} ariaLabel={label} />;
+                    return (
+                        <ChipListInput
+                            modelValue={list as (string | number)[]}
+                            onUpdate:modelValue={(next) => {
+                                onChange(next);
+                                bump();
+                            }}
+                            ariaLabel={label}
+                        />
+                    );
                 }
                 return (
                     <RepeatableRows
                         count={list.length}
                         addLabel={t("Add item")}
                         rowLabel={(index: number) => `${label} ${index + 1}`}
-                        onAdd={() => onChange([...list, blankLike(list[list.length - 1])])}
-                        onRemove={(index: number) => onChange(list.filter((_, position) => position !== index))}
+                        onAdd={() => {
+                            onChange([...list, blankLike(list[list.length - 1])]);
+                            bump();
+                        }}
+                        onRemove={(index: number) => {
+                            onChange(list.filter((_, position) => position !== index));
+                            bump();
+                        }}
                         v-slots={{
                             default: ({ index }: { index: number }) =>
                                 valueEditor(list[index], (next) => onChange(list.map((entry, position) => (position === index ? next : entry))), `${label} ${index + 1}`, depth + 1),
@@ -117,28 +220,38 @@ export const StructuredValueEditor = defineComponent({
             return scalarEditor(value, onChange, label);
         };
 
-        const addField = () => {
-            const target = isPlainObject(props.modelValue) ? props.modelValue : {};
-            const code = validateNewKey(target, newKey.value);
+        const addField = (rawKey: string, kind: TreeKind): string | null => {
+            const target = isPlainObject(model.value) ? model.value : {};
+            const code = validateNewKey(target, rawKey);
             if (code) {
-                newKeyError.value = code === "EMPTY" ? t("Enter a field name") : code === "DUPLICATE" ? t("This field already exists") : t("Use letters, digits, dots, colons, underscores or hyphens.");
-                return;
+                return code === "EMPTY" ? t("Enter a field name") : code === "DUPLICATE" ? t("This field already exists") : t("Use letters, digits, dots, colons, underscores or hyphens.");
             }
-            emit("update:modelValue", withKey(target, newKey.value.trim(), defaultForTreeKind(newKind.value)));
-            newKey.value = "";
-            newKeyError.value = "";
+            const next = withKey(target, rawKey.trim(), defaultForTreeKind(kind));
+            model.value = next;
+            emitModel(next);
+            bump();
+            return null;
         };
 
         return (): VNodeChild => {
-            const model = props.modelValue;
-            if (!isPlainObject(model)) {
-                return valueEditor(model, (next) => emit("update:modelValue", next), props.ariaLabel || t("Value"), props.depth);
+            void revision.value;
+            const root = model.value;
+            if (!isPlainObject(root)) {
+                return valueEditor(
+                    root,
+                    (next) => {
+                        model.value = next;
+                        emitModel(next);
+                    },
+                    props.ariaLabel || t("Value"),
+                    props.depth,
+                );
             }
-            const entries = Object.entries(model);
+            const entries = Object.entries(root);
             return (
                 <div style={{ display: "flex", flexDirection: "column", gap: "10px", minInlineSize: 0 }}>
                     {entries.length === 0 && <span style={{ fontSize: "12.5px", color: "var(--pg-ink-muted)" }}>{t("No fields yet")}</span>}
-                    {entries.map(([key, value]) => {
+                    {revision.value >= 0 ? entries.map(([key, value]) => {
                         const nested = treeKindOf(value) === "group" || (treeKindOf(value) === "list" && (value as unknown[]).some((entry) => entry !== null && typeof entry === "object"));
                         return (
                             <div
@@ -157,51 +270,43 @@ export const StructuredValueEditor = defineComponent({
                                         {humanizeKey(key)}
                                     </span>
                                     {nested && !props.lockStructure && (
-                                        <PgButton icon="mdi-delete-outline" variant="text" size="small" color="error" aria-label={`${t("Remove")} ${humanizeKey(key)}`} onClick={() => emit("update:modelValue", withoutKey(model as JsonObject, key))} />
+                                        <PgButton
+                                            icon="mdi-delete-outline"
+                                            variant="text"
+                                            size="small"
+                                            color="error"
+                                            aria-label={`${t("Remove")} ${humanizeKey(key)}`}
+                                            onClick={() => {
+                                                const next = withoutKey(root, key);
+                                                model.value = next;
+                                                emitModel(next);
+                                                bump();
+                                            }}
+                                        />
                                     )}
                                 </div>
                                 <div style={{ minInlineSize: 0 }}>
-                                    {valueEditor(value, (next) => emit("update:modelValue", withKey(model as JsonObject, key, next)), humanizeKey(key), props.depth)}
+                                    {valueEditor(value, (next) => updateField(root, key, next), humanizeKey(key), props.depth)}
                                 </div>
                                 {!nested && !props.lockStructure && (
-                                    <PgButton icon="mdi-delete-outline" variant="text" size="small" color="error" aria-label={`${t("Remove")} ${humanizeKey(key)}`} onClick={() => emit("update:modelValue", withoutKey(model as JsonObject, key))} />
+                                    <PgButton
+                                        icon="mdi-delete-outline"
+                                        variant="text"
+                                        size="small"
+                                        color="error"
+                                        aria-label={`${t("Remove")} ${humanizeKey(key)}`}
+                                        onClick={() => {
+                                            const next = withoutKey(root, key);
+                                            model.value = next;
+                                            emitModel(next);
+                                            bump();
+                                        }}
+                                    />
                                 )}
                             </div>
                         );
-                    })}
-                    {!props.lockStructure && props.depth < MAX_DEPTH && (
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "flex-start" }}>
-                            <PgTextField
-                                modelValue={newKey.value}
-                                onUpdate:modelValue={(value: string) => {
-                                    newKey.value = value;
-                                    newKeyError.value = "";
-                                }}
-                                placeholder={t("New field name")}
-                                aria-label={t("New field name")}
-                                density="compact"
-                                hideDetails={!newKeyError.value}
-                                errorMessages={newKeyError.value ? [newKeyError.value] : []}
-                                style={{ flex: "1 1 160px", minInlineSize: 0 }}
-                                onKeydown={(event: KeyboardEvent) => {
-                                    if (event.key === "Enter") {
-                                        event.preventDefault();
-                                        addField();
-                                    }
-                                }}
-                            />
-                            <PgAutocomplete
-                                modelValue={newKind.value}
-                                onUpdate:modelValue={(value: TreeKind) => (newKind.value = value)}
-                                items={TREE_KIND_LABELS.map((entry) => ({ title: t(entry.label), value: entry.value }))}
-                                aria-label={t("Field type")}
-                                density="compact"
-                                hideDetails
-                                style={{ flex: "0 0 130px" }}
-                            />
-                            <PgButton variant="tonal" size="small" prependIcon="mdi-plus" onClick={addField}>{t("Add field")}</PgButton>
-                        </div>
-                    )}
+                    }) : null}
+                    {!props.lockStructure && props.depth < MAX_DEPTH && <AddFieldRow onSubmit={addField} />}
                 </div>
             );
         };

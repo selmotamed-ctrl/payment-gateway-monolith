@@ -163,6 +163,30 @@ describe("PgFormField", () => {
         expect(el.querySelector("input")?.getAttribute("aria-invalid")).toBe("true");
         unmount();
     });
+
+    it("spans the whole section grid when fullWidth is set", async () => {
+        const Host = dc(
+            (_props: any, _expose: any, _ctx: any) => () => (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+                    <PgFormField label="Small">
+                        <input />
+                    </PgFormField>
+                    <PgFormField label="Authority matrix" fullWidth>
+                        <div />
+                    </PgFormField>
+                </div>
+            ),
+            { props: {}, inheritAttrs: true },
+        );
+        const { el, unmount } = mount(Host, {});
+        await nextTick();
+        const fields = el.querySelectorAll(".pg-form-field");
+        expect(fields).toHaveLength(2);
+        expect(fields[0].classList.contains("pg-form-field--full")).toBe(false);
+        expect(fields[1].classList.contains("pg-form-field--full")).toBe(true);
+        unmount();
+        expect(css).toMatch(/\.pg-form-field--full\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+    });
 });
 
 describe("PgTextField", () => {

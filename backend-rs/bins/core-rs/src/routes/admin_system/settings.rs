@@ -24,6 +24,7 @@ use crate::http::error_response;
 use crate::routes::common::json_ok;
 use crate::state::AppState;
 
+const LOGIN_ATTEMPT_LIMIT: &str = "security.login_attempt_limit";
 const COMMUNICATION_EMAIL: &str = "communication.email";
 const COMMUNICATION_SMS: &str = "communication.sms";
 const COMMUNICATION_POLICY: &str = "communication.policy";
@@ -956,6 +957,52 @@ pub async fn checkout_support_summary(
     }))
 }
 
+fn clamp_setting_integer(value: Option<&Value>, fallback: u64, min: u64, max: u64) -> u64 {
+    let parsed = match value {
+        Some(Value::Number(number)) => number.as_u64(),
+        Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    };
+    parsed.unwrap_or(fallback).clamp(min, max)
+}
+
+/// Effective sign-in attempt limit for the admin edge (`security.login_attempt_limit`).
+///
+/// The edge refreshes this on a short interval. The default preserves the historical
+/// 10 attempts / 15 minutes per address; account failure lockout is separate and unaffected.
+async fn login_attempt_limit(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
+    let row = sqlx::query(
+        "SELECT value_json FROM platform_settings
+          WHERE key = $1 AND scope = 'PLATFORM'
+          ORDER BY version DESC LIMIT 1",
+    )
+    .bind(LOGIN_ATTEMPT_LIMIT)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let value = row
+        .and_then(|row| row.try_get::<Value, _>("value_json").ok())
+        .unwrap_or_else(|| json!({}));
+    let object = value.as_object();
+    let enabled = object
+        .and_then(|map| map.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let max_attempts =
+        clamp_setting_integer(object.and_then(|map| map.get("maxAttempts")), 10, 1, 1_000);
+    let window_seconds = clamp_setting_integer(
+        object.and_then(|map| map.get("windowSeconds")),
+        900,
+        1,
+        86_400,
+    );
+    Ok(json!({
+        "enabled": enabled,
+        "maxAttempts": max_attempts,
+        "windowSeconds": window_seconds,
+    }))
+}
+
 macro_rules! handler {
     ($name:ident, $target:path) => {
         pub fn $name<'a>(
@@ -974,6 +1021,7 @@ macro_rules! handler {
     };
 }
 
+handler!(auth_limit_policy_handler, login_attempt_limit);
 handler!(list_settings_handler, list_settings);
 handler!(settings_summary_handler, settings_summary);
 handler!(communication_status_handler, communication_status);

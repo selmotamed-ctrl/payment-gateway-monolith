@@ -81,6 +81,7 @@ export const SettingDetailDrawer = defineComponent({
         const reason = ref("");
         const saving = ref(false);
         const fieldQuery = ref("");
+        const editorRevision = ref(0);
         const compareRow = ref<PlatformSettingRow | null>(null);
 
         const definition = computed(() => props.entry?.definition ?? null);
@@ -118,6 +119,7 @@ export const SettingDetailDrawer = defineComponent({
             if (!entry) return;
             tab.value = "overview";
             form.value = parseSettingForm(namespace.value, entry.effective?.valueJson ?? entry.latest?.valueJson ?? entry.definition.defaults);
+            editorRevision.value += 1;
             editError.value = "";
             checklist.value = {};
             reason.value = "";
@@ -193,6 +195,7 @@ export const SettingDetailDrawer = defineComponent({
 
         const loadVersion = (row: PlatformSettingRow) => {
             form.value = parseSettingForm(namespace.value, row.valueJson ?? {});
+            editorRevision.value += 1;
             tab.value = "value";
             editError.value = "";
         };
@@ -200,6 +203,7 @@ export const SettingDetailDrawer = defineComponent({
         const resetToDefault = () => {
             if (!props.entry) return;
             form.value = parseSettingForm(namespace.value, props.entry.definition.defaults);
+            editorRevision.value += 1;
             editError.value = "";
         };
 
@@ -322,9 +326,17 @@ export const SettingDetailDrawer = defineComponent({
                                     <SettingValueView settingKey={entry.key} value={currentValue.value} maxRows={0} compact={false} />
                                 ) : (
                                     <PlatformSettingTypedEditor
+                                        key={`${entry.key}:${editorRevision.value}`}
                                         def={namespace.value}
                                         modelValue={form.value}
-                                        onUpdate:modelValue={(value: SettingForm) => (form.value = value)}
+                                        onUpdate:modelValue={(value: SettingForm) => {
+                                            // Keep the form object identity stable. Replacing the whole
+                                            // ref re-renders the drawer slot and recreates the typed
+                                            // control after the first keystroke, dropping focus.
+                                            form.value.values = value.values;
+                                            form.value.originals = value.originals;
+                                            form.value.extras = value.extras;
+                                        }}
                                         query={fieldQuery.value}
                                         readOnly={!canEdit.value}
                                     />

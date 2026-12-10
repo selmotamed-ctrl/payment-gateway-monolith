@@ -711,7 +711,7 @@ pub fn build_redis_snapshot_command(config: &Config) -> Option<ToolCommand> {
         command: config.redis_cli_bin.clone(),
         args,
         env,
-        timeout_ms: config.command_timeout_ms,
+        timeout_ms: config.redis_timeout_ms,
     })
 }
 
@@ -724,7 +724,22 @@ pub fn build_redis_rdb_command(config: &Config, path: &std::path::Path) -> Optio
         command: config.redis_cli_bin.clone(),
         args,
         env,
-        timeout_ms: config.command_timeout_ms,
+        timeout_ms: config.redis_timeout_ms,
+    })
+}
+
+/// `INFO persistence`, used as an advisory preflight before a snapshot.
+#[must_use]
+pub fn build_redis_persistence_command(config: &Config) -> Option<ToolCommand> {
+    let (mut args, env) = redis_cli_connection(config)?;
+    args.push("INFO".to_owned());
+    args.push("persistence".to_owned());
+    Some(ToolCommand {
+        command: config.redis_cli_bin.clone(),
+        args,
+        env,
+        // The probe itself is tiny; never let a wedged server hold a worker for the full deadline.
+        timeout_ms: config.redis_timeout_ms.min(15_000),
     })
 }
 
@@ -736,8 +751,86 @@ pub fn build_redis_ping_command(config: &Config) -> Option<ToolCommand> {
         command: config.redis_cli_bin.clone(),
         args,
         env,
-        timeout_ms: config.command_timeout_ms,
+        timeout_ms: config.redis_timeout_ms.min(15_000),
     })
+}
+
+/// Inspect `INFO persistence` and describe why a snapshot would block, if it would.
+///
+/// A failed or long-running BGSAVE makes `redis-cli --rdb` wait for the in-progress save. Turning
+/// that into a fast, actionable error is the difference between a 20-second failure and a
+/// 30-minute hang on an unattended backup.
+#[must_use]
+pub fn redis_snapshot_blocker(info: &str, stuck_after_secs: u64) -> Option<String> {
+    fn field<'a>(info: &'a str, name: &str) -> Option<&'a str> {
+        info.lines().find_map(|line| {
+            let line = line.trim_end_matches('\r');
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix(':'))
+        })
+    }
+
+    if field(info, "loading") == Some("1") || field(info, "async_loading") == Some("1") {
+        return Some(
+            "Redis is still loading its dataset; retry the backup after loading finishes"
+                .to_owned(),
+        );
+    }
+    if field(info, "rdb_last_bgsave_status") == Some("err") {
+        return Some(
+            "the last Redis background save failed (rdb_last_bgsave_status:err); check the Redis log and that its data directory is writable before retrying"
+                .to_owned(),
+        );
+    }
+    if field(info, "rdb_bgsave_in_progress") == Some("1") {
+        let running = field(info, "rdb_current_bgsave_time_sec")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        if running >= stuck_after_secs {
+            return Some(format!(
+                "a Redis background save has been running for {running}s (stuck threshold {stuck_after_secs}s), so the snapshot would block; restart Redis or free its data directory, then retry"
+            ));
+        }
+    }
+    None
+}
+
+/// Fail before `BGSAVE`/`--rdb` when Redis reports a stuck or failed persistence state.
+///
+/// The probe is advisory: an older Redis without `INFO persistence` (or with the command renamed)
+/// must not take backups down, so a failed probe is ignored and the bounded command deadline still
+/// protects the worker.
+pub async fn ensure_redis_snapshot_ready(
+    runner: &dyn CommandRunner,
+    config: &Config,
+    target: BackupTarget,
+    kind: BackupKind,
+) -> Result<(), EngineError> {
+    let Some(probe) = build_redis_persistence_command(config) else {
+        return Ok(());
+    };
+    match run_tool(runner, &probe, "redis INFO persistence").await {
+        Ok(result) if result.code == 0 => {
+            match redis_snapshot_blocker(&result.stdout, config.redis_bgsave_stuck_seconds) {
+                Some(reason) => Err(EngineError::backup(reason, target, kind)),
+                None => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Append the operator hint when a `redis-cli` command hit its deadline.
+#[must_use]
+pub fn redis_timeout_hint(message: String, timeout_ms: u64) -> String {
+    if message.contains("timed out") {
+        format!(
+            "{message}; Redis did not finish within {}s — this usually means a stuck BGSAVE or an unwritable Redis data directory",
+            timeout_ms / 1000
+        )
+    } else {
+        message
+    }
 }
 
 /// Engine dependencies, shared with the scheduler (live retention policy) and the drill runner
@@ -930,6 +1023,38 @@ mod tests {
     }
 
     #[test]
+    fn redis_preflight_flags_a_stuck_or_failed_background_save() {
+        let healthy =
+            "loading:0\r\nasync_loading:0\r\nrdb_bgsave_in_progress:0\r\nrdb_last_bgsave_status:ok\r\n";
+        assert_eq!(redis_snapshot_blocker(healthy, 60), None);
+
+        let running =
+            "loading:0\r\nrdb_bgsave_in_progress:1\r\nrdb_current_bgsave_time_sec:12\r\nrdb_last_bgsave_status:ok\r\n";
+        assert_eq!(redis_snapshot_blocker(running, 60), None);
+
+        let stuck =
+            "loading:0\r\nrdb_bgsave_in_progress:1\r\nrdb_current_bgsave_time_sec:666\r\nrdb_last_bgsave_status:ok\r\n";
+        let reason = redis_snapshot_blocker(stuck, 60).expect("stuck");
+        assert!(reason.contains("666s"), "{reason}");
+
+        let failed = "rdb_last_bgsave_status:err\r\n";
+        assert!(redis_snapshot_blocker(failed, 60)
+            .expect("failed")
+            .contains("background save failed"));
+
+        let loading = "loading:1\r\n";
+        assert!(redis_snapshot_blocker(loading, 60)
+            .expect("loading")
+            .contains("loading"));
+
+        let hint = redis_timeout_hint(
+            "command timed out after 120000ms: redis-cli".to_owned(),
+            120_000,
+        );
+        assert!(hint.contains("stuck BGSAVE"), "{hint}");
+    }
+
+    #[test]
     fn expand_targets_follows_the_topology() {
         let config = config();
         assert_eq!(
@@ -1002,6 +1127,15 @@ mod tests {
             rdb.args,
             vec!["-h", "127.0.0.1", "-p", "6380", "--rdb", "/tmp/dump.rdb"]
         );
+        // Redis commands use the dedicated snapshot deadline, not the generic 30-minute one.
+        assert_eq!(snapshot.timeout_ms, config.redis_timeout_ms);
+        assert_eq!(rdb.timeout_ms, config.redis_timeout_ms);
+        let persistence = build_redis_persistence_command(&config).expect("persistence");
+        assert_eq!(
+            persistence.args,
+            vec!["-h", "127.0.0.1", "-p", "6380", "INFO", "persistence"]
+        );
+        assert_eq!(persistence.timeout_ms, config.redis_timeout_ms.min(15_000));
         let ping = build_redis_ping_command(&config).expect("ping");
         assert_eq!(ping.args, vec!["-h", "127.0.0.1", "-p", "6380", "PING"]);
 

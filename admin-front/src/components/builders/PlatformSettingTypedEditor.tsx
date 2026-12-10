@@ -19,6 +19,9 @@ import {
 const humanizeOption = (value: string): string =>
     value.toLowerCase().split("_").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
 
+const cloneJsonObject = (value: JsonObject | null | undefined): JsonObject =>
+    value ? (JSON.parse(JSON.stringify(value)) as JsonObject) : {};
+
 const GROUP_ORDER: SettingFieldGroup[] = ["General", "Communication", "Identity", "Sampling", "Thresholds", "Recovery", "Canary", "Overrides", "Contact", "Content", "Stored note"];
 
 /**
@@ -37,14 +40,46 @@ export const PlatformSettingTypedEditor = defineComponent({
         readOnly: { type: Boolean, default: false },
     },
     emits: ["update:modelValue"],
+    // Structural controls bump `renderVersion`; text fields never do, so typing keeps focus.
+    rerender: true,
     setup(props, { emit }) {
         const { t } = useLocale();
         const newCategory = ref("");
+        const renderVersion = ref(0);
+        // The editor owns a private, non-reactive draft. The drawer's form object is reactive;
+        // reading it inside the returned field map makes Vapor re-evaluate that block on every
+        // keystroke, recreating the input and dropping focus. The drawer remounts this component
+        // with a new `key` when the setting or a reset changes, so the draft is refreshed there.
+        const draft: SettingForm = {
+            values: { ...props.modelValue.values },
+            keys: { ...props.modelValue.keys },
+            originals: { ...props.modelValue.originals },
+            extras: cloneJsonObject(props.modelValue.extras),
+        };
 
-        const setValue = (key: string, value: unknown) =>
-            emit("update:modelValue", { ...props.modelValue, values: { ...props.modelValue.values, [key]: value } });
-        const setExtras = (extras: unknown) =>
-            emit("update:modelValue", { ...props.modelValue, extras: (extras && typeof extras === "object" && !Array.isArray(extras) ? extras : {}) as JsonObject });
+        const emitDraft = () =>
+            emit("update:modelValue", {
+                values: { ...draft.values },
+                keys: draft.keys,
+                originals: draft.originals,
+                extras: draft.extras,
+            } as SettingForm);
+        // Text entry must not re-render (that recreates the input and drops focus). Controls
+        // whose visible state comes from the model (switch, select, chips, tree) do need one.
+        const textKinds = new Set(["text", "longtext", "secret", "integer"]);
+        const bumpFor = (key: string) => {
+            const kind = props.def?.fields.find((field) => field.key === key)?.kind ?? "text";
+            if (!textKinds.has(kind)) renderVersion.value += 1;
+        };
+        const setValue = (key: string, value: unknown) => {
+            draft.values[key] = value;
+            bumpFor(key);
+            emitDraft();
+        };
+        const setExtras = (extras: unknown) => {
+            draft.extras = (extras && typeof extras === "object" && !Array.isArray(extras) ? extras : {}) as JsonObject;
+            emitDraft();
+        };
 
         const optionHint = (field: SettingFieldDef, value: unknown): string => {
             if (field.kind !== "select" || typeof value !== "string") return "";
@@ -53,7 +88,7 @@ export const PlatformSettingTypedEditor = defineComponent({
         };
 
         const control = (field: SettingFieldDef, errorText: string): VNodeChild => {
-            const value = props.modelValue.values[field.key];
+            const value = draft.values[field.key];
             switch (field.kind) {
                 case "boolean":
                     return (
@@ -75,7 +110,7 @@ export const PlatformSettingTypedEditor = defineComponent({
                             <PgAutocomplete
                                 modelValue={typeof value === "string" && value ? value : null}
                                 onUpdate:modelValue={(next: string | null) => setValue(field.key, next ?? "")}
-                                items={selectOptions(field, props.modelValue.originals[field.key]).map((option) => ({ title: humanizeOption(option), value: option }))}
+                                items={selectOptions(field, draft.originals[field.key]).map((option) => ({ title: humanizeOption(option), value: option }))}
                                 clearable={!field.required && !props.readOnly}
                                 density="compact"
                                 hideDetails
@@ -192,9 +227,11 @@ export const PlatformSettingTypedEditor = defineComponent({
         };
 
         return (): VNodeChild => {
+            // Structural controls re-render through this ref; text fields never bump it.
+            void renderVersion.value;
             const def = props.def;
-            const errors = validateSettingForm(def, props.modelValue);
-            const extrasCount = Object.keys(props.modelValue.extras).length;
+            const errors = validateSettingForm(def, draft);
+            const extrasCount = Object.keys(draft.extras).length;
             const query = props.query.trim().toLowerCase();
             const visibleFields = (def?.fields ?? []).filter((field) => {
                 if (!query) return true;
@@ -223,15 +260,19 @@ export const PlatformSettingTypedEditor = defineComponent({
                                     {t(group)}
                                 </div>
                             )}
-                            {fields.map((field) => {
+                            {renderVersion.value >= 0 ? fields.map((field) => {
                                 const found = errors.find((entry) => entry.field === field.key);
                                 const errorText = found ? t(SETTING_ERROR_MESSAGES[found.code]) : "";
+                                // Build the control once, outside the FormField slot. A slot body that
+                                // reads the reactive model is re-evaluated on every keystroke, which
+                                // recreates the input and drops focus after the first character.
+                                const content = control(field, errorText);
                                 return (
                                     <FormField key={field.key} label={t(field.label)} hint={t(field.hint)} error={errorText} required={field.required === true && !props.readOnly}>
-                                        <div>{control(field, errorText)}</div>
+                                        <div>{content}</div>
                                     </FormField>
                                 );
-                            })}
+                            }) : null}
                         </div>
                     ))}
                     {visibleFields.length === 0 && query && (
@@ -240,7 +281,7 @@ export const PlatformSettingTypedEditor = defineComponent({
                     {(!def || def.fields.length === 0 || extrasCount > 0) && (
                         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                             {def && def.fields.length > 0 && <span style={{ fontSize: "13px", fontWeight: 500 }}>{t("Other fields")}</span>}
-                            <StructuredValueEditor modelValue={props.modelValue.extras} onUpdate:modelValue={setExtras} ariaLabel={t("Setting value")} lockStructure={props.readOnly} />
+                            <StructuredValueEditor modelValue={draft.extras} onUpdate:modelValue={setExtras} ariaLabel={t("Setting value")} lockStructure={props.readOnly} />
                         </div>
                     )}
                 </div>

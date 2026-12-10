@@ -146,6 +146,10 @@ pub struct Config {
 
     pub redis_url: Option<String>,
     pub redis_cli_bin: String,
+    /// Deadline for a single `redis-cli` snapshot/transfer command (`REDIS_BACKUP_TIMEOUT_MS`).
+    pub redis_timeout_ms: u64,
+    /// A background save older than this is treated as stuck (`REDIS_BGSAVE_STUCK_SECONDS`).
+    pub redis_bgsave_stuck_seconds: u64,
 
     pub object_storage_daemon_url: Option<String>,
     pub object_storage_allow_insecure_http: bool,
@@ -539,6 +543,16 @@ impl Config {
             ),
             redis_url: reader.optional("REDIS_URL"),
             redis_cli_bin: reader.non_empty("REDIS_CLI_BIN", "redis-cli"),
+            // A stuck BGSAVE made `redis-cli --rdb` block until the generic 30-minute command
+            // deadline. Redis snapshots are small and must fail fast with an actionable message.
+            redis_timeout_ms: guarded!(
+                120_000,
+                reader.u64("REDIS_BACKUP_TIMEOUT_MS", 120_000, 5_000, 3_600_000)
+            ),
+            redis_bgsave_stuck_seconds: guarded!(
+                60,
+                reader.u64("REDIS_BGSAVE_STUCK_SECONDS", 60, 5, 3_600)
+            ),
             object_storage_daemon_url,
             object_storage_allow_insecure_http: guarded!(
                 false,
@@ -923,6 +937,22 @@ mod tests {
         assert_eq!(config.barman_audit_server, config.pg_audit_db_name);
         assert!(!is_audit_dedicated_cluster(&config));
         assert_eq!(cluster_topology(&config), "shared-audit");
+    }
+
+    #[test]
+    fn redis_snapshot_deadlines_are_bounded() {
+        let config = Config::from_env(&base_env()).expect("config");
+        assert_eq!(config.redis_timeout_ms, 120_000);
+        assert_eq!(config.redis_bgsave_stuck_seconds, 60);
+
+        let tuned = Config::from_env(
+            &base_env()
+                .with_value("REDIS_BACKUP_TIMEOUT_MS", "45000")
+                .with_value("REDIS_BGSAVE_STUCK_SECONDS", "15"),
+        )
+        .expect("config");
+        assert_eq!(tuned.redis_timeout_ms, 45_000);
+        assert_eq!(tuned.redis_bgsave_stuck_seconds, 15);
     }
 
     #[test]
