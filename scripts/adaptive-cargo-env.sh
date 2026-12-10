@@ -8,7 +8,13 @@
 # can exhaust a small WSL/CI machine. This script caps rustc jobs by available memory, degrades
 # to thin LTO / 16 codegen units on low-memory hosts, and reports safe portal-build concurrency.
 # Explicit CARGO_BUILD_JOBS / CARGO_PROFILE_RELEASE_* values win.
+#
+# Set PGCTL_BUILD_PROFILE=fast-deploy for `pgctl up --fast`: the fast-deploy profile uses
+# opt-level=0, no LTO and incremental builds, so a rustc job needs ~1 GiB instead of ~2 GiB and
+# the safe parallelism roughly doubles on 4-8 GiB laptops.
 set -euo pipefail
+
+profile="${PGCTL_BUILD_PROFILE:-release}"
 
 mem_kb="${PGCTL_MEM_AVAILABLE_KB:-}"
 if [ -z "${mem_kb}" ]; then
@@ -28,8 +34,13 @@ case "${cpus}" in
 esac
 [ "${cpus}" -ge 1 ] || cpus=1
 
-# rustc/linker need roughly 2 GiB per concurrent job at this workspace's release profile.
-jobs=$((mem_kb / 2097152))
+if [ "${profile}" = "fast-deploy" ]; then
+  # opt-level=0 + no LTO + incremental: ~1 GiB per rustc job.
+  jobs=$((mem_kb / 1048576))
+else
+  # rustc/linker need roughly 2 GiB per concurrent job at the workspace's release profile.
+  jobs=$((mem_kb / 2097152))
+fi
 [ "${jobs}" -ge 1 ] || jobs=1
 [ "${jobs}" -le "${cpus}" ] || jobs="${cpus}"
 
@@ -37,18 +48,25 @@ if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
   echo "export CARGO_BUILD_JOBS=${jobs}"
 fi
 
-# Below ~12 GiB available, fat LTO + codegen-units=1 is the main OOM risk.
-if [ "${mem_kb}" -lt 12582912 ]; then
-  if [ -z "${CARGO_PROFILE_RELEASE_LTO:-}" ]; then
-    echo "export CARGO_PROFILE_RELEASE_LTO=thin"
+if [ "${profile}" = "fast-deploy" ]; then
+  # The named profile already pins opt-level=0, debug=0, lto=false, codegen-units=256 and
+  # incremental=true. Cargo ignores `CARGO_PROFILE_RELEASE_*` overrides for it, so do not emit
+  # any. `pgctl` sets CARGO_INCREMENTAL itself for the Rust fast-deploy build.
+  :
+else
+  # Below ~12 GiB available, fat LTO + codegen-units=1 is the main OOM risk.
+  if [ "${mem_kb}" -lt 12582912 ]; then
+    if [ -z "${CARGO_PROFILE_RELEASE_LTO:-}" ]; then
+      echo "export CARGO_PROFILE_RELEASE_LTO=thin"
+    fi
+    if [ -z "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" ]; then
+      echo "export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+    fi
   fi
-  if [ -z "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" ]; then
-    echo "export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+  # The deploy strips the binaries anyway; line tables only slow the link and enlarge the cache.
+  if [ -z "${CARGO_PROFILE_RELEASE_DEBUG:-}" ]; then
+    echo "export CARGO_PROFILE_RELEASE_DEBUG=0"
   fi
-fi
-# The deploy strips the binaries anyway; line tables only slow the link and enlarge the cache.
-if [ -z "${CARGO_PROFILE_RELEASE_DEBUG:-}" ]; then
-  echo "export CARGO_PROFILE_RELEASE_DEBUG=0"
 fi
 
 # Each Vite/rolldown portal build can use ~3 GiB. This is an upper bound, not a target.
@@ -61,7 +79,12 @@ echo "export PGCTL_PORTAL_BUILD_PARALLEL=${portal}"
 # 2 GiB safety margin actually fit in available memory. `jobs` and `portal` are upper bounds, so
 # comparing them separately to `mem_kb` is not enough; a 16 GiB runner would otherwise overlap
 # eight rustc jobs with five Vite builds and invite an OOM kill.
-overlap_budget_kb=$(( jobs * 2097152 + portal * 3145728 + 2097152 ))
+if [ "${profile}" = "fast-deploy" ]; then
+  per_job_kb=1048576
+else
+  per_job_kb=2097152
+fi
+overlap_budget_kb=$(( jobs * per_job_kb + portal * 3145728 + 2097152 ))
 if [ "${mem_kb}" -lt "${overlap_budget_kb}" ]; then
   echo "export PGCTL_BUILD_CONCURRENT=0"
 else

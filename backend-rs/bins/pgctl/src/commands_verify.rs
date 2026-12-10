@@ -180,6 +180,31 @@ pub fn verify_fleet_with_secrets(
     sudo_password_env: &str,
     probe_metrics: bool,
 ) -> Result<VerifyReport, String> {
+    verify_fleet_with_secrets_timeout(
+        config,
+        plan,
+        checks,
+        known_hosts,
+        secrets,
+        sudo_password_env,
+        probe_metrics,
+        DEFAULT_VERIFY_TIMEOUT,
+    )
+}
+
+/// Same as [`verify_fleet_with_secrets`] with an explicit per-check timeout. `--fast` uses a
+/// shorter 10 s smoke timeout.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_fleet_with_secrets_timeout(
+    config: &PgctlConfig,
+    plan: &Plan,
+    checks: &[VerificationCheck],
+    known_hosts: &mut KnownHosts,
+    secrets: Option<&crate::secrets::SecretMap>,
+    sudo_password_env: &str,
+    probe_metrics: bool,
+    timeout: Duration,
+) -> Result<VerifyReport, String> {
     let mut by_host: BTreeMap<String, Vec<&VerificationCheck>> = BTreeMap::new();
     for check in checks {
         by_host.entry(check.host.clone()).or_default().push(check);
@@ -200,6 +225,7 @@ pub fn verify_fleet_with_secrets(
             &host_checks,
             probe_metrics,
             true,
+            timeout,
         );
         if transport_failed {
             // A dropped/slow SSH session is not a service failure. Reconnect once and retry the
@@ -216,6 +242,7 @@ pub fn verify_fleet_with_secrets(
                 &host_checks,
                 probe_metrics,
                 false,
+                timeout,
             );
             let _ = retry.close();
             outcomes.extend(retry_outcomes);
@@ -253,11 +280,13 @@ pub fn verify_host_with_runner(
         host_checks,
         probe_metrics,
         false,
+        DEFAULT_VERIFY_TIMEOUT,
     )
     .0
 }
 
 /// Run checks, optionally stopping at the first transport error so the caller can reconnect.
+#[allow(clippy::too_many_arguments)]
 fn verify_host_with_runner_mode(
     runner: &mut RemoteRunner,
     config: &PgctlConfig,
@@ -266,6 +295,7 @@ fn verify_host_with_runner_mode(
     host_checks: &[&VerificationCheck],
     probe_metrics: bool,
     fail_fast_on_transport: bool,
+    timeout: Duration,
 ) -> (Vec<CheckOutcome>, bool) {
     let mut outcomes = Vec::new();
     let mut transport_failed = false;
@@ -279,9 +309,9 @@ fn verify_host_with_runner_mode(
         let needs_privilege = matches!(check.kind, CheckKind::MtlsHealth)
             || (matches!(check.kind, CheckKind::TcpConnect) && is_postgres_service(&check.service));
         let cmd_result = if needs_privilege {
-            runner.run_privileged(&script, DEFAULT_VERIFY_TIMEOUT)
+            runner.run_privileged(&script, timeout)
         } else {
-            runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT)
+            runner.run_script(&script, timeout)
         };
         let outcome = match cmd_result {
             Ok(out) if out.success() => {
@@ -343,7 +373,7 @@ fn verify_host_with_runner_mode(
                     "curl -fsS --max-time 5 {} | head -n 5",
                     shell_quote(&metrics_url)
                 );
-                let outcome = match runner.run_script(&script, DEFAULT_VERIFY_TIMEOUT) {
+                let outcome = match runner.run_script(&script, timeout) {
                     Ok(out) if out.success() => CheckOutcome {
                         name: format!("{}.metrics", svc.name),
                         service: svc.name.clone(),

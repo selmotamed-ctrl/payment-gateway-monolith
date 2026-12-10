@@ -14,22 +14,70 @@ When QUICK CHANGE is active, every assistant response starts with:
 Mode: QUICK CHANGE
 ```
 
-### What QUICK CHANGE skips
+### Quick does not mean sloppy
 
-- broad unit/integration/e2e suites, `cargo test --workspace`, Vitest/Playwright runs;
-- `cargo clippy`, full workspace typechecks, lint gates, UI audit and icon gates;
+QUICK CHANGE writes the same clean, production-grade code and clean, focused tests as FULL mode. It never relaxes an invariant to move faster:
+
+- PostgreSQL 18 only (`sqlx` + `core-rs migrate`);
+- money is `Decimal`/`rust_decimal`/`NUMERIC(18,4)`, never floating point;
+- sensitive actions use server-side maker-checker with maker ≠ checker;
+- `core-rs` enforces authorities; edge and UI checks stay advisory;
+- edges never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another host's client key;
+- ledger, outbox and audit writes for critical paths stay atomic;
+- no secrets, ciphertext, AML-confidential data or master keys in logs;
+- English/Arabic catalogues stay in sync for user-facing text;
+- all spreadsheet exports use the shared XLSX pipeline;
+- **every** `@pg/ui` governance rule applies (no raw controls, no ad-hoc container padding, no clipped floating overlays, new primitives documented in `packages/ui/CATALOG.md` first).
+
+### Batch writes, then verify once
+
+Finish **every** code edit, documentation change and new/updated test file before running any build, typecheck, compile or test command. Never interleave verification between edits.
+
+After all edits are complete, run **only** the bare-minimum row(s) below for the touched area — once. Never run broad workspace commands in QUICK CHANGE.
+
+| Area touched | Bare-minimum compile / typecheck | Bare-minimum test command | Deferred to `/full` |
+| :--- | :--- | :--- | :--- |
+| Rust crate (`backend-rs/crates/<pkg>`) | `cargo check -p <pkg> --tests` | `cargo nextest run -p <pkg> -E 'test(<filter>)'` (fallback `cargo test -p <pkg> <filter> -- --nocapture`) | `cargo fmt --check`, `cargo clippy --workspace`, `cargo test --workspace`, golden-vector manifest |
+| Rust binary (`backend-rs/bins/<bin>`) | `cargo check -p <bin> --tests` | `cargo nextest run -p <bin> -E 'test(<filter>)'` | Full workspace tests, `migrate lint`, `routes check` |
+| SQL migration (`backend-rs/db/**`) | `cargo check -p core-rs` | `cargo run -p core-rs -- migrate lint` (only when migration files changed) | Full live-DB migration / rollback suite |
+| Frontend portal (`*-front/`) | `bun run build:fast` in the touched portal | `bun test <touched-test-file>` or `npx vitest run <touched-test-file>` | `vue-tsc --build`, `ui:audit`, `ui:icons:check`, Playwright E2E |
+| Shared UI (`packages/ui/`) | `bun run typecheck` (scoped to `packages/ui`) | `bun test <touched-test-file>` in `packages/ui` | Cross-portal builds, `ui:audit`, `ui:icons:check` |
+| `uat-studio/` or `companion-app/` | `bun run build` in the touched package | `bun test <touched-test-file>` | Full package test suite, `content:check` |
+| OpenCode / deploy scripts | `bash -n <script>` / `cargo check -p pgctl --tests` | Targeted `pgctl` unit test(s) or `bun test tests/unit/deploy-launcher.test.ts` | Full `tests/unit/` suite, `project-design/build.ts --check` |
+
+QUICK CHANGE also skips, and records as deferred for `/full`:
+
+- broad unit/integration/e2e suites and every workspace-wide Vitest/Playwright run;
+- `cargo fmt --check`, `cargo clippy`, full workspace typechecks, lint gates, UI audit and icon gates;
 - benchmarks, stress runs and benchmark reports;
 - `project-design` regeneration, `project-design/parts/**` edits and `project-design/TRACKER.md` entries, unless the user asks;
 - committing (`git commit`) and deploying (`deploy.sh` / `pgctl`), unless the user explicitly instructs it.
 
-### What QUICK CHANGE still does
+### Deploy mode prompt: fast vs regular
 
-- read only the relevant code and make a focused, safe, production-grade change (no shortcuts that weaken security, validation, error handling, or data integrity);
-- keep all non-negotiable invariants and `@pg/ui` rules in `AGENTS.md` (PostgreSQL 18 only, `Decimal`/`rust_decimal`/`NUMERIC(18,4)` money, server-side maker-checker, `core-rs` authority enforcement, edge isolation, atomic ledger/outbox/audit writes, no secrets/ciphertext/AML-confidential data in logs, English/Arabic text for new UI strings, shared XLSX pipeline, no forbidden raw HTML controls);
-- **finish every write first, then verify once at the end.** Complete all code edits, documentation changes and new test files (written, not run) before executing anything. Do not interleave per-file or per-edit compiles, typechecks, builds or test runs; if a compile/build check is justified, run the single smallest one for the touched crate/package only after implementation is finished. Tests written during a quick change are handed to the later `/full` sweep, never executed here;
-- document the change as quick by appending a concise one-line entry to `.opencode/quick-changes.md` (date, summary, files, end-of-implementation build check run, deferred checks/tests/docs) so the next `/full` sweep covers further tests and checks;
-- **do not commit or deploy unless explicitly instructed** — if the user instructs a commit and/or deploy, carry it out (and report the deploy result plus one health check);
-- end concisely with what changed, the end-of-implementation compile/build check result, and the deferred checks for the later `/full` batch.
+Do not commit or deploy unless explicitly instructed. When the user asks to deploy to a target environment in QUICK CHANGE and has not already specified **fast** or **regular**, pause and ask:
+
+> **Deploy mode for `<target-env>`:**
+>
+> 1. **Fast deploy (development)** — skips production optimizations, uses `[profile.fast-deploy]`, unminified portal builds, delta upload, parallel restart and a fast smoke check (non-production only).
+> 2. **Regular deploy** — full production-grade 16-stage `pgctl up` release pipeline.
+>
+> Which mode should I use?
+
+The exact commands are:
+
+- Fast: `./deploy/deploy.sh <env> --fast --yes` (or `./scripts/deploy-localhost.sh --fast`)
+- Regular: `./deploy/deploy.sh <env> --yes` (or `./scripts/deploy-localhost.sh`)
+
+Report the selected mode, elapsed time, changed tiers, and the smoke/health result.
+
+### Production guardrail
+
+Before asking or executing, inspect the target `.env` / `pgctl.toml` for `ENVIRONMENT=production` (or `environment = "production"`). A production target **must never** be offered or run with `--fast`: `pgctl` hard-refuses fast deploys on production even with `--i-know-what-i-am-doing`. Inform the user that production targets only permit a regular deploy and ask for confirmation before running it.
+
+### Logging and exit
+
+- Append one concise entry per quick change to `.opencode/quick-changes.md` using the documented format (date, summary, files, targeted verification command run, deploy mode, deferred checks) so the next `/full` sweep covers everything that was deferred.
+- End concisely with what changed, the bare-minimum check/test result, the deploy result (if a deploy was requested), and the deferred checks. Do not narrate skipped checks.
 
 FULL mode resumes when the user says "full mode", "do the full checks", or runs `/full`; a new session without one of the QUICK triggers is also FULL.
-

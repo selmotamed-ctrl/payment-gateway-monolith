@@ -3,8 +3,8 @@ id: deploy.engine-audit
 title: Deployment Engine Audit and Optimization
 status: partial
 confidence: medium
-last_verified: 2026-12-05
-verified_against: rust-deploy-engine-pgctl-v3+working-tree
+last_verified: 2026-12-10
+verified_against: quick-mode-and-fast-deploy-engine-2026-12-10
 code:
   - backend-rs/bins/pgctl/src/**
   - backend-rs/crates/pg-deploy-config/src/**
@@ -23,6 +23,10 @@ tests:
   - backend-rs/crates/pg-deploy-plan/src/fake_rails.rs
   - tests/unit/fresh-deploy-workflow.test.ts
   - tests/unit/adaptive-cargo-env.test.ts
+  - tests/unit/deploy-launcher.test.ts
+  - backend-rs/bins/pgctl/src/fast_deploy.rs
+  - backend-rs/bins/pgctl/src/fast_scope.rs
+  - backend-rs/bins/pgctl/src/ssh/pool.rs
 gaps:
   - The cross-module TLS path contract is not yet enforced by a preflight lint; Redis was fixed, other materials may still drift.
   - Multi-host audit/log authentication now admits the shared-primary owner/writer roles; dedicated writer leaves and per-connection `verify-full` are not wired.
@@ -193,11 +197,18 @@ Fixed fail-closed:
 
 ### Phase 2 — speed
 
-- Keep the Rust build cache across failed deploys; add a content-addressed build cache for untouched crates.
-- Build the portal matrix in parallel on separate runners when the selected runner is small, or on one large runner when memory permits.
-- Parallelize independent host operations (`--parallel`) and keep stateful stages serialized.
+Implemented (2026-12-10, `pgctl up --fast`):
+
+- Content-addressed changed-target scope: `git diff <last-fast-sha>..HEAD` plus `git status --porcelain -uall`, mapped through `cargo metadata` reverse dependencies; unreadable/unknown changes fall back to every release binary.
+- Isolated `[profile.fast-deploy]` (`target/fast-deploy/`, opt-level 0, no LTO, incremental) with ~1 GiB/job adaptive sizing; release/dev caches stay warm.
+- Parallel mode-keyed portal builds (`build:fast`, no `vue-tsc`, unminified) and optional Rust+portal overlap when memory permits.
+- Pooled SSH sessions per host, cached 24 h telemetry, one batched preflight probe, hard-linked release trees, chunked `zstd -1` delta uploads, hash-skipped service installs, migration-hash stage skipping, direct parallel restarts, filtered 10 s smoke verification and a skipped watch window.
+- `deploy/deploy.sh` skips a needless `pgctl` rebuild; `scripts/deploy-localhost.sh --fast` runs the local stack on fast binaries.
+
+Remaining:
+
 - Add per-stage timing budgets and fail/warn when a stage regresses beyond its budget.
-- Preflight the target's OS/package manager and resource plan before uploading a release.
+- Preflight the target's OS/package manager and resource plan before uploading a release (the fast path reuses telemetry; the regular path already probes).
 
 ### Phase 3 — adaptivity
 

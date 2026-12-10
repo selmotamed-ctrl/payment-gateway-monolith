@@ -29,6 +29,8 @@ mod credential_upload;
 mod cutover;
 mod db_urls;
 mod deploy_remote;
+mod fast_deploy;
+mod fast_scope;
 mod lab;
 mod orchestrate;
 mod pki;

@@ -1,7 +1,8 @@
 # Single-host test-server deployment (102.203.203.96)
 
 Status: updated and verified on 2026-12-09 (`v0.1.0-831dcebc`, schema 48,
-73 migrations). This is a **test** environment and is not production-safe.
+73 migrations); the `--fast` development redeploy path was added on 2026-12-10. This is a
+**test** environment and is not production-safe.
 
 The stack is deployed by `pgctl up` from one `.env` document; the old PM2/`pg-local-stack`
 layout is retired. The current host runs every tier, including the parallel Sandbox plane.
@@ -94,6 +95,38 @@ PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.testserver.env \
 
 Use `--skip-build` when the Rust binaries and portal `dist/` directories are already current.
 `--only=admin,merchant,portals,nginx` deploys only the portals/edge vhosts.
+
+### Fast redeploy (development only)
+
+For rapid iteration on this test box, `--fast` compiles only the changed release binaries and
+portals, skips unchanged infrastructure/storage/unit/migration stages, delta-uploads with
+`zstd -1`, restarts the changed units directly and runs a filtered 10 s smoke check:
+
+```bash
+# Changed tiers only (git diff + working-tree scope), no pre-migration backup/watch
+./deploy/deploy.sh deploy/deploy.testserver.env --fast --accept-new-host-keys --yes
+
+# Force every enabled tier (still fast compilation/upload/activation, no archive/SBOM)
+./deploy/deploy.sh deploy/deploy.testserver.env --fast --no-auto-scope --yes
+
+# Also re-run the idempotent seeding
+./deploy/deploy.sh deploy/deploy.testserver.env --fast --with-seed --yes
+
+# Promotion back to production-optimized artifacts
+./deploy/deploy.sh deploy/deploy.testserver.env --update --accept-new-host-keys --yes
+```
+
+Rules and expectations:
+
+- The first `--fast` run after a regular deploy has no baseline and builds every enabled role once;
+  it then records `.pgctl-state/pg-testserver/fast-deploy-state.json`.
+- `--fast` is refused on production and with `--fresh`/`--force-fresh`/`--rotate-certs`; run a
+  regular deploy for initial provisioning or PKI rotation.
+- A host whose `/var/lib/pgctl/state.json` was never bootstrapped is refused.
+- `pgctl status --env deploy/deploy.testserver.env` shows `[FAST-DEV]` while the target runs
+  fast-deploy artifacts; the next regular deploy removes the badge.
+- `--fast-include-infra` re-runs bootstrap/firewall/storage/aux/nginx even when the config hash is
+  unchanged (for example after a host-package change).
 
 ## Sandbox plane
 

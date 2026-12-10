@@ -59,4 +59,14 @@ describe("adaptive cargo environment", () => {
     expect(output).not.toContain("export CARGO_BUILD_JOBS=");
     expect(output).not.toContain("export CARGO_PROFILE_RELEASE_LTO=");
   });
+
+  test("the fast-deploy profile sizes jobs at ~1 GiB and skips release overrides", () => {
+    const output = runScript(4 * 1024 * 1024, 8, {
+      PGCTL_BUILD_PROFILE: "fast-deploy",
+    });
+    expect(output).toContain("export CARGO_BUILD_JOBS=4");
+    expect(output).not.toContain("CARGO_PROFILE_RELEASE_LTO");
+    expect(output).not.toContain("CARGO_PROFILE_RELEASE_CODEGEN_UNITS");
+    expect(output).toContain("export PGCTL_BUILD_CONCURRENT=0");
+  });
 });

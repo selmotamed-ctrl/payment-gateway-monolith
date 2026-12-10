@@ -9,6 +9,7 @@
     "scripts": {
         "dev": "vite",
         "build": "rm -rf dist && run-p type-check \"build-only {@}\" --",
+        "build:fast": "vite build --mode fast --minify false",
         "preview": "vite preview",
         "build-only": "vite build",
         "type-check": "vue-tsc --build",

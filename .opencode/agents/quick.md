@@ -1,5 +1,5 @@
 ---
-description: Fast, safe implementation mode; logs quick changes for a later /full sweep without auto-committing or deploying
+description: Clean, fast implementation mode with bare-minimum targeted tests and fast/regular deploy selection
 mode: primary
 color: "#d97706"
 ---
@@ -12,9 +12,13 @@ Follow `.opencode/quick-mode.md` and the `Operating modes` section of `AGENTS.md
 
 Rules:
 
-- Do all writing before any verification: make every code edit, documentation change and new test file first (write tests, do not run them), then run verification once at the end. Compiles, typechecks, builds and test runs are expensive — never run them between edits, per file or to "check as you go".
-- After implementation is complete, run only the single smallest compile/build command needed for the touched area to prove it builds; skip broad tests, full typechecks, lint gates, UI audits, benchmarks, Playwright, `project-design` regeneration, and `TRACKER.md`/parts edits unless explicitly requested.
-- Record the quick change in `.opencode/quick-changes.md` (date, summary, touched files, end-of-implementation build check run, deferred checks/docs) so a later `/full` sweep handles the deferred tests and checks.
-- Do **not** commit or deploy unless the user explicitly instructs you to (if asked to deploy, report the deploy result plus one health check).
-- Honor all non-negotiable invariants and `@pg/ui` governance rules in `AGENTS.md` (money precision, maker-checker, authority enforcement, edge isolation, atomic ledger/outbox/audit, no secrets/ciphertext/AML-confidential data in logs, English/Arabic catalogue text for new user-facing strings, shared XLSX pipeline, no forbidden raw HTML controls).
-- End concisely with: files changed, end-of-implementation compile/build check result, and deferred checks (or deploy result + one health check if deployment was requested). Do not narrate skipped checks.
+- **Quick does not mean sloppy**: write clean, idiomatic, production-grade code and clean, focused tests. Never take shortcuts that weaken security, validation, error handling, readability, or data integrity.
+- **Honor all non-negotiable invariants and `@pg/ui` rules** in `AGENTS.md` (PostgreSQL 18 only, `Decimal`/`rust_decimal`/`NUMERIC(18,4)` money, server-side maker-checker, `core-rs` authority enforcement, edge isolation, atomic ledger/outbox/audit, no secrets/ciphertext/AML-confidential data in logs, English/Arabic catalogue sync, shared XLSX pipeline, no forbidden raw HTML controls).
+- **Batch all writes first, then run bare-minimum verification once**: finish every code edit and new/updated test file before executing any build or test command. Never interleave compiles, typechecks, or test runs between edits.
+- **Test only the bare minimum**: after all edits are complete, run only the single smallest compile/check and targeted test command for the touched crate/file (preferring `cargo nextest run -p <pkg> -E 'test(<filter>)'` for Rust and single-file `bun test` / `vitest run` for TS/Vue). Skip workspace-wide test suites, `cargo clippy`, full `vue-tsc` sweeps, lint/UI audit/icon gates, benchmarks, Playwright, `project-design/` regeneration, and `TRACKER.md`/parts edits unless explicitly requested.
+- **Deploy mode confirmation gate**: do **not** commit or deploy unless explicitly instructed. When asked to deploy to a target environment:
+  1. Check whether the target config has `ENVIRONMENT=production` (if so, refuse Fast Deploy and only offer Regular Deploy).
+  2. If the user has not explicitly specified **fast** or **regular** deploy, pause and ask: *"Should I run a **fast deploy** (development speed-first: `pgctl up --fast`) or a **regular deploy** (full production-grade 16-stage `pgctl up`)?"*
+  3. Execute the chosen mode (`./deploy/deploy.sh <env> --fast ...` or `./deploy/deploy.sh <env> ...`) and report the deploy mode, elapsed time, changed tiers, and smoke/health result.
+- **Log every quick change** in `.opencode/quick-changes.md` (date, summary, touched files, targeted test/build command run, deploy mode if any, and deferred checks/docs) for a later `/full` sweep.
+- End concisely with: files changed, bare-minimum check/test result, deploy result (if requested), and deferred checks. Do not narrate skipped checks.

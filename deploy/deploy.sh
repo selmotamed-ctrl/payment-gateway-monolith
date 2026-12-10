@@ -12,6 +12,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # Size rustc by the current machine's available memory. Fat LTO + one codegen unit can OOM a
 # small WSL/CI host; this exports CARGO_BUILD_JOBS and a low-memory thin-LTO profile.
+# (`pgctl` sizes its own --profile fast-deploy builds separately; this launcher only builds the
+# release control binary.)
 if [ -f "${REPO_ROOT}/scripts/adaptive-cargo-env.sh" ]; then
   eval "$(bash "${REPO_ROOT}/scripts/adaptive-cargo-env.sh")"
 fi
@@ -53,18 +55,41 @@ fi
 
 PGCTL_BIN="${PGCTL_BIN:-}"
 if [ -z "${PGCTL_BIN}" ]; then
+  CANDIDATE="${REPO_ROOT}/backend-rs/target/release/pgctl"
   if [ "${PGCTL_SKIP_BOOTSTRAP:-0}" = "1" ]; then
     # The caller promised a prebuilt release; do not silently fall back to an older PATH binary.
-    PGCTL_BIN="${REPO_ROOT}/backend-rs/target/release/pgctl"
+    PGCTL_BIN="${CANDIDATE}"
     if [ ! -x "${PGCTL_BIN}" ]; then
       echo "error: PGCTL_SKIP_BOOTSTRAP=1 but ${PGCTL_BIN} is missing" >&2
       exit 3
     fi
   elif command -v cargo >/dev/null 2>&1; then
-    echo "building pgctl release binary..." >&2
-    # Keep the launcher output focused: only errors matter here (the orchestrator reports stages).
-    (cd "${REPO_ROOT}/backend-rs" && cargo build --quiet --release --locked -p pgctl) >&2
-    PGCTL_BIN="${REPO_ROOT}/backend-rs/target/release/pgctl"
+    # Skip a needless release compile when the binary is newer than every control-plane source
+    # (pgctl, pg-deploy-config, pg-deploy-plan, the workspace manifest/lockfile and toolchain).
+    # `PGCTL_REBUILD_CLI=1` forces a rebuild.
+    NEED_REBUILD=0
+    if [ "${PGCTL_REBUILD_CLI:-0}" = "1" ] || [ ! -x "${CANDIDATE}" ]; then
+      NEED_REBUILD=1
+    else
+      for watch in \
+        "${REPO_ROOT}/backend-rs/bins/pgctl" \
+        "${REPO_ROOT}/backend-rs/crates/pg-deploy-config" \
+        "${REPO_ROOT}/backend-rs/crates/pg-deploy-plan" \
+        "${REPO_ROOT}/backend-rs/Cargo.toml" \
+        "${REPO_ROOT}/backend-rs/Cargo.lock" \
+        "${REPO_ROOT}/backend-rs/rust-toolchain.toml"; do
+        if [ -e "${watch}" ] && [ -n "$(find "${watch}" -newer "${CANDIDATE}" -print -quit 2>/dev/null)" ]; then
+          NEED_REBUILD=1
+          break
+        fi
+      done
+    fi
+    if [ "${NEED_REBUILD}" = "1" ]; then
+      echo "building pgctl release binary..." >&2
+      # Keep the launcher output focused: only errors matter here (the orchestrator reports stages).
+      (cd "${REPO_ROOT}/backend-rs" && cargo build --quiet --release --locked -p pgctl) >&2
+    fi
+    PGCTL_BIN="${CANDIDATE}"
   elif [ -x "${REPO_ROOT}/backend-rs/target/release/pgctl" ]; then
     PGCTL_BIN="${REPO_ROOT}/backend-rs/target/release/pgctl"
   elif command -v pgctl >/dev/null 2>&1; then

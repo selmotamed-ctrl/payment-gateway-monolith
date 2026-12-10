@@ -189,6 +189,40 @@ incremental = false
 opt-level = 1
 debug = 1
 
+# Fast development deployment profile (`pgctl up --fast`).
+# Isolated under `backend-rs/target/fast-deploy/` so regular `--release` and `dev` caches stay warm.
+# Strictly forbidden for production environments (enforced by `pgctl`).
+[profile.fast-deploy]
+inherits = "dev"
+opt-level = 0
+debug = 0
+lto = false
+codegen-units = 256
+incremental = true
+overflow-checks = false
+panic = "unwind"   # Preserves AD-10: a single request panic must not crash the payment process.
+strip = "none"
+
+# Optimize only CPU-bound crypto/compression dependencies once into target/fast-deploy/deps so
+# login (bcrypt), mTLS (ring/rsa), vault (aes-gcm) and HTTP compression stay responsive at runtime
+# without slowing cold builds of every workspace crate or incremental edits.
+[profile.fast-deploy.package.bcrypt]
+opt-level = 2
+[profile.fast-deploy.package.aes-gcm]
+opt-level = 2
+[profile.fast-deploy.package.rsa]
+opt-level = 2
+[profile.fast-deploy.package.ring]
+opt-level = 2
+[profile.fast-deploy.package.sha2]
+opt-level = 2
+[profile.fast-deploy.package.ed25519-dalek]
+opt-level = 2
+[profile.fast-deploy.package.brotli]
+opt-level = 2
+[profile.fast-deploy.package.flate2]
+opt-level = 2
+
 # A single request must fail, not a payment process (AD-10); tests use unwinding anyway.
 [profile.test]
 panic = "unwind"

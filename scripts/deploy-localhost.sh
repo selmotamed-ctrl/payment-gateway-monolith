@@ -5,6 +5,12 @@
 # Provisions PostgreSQL 18 migrations, seeds reference data / dev users / Fake Rails catalog
 # with `core-rs`, generates dev mTLS certificates with `pgctl pki dev`, builds the four SPAs,
 # and starts the Rust backend stack via `pgctl local up --profile full` + portal previews.
+# Usage: ./scripts/deploy-localhost.sh [--fast] [--reseed]
+#
+# `--fast` builds the backend with `[profile.fast-deploy]` (target/fast-deploy) and the portals
+# with `bun run build:fast` (no `vue-tsc`, unminified Vite), and launches `pgctl local up`
+# against those binaries. `--reseed` forces the base/dev/Fake Rails seeds even when the local
+# `.seeded` marker exists.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,6 +20,24 @@ SECRETS_FILE="${LOCAL_SECRETS_FILE:-$LOCAL/secrets.env}"
 PGCTL_TOML="${PGCTL_CONFIG:-$LOCAL/pgctl.localhost.toml}"
 LOGS="$LOCAL/logs"
 PIDS="$LOCAL/pids"
+SEED_MARKER="$LOCAL/.seeded"
+FAST=0
+RESEED=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST=1 ;;
+    --reseed) RESEED=1 ;;
+    -h|--help)
+      echo "usage: $0 [--fast] [--reseed]" >&2
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $arg" >&2
+      echo "usage: $0 [--fast] [--reseed]" >&2
+      exit 2
+      ;;
+  esac
+done
 umask 077
 mkdir -p "$LOCAL/fake-rails-data" "$LOGS" "$PIDS" "$CERTS"
 
@@ -66,23 +90,71 @@ export DATABASE_URL
 grep -q '^DATABASE_URL=' "$SECRETS_FILE" || printf 'DATABASE_URL=%q\n' "$DATABASE_URL" >> "$SECRETS_FILE"
 
 step "Building Rust workspace binaries"
-(cd "$ROOT/backend-rs" && cargo build --release -p core-rs -p admin-edge -p merchant-edge -p checkout-edge -p fake-rails-rs -p object-storage-daemon-rs -p pgctl)
-CORE_BIN="$ROOT/backend-rs/target/release/core-rs"
-PGCTL_BIN="$ROOT/backend-rs/target/release/pgctl"
+if [[ "$FAST" = "1" ]]; then
+  if [[ -f "$ROOT/scripts/adaptive-cargo-env.sh" ]]; then
+    eval "$(PGCTL_BUILD_PROFILE=fast-deploy bash "$ROOT/scripts/adaptive-cargo-env.sh")"
+  fi
+  (cd "$ROOT/backend-rs" && cargo build --profile fast-deploy -p core-rs -p admin-edge -p merchant-edge -p checkout-edge -p fake-rails-rs -p object-storage-daemon-rs -p backup-daemon-rs -p wal-fetch -p pgctl)
+  BIN_DIR="$ROOT/backend-rs/target/fast-deploy"
+else
+  # Release builds can OOM a small workstation; reuse the shared adaptive sizing helper.
+  if [[ -f "$ROOT/scripts/adaptive-cargo-env.sh" ]]; then
+    eval "$(bash "$ROOT/scripts/adaptive-cargo-env.sh")"
+  fi
+  (cd "$ROOT/backend-rs" && cargo build --release -p core-rs -p admin-edge -p merchant-edge -p checkout-edge -p fake-rails-rs -p object-storage-daemon-rs -p backup-daemon-rs -p wal-fetch -p pgctl)
+  BIN_DIR="$ROOT/backend-rs/target/release"
+fi
+CORE_BIN="$BIN_DIR/core-rs"
+PGCTL_BIN="$BIN_DIR/pgctl"
 
 step "Preparing dev mTLS certificates & database"
 [[ -f "$CERTS/core-back.crt" ]] || "$PGCTL_BIN" pki dev --dir "$CERTS"
 "$CORE_BIN" migrate deploy
-KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
-DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
-KMS_MASTER_KEY="$KMS_MASTER_KEY" FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:4104" FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" "$CORE_BIN" seed fake-rails
+if [[ "$RESEED" = "1" || ! -f "$SEED_MARKER" ]]; then
+  KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
+  DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
+  KMS_MASTER_KEY="$KMS_MASTER_KEY" FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:4104" FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" "$CORE_BIN" seed fake-rails
+  touch "$SEED_MARKER"
+else
+  echo "seed marker present ($SEED_MARKER); pass --reseed to reseed"
+fi
 
 step "Building frontend portals"
+portal_dirty() {
+  local portal="$1"
+  [[ -f "$ROOT/$portal/dist/index.html" ]] || return 0
+  [[ "${FORCE_PORTALS:-0}" = "1" ]] && return 0
+  if [ -n "$(find "$ROOT/$portal/src" "$ROOT/packages/ui/src" \
+      "$ROOT/$portal/package.json" "$ROOT/$portal/vite.config.ts" "$ROOT/$portal/index.html" \
+      -newer "$ROOT/$portal/dist/index.html" -print -quit 2>/dev/null)" ]; then
+    return 0
+  fi
+  git -C "$ROOT" status --porcelain -uall -- "$portal" packages/ui 2>/dev/null | grep -q .
+}
+pids=()
 for portal in admin-front merchant-front checkout-front fake-rails-front; do
+  if ! portal_dirty "$portal"; then
+    echo "  $portal unchanged"
+    continue
+  fi
   [[ -d "$ROOT/$portal/node_modules" ]] || (cd "$ROOT/$portal" && bun install --frozen-lockfile >/dev/null)
   [[ -f "$ROOT/$portal/.env" || ! -f "$ROOT/$portal/.env.example" ]] || cp "$ROOT/$portal/.env.example" "$ROOT/$portal/.env"
-  (cd "$ROOT/$portal" && bun run build >> "$LOGS/build-$portal.log" 2>&1)
+  if [[ "$FAST" = "1" ]]; then
+    (cd "$ROOT/$portal" && bun run build:fast >> "$LOGS/build-$portal.log" 2>&1) &
+  else
+    (cd "$ROOT/$portal" && bun run build >> "$LOGS/build-$portal.log" 2>&1) &
+  fi
+  pids+=("$!")
 done
+status=0
+for pid in "${pids[@]:-}"; do
+  [[ -n "$pid" ]] || continue
+  wait "$pid" || status=1
+done
+if [[ "$status" != "0" ]]; then
+  echo "a portal build failed; see $LOGS/build-*.log" >&2
+  exit 1
+fi
 
 start_portal() {
   local name="$1" port="$2" api="$3"
@@ -114,4 +186,7 @@ echo "Admin portal      http://127.0.0.1:5101"
 echo "Merchant portal   http://127.0.0.1:5102"
 echo "Checkout portal   http://127.0.0.1:5103/pay/<linkKey>"
 echo "Fake Rails portal http://127.0.0.1:5104  (user tester_admin; secrets in $SECRETS_FILE)"
-exec env PGCTL_SECRETS_FILE="$SECRETS_FILE" "$PGCTL_BIN" local up --profile full --config "$PGCTL_TOML"
+echo "Backend profile   $([[ "$FAST" = "1" ]] && echo fast-deploy || echo release)"
+# Critical: `pgctl local up` resolves service binaries from PGCTL_LOCAL_BIN_DIR before
+# target/release, so a fast run must point it at target/fast-deploy.
+exec env PGCTL_SECRETS_FILE="$SECRETS_FILE" PGCTL_LOCAL_BIN_DIR="$BIN_DIR" "$PGCTL_BIN" local up --profile full --config "$PGCTL_TOML"

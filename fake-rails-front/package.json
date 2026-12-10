@@ -6,6 +6,7 @@
     "scripts": {
         "dev": "vite",
         "build": "vue-tsc --build && vite build",
+        "build:fast": "vite build --mode fast --minify false",
         "preview": "vite preview",
         "type-check": "vue-tsc --build"
     },

@@ -12577,7 +12577,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `access-roles-release-deploy-2026-12-10`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `quick-mode-and-fast-deploy-engine-2026-12-10`
 
 # Deployment Pipeline
 
@@ -12683,6 +12683,57 @@ The local stack is installed as systemd units from `scripts/local-deploy/systemd
 `scripts/local-deploy/install-units.sh`: `pg-local-stack` (the supervisor), `pg-local-mail-sink`, the four
 Vite portal previews and `pg-local-uat-studio`. `DEPLOYMENT_GUIDE.md` documents the full
 single-host procedure, the verification matrix, the compact seed and the backup/drill acceptance.
+
+### 3.1c Fast development deploy (`pgctl up --fast`)
+
+`pgctl up --fast` (or `./deploy/deploy.sh <env> --fast --yes`) is the development/test speed-first
+path. It is baked into the same engine, never weakens safety, and is **hard-refused** on
+`environment = "production"` (exit 3, no `--i-know-what-i-am-doing` bypass) and when combined with
+`--fresh`, `--force-fresh`, `--rotate-certs` or `--mode fresh` (exit 2). It also refuses a host whose
+remote `/var/lib/pgctl/state.json` was never bootstrapped: initial provisioning always needs a
+regular deploy.
+
+What changes versus the regular 16-stage run:
+
+| Area | Regular | `--fast` |
+| :--- | :--- | :--- |
+| Launcher | rebuilds `pgctl --release` every run | skips the rebuild when `target/release/pgctl` is newer than every control-plane source (`PGCTL_REBUILD_CLI=1` forces it) |
+| Preflight | full P0–P3 SSH telemetry/port scan | cached telemetry (24 h) plus one pooled SSH probe per host covering connectivity, remote state and the CA fingerprint; the CA identity guard always runs |
+| Rust build | all enabled release binaries | changed binaries only (`git diff <last-fast-sha>..HEAD` + `git status --porcelain -uall`, reverse workspace dependencies via `cargo metadata`), `[profile.fast-deploy]` under `target/fast-deploy/`, incremental, no LTO/strip |
+| Portals | sequential minified `bun run build` (`vue-tsc`) | changed portals only in parallel `bun run build:fast` (unminified Vite); mode-keyed build cache (`<dir>.fast.sha256` vs `<dir>.release.sha256`); optional overlap with the Rust build when `PGCTL_BUILD_CONCURRENT=1` and memory allows |
+| PKI | `pki init`/`pki issue` check | skipped when the CA and every inventory leaf are valid for more than 7 days |
+| Release package | all binaries + SBOM in one `zstd -19` archive | bypassed; hard-link unchanged binaries with `cp -aln` and stream only changed `zstd -1 -T0` files through the chunked, SHA-256-verified uploader |
+| Infra/storage/firewall/nginx | always converged | skipped when the serialized config + deployment-source hash matches `.pgctl-state/<name>/infra.sha256` (force with `--fast-include-infra` or an explicit `--only`) |
+| Services | `service install` for every unit | per-service fingerprint (rendered unit + `config.env` + credential ids and bytes digest + account + quota) compared with the remote unit/config hashes and active state; unchanged units are skipped together with their handshakes and `daemon-reload`s |
+| Migrations | full pre-migration backup + migrate + seed | entire stage skipped when all shipped `migrations.sha256` manifests match the deployed release; when they differ the synced `share/db` tree is used, the pre-migration backup is skipped (non-production only) and seeding runs only with `--with-seed` |
+| Activation | sequential `SO_REUSEPORT` `@next` double-start, readiness and drain | per-service plus (when the selection owns it) `/opt/pg/current` symlink flip, one `systemctl restart` for the changed units per host (including `pg-core-sandbox` when `core-rs` changes), `.fast-deploy.json` marker written |
+| Verify/watch | full cross-host mTLS matrix (45 s) + multi-minute watch | health checks filtered to restarted services with a 10 s timeout, no metrics probe, watch window skipped |
+
+Fast deploys keep the same release layout (`/opt/pg/releases/fast-<commit>-<unix>-<pid>/`),
+preserve `previous_release` for `pgctl rollback`, keep `.fast-deploy.json` inside the release,
+and `pgctl status` shows a `[FAST-DEV]` badge / `"fast_deploy": true`. A subsequent regular
+deploy restores the production-optimized release binaries.
+
+Auto-scope details:
+
+- an unreadable `cargo metadata` or an unknown crate change falls back to **every** release binary;
+- `backend-rs/Cargo.toml`, `Cargo.lock` and `rust-toolchain.toml` rebuild everything;
+- `backend-rs/db/**` marks migrations dirty and selects `core-rs`;
+- `backend-rs/crates/pg-deploy-plan`, `pg-deploy-config` and `backend-rs/bins/pgctl/**` re-converge infrastructure (units/nginx/storage) and refresh every enabled portal because they render deploy-time artifacts;
+- `packages/ui/**` or a root `bun.lock`/`package.json` rebuilds every enabled portal;
+- `uat-studio/**` rebuilds UAT only when UAT is enabled;
+- `deploy/**`, `pgctl.toml` or a root `.env` marks the infrastructure hash dirty;
+- an explicit `--only` disables auto-scoping; `--no-auto-scope` forces every enabled role.
+
+The first fast deploy after a regular deploy has no baseline and therefore builds every enabled
+role once; it records `fast-deploy-state.json` for the next run. `--with-seed` re-runs the
+idempotent base/admin/dev/Fake Rails/sandbox seeding, and a build plus portal-only fast deploy
+performs no migration, backup or watch work.
+
+The local workflow equivalents are `./scripts/deploy-localhost.sh --fast` (backend
+`target/fast-deploy`, portals `build:fast`, `PGCTL_LOCAL_BIN_DIR` pointed at the fast binaries,
+seed marker `.local/.seeded`, `--reseed` to force seeding) and the `/quick` OpenCode mode, which
+uses the fast path for development deployments after asking fast vs regular.
 
 ### 3.2 Release build
 
@@ -12881,6 +12932,11 @@ Both are manual; CI runs the unit and plan tests, not the machines.
 | `--samples <json>` / `--now` (watch) | Watch input and evaluation instant. |
 | `--to`, `--current-schema` (rollback) | Target release and schema guard. |
 | `--secrets`, `--known-hosts`, `--state-dir`, `--sudo-password-env` | Connection and resolution inputs (provision/service/firewall). |
+| `--fast` | Fast development deploy (`[profile.fast-deploy]`, changed-target auto-scope, delta upload, parallel restart, smoke verify). Refused on production and with `--fresh`/`--force-fresh`/`--rotate-certs`/`--mode fresh`; requires a bootstrapped host. |
+| `--no-auto-scope` | With `--fast`: build/deploy all enabled tiers instead of the changed-target scope. |
+| `--fast-include-infra` | With `--fast`: still run bootstrap/firewall/storage/aux/nginx convergence. |
+| `--with-seed` | With `--fast`: run the idempotent base/admin/dev/Fake Rails/sandbox seeding. |
+| `--fast-build` / `PGCTL_BUILD_FAST=1` | Legacy thin-LTO release build (unchanged; distinct from `--fast`). |
 
 ### Files
 
@@ -12914,6 +12970,12 @@ pgctl release sign --file /tmp/release/pg-release-*.tar.zst
 # 12-14. Distribute, install, switch (on the target host)
 pgctl service install pg-core-back --file pgctl.toml --execute --secrets secrets.env
 pgctl deploy --archive /opt/pg/releases/<id>/pg-release-*.tar.zst --file pgctl.toml --execute
+
+# Fast development iteration (non-production, already bootstrapped host)
+pgctl up --env deploy.env --fast --yes                  # changed tiers only
+pgctl up --env deploy.env --fast --no-auto-scope --yes  # every enabled tier
+pgctl up --env deploy.env --fast --with-seed --yes      # also re-run idempotent seeds
+pgctl status --env deploy.env                           # [FAST-DEV] badge after a fast run
 
 # 15-17. Firewall, verify, watch
 pgctl firewall apply --file pgctl.toml --execute && pgctl firewall verify --file pgctl.toml
@@ -12953,6 +13015,7 @@ Stage 7/16 is host bootstrap plus the nftables firewall. SSH rules use `SSH_ALLO
 - Zero-downtime `SO_REUSEPORT` handoff for stateless Rust services (local and remote), with readiness and release identity, plus `keep_releases` pruning.
 - Provisioning stages with convergence, remote `config.env` + `LoadCredential` upload, Nginx + ACME HTTP-01 Certbot bootstrap, and firewall apply/verify.
 - Post-deploy watch (`pgctl watch --live` + `--samples`) with automated remote `pgctl rollback --execute` and distinct exit codes (`4` = auto-rollback succeeded, `5` = auto-rollback failed).
+- Fast development deploy (`pgctl up --fast`) with a dedicated Cargo profile, changed-target auto-scoping, port/mode-isolated portal builds, cached telemetry + pooled SSH sessions, hard-linked release trees, chunked `zstd -1` delta uploads, hash-skipped service installs, migration-hash skipping, direct parallel activation, a 10 s filtered smoke probe, a `.fast-deploy.json` marker and a production hard refusal. `./deploy/deploy.sh` skips a needless `pgctl` rebuild, and `./scripts/deploy-localhost.sh --fast` runs the local stack on fast-deploy binaries.
 - Lab and stress harnesses.
 
 ### Partial
@@ -12975,10 +13038,11 @@ Stage 7/16 is host bootstrap plus the nftables firewall. SSH rules use `SSH_ALLO
 cd backend-rs
 cargo test -p pgctl --lib release
 cargo test -p pgctl --lib deploy
+cargo test -p pgctl --bin pgctl fast_
 cargo test -p pg-deploy-plan
 cargo test -p core-rs --lib migrate
 cd ../tests
-bunx vitest run unit/fresh-deploy-workflow.test.ts
+bunx vitest run unit/fresh-deploy-workflow.test.ts unit/deploy-launcher.test.ts
 ```
 
 Covered: release build determinism, manifest/checksum validation, sidecar loading and release mismatch, handoff planning (changed services, restart classification, refusal cases), local handoff execution with fake runners, rollback selection and the schema guard, watch policy evaluation, unit rendering and credential lists, and the manual GitHub Actions fresh-deploy contract (manual-only trigger, secrets, flags and lockfile installs). Not covered: a real multi-host install, a remote archive upload (only the lab harness), or a migration against a live database in CI.
@@ -14116,7 +14180,7 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 
 <a id="deployengine-audit"></a>
 
-> **Part ID:** `deploy.engine-audit` · **Status:** `partial` · **Last verified:** 2026-12-05 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.engine-audit` · **Status:** `partial` · **Last verified:** 2026-12-10 · **Verified against:** `quick-mode-and-fast-deploy-engine-2026-12-10`
 
 # Deployment Engine Audit and Optimization
 
@@ -14272,11 +14336,18 @@ Fixed fail-closed:
 
 ### Phase 2 — speed
 
-- Keep the Rust build cache across failed deploys; add a content-addressed build cache for untouched crates.
-- Build the portal matrix in parallel on separate runners when the selected runner is small, or on one large runner when memory permits.
-- Parallelize independent host operations (`--parallel`) and keep stateful stages serialized.
+Implemented (2026-12-10, `pgctl up --fast`):
+
+- Content-addressed changed-target scope: `git diff <last-fast-sha>..HEAD` plus `git status --porcelain -uall`, mapped through `cargo metadata` reverse dependencies; unreadable/unknown changes fall back to every release binary.
+- Isolated `[profile.fast-deploy]` (`target/fast-deploy/`, opt-level 0, no LTO, incremental) with ~1 GiB/job adaptive sizing; release/dev caches stay warm.
+- Parallel mode-keyed portal builds (`build:fast`, no `vue-tsc`, unminified) and optional Rust+portal overlap when memory permits.
+- Pooled SSH sessions per host, cached 24 h telemetry, one batched preflight probe, hard-linked release trees, chunked `zstd -1` delta uploads, hash-skipped service installs, migration-hash stage skipping, direct parallel restarts, filtered 10 s smoke verification and a skipped watch window.
+- `deploy/deploy.sh` skips a needless `pgctl` rebuild; `scripts/deploy-localhost.sh --fast` runs the local stack on fast binaries.
+
+Remaining:
+
 - Add per-stage timing budgets and fail/warn when a stage regresses beyond its budget.
-- Preflight the target's OS/package manager and resource plan before uploading a release.
+- Preflight the target's OS/package manager and resource plan before uploading a release (the fast path reuses telemetry; the regular path already probes).
 
 ### Phase 3 — adaptivity
 

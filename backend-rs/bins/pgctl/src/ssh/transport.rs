@@ -167,7 +167,7 @@ impl TransportError {
 }
 
 /// A connected transport.
-pub trait Transport {
+pub trait Transport: Send {
     /// Run one command.
     fn run(&mut self, command: &CommandSpec) -> Result<CommandOutput, TransportError>;
     /// Read a remote file, refusing to buffer more than `max_bytes`.

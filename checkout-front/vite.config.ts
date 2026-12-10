@@ -8,7 +8,11 @@ export default ({ mode }: any) => {
         plugins: [
             vueJsx({ vapor: true }),
         ],
-        build: { assetsInlineLimit: 0 },
+        build: {
+            assetsInlineLimit: 0,
+            reportCompressedSize: mode !== "fast",
+            sourcemap: false,
+        },
         optimizeDeps: { exclude: ["vue-router"] },
         define: { "process.env": {} },
         resolve: {

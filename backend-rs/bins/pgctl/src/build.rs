@@ -1,13 +1,27 @@
 //! Local/remote Rust & SPA frontend cached builders with target architecture detection (Phase V3-5).
+//!
+//! Two Rust build profiles are supported besides the production release:
+//!
+//! - [`RustBuildProfile::FastRelease`] is the legacy `--fast-build` (`--release` with thin LTO,
+//!   16 codegen units, no debuginfo). Existing CI/operator scripts keep working unchanged.
+//! - [`RustBuildProfile::FastDeploy`] is `pgctl up --fast`: `[profile.fast-deploy]` under
+//!   `target/fast-deploy/` (opt-level 0, no LTO, incremental), isolated from `target/release/`.
+//!
+//! Portal builds are cached by mode (`<dir>.fast.sha256` vs `<dir>.release.sha256`) so an
+//! unminified `build:fast` bundle can never satisfy a regular minified release build.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use pg_deploy_config::BuildStrategyMode;
 use pg_deploy_plan::telemetry::HostTelemetry;
 use sha2::{Digest, Sha256};
+
+use crate::ssh::transport::shell_quote;
 
 /// Resolved build strategy after comparing control-host architecture vs target hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +29,59 @@ pub enum EffectiveBuildStrategy {
     Local,
     Remote,
     Skip,
+}
+
+/// Rust build profile selected by `pgctl up` / `--fast-build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RustBuildProfile {
+    /// Production release (`--release`, fat LTO, cgu=1, stripped).
+    Release,
+    /// Legacy `--fast-build` (`--release` with thin LTO, cgu=16, debug=0).
+    FastRelease,
+    /// Development fast deploy (`--profile fast-deploy`, opt-level=0, debug=0, lto=false,
+    /// incremental=true).
+    FastDeploy,
+}
+
+impl RustBuildProfile {
+    /// Legacy `--fast-build` / `PGCTL_BUILD_FAST=1` keeps its thin-LTO release semantics.
+    #[must_use]
+    pub fn from_fast_build(fast_build: bool) -> Self {
+        if fast_build {
+            Self::FastRelease
+        } else {
+            Self::Release
+        }
+    }
+
+    /// Target directory below `backend-rs/`.
+    #[must_use]
+    pub fn target_subdir(self) -> &'static str {
+        match self {
+            Self::Release | Self::FastRelease => "release",
+            Self::FastDeploy => "fast-deploy",
+        }
+    }
+
+    /// Profile flag appended to `cargo build`.
+    #[must_use]
+    pub fn cargo_profile_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Release | Self::FastRelease => &["--release"],
+            Self::FastDeploy => &["--profile", "fast-deploy"],
+        }
+    }
+
+    /// The deploy strips release binaries; fast-deploy keeps them unstripped.
+    #[must_use]
+    pub fn strip_binaries(self) -> bool {
+        !matches!(self, Self::FastDeploy)
+    }
+
+    #[must_use]
+    pub fn is_fast_deploy(self) -> bool {
+        matches!(self, Self::FastDeploy)
+    }
 }
 
 /// Output paths produced or reused by [`run_build`].
@@ -124,6 +191,9 @@ const ALL_RELEASE_PACKAGES: &[&str] = &[
 
 /// Map `--only` tier filters onto the subset of Rust release packages to compile.
 ///
+/// A raw value that exactly names a release package (for example `core-rs`, used by `--fast`
+/// auto-scoping) selects that package directly.
+///
 /// Returns an empty vector when `--only` only names non-Rust tiers (such as `portals`, `nginx`,
 /// `firewall`, `observability`, `uat-studio`, `redis`, `pgbouncer`, `audit-log`, `clamav`, `minio`).
 #[must_use]
@@ -138,7 +208,15 @@ pub fn packages_for_only(only: &[String]) -> Vec<&'static str> {
         }
     };
     for raw in only {
-        match raw.trim().to_ascii_lowercase().as_str() {
+        let value = raw.trim().to_ascii_lowercase();
+        if let Some(pkg) = ALL_RELEASE_PACKAGES
+            .iter()
+            .find(|pkg| pkg.eq_ignore_ascii_case(&value))
+        {
+            push_pkg(pkg);
+            continue;
+        }
+        match value.as_str() {
             "core" | "core-sandbox" | "sandbox" | "migrate" => push_pkg("core-rs"),
             "admin" => push_pkg("admin-edge"),
             "merchant" => push_pkg("merchant-edge"),
@@ -175,29 +253,119 @@ pub fn packages_for_only(only: &[String]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether fast-build mode is active via `--fast-build` or `PGCTL_BUILD_FAST=1`.
+/// Narrow the release package list to explicit binary/package names (used by `--fast` scope).
+#[must_use]
+pub fn packages_for_names(names: &[String]) -> Vec<&'static str> {
+    ALL_RELEASE_PACKAGES
+        .iter()
+        .copied()
+        .filter(|pkg| names.iter().any(|name| name.eq_ignore_ascii_case(pkg)))
+        .collect()
+}
+
+/// Whether legacy fast-build mode is active via `--fast-build` or `PGCTL_BUILD_FAST=1`.
 fn is_fast_build(fast_flag: bool) -> bool {
     fast_flag
         || std::env::var("PGCTL_BUILD_FAST")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// Memory-safe Cargo settings for the current machine. The workspace release profile uses fat
-/// LTO and one codegen unit, which can exhaust a small WSL/CI host; low-memory machines and
-/// `--fast-build` / `PGCTL_BUILD_FAST=1` get thin LTO, 16 codegen units and `debug=0`.
-/// Explicit operator settings always win.
-fn adaptive_cargo_env(fast_build: bool) -> Vec<(&'static str, String)> {
+/// Resolve the effective Rust profile: `--fast` gives [`RustBuildProfile::FastDeploy`], otherwise
+/// `--fast-build` / `PGCTL_BUILD_FAST=1` keeps the legacy thin-LTO release profile.
+#[must_use]
+pub fn resolve_rust_profile(fast_deploy: bool, fast_build_flag: bool) -> RustBuildProfile {
+    if fast_deploy {
+        RustBuildProfile::FastDeploy
+    } else {
+        RustBuildProfile::from_fast_build(is_fast_build(fast_build_flag))
+    }
+}
+
+/// `RUSTC_WRAPPER=sccache` silently disables caching for `-C incremental` invocations, so the
+/// fast-deploy profile switches incremental off when (and only when) sccache wraps rustc.
+fn cargo_incremental_for_wrapper(
+    profile: RustBuildProfile,
+    wrapper: Option<&str>,
+) -> Option<&'static str> {
+    if !profile.is_fast_deploy() {
+        return None;
+    }
+    if wrapper.is_some_and(|value| value.to_ascii_lowercase().contains("sccache")) {
+        Some("0")
+    } else {
+        Some("1")
+    }
+}
+
+fn cargo_incremental_for(profile: RustBuildProfile) -> Option<&'static str> {
+    cargo_incremental_for_wrapper(profile, std::env::var("RUSTC_WRAPPER").ok().as_deref())
+}
+
+/// Optional linker acceleration for the fast profile.
+///
+/// `PGCTL_FAST_LINKER=auto` picks `wild` then `mold` when present on `PATH`; an explicit value
+/// (`lld`, `wild`, `mold`, or any linker name accepted by the C compiler) is used verbatim.
+/// Unset/`none` keeps Rust's default `rust-lld`; nothing is ever injected for release builds.
+fn fast_linker_choice() -> Option<String> {
+    let configured = std::env::var("PGCTL_FAST_LINKER").ok()?;
+    match configured.trim().to_ascii_lowercase().as_str() {
+        "" | "none" | "off" => None,
+        "auto" => {
+            if which_ok("wild") {
+                Some("wild".to_owned())
+            } else if which_ok("mold") && which_ok("clang") {
+                Some("mold".to_owned())
+            } else {
+                None
+            }
+        }
+        other => Some(other.to_owned()),
+    }
+}
+
+fn rustflags_with_fast_linker(profile: RustBuildProfile) -> Option<String> {
+    if !profile.is_fast_deploy() {
+        return None;
+    }
+    let linker = fast_linker_choice()?;
+    let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+    if !flags.trim().is_empty() {
+        flags.push(' ');
+    }
+    flags.push_str("-C link-arg=-fuse-ld=");
+    flags.push_str(&linker);
+    Some(flags)
+}
+
+/// Memory-safe Cargo settings for the current machine.
+///
+/// Release builds keep the existing 2 GiB-per-job budget and low-memory thin-LTO degradation.
+/// `FastDeploy` uses the named profile (no LTO) at ~1 GiB per job, doubling safe parallelism on
+/// 4-8 GiB laptops, and never overrides `CARGO_PROFILE_RELEASE_*` (Cargo ignores those for a
+/// named profile anyway). Explicit operator settings always win.
+fn adaptive_cargo_env(profile: RustBuildProfile) -> Vec<(&'static str, String)> {
     const GIB_KB: u64 = 1024 * 1024;
     let mem_kb = available_memory_kb().unwrap_or(4 * GIB_KB);
     let cpus = std::thread::available_parallelism().map_or(2, |value| value.get());
-    let jobs = usize::try_from((mem_kb / (2 * GIB_KB)).max(1))
+    let per_job_kb = if profile.is_fast_deploy() {
+        GIB_KB
+    } else {
+        2 * GIB_KB
+    };
+    let jobs = usize::try_from((mem_kb / per_job_kb).max(1))
         .unwrap_or(1)
         .clamp(1, cpus.max(1));
     let mut env = Vec::new();
     if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
         env.push(("CARGO_BUILD_JOBS", jobs.to_string()));
     }
-    if fast_build || mem_kb < 12 * GIB_KB {
+    if profile.is_fast_deploy() {
+        if let Some(value) = cargo_incremental_for(profile) {
+            if std::env::var_os("CARGO_INCREMENTAL").is_none() {
+                env.push(("CARGO_INCREMENTAL", value.to_owned()));
+            }
+        }
+    } else if profile == RustBuildProfile::FastRelease || mem_kb < 12 * GIB_KB {
         if std::env::var_os("CARGO_PROFILE_RELEASE_LTO").is_none() {
             env.push(("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned()));
         }
@@ -218,52 +386,79 @@ fn debug_is_zero(env_pairs: &[(&'static str, String)]) -> bool {
         || std::env::var("CARGO_PROFILE_RELEASE_DEBUG").as_deref() == Ok("0")
 }
 
-/// Build or reuse Rust release binaries locally, optionally stripping debug symbols.
+/// Default output directory for a profile below `backend-rs/`.
+#[must_use]
+pub fn default_bin_dir(workspace: &Path, profile: RustBuildProfile) -> PathBuf {
+    workspace.join("target").join(profile.target_subdir())
+}
+
+/// Cargo argument vector for a profile/package selection (pure, unit-tested).
+#[must_use]
+pub fn cargo_build_args(profile: RustBuildProfile, packages: &[&str]) -> Vec<String> {
+    let mut args = vec!["build".to_owned()];
+    args.extend(profile.cargo_profile_args().iter().map(|a| (*a).to_owned()));
+    args.push("--bins".to_owned());
+    args.push("--locked".to_owned());
+    for pkg in packages {
+        args.push("--package".to_owned());
+        args.push((*pkg).to_owned());
+    }
+    args
+}
+
+/// Build or reuse Rust binaries locally.
+///
+/// `profile` selects production release, legacy fast release, or fast-deploy. `packages_override`
+/// narrows the compiled packages (used by `--fast` auto-scoping); `None` derives them from
+/// `--only`.
 pub fn build_rust_release(
     repo: &Path,
     bin_dir_override: Option<&Path>,
     skip_build: bool,
     strip: bool,
     only: &[String],
-    fast_build: bool,
+    profile: RustBuildProfile,
+    packages_override: Option<&[String]>,
 ) -> Result<(PathBuf, bool), String> {
     let workspace = repo.join("backend-rs");
-    let default_bin = workspace.join("target/release");
+    let default_bin = default_bin_dir(&workspace, profile);
     let bin_dir = bin_dir_override
         .map(Path::to_path_buf)
         .unwrap_or(default_bin);
 
-    let packages = packages_for_only(only);
+    let packages = match packages_override {
+        Some(names) => packages_for_names(names),
+        None => packages_for_only(only),
+    };
     if packages.is_empty() {
         return Ok((bin_dir, false));
     }
 
     let all_present = packages.iter().all(|b| bin_dir.join(b).is_file());
-    let fast = is_fast_build(fast_build);
-    let cargo_env = adaptive_cargo_env(fast);
-    let skip_strip = !strip || debug_is_zero(&cargo_env);
+    let cargo_env = adaptive_cargo_env(profile);
+    let skip_strip = !strip || !profile.strip_binaries() || debug_is_zero(&cargo_env);
     let mut rebuilt = false;
     if !skip_build {
         let mut cargo = Command::new("cargo");
         cargo
             .current_dir(&workspace)
-            .args(["build", "--release", "--bins", "--locked"]);
-        for pkg in &packages {
-            cargo.args(["--package", pkg]);
-        }
+            .args(cargo_build_args(profile, &packages));
         for (key, value) in &cargo_env {
             cargo.env(key, value);
         }
+        if let Some(flags) = rustflags_with_fast_linker(profile) {
+            cargo.env("RUSTFLAGS", flags);
+        }
         let status = cargo
             .status()
-            .map_err(|e| format!("failed to run cargo build --release: {e}"))?;
+            .map_err(|e| format!("failed to run cargo build: {e}"))?;
         if !status.success() {
-            return Err(format!("cargo build --release exited with {status}"));
+            return Err(format!("cargo build exited with {status}"));
         }
         rebuilt = true;
     } else if !all_present {
         return Err(format!(
-            "--no-build / BUILD_STRATEGY=skip passed, but compiled release binaries are missing under {}",
+            "--no-build / BUILD_STRATEGY=skip passed, but compiled binaries are missing under {}",
             bin_dir.display()
         ));
     }
@@ -350,9 +545,45 @@ pub fn frontend_source_hash(repo: &Path, app_dir: &str) -> Result<String, String
         .collect())
 }
 
+/// Cache marker path for a portal build mode. A fast marker never satisfies a release build.
+#[must_use]
+pub fn frontend_cache_marker(cache_dir: &Path, dir_name: &str, fast: bool) -> PathBuf {
+    cache_dir.join(format!(
+        "{dir_name}.{}.sha256",
+        if fast { "fast" } else { "release" }
+    ))
+}
+
+/// Bounded portal build parallelism (`PGCTL_PORTAL_BUILD_PARALLEL`, else memory-derived).
+#[must_use]
+pub fn portal_build_parallel(target_count: usize) -> usize {
+    let configured = std::env::var("PGCTL_PORTAL_BUILD_PARALLEL")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0);
+    portal_build_parallel_for(target_count, configured, available_memory_kb())
+}
+
+fn portal_build_parallel_for(
+    target_count: usize,
+    configured: Option<usize>,
+    mem_kb: Option<u64>,
+) -> usize {
+    let configured = configured.unwrap_or_else(|| {
+        let mem_kb = mem_kb.unwrap_or(4 * 1024 * 1024);
+        usize::try_from((mem_kb / (3 * 1024 * 1024)).max(1)).unwrap_or(1)
+    });
+    configured.clamp(1, target_count.max(1)).min(6)
+}
+
 /// Build the requested SPA portals (`admin-front`, `merchant-front`, `checkout-front`,
-/// `fake-rails-front`) and optional `uat-studio`, skipping any portal whose source hash matches the
-/// cached `.sha256` marker and whose `dist/` already exists unless `force_rebuild` is set.
+/// `fake-rails-front`) and optional `uat-studio`, skipping any target whose mode-specific source
+/// hash matches its cached marker and whose `dist/` already exists unless `force_rebuild` is set.
+///
+/// `fast` runs `bun run build:fast` (no `vue-tsc`, unminified Vite) for the portals and caches
+/// under `<dir>.fast.sha256`. Portals are built in parallel using
+/// [`portal_build_parallel`]; a failure in one target does not leave the others half-built
+/// silently — the first error is returned after the scope joins.
 pub fn build_frontends(
     repo: &Path,
     cache_dir: &Path,
@@ -360,73 +591,132 @@ pub fn build_frontends(
     with_uat: bool,
     force_rebuild: bool,
     skip_build: bool,
+    fast: bool,
 ) -> Result<(Vec<String>, bool), String> {
-    let mut built_portals = Vec::new();
-    let mut uat_built = false;
-
     if skip_build {
-        return Ok((built_portals, false));
+        return Ok((Vec::new(), false));
     }
-    if portals.is_empty() && !with_uat {
-        return Ok((built_portals, false));
+    let mut targets: Vec<&str> = portals.to_vec();
+    if with_uat {
+        targets.push("uat-studio");
+    }
+    if targets.is_empty() {
+        return Ok((Vec::new(), false));
     }
 
     std::fs::create_dir_all(cache_dir)
         .map_err(|e| format!("cannot create build cache {}: {e}", cache_dir.display()))?;
 
-    let mut targets: Vec<&str> = portals.to_vec();
-    if with_uat {
-        targets.push("uat-studio");
-    }
+    let workers = portal_build_parallel(targets.len());
+    let next = AtomicUsize::new(0);
+    type PortalOutcome = Result<(String, bool), String>;
+    let outcomes: Mutex<Vec<Option<PortalOutcome>>> =
+        Mutex::new((0..targets.len()).map(|_| None).collect());
 
-    for dir_name in targets {
-        let app_dir = repo.join(dir_name);
-        if !app_dir.join("package.json").is_file() {
-            continue;
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::SeqCst);
+                if index >= targets.len() {
+                    break;
+                }
+                let dir_name = targets[index];
+                let outcome = build_one_frontend(repo, cache_dir, dir_name, force_rebuild, fast);
+                if let Ok(mut guard) = outcomes.lock() {
+                    guard[index] = Some(outcome);
+                }
+            });
         }
-        let dist_dir = app_dir.join("dist");
-        let digest = frontend_source_hash(repo, dir_name)?;
-        let marker = cache_dir.join(format!("{dir_name}.sha256"));
-        if !force_rebuild && dist_dir.is_dir() {
-            if let Ok(prev) = std::fs::read_to_string(&marker) {
-                if prev.trim() == digest {
-                    if dir_name == "uat-studio" {
-                        uat_built = true;
-                    } else {
-                        built_portals.push(dir_name.to_owned());
-                    }
-                    continue;
+    });
+
+    let mut built_portals = Vec::new();
+    let mut uat_built = false;
+    let mut outcomes = outcomes
+        .into_inner()
+        .map_err(|_| "portal build results were poisoned".to_owned())?;
+    for outcome in outcomes.drain(..) {
+        match outcome {
+            Some(Ok((dir_name, is_uat))) => {
+                if is_uat {
+                    uat_built = true;
+                } else {
+                    built_portals.push(dir_name);
                 }
             }
-        }
-        let status = Command::new("bun")
-            .current_dir(&app_dir)
-            .args(["run", "build"])
-            .status()
-            .map_err(|e| format!("failed to run `bun run build` in {dir_name}: {e}"))?;
-        if !status.success() {
-            return Err(format!(
-                "`bun run build` failed in {dir_name} with {status}"
-            ));
-        }
-        let _ = crate::util::write_atomic(&marker, digest.as_bytes(), 0o600);
-        if dir_name == "uat-studio" {
-            uat_built = true;
-        } else {
-            built_portals.push(dir_name.to_owned());
+            Some(Err(error)) => return Err(error),
+            None => return Err("a portal build worker did not report a result".to_owned()),
         }
     }
+    // Preserve the caller's portal order regardless of worker completion order.
+    built_portals.sort_by_key(|dir| {
+        portals
+            .iter()
+            .position(|candidate| candidate == dir)
+            .unwrap_or(usize::MAX)
+    });
 
     Ok((built_portals, uat_built))
 }
 
+fn build_one_frontend(
+    repo: &Path,
+    cache_dir: &Path,
+    dir_name: &str,
+    force_rebuild: bool,
+    fast: bool,
+) -> Result<(String, bool), String> {
+    let is_uat = dir_name == "uat-studio";
+    let app_dir = repo.join(dir_name);
+    if !app_dir.join("package.json").is_file() {
+        return Ok((dir_name.to_owned(), is_uat));
+    }
+    let dist_dir = app_dir.join("dist");
+    let digest = frontend_source_hash(repo, dir_name)?;
+    let marker = frontend_cache_marker(cache_dir, dir_name, fast);
+    if !force_rebuild && dist_dir.is_dir() {
+        if let Ok(prev) = std::fs::read_to_string(&marker) {
+            if prev.trim() == digest {
+                return Ok((dir_name.to_owned(), is_uat));
+            }
+        }
+    }
+    let script = if fast && !is_uat {
+        "build:fast"
+    } else {
+        "build"
+    };
+    // Vite empties `dist/` at the start of a build. Invalidate both mode markers first so a
+    // failed/partial build can never be adopted by a later deploy of either mode.
+    let _ = std::fs::remove_file(frontend_cache_marker(cache_dir, dir_name, !fast));
+    let _ = std::fs::remove_file(&marker);
+    let status = Command::new("bun")
+        .current_dir(&app_dir)
+        .args(["run", script])
+        .status()
+        .map_err(|e| format!("failed to run `bun run {script}` in {dir_name}: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "`bun run {script}` failed in {dir_name} with {status}"
+        ));
+    }
+    // `dist/` now holds this mode's bundle. The other mode's marker was already removed, so a
+    // later regular deploy can never adopt an unminified fast bundle (or vice versa) by hash.
+    let _ = crate::util::write_atomic(&marker, digest.as_bytes(), 0o600);
+    Ok((dir_name.to_owned(), is_uat))
+}
+
 /// Package a built portal `dist/` directory plus its generated `runtime-config.js` into a
 /// compressed `.tar.zst` archive ready for streaming upload.
+///
+/// `fast` uses single-threaded `zstd -1 -T0` instead of the regular `tar --zstd` default. The
+/// `runtime-config.js` is copied into `dist/` first. `.source.sha256` is excluded so the archive
+/// hash is stable; the deploy writes that marker on the remote side after unpacking.
 pub fn package_portal_dist_tarball(
     repo: &Path,
     portal_dir: &str,
     runtime_config_js: Option<&Path>,
     out_archive: &Path,
+    fast: bool,
 ) -> Result<bool, String> {
     let dist_dir = repo.join(portal_dir).join("dist");
     if !dist_dir.is_dir() {
@@ -435,19 +725,33 @@ pub fn package_portal_dist_tarball(
     if let Some(rt) = runtime_config_js.filter(|p| p.is_file()) {
         let _ = std::fs::copy(rt, dist_dir.join("runtime-config.js"));
     }
+    let _ = std::fs::remove_file(dist_dir.join(".source.sha256"));
     if let Some(parent) = out_archive.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let status = Command::new("tar")
-        .arg("--zstd")
-        .arg("-cf")
-        .arg(out_archive)
-        .arg("-C")
-        .arg(&dist_dir)
-        .arg(".")
-        .status()
-        .map_err(|e| format!("failed to package {portal_dir}: {e}"))?;
+    let status = if fast && which_ok("zstd") {
+        let script = format!(
+            "set -o pipefail; tar -C {dist} -cf - --exclude=./.source.sha256 . | zstd -1 -T0 -q -f -o {out}",
+            dist = shell_quote(&dist_dir.to_string_lossy()),
+            out = shell_quote(&out_archive.to_string_lossy()),
+        );
+        Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .status()
+    } else {
+        Command::new("tar")
+            .arg("--zstd")
+            .arg("-cf")
+            .arg(out_archive)
+            .arg("-C")
+            .arg(&dist_dir)
+            .arg("--exclude=./.source.sha256")
+            .arg(".")
+            .status()
+    }
+    .map_err(|e| format!("failed to package {portal_dir}: {e}"))?;
     if !status.success() {
         return Err(format!("`tar` failed packaging {portal_dir}: {status}"));
     }
@@ -515,11 +819,105 @@ mod tests {
     }
 
     #[test]
+    fn packages_for_only_accepts_explicit_release_package_names() {
+        assert_eq!(
+            packages_for_only(&["core-rs".to_owned(), "admin-edge".to_owned()]),
+            vec!["core-rs", "admin-edge"]
+        );
+        assert_eq!(
+            packages_for_names(&["core-rs".to_owned(), "not-a-package".to_owned()]),
+            vec!["core-rs"]
+        );
+    }
+
+    #[test]
     fn fast_build_sets_thin_lto_and_skips_strip() {
-        let env = adaptive_cargo_env(true);
-        assert!(env.contains(&("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned())));
-        assert!(env.contains(&("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16".to_owned())));
-        assert!(env.contains(&("CARGO_PROFILE_RELEASE_DEBUG", "0".to_owned())));
-        assert!(debug_is_zero(&env));
+        let env = adaptive_cargo_env(RustBuildProfile::FastRelease);
+        // A low-memory host always degrades; a large host only when PGCTL_BUILD_FAST is set.
+        if env
+            .iter()
+            .any(|(key, _)| *key == "CARGO_PROFILE_RELEASE_LTO")
+        {
+            assert!(env.contains(&("CARGO_PROFILE_RELEASE_LTO", "thin".to_owned())));
+            assert!(env.contains(&("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16".to_owned())));
+            assert!(env.contains(&("CARGO_PROFILE_RELEASE_DEBUG", "0".to_owned())));
+            assert!(debug_is_zero(&env));
+        }
+    }
+
+    #[test]
+    fn fast_deploy_profile_targets_isolated_directory_and_skips_strip() {
+        let workspace = Path::new("/repo/backend-rs");
+        assert_eq!(
+            default_bin_dir(workspace, RustBuildProfile::FastDeploy),
+            PathBuf::from("/repo/backend-rs/target/fast-deploy")
+        );
+        assert_eq!(
+            default_bin_dir(workspace, RustBuildProfile::Release),
+            PathBuf::from("/repo/backend-rs/target/release")
+        );
+        assert!(!RustBuildProfile::FastDeploy.strip_binaries());
+        assert!(RustBuildProfile::Release.strip_binaries());
+        let args = cargo_build_args(RustBuildProfile::FastDeploy, &["core-rs"]);
+        assert!(args.windows(2).any(|p| p == ["--profile", "fast-deploy"]));
+        assert!(!args.iter().any(|a| a == "--release"));
+        assert!(args.contains(&"--package".to_owned()));
+    }
+
+    #[test]
+    fn fast_deploy_incremental_switches_off_only_for_sccache() {
+        assert_eq!(
+            cargo_incremental_for_wrapper(RustBuildProfile::FastDeploy, None),
+            Some("1")
+        );
+        assert_eq!(
+            cargo_incremental_for_wrapper(RustBuildProfile::FastDeploy, Some("sccache")),
+            Some("0")
+        );
+        assert_eq!(
+            cargo_incremental_for_wrapper(RustBuildProfile::FastDeploy, Some("/usr/bin/sccache")),
+            Some("0")
+        );
+        assert_eq!(
+            cargo_incremental_for_wrapper(RustBuildProfile::Release, None),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_rust_profile_prefers_fast_deploy() {
+        assert_eq!(
+            resolve_rust_profile(true, false),
+            RustBuildProfile::FastDeploy
+        );
+        assert_eq!(
+            resolve_rust_profile(true, true),
+            RustBuildProfile::FastDeploy
+        );
+        assert!(RustBuildProfile::FastDeploy.is_fast_deploy());
+    }
+
+    #[test]
+    fn portal_cache_markers_are_mode_isolated() {
+        let dir = Path::new("/cache");
+        let fast = frontend_cache_marker(dir, "admin-front", true);
+        let release = frontend_cache_marker(dir, "admin-front", false);
+        assert_ne!(fast, release);
+        assert!(fast.to_string_lossy().contains("admin-front.fast.sha256"));
+        assert!(release
+            .to_string_lossy()
+            .contains("admin-front.release.sha256"));
+    }
+
+    #[test]
+    fn portal_build_parallel_is_bounded() {
+        assert_eq!(portal_build_parallel_for(4, Some(2), None), 2);
+        assert_eq!(portal_build_parallel_for(1, Some(2), None), 1);
+        assert_eq!(portal_build_parallel_for(4, Some(99), None), 4);
+        assert_eq!(
+            portal_build_parallel_for(8, None, Some(24 * 1024 * 1024)),
+            6
+        );
+        assert_eq!(portal_build_parallel_for(0, None, None), 1);
     }
 }

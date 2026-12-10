@@ -11,6 +11,8 @@ export default ({ mode }: { mode: string }) => {
     ],
     build: {
       assetsInlineLimit: 0,
+      reportCompressedSize: mode !== "fast",
+      sourcemap: false,
     },
     resolve: {
             dedupe: ["vue", "@vue/runtime-vapor", "@vue/runtime-dom", "vue-router", "vue-i18n"],

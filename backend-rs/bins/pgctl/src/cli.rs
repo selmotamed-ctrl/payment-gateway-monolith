@@ -817,6 +817,20 @@ pub struct UpArgs {
     /// Use fast release build settings (thin LTO, 16 codegen units, no debuginfo/strip).
     #[arg(long)]
     pub fast_build: bool,
+    /// Fast development deploy: uses `[profile.fast-deploy]`, unminified parallel portal builds,
+    /// changed-target auto-scoping, delta `zstd -1` upload, parallel direct restarts, and fast
+    /// smoke verification. Hard-refused on production environments and `--fresh`/`--rotate-certs`.
+    #[arg(long)]
+    pub fast: bool,
+    /// With `--fast`, disable git/hash changed-target auto-scoping and build/deploy all enabled tiers.
+    #[arg(long, requires = "fast")]
+    pub no_auto_scope: bool,
+    /// With `--fast`, still run infrastructure/storage/firewall/nginx convergence stages.
+    #[arg(long, requires = "fast")]
+    pub fast_include_infra: bool,
+    /// With `--fast`, run idempotent database/Fake Rails seeding even when skipped by default.
+    #[arg(long, requires = "fast")]
+    pub with_seed: bool,
     /// Explicit repository root containing `backend-rs/Cargo.toml`.
     #[arg(long, value_name = "PATH")]
     pub repo_root: Option<PathBuf>,

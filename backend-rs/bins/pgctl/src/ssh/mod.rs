@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 pub mod local;
+pub mod pool;
 pub mod russh_client;
 pub mod transport;
 

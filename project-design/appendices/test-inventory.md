@@ -722,8 +722,8 @@
 | `backend-rs/bins/pg-bench/src/report.rs` | 1340 | 5 |
 | `backend-rs/bins/pg-bench/src/sampler.rs` | 373 | 3 |
 | `backend-rs/bins/pg-bench/src/ssh.rs` | 263 | 2 |
-| `backend-rs/bins/pgctl/src/build.rs` | 526 | 3 |
-| `backend-rs/bins/pgctl/src/cli.rs` | 1567 | 3 |
+| `backend-rs/bins/pgctl/src/build.rs` | 924 | 9 |
+| `backend-rs/bins/pgctl/src/cli.rs` | 1581 | 3 |
 | `backend-rs/bins/pgctl/src/commands.rs` | 1027 | 16 |
 | `backend-rs/bins/pgctl/src/commands_cutover.rs` | 1199 | 8 |
 | `backend-rs/bins/pgctl/src/commands_firewall.rs` | 642 | 5 |
@@ -734,7 +734,7 @@
 | `backend-rs/bins/pgctl/src/commands_release.rs` | 1462 | 8 |
 | `backend-rs/bins/pgctl/src/commands_secrets.rs` | 750 | 5 |
 | `backend-rs/bins/pgctl/src/commands_stress.rs` | 434 | 6 |
-| `backend-rs/bins/pgctl/src/commands_verify.rs` | 731 | 2 |
+| `backend-rs/bins/pgctl/src/commands_verify.rs` | 761 | 2 |
 | `backend-rs/bins/pgctl/src/config_load.rs` | 563 | 3 |
 | `backend-rs/bins/pgctl/src/credential_upload.rs` | 930 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/exec.rs` | 1940 | 10 |
@@ -743,6 +743,8 @@
 | `backend-rs/bins/pgctl/src/cutover/state.rs` | 568 | 5 |
 | `backend-rs/bins/pgctl/src/cutover.rs` | 340 | 4 |
 | `backend-rs/bins/pgctl/src/db_urls.rs` | 659 | 5 |
+| `backend-rs/bins/pgctl/src/fast_deploy.rs` | 897 | 13 |
+| `backend-rs/bins/pgctl/src/fast_scope.rs` | 809 | 14 |
 | `backend-rs/bins/pgctl/src/lab/bootstrap.rs` | 1279 | 8 |
 | `backend-rs/bins/pgctl/src/lab/gates.rs` | 1688 | 9 |
 | `backend-rs/bins/pgctl/src/lab/model.rs` | 1976 | 13 |
@@ -751,7 +753,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 3364 | 7 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 4685 | 10 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 1040 | 9 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1822 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -777,7 +779,8 @@
 | `backend-rs/bins/pgctl/src/service_observability.rs` | 1506 | 6 |
 | `backend-rs/bins/pgctl/src/service_uat.rs` | 607 | 5 |
 | `backend-rs/bins/pgctl/src/ssh/local.rs` | 181 | 4 |
-| `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1107 | 9 |
+| `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1108 | 9 |
+| `backend-rs/bins/pgctl/src/ssh/pool.rs` | 166 | 3 |
 | `backend-rs/bins/pgctl/src/ssh/transport.rs` | 227 | 1 |
 | `backend-rs/bins/pgctl/src/state.rs` | 234 | 3 |
 | `backend-rs/bins/pgctl/src/stress/context.rs` | 1371 | 10 |
@@ -946,7 +949,7 @@
 | `tests/unit/academy-next-step.test.ts` | 128 | 11 |
 | `tests/unit/academy-progress-merge.test.ts` | 148 | 9 |
 | `tests/unit/academy-progress-user-scope.test.ts` | 86 | 3 |
-| `tests/unit/adaptive-cargo-env.test.ts` | 63 | 5 |
+| `tests/unit/adaptive-cargo-env.test.ts` | 73 | 6 |
 | `tests/unit/admin-bundle-lazy.test.ts` | 60 | 7 |
 | `tests/unit/audit-summary.test.ts` | 109 | 13 |
 | `tests/unit/authorities.test.ts` | 27 | 4 |
@@ -964,7 +967,7 @@
 | `tests/unit/commerce-owners-revalidation.test.ts` | 103 | 12 |
 | `tests/unit/commission-tiers.test.ts` | 67 | 5 |
 | `tests/unit/dark-overlay-colors.test.ts` | 16 | 1 |
-| `tests/unit/deploy-launcher.test.ts` | 19 | 2 |
+| `tests/unit/deploy-launcher.test.ts` | 39 | 4 |
 | `tests/unit/dispute-evidence.test.ts` | 101 | 7 |
 | `tests/unit/drawer-single-column.test.ts` | 44 | 2 |
 | `tests/unit/evolution-contracts.test.ts` | 284 | 8 |
@@ -999,5 +1002,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **994**
-- Total literal test declarations: **6481**
+- Total files: **997**
+- Total literal test declarations: **6523**
