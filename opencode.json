@@ -4,15 +4,5 @@
     "AGENTS.md",
     "project-design/INDEX.md",
     "project-design/TRACKER.md"
-  ],
-  "mcp": {
-    "gortex": {
-      "command": [
-        "gortex",
-        "mcp"
-      ],
-      "enabled": true,
-      "type": "local"
-    }
-  }
+  ]
 }
