@@ -7,7 +7,7 @@ Lightweight queue written by **QUICK CHANGE** (`/quick`) runs so the next `/full
 Append one bullet per quick change under `## Pending`:
 
 ```markdown
-- YYYY-MM-DD — **<short title>** · files: <paths> · build: <compile/build command run> · deferred: <tests, typechecks, lint/audit gates, project-design/TRACKER updates>
+- YYYY-MM-DD — **<short title>** · files: <paths> · build: <end-of-implementation compile/build command run, or `none`> · deferred: <tests written but not run, typechecks, lint/audit gates, project-design/TRACKER updates>
 ```
 
 `/full` removes verified entries after running all deferred and full-gate checks and updating `project-design/parts/**` + `project-design/TRACKER.md`.
