@@ -2539,7 +2539,7 @@ mod tests {
         ));
         // A restrictive status change is applied directly.
         assert!(!requires_user_approval(
-            false, false, false, false, false, false
+            false, false, false, false, false, false, false
         ));
     }
 
