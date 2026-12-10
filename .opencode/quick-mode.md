@@ -26,10 +26,10 @@ Mode: QUICK CHANGE
 
 - read only the relevant code and make a focused, safe, production-grade change (no shortcuts that weaken security, validation, error handling, or data integrity);
 - keep all non-negotiable invariants and `@pg/ui` rules in `AGENTS.md` (PostgreSQL 18 only, `Decimal`/`rust_decimal`/`NUMERIC(18,4)` money, server-side maker-checker, `core-rs` authority enforcement, edge isolation, atomic ledger/outbox/audit writes, no secrets/ciphertext/AML-confidential data in logs, English/Arabic text for new UI strings, shared XLSX pipeline, no forbidden raw HTML controls);
-- run only the smallest compile/build check needed for the touched crate/package to verify it builds cleanly;
-- document the change as quick by appending a concise one-line entry to `.opencode/quick-changes.md` (date, summary, files, build check run, deferred checks/docs) so the next `/full` sweep covers further tests and checks;
+- **finish every write first, then verify once at the end.** Complete all code edits, documentation changes and new test files (written, not run) before executing anything. Do not interleave per-file or per-edit compiles, typechecks, builds or test runs; if a compile/build check is justified, run the single smallest one for the touched crate/package only after implementation is finished. Tests written during a quick change are handed to the later `/full` sweep, never executed here;
+- document the change as quick by appending a concise one-line entry to `.opencode/quick-changes.md` (date, summary, files, end-of-implementation build check run, deferred checks/tests/docs) so the next `/full` sweep covers further tests and checks;
 - **do not commit or deploy unless explicitly instructed** — if the user instructs a commit and/or deploy, carry it out (and report the deploy result plus one health check);
-- end concisely with what changed, the compile/build check result, and the deferred checks for the later `/full` batch.
+- end concisely with what changed, the end-of-implementation compile/build check result, and the deferred checks for the later `/full` batch.
 
 FULL mode resumes when the user says "full mode", "do the full checks", or runs `/full`; a new session without one of the QUICK triggers is also FULL.
 
