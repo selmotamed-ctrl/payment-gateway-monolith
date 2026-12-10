@@ -370,6 +370,7 @@ export const RoleWorkspace = dc((props: { roleId?: string | null }) => {
                         catalog={groups.value}
                         mode="role"
                         modelValue={authorities.value}
+                        onUpdate:modelValue={(value: string[]) => (authorities.value = value || [])}
                         baseline={baseline.value}
                         grantableKeys={catalog.value?.grantableKeys}
                         sodWarnings={sodWarnings.value}

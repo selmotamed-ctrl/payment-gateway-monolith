@@ -88,7 +88,7 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1154 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 918 | 6 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1494 | 11 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1504 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 491 | 15 |
@@ -763,7 +763,7 @@
 | `backend-rs/bins/pgctl/src/preflight.rs` | 844 | 3 |
 | `backend-rs/bins/pgctl/src/provision_exec.rs` | 1349 | 14 |
 | `backend-rs/bins/pgctl/src/redact.rs` | 174 | 5 |
-| `backend-rs/bins/pgctl/src/release/build.rs` | 644 | 4 |
+| `backend-rs/bins/pgctl/src/release/build.rs` | 668 | 4 |
 | `backend-rs/bins/pgctl/src/release/handoff.rs` | 2970 | 14 |
 | `backend-rs/bins/pgctl/src/release/manifest.rs` | 232 | 3 |
 | `backend-rs/bins/pgctl/src/release/sign.rs` | 153 | 2 |

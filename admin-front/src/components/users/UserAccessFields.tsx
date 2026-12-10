@@ -191,7 +191,9 @@ export const UserAccessFields = dc(
                         catalog={groups.value}
                         mode="user"
                         modelValue={props.modelValue.directAuthorities || []}
+                        onUpdate:modelValue={(value: string[]) => update({ directAuthorities: value || [] })}
                         denied={props.modelValue.deniedAuthorities || []}
+                        onUpdate:denied={(value: string[]) => update({ deniedAuthorities: value || [] })}
                         inherited={inherited.value}
                         baseline={props.modelValue.directAuthorities || []}
                         baselineDenied={props.modelValue.deniedAuthorities || []}
