@@ -29,6 +29,17 @@ QUICK CHANGE writes the same clean, production-grade code and clean, focused tes
 - all spreadsheet exports use the shared XLSX pipeline;
 - **every** `@pg/ui` governance rule applies (no raw controls, no ad-hoc container padding, no clipped floating overlays, new primitives documented in `packages/ui/CATALOG.md` first).
 
+### Locate code with CodeGraph first
+
+QUICK CHANGE is speed-first on understanding as well as verification: before a grep/find + Read loop, try one CodeGraph lookup. Use it **only** when both are true:
+
+- the CodeGraph MCP tool is available in the session (typically `codegraph_codegraph_explore`; if it is listed as deferred, load it by name through tool search first);
+- this repository is indexed, i.e. a `.codegraph/` directory exists at the repo root.
+
+One `codegraph_codegraph_explore` call returns the relevant symbols' verbatim source **plus** the call paths between them, which usually replaces several search/Read round-trips. Queries can be symbol names, file names, short code terms, or a natural-language question such as "how does checkout initiate work". Name the symbols or files you are about to change so the edit context comes back in the same call.
+
+If the tool is not installed or there is no `.codegraph/` directory, skip it silently and fall back to grep/find + Read — never block on it, and never run `codegraph init` yourself (indexing is the user's decision).
+
 ### Batch writes, then verify once
 
 Finish **every** code edit, documentation change and new/updated test file before running any build, typecheck, compile or test command. Never interleave verification between edits.
