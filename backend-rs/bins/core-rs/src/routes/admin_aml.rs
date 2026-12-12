@@ -707,62 +707,57 @@ async fn screenings_export_impl(
     }))
 }
 
+/// Convert a `jsonb_object_agg` result into the text-sorted count object the response contract
+/// emits (the previous `GROUP BY ... ORDER BY 1` queries produced the same key order).
+fn sorted_counts(value: &Value) -> Map<String, Value> {
+    let mut sorted: BTreeMap<String, i64> = BTreeMap::new();
+    if let Some(object) = value.as_object() {
+        for (key, count) in object {
+            sorted.insert(key.clone(), count.as_i64().unwrap_or(0));
+        }
+    }
+    sorted
+        .into_iter()
+        .map(|(key, count)| (key, Value::from(count)))
+        .collect()
+}
+
 async fn build_screening_summary(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
     let since = Utc::now().naive_utc() - chrono::Duration::hours(24);
-    let result_rows = sqlx::query(
-        "SELECT result::text AS key, count(*) AS total FROM aml_screenings GROUP BY result ORDER BY 1",
+    // One round trip for every figure on the polled screening summary: the two distributions,
+    // the totals, the unresolved-match count and the newest sample. Six sequential queries were
+    // six pool round trips for a page the AML dashboard polls.
+    let row = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM aml_screenings) AS total,
+            (SELECT count(*)::bigint FROM aml_screenings WHERE requested_at >= $1) AS screened_24h,
+            (SELECT count(*)::bigint FROM aml_screening_matches
+              WHERE disposition = 'UNREVIEWED') AS unresolved,
+            (SELECT max(requested_at) FROM aml_screenings) AS latest,
+            (SELECT COALESCE(jsonb_object_agg(result, total), '{}'::jsonb)
+               FROM (SELECT result::text AS result, count(*)::bigint AS total
+                       FROM aml_screenings GROUP BY result) AS results) AS by_result,
+            (SELECT COALESCE(jsonb_object_agg(trigger, total), '{}'::jsonb)
+               FROM (SELECT trigger::text AS trigger, count(*)::bigint AS total
+                       FROM aml_screenings GROUP BY trigger) AS triggers) AS by_trigger",
     )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let trigger_rows = sqlx::query(
-        "SELECT trigger::text AS key, count(*) AS total FROM aml_screenings GROUP BY trigger ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM aml_screenings")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::routes::common::database_error)?;
-    let screened_24h: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM aml_screenings WHERE requested_at >= $1")
-            .bind(since)
-            .fetch_one(pool)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let unresolved: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM aml_screening_matches WHERE disposition = 'UNREVIEWED'",
-    )
+    .bind(since)
     .fetch_one(pool)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let latest: Option<NaiveDateTime> =
-        sqlx::query_scalar("SELECT max(requested_at) FROM aml_screenings")
-            .fetch_one(pool)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let mut by_result = Map::new();
-    for row in &result_rows {
-        by_result.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
-    let mut by_trigger = Map::new();
-    for row in &trigger_rows {
-        by_trigger.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
+    let total: i64 = get(&row, "total")?;
+    let screened_24h: i64 = get(&row, "screened_24h")?;
+    let unresolved: i64 = get(&row, "unresolved")?;
+    let latest: Option<NaiveDateTime> = opt_get(&row, "latest")?;
+    let by_result_value: Value = get(&row, "by_result")?;
+    let by_trigger_value: Value = get(&row, "by_trigger")?;
     Ok(json!({
         "total": total,
         "screened24h": screened_24h,
         "unresolvedMatches": unresolved,
-        "byResult": by_result,
-        "byTrigger": by_trigger,
+        "byResult": sorted_counts(&by_result_value),
+        "byTrigger": sorted_counts(&by_trigger_value),
         "latestScreenedAt": latest.map(iso_naive),
     }))
 }
@@ -1009,71 +1004,46 @@ async fn cases_export_impl(
 
 async fn build_case_summary(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
-    let status_rows = sqlx::query(
-        "SELECT status::text AS key, count(*) AS total FROM aml_cases GROUP BY status ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let severity_rows = sqlx::query(
-        "SELECT severity::text AS key, count(*) AS total FROM aml_cases GROUP BY severity ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let open: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM aml_cases WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let oldest: Option<NaiveDateTime> = sqlx::query_scalar(
-        "SELECT min(created_at) FROM aml_cases WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
     let now = Utc::now();
-    let overdue: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM aml_cases WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER') AND sla_due_at < $1",
+    // One round trip for the whole case summary: both distributions and the six open/bucket
+    // counts were eight sequential queries on a polled page.
+    let row = sqlx::query(
+        "SELECT
+            (SELECT COALESCE(jsonb_object_agg(status, total), '{}'::jsonb)
+               FROM (SELECT status::text AS status, count(*)::bigint AS total
+                       FROM aml_cases GROUP BY status) AS statuses) AS by_status,
+            (SELECT COALESCE(jsonb_object_agg(severity, total), '{}'::jsonb)
+               FROM (SELECT severity::text AS severity, count(*)::bigint AS total
+                       FROM aml_cases GROUP BY severity) AS severities) AS by_severity,
+            (SELECT count(*)::bigint FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')) AS open,
+            (SELECT min(created_at) FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')) AS oldest,
+            (SELECT count(*)::bigint FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')
+                AND sla_due_at < $1) AS overdue,
+            (SELECT count(*)::bigint FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')
+                AND severity = 'CRITICAL') AS critical,
+            (SELECT count(*)::bigint FROM aml_cases WHERE status = 'FROZEN') AS frozen,
+            (SELECT count(*)::bigint FROM aml_cases WHERE status = 'ESCALATED_STR') AS escalated",
     )
     .bind(now.naive_utc())
     .fetch_one(pool)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let critical: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM aml_cases WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER') AND severity = 'CRITICAL'",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let frozen: i64 = sqlx::query_scalar("SELECT count(*) FROM aml_cases WHERE status = 'FROZEN'")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::routes::common::database_error)?;
-    let escalated: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM aml_cases WHERE status = 'ESCALATED_STR'")
-            .fetch_one(pool)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let mut by_status = Map::new();
-    for row in &status_rows {
-        by_status.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
-    let mut by_severity = Map::new();
-    for row in &severity_rows {
-        by_severity.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
+    let open: i64 = get(&row, "open")?;
+    let oldest: Option<NaiveDateTime> = opt_get(&row, "oldest")?;
+    let overdue: i64 = get(&row, "overdue")?;
+    let critical: i64 = get(&row, "critical")?;
+    let frozen: i64 = get(&row, "frozen")?;
+    let escalated: i64 = get(&row, "escalated")?;
+    let by_status: Value = get(&row, "by_status")?;
+    let by_severity: Value = get(&row, "by_severity")?;
     Ok(json!({
         "totalOpen": open,
-        "byStatus": by_status,
-        "bySeverity": by_severity,
+        "byStatus": sorted_counts(&by_status),
+        "bySeverity": sorted_counts(&by_severity),
         "overdue": overdue,
         "criticalOpen": critical,
         "frozen": frozen,
@@ -1636,67 +1606,42 @@ async fn rules_export_impl(
 
 async fn build_rule_summary(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM aml_rules")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::routes::common::database_error)?;
-    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM aml_rules WHERE active")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::routes::common::database_error)?;
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM approval_requests WHERE subject_type IN ('AML_RULE','AmlRule','aml_rule') AND state = 'PENDING_REVIEW'",
+    // One round trip: totals, the pending-approval count and the three distributions were six
+    // sequential queries on a polled page.
+    let row = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM aml_rules) AS total,
+            (SELECT count(*)::bigint FROM aml_rules WHERE active) AS active,
+            (SELECT count(*)::bigint FROM approval_requests
+              WHERE subject_type IN ('AML_RULE','AmlRule','aml_rule')
+                AND state = 'PENDING_REVIEW') AS pending,
+            (SELECT COALESCE(jsonb_object_agg(base_severity, total), '{}'::jsonb)
+               FROM (SELECT base_severity::text AS base_severity, count(*)::bigint AS total
+                       FROM aml_rules GROUP BY base_severity) AS severities) AS by_severity,
+            (SELECT COALESCE(jsonb_object_agg(rule_type, total), '{}'::jsonb)
+               FROM (SELECT rule_type::text AS rule_type, count(*)::bigint AS total
+                       FROM aml_rules GROUP BY rule_type) AS types) AS by_type,
+            (SELECT COALESCE(jsonb_object_agg(action, total), '{}'::jsonb)
+               FROM (SELECT action::text AS action, count(*)::bigint AS total
+                       FROM aml_rules GROUP BY action) AS actions) AS by_action",
     )
     .fetch_one(pool)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let severity_rows = sqlx::query(
-        "SELECT base_severity::text AS key, count(*) AS total FROM aml_rules GROUP BY base_severity ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let type_rows = sqlx::query(
-        "SELECT rule_type::text AS key, count(*) AS total FROM aml_rules GROUP BY rule_type ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let action_rows = sqlx::query(
-        "SELECT action::text AS key, count(*) AS total FROM aml_rules GROUP BY action ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let mut by_severity = Map::new();
-    for row in &severity_rows {
-        by_severity.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
-    let mut by_type = Map::new();
-    for row in &type_rows {
-        by_type.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
-    let mut by_action = Map::new();
-    for row in &action_rows {
-        by_action.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
+    let total: i64 = get(&row, "total")?;
+    let active: i64 = get(&row, "active")?;
+    let pending: i64 = get(&row, "pending")?;
+    let by_severity: Value = get(&row, "by_severity")?;
+    let by_type: Value = get(&row, "by_type")?;
+    let by_action: Value = get(&row, "by_action")?;
     Ok(json!({
         "total": total,
         "active": active,
         "inactive": total - active,
         "pendingApprovals": pending,
-        "bySeverity": by_severity,
-        "byType": by_type,
-        "byAction": by_action,
+        "bySeverity": sorted_counts(&by_severity),
+        "byType": sorted_counts(&by_type),
+        "byAction": sorted_counts(&by_action),
     }))
 }
 
@@ -2946,18 +2891,6 @@ async fn reports_export_impl(
 
 async fn build_report_summary(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
-    let status_rows = sqlx::query(
-        "SELECT status::text AS key, count(*) AS total FROM regulatory_reports GROUP BY status ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let type_rows = sqlx::query(
-        "SELECT report_type::text AS key, count(*) AS total FROM regulatory_reports GROUP BY report_type ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
     let now = Utc::now();
     let month_start = now
         .date_naive()
@@ -2965,30 +2898,30 @@ async fn build_report_summary(state: &AppState) -> Result<Value, ApiError> {
         .unwrap_or_else(|| now.date_naive())
         .and_hms_opt(0, 0, 0)
         .unwrap_or_else(|| now.naive_utc());
-    let submitted_this_month: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM regulatory_reports WHERE submitted_at >= $1")
-            .bind(month_start)
-            .fetch_one(pool)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM regulatory_reports")
-        .fetch_one(pool)
-        .await
-        .map_err(crate::routes::common::database_error)?;
-    let mut by_status = Map::new();
-    for row in &status_rows {
-        by_status.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
-    let mut by_type = Map::new();
-    for row in &type_rows {
-        by_type.insert(
-            get::<String>(row, "key")?,
-            Value::from(get::<i64>(row, "total")?),
-        );
-    }
+    // One round trip for the polled report summary: the two distributions, the month-to-date
+    // submission count and the total were four sequential queries.
+    let row = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM regulatory_reports) AS total,
+            (SELECT count(*)::bigint FROM regulatory_reports WHERE submitted_at >= $1)
+                AS submitted_this_month,
+            (SELECT COALESCE(jsonb_object_agg(status, total), '{}'::jsonb)
+               FROM (SELECT status::text AS status, count(*)::bigint AS total
+                       FROM regulatory_reports GROUP BY status) AS statuses) AS by_status,
+            (SELECT COALESCE(jsonb_object_agg(report_type, total), '{}'::jsonb)
+               FROM (SELECT report_type::text AS report_type, count(*)::bigint AS total
+                       FROM regulatory_reports GROUP BY report_type) AS types) AS by_type",
+    )
+    .bind(month_start)
+    .fetch_one(pool)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let total: i64 = get(&row, "total")?;
+    let submitted_this_month: i64 = get(&row, "submitted_this_month")?;
+    let by_status_value: Value = get(&row, "by_status")?;
+    let by_type_value: Value = get(&row, "by_type")?;
+    let by_status = sorted_counts(&by_status_value);
+    let by_type = sorted_counts(&by_type_value);
     Ok(json!({
         "total": total,
         "byStatus": by_status,

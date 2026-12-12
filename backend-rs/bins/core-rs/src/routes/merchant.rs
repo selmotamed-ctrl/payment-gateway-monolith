@@ -2912,4 +2912,87 @@ mod db_tests {
         delete_user(&state, admin).await;
         delete_user(&state, reader).await;
     }
+    #[tokio::test]
+    async fn merchant_overview_wallet_balance_matches_direct_shard_sums() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some((merchant_id, _, _, _, _)) = populated_merchant(&state).await else {
+            eprintln!("SKIP: no populated merchant");
+            return;
+        };
+        let user = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_STAFF",
+            serde_json::json!(["merchant:read"]),
+            serde_json::json!([]),
+        )
+        .await;
+        let token = mint_session(
+            user,
+            "MERCHANT_STAFF",
+            Some(merchant_id),
+            &["merchant:read"],
+            &[],
+        );
+        let response = call(
+            &state,
+            "GET",
+            "/internal/merchant/stats/overview?period=last_90d&currency=LYD",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        // The overview joins wallets to shard sums in one statement; the reported LYD wallet
+        // balance must equal the same natural-sign sum computed independently.
+        let rows: Vec<(String, rust_decimal::Decimal)> = sqlx::query_as(
+            "SELECT g.account_type::text, COALESCE(SUM(s.current_balance), 0) \
+               FROM wallets w
+               JOIN gl_accounts g ON g.id = w.gl_account_id
+               LEFT JOIN gl_account_shards s ON s.gl_account_id = g.id
+              WHERE w.merchant_id = $1 AND btrim(w.currency::text) = 'LYD'
+              GROUP BY g.id, g.account_type",
+        )
+        .bind(merchant_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("wallet shard sums");
+        let expected: rust_decimal::Decimal = rows
+            .iter()
+            .map(|(account_type, stored)| {
+                super::wallets::natural_shard_balance(account_type, *stored)
+            })
+            .sum();
+        let reported = response.body["byCurrency"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["currency"].as_str() == Some("LYD"))
+            })
+            .and_then(|row| row["walletBalance"].as_str())
+            .map(str::to_owned);
+        assert_eq!(
+            reported,
+            Some(pg_types::Money4(expected).to_string()),
+            "walletBalance must equal the direct shard sum"
+        );
+        // The pending cash-out card now rides on the same wallet statement.
+        let direct_pending: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM cashout_requests c
+               JOIN wallets w ON w.id = c.wallet_id
+              WHERE c.merchant_id = $1 AND c.state IN ('PENDING','PROCESSING')
+                AND btrim(w.currency::text) = 'LYD'",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("pending cash-outs");
+        assert_eq!(
+            response.body["pendingCashouts"].as_str(),
+            Some(direct_pending.to_string().as_str()),
+            "pendingCashouts must equal the direct count"
+        );
+        delete_user(&state, user).await;
+    }
 }

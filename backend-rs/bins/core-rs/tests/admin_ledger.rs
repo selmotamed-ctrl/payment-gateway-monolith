@@ -483,6 +483,60 @@ async fn journal_entries_list_filters_and_paginates() {
 }
 
 #[tokio::test]
+async fn journal_entry_summary_matches_direct_counts() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let fixture = insert_fixture(&state).await;
+    let (user, _) = insert_user(&state, json!({"finance:read": true})).await;
+    let headers = auth(&session(user));
+
+    let summary = call(
+        &state,
+        "GET",
+        "/internal/admin/finance/journal-entries/summary",
+        &headers,
+    )
+    .await;
+    assert_eq!(summary.status, 200, "{}", summary.body);
+    let body = summary.json();
+    let direct_total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM journal_entries")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("journal total");
+    assert_eq!(body["totalEntries"], json!(direct_total));
+    let direct_24h: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM journal_entries
+          WHERE created_at >= now() - interval '24 hours'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("journal 24h");
+    assert_eq!(body["entries24h"], json!(direct_24h));
+    let direct_unbalanced: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint
+           FROM journal_entries je
+           LEFT JOIN (
+             SELECT entry_id,
+                    SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE -amount END) AS diff
+               FROM journal_lines
+              WHERE created_at >= now() - interval '7 days'
+              GROUP BY entry_id
+           ) l ON l.entry_id = je.id
+          WHERE je.created_at >= now() - interval '7 days'
+            AND (l.entry_id IS NULL OR l.diff <> 0)",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("journal unbalanced");
+    assert_eq!(body["unbalancedEntries"], json!(direct_unbalanced));
+    assert_eq!(body["window"], "7d");
+    assert!(body["volume24hByCurrency"].is_array());
+
+    cleanup(&state, &[user], Some(&fixture)).await;
+}
+
+#[tokio::test]
 async fn journal_entry_detail_and_404() {
     let Some(state) = state_or_skip().await else {
         return;
@@ -791,6 +845,26 @@ async fn audit_list_summary_detail_and_empty() {
     assert_eq!(summary.status, 200);
     let summary_body = summary.json();
     assert!(summary_body["summary"]["total"].as_i64().unwrap_or(0) >= 3);
+    // The consolidated scalar statement must equal the direct counts.
+    let direct_total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM audit_log")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("audit total");
+    assert_eq!(summary_body["summary"]["total"], json!(direct_total));
+    let direct_last_24h: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM audit_log
+          WHERE created_at >= now() - interval '24 hours'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("audit last 24h");
+    assert_eq!(summary_body["summary"]["last24h"], json!(direct_last_24h));
+    let direct_actors: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT actor_id)::bigint FROM audit_log")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("audit actors");
+    assert_eq!(summary_body["summary"]["actors"], json!(direct_actors));
     // `byAction` is the top 25 actions by count. On a shared database with more distinct actions
     // the marker (count 1) can be outside the top 25, so it is only checked when it must appear.
     let by_action = summary_body["summary"]["byAction"]
@@ -1002,6 +1076,68 @@ async fn finance_dashboards_return_the_expected_shapes() {
     assert!(body["byCurrency"].is_array());
     assert!(body["cashoutQueue"]["pending"].as_i64().is_some());
     assert!(body["clearingAgeing"].as_array().map(Vec::len) == Some(3));
+    // The grouped cash-out queue must equal the direct counts and demand sum.
+    let direct_queue: (i64, i64, i64, rust_decimal::Decimal) = sqlx::query_as(
+        "SELECT
+            count(*) FILTER (WHERE c.state::text = 'PENDING')::bigint,
+            count(*) FILTER (WHERE c.state::text = 'PROCESSING')::bigint,
+            count(*) FILTER (WHERE c.state::text IN ('COMPLETE','SUBTRACTED'))::bigint,
+            COALESCE(SUM(c.amount) FILTER (
+                WHERE c.created_at <= now() + interval '24 hours'
+                  AND c.state::text IN ('PENDING','PROCESSING')), 0)
+           FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
+          WHERE w.currency = 'LYD'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct cash-out queue");
+    assert_eq!(body["cashoutQueue"]["pending"], json!(direct_queue.0));
+    assert_eq!(body["cashoutQueue"]["processing"], json!(direct_queue.1));
+    assert_eq!(body["cashoutQueue"]["completed"], json!(direct_queue.2));
+    assert_eq!(
+        body["cashoutQueue"]["nextDayDemand"].as_str(),
+        Some(pg_types::Money4(direct_queue.3).to_string().as_str())
+    );
+    // The settlement ageing buckets must equal the direct grouped CASE.
+    let direct_ageing: Vec<(String, i64, rust_decimal::Decimal)> = sqlx::query_as(
+        "SELECT bucket, count(*)::bigint, COALESCE(SUM(amount), 0)
+           FROM (
+             SELECT CASE
+                 WHEN age BETWEEN 0 AND 7 THEN '0-7 days'
+                 WHEN age BETWEEN 8 AND 30 THEN '8-30 days'
+                 WHEN age BETWEEN 31 AND 3650 THEN '31+ days'
+                 ELSE NULL END AS bucket,
+                    amount
+               FROM (
+                 SELECT FLOOR(EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at))
+                              / 86400)::bigint AS age,
+                        COALESCE(settled_amount, total_charged_amount) AS amount
+                   FROM payment_attempts
+                  WHERE status::text = 'SUCCEEDED' AND currency = 'LYD'
+                    AND created_at >= now() - interval '90 days'
+               ) ages
+           ) bucketed
+          WHERE bucket IS NOT NULL
+          GROUP BY bucket",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct ageing");
+    let ageing = body["clearingAgeing"]
+        .as_array()
+        .expect("clearingAgeing array");
+    for (bucket, count, amount) in direct_ageing {
+        let entry = ageing
+            .iter()
+            .find(|entry| entry["bucket"].as_str() == Some(bucket.as_str()))
+            .expect("ageing bucket present");
+        assert_eq!(entry["count"], json!(count), "{bucket}");
+        assert_eq!(
+            entry["amount"].as_str(),
+            Some(pg_types::Money4(amount).to_string().as_str()),
+            "{bucket}"
+        );
+    }
 
     let invariant = call(
         &state,

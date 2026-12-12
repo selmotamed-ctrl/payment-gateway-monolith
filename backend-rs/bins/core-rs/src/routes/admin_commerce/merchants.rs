@@ -493,30 +493,60 @@ async fn load_latest_join_requests(
     Ok(map)
 }
 
-async fn load_pending_approval_counts(
+/// Pending approval counts and the latest join request for a page of merchants, in one
+/// `UNION ALL` statement (they were two set-based queries).
+async fn load_merchant_list_extras(
     pool: &PgPool,
     ids: &[String],
-) -> Result<BTreeMap<String, i64>, ApiError> {
-    let mut map = BTreeMap::new();
+) -> Result<(BTreeMap<String, i64>, BTreeMap<String, Value>), ApiError> {
+    let mut pending = BTreeMap::new();
+    let mut latest = BTreeMap::new();
     if ids.is_empty() {
-        return Ok(map);
+        return Ok((pending, latest));
     }
     let rows = sqlx::query(
-        "SELECT subject_id, count(*) AS count FROM approval_requests \
-         WHERE subject_type = 'MERCHANT' AND state::text = 'PENDING_REVIEW' \
-         AND subject_id = ANY($1::text[]) GROUP BY subject_id",
+        "SELECT 'pending' AS kind, subject_id AS subject_key, subject_id AS id,
+                count(*)::bigint AS count, NULL::text AS status,
+                NULL::timestamp AS submitted_at, NULL::text AS risk_tier,
+                NULL::timestamp AS created_at
+           FROM approval_requests
+          WHERE subject_type = 'MERCHANT' AND state::text = 'PENDING_REVIEW'
+            AND subject_id = ANY($1::text[])
+          GROUP BY subject_id
+         UNION ALL
+         SELECT 'join', merchant_id::text, id::text, NULL::bigint, status::text,
+                submitted_at, proposed_risk_tier::text, created_at
+           FROM (
+             SELECT DISTINCT ON (merchant_id) merchant_id, id, status, submitted_at,
+                    proposed_risk_tier, created_at
+               FROM join_requests WHERE merchant_id = ANY($1::uuid[])
+              ORDER BY merchant_id, created_at DESC
+           ) latest",
     )
     .bind(ids)
     .fetch_all(pool)
     .await
     .map_err(common::database_error)?;
     for row in &rows {
-        map.insert(
-            common::text(row, "subject_id")?,
-            common::i64_of(row, "count")?,
-        );
+        if common::text(row, "kind")? == "pending" {
+            pending.insert(
+                common::text(row, "subject_key")?,
+                common::i64_of(row, "count")?,
+            );
+        } else {
+            latest.insert(
+                common::text(row, "subject_key")?,
+                json!({
+                    "id": common::text(row, "id")?,
+                    "status": common::text(row, "status")?,
+                    "submittedAt": common::iso_value(common::opt_naive(row, "submitted_at")?),
+                    "proposedRiskTier": common::text(row, "risk_tier")?,
+                    "createdAt": common::iso_naive(common::naive(row, "created_at")?),
+                }),
+            );
+        }
     }
-    Ok(map)
+    Ok((pending, latest))
 }
 
 /// `GET /internal/admin/merchants`.
@@ -602,8 +632,7 @@ pub async fn list_with(
         .iter()
         .map(|row| common::uuid_text(row, "id"))
         .collect::<Result<_, _>>()?;
-    let pending = load_pending_approval_counts(pool, &ids).await?;
-    let latest = load_latest_join_requests(pool, &ids).await?;
+    let (pending, latest) = load_merchant_list_extras(pool, &ids).await?;
 
     let mut output = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();

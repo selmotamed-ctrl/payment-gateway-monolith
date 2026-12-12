@@ -493,6 +493,7 @@ struct CurrencyBalances {
 struct CurrencyCashouts {
     pending: i64,
     processing: i64,
+    completed: i64,
     next_day_demand: Decimal,
 }
 
@@ -502,18 +503,6 @@ struct ClearingBuckets {
     t1: Decimal,
     t2: Decimal,
     older: Decimal,
-}
-
-struct CashoutRow {
-    state: String,
-    amount: Decimal,
-    created_at: chrono::NaiveDateTime,
-    currency: String,
-}
-
-struct UnsettledRow {
-    created_at: chrono::NaiveDateTime,
-    amount: Decimal,
 }
 
 async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, ApiError> {
@@ -554,66 +543,47 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
         treasury.checked_div(clearing).unwrap_or_default()
     };
 
+    let tomorrow = now + chrono::Duration::hours(24);
+    // One grouped statement for the queue per currency instead of streaming every cash-out row.
     let cashout_rows = sqlx::query(
-        "SELECT c.state::text AS state, c.amount::text AS amount, c.created_at,
-                w.currency::text AS currency
-         FROM cashout_requests c INNER JOIN wallets w ON w.id = c.wallet_id",
+        "SELECT w.currency::text AS currency,
+                count(*) FILTER (WHERE c.state::text = 'PENDING')::bigint AS pending,
+                count(*) FILTER (WHERE c.state::text = 'PROCESSING')::bigint AS processing,
+                count(*) FILTER (WHERE c.state::text IN ('COMPLETE', 'SUBTRACTED'))::bigint
+                    AS completed,
+                COALESCE(SUM(c.amount) FILTER (
+                    WHERE c.created_at <= $1 AND c.state::text IN ('PENDING', 'PROCESSING')
+                ), 0)::text AS next_day_demand
+           FROM cashout_requests c INNER JOIN wallets w ON w.id = c.wallet_id
+          GROUP BY w.currency",
     )
+    .bind(tomorrow.naive_utc())
     .fetch_all(pool)
     .await
     .map_err(sqlx_error)?;
-    let mut cashouts = Vec::with_capacity(cashout_rows.len());
-    for row in &cashout_rows {
-        cashouts.push(CashoutRow {
-            state: row.try_get("state").map_err(sqlx_error)?,
-            amount: money_dec(&row.try_get::<String, _>("amount").map_err(sqlx_error)?),
-            created_at: row.try_get("created_at").map_err(sqlx_error)?,
-            currency: row.try_get("currency").map_err(sqlx_error)?,
-        });
-    }
-
-    let tomorrow = now + chrono::Duration::hours(24);
     let mut cashout_by_currency: HashMap<String, CurrencyCashouts> = HashMap::new();
-    for cashout in &cashouts {
-        let entry = cashout_by_currency
-            .entry(cashout.currency.clone())
-            .or_default();
-        if cashout.state == "PENDING" {
-            entry.pending += 1;
-        }
-        if cashout.state == "PROCESSING" {
-            entry.processing += 1;
-        }
-        if cashout.created_at <= tomorrow.naive_utc()
-            && (cashout.state == "PENDING" || cashout.state == "PROCESSING")
-        {
-            entry.next_day_demand += cashout.amount;
-        }
+    for row in &cashout_rows {
+        cashout_by_currency.insert(
+            row.try_get("currency").map_err(sqlx_error)?,
+            CurrencyCashouts {
+                pending: row.try_get("pending").map_err(sqlx_error)?,
+                processing: row.try_get("processing").map_err(sqlx_error)?,
+                completed: row.try_get("completed").map_err(sqlx_error)?,
+                next_day_demand: money_dec(
+                    &row.try_get::<String, _>("next_day_demand")
+                        .map_err(sqlx_error)?,
+                ),
+            },
+        );
     }
-    let selected: Vec<&CashoutRow> = cashouts
-        .iter()
-        .filter(|cashout| cashout.currency == currency)
-        .collect();
-    let pending = selected
-        .iter()
-        .filter(|cashout| cashout.state == "PENDING")
-        .count() as i64;
-    let processing = selected
-        .iter()
-        .filter(|cashout| cashout.state == "PROCESSING")
-        .count() as i64;
-    let completed = selected
-        .iter()
-        .filter(|cashout| cashout.state == "COMPLETE" || cashout.state == "SUBTRACTED")
-        .count() as i64;
-    let next_day_demand: Decimal = selected
-        .iter()
-        .filter(|cashout| {
-            cashout.created_at <= tomorrow.naive_utc()
-                && (cashout.state == "PENDING" || cashout.state == "PROCESSING")
-        })
-        .map(|cashout| cashout.amount)
-        .sum();
+    let selected_queue = cashout_by_currency
+        .get(currency)
+        .cloned()
+        .unwrap_or_default();
+    let pending = selected_queue.pending;
+    let processing = selected_queue.processing;
+    let completed = selected_queue.completed;
+    let next_day_demand = selected_queue.next_day_demand;
 
     let oldest_case: Option<chrono::NaiveDateTime> = sqlx::query_scalar(
         "SELECT created_at FROM operator_cases WHERE state::text <> 'RESOLVED'
@@ -626,23 +596,43 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
         ((now.naive_utc() - created).num_milliseconds() / 86_400_000).max(0)
     });
 
-    let unsettled_rows = sqlx::query(
-        "SELECT created_at, COALESCE(settled_amount, total_charged_amount)::text AS amount
-         FROM payment_attempts
-         WHERE status::text = 'SUCCEEDED' AND currency = $1::char(3)
-           AND created_at >= $2",
+    // One grouped statement for the settlement ageing buckets; this used to stream every
+    // successful attempt of the last 90 days.
+    let ageing_rows = sqlx::query(
+        "SELECT bucket, count(*)::bigint AS count, COALESCE(SUM(amount), 0)::text AS amount
+           FROM (
+             SELECT CASE
+                 WHEN age BETWEEN 0 AND 7 THEN '0-7 days'
+                 WHEN age BETWEEN 8 AND 30 THEN '8-30 days'
+                 WHEN age BETWEEN 31 AND 3650 THEN '31+ days'
+                 ELSE NULL END AS bucket,
+                    amount
+               FROM (
+                 SELECT FLOOR(EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - created_at))
+                              / 86400)::bigint AS age,
+                        COALESCE(settled_amount, total_charged_amount) AS amount
+                   FROM payment_attempts
+                  WHERE status::text = 'SUCCEEDED' AND currency = $1::char(3)
+                    AND created_at >= $2
+               ) ages
+           ) bucketed
+          WHERE bucket IS NOT NULL
+          GROUP BY bucket",
     )
     .bind(currency)
     .bind((now - chrono::Duration::days(90)).naive_utc())
     .fetch_all(pool)
     .await
     .map_err(sqlx_error)?;
-    let mut unsettled = Vec::with_capacity(unsettled_rows.len());
-    for row in &unsettled_rows {
-        unsettled.push(UnsettledRow {
-            created_at: row.try_get("created_at").map_err(sqlx_error)?,
-            amount: money_dec(&row.try_get::<String, _>("amount").map_err(sqlx_error)?),
-        });
+    let mut ageing: HashMap<String, (i64, Decimal)> = HashMap::new();
+    for row in &ageing_rows {
+        ageing.insert(
+            row.try_get("bucket").map_err(sqlx_error)?,
+            (
+                row.try_get("count").map_err(sqlx_error)?,
+                money_dec(&row.try_get::<String, _>("amount").map_err(sqlx_error)?),
+            ),
+        );
     }
 
     let clearing_rows = sqlx::query(
@@ -788,18 +778,11 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
             )
     });
 
-    let ageing_bucket = |label: &str, min_days: i64, max_days: i64| {
-        let rows: Vec<&UnsettledRow> = unsettled
-            .iter()
-            .filter(|attempt| {
-                let age = (now.naive_utc() - attempt.created_at).num_milliseconds() / 86_400_000;
-                (min_days..=max_days).contains(&age)
-            })
-            .collect();
-        let amount: Decimal = rows.iter().map(|attempt| attempt.amount).sum();
+    let ageing_bucket = |label: &str| {
+        let (count, amount) = ageing.get(label).copied().unwrap_or((0, Decimal::ZERO));
         json!({
             "bucket": label,
-            "count": rows.len(),
+            "count": count,
             "amount": money4(amount),
         })
     };
@@ -853,9 +836,9 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
             "commissionReceivable": money4(debit_positive("COMMISSION_RECEIVABLE")),
         },
         "clearingAgeing": [
-            ageing_bucket("0-7 days", 0, 7),
-            ageing_bucket("8-30 days", 8, 30),
-            ageing_bucket("31+ days", 31, 3650),
+            ageing_bucket("0-7 days"),
+            ageing_bucket("8-30 days"),
+            ageing_bucket("31+ days"),
         ],
         "clearingByGateway": clearing_by_gateway,
     }))

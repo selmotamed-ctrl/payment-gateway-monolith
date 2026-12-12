@@ -23,7 +23,16 @@ use super::*;
 use crate::config::CoreConfig;
 use crate::state::AppState;
 
-const TEST_DB: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
+const DEFAULT_TEST_DB: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
+
+/// The suite connects to `PG_TEST_DATABASE_URL`, `DATABASE_URL` or the project default test
+/// database, exactly like the admin operations and admin system suites. A hard-coded URL made
+/// every test skip silently whenever the local roles differed.
+fn test_db_url() -> String {
+    std::env::var("PG_TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .unwrap_or_else(|_| DEFAULT_TEST_DB.to_owned())
+}
 const MASTER: &str = "phase-test-master-key-value";
 /// The schema the code requires (generated); a stale literal made every DB test here skip.
 const SCHEMA_VERSION: i32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION as i32;
@@ -32,7 +41,7 @@ async fn test_state() -> Option<Arc<AppState>> {
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(2))
-        .connect(TEST_DB)
+        .connect(&test_db_url())
         .await
         .ok()?;
     let version: Option<i32> =
@@ -47,7 +56,7 @@ async fn test_state() -> Option<Arc<AppState>> {
     }
     // The vault helpers read the process environment exactly like the TS `Vault`.
     std::env::set_var("KMS_MASTER_KEY", MASTER);
-    AppState::connect(CoreConfig::for_tests(TEST_DB, MASTER))
+    AppState::connect(CoreConfig::for_tests(&test_db_url(), MASTER))
         .await
         .ok()
 }
@@ -1406,6 +1415,38 @@ async fn exports_summaries_and_audit_rows() {
     let value = body(response).await;
     assert!(value["total"].as_i64().unwrap_or_default() >= 2);
     assert!(value["byResult"].is_object());
+    // Every figure of the consolidated screening summary must equal its own direct count.
+    let direct_total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM aml_screenings")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("screening total");
+    assert_eq!(value["total"], json!(direct_total));
+    let direct_unresolved: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM aml_screening_matches WHERE disposition = 'UNREVIEWED'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("unresolved");
+    assert_eq!(value["unresolvedMatches"], json!(direct_unresolved));
+    let sum_counts = |object: &Value| -> i64 {
+        object
+            .as_object()
+            .map(|entries| entries.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1)
+    };
+    assert_eq!(sum_counts(&value["byResult"]), direct_total);
+    assert_eq!(sum_counts(&value["byTrigger"]), direct_total);
+    let mut keys: Vec<&str> = value["byResult"]
+        .as_object()
+        .map(|entries| entries.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let mut sorted_keys = keys.clone();
+    sorted_keys.sort_unstable();
+    assert_eq!(
+        keys, sorted_keys,
+        "count distributions keep text-sorted keys"
+    );
+    keys.clear();
 
     let response = cases_summary_impl(
         &state,
@@ -1418,6 +1459,41 @@ async fn exports_summaries_and_audit_rows() {
     assert!(value["totalOpen"].as_i64().unwrap_or_default() >= 1);
     assert!(value["byStatus"].is_object());
     assert!(value["oldestOpenAgeHours"].is_number());
+    // Every figure of the consolidated case summary must equal its own direct count.
+    let direct_cases: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM aml_cases")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("case total");
+    let sum_counts = |object: &Value| -> i64 {
+        object
+            .as_object()
+            .map(|entries| entries.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1)
+    };
+    assert_eq!(sum_counts(&value["byStatus"]), direct_cases);
+    assert_eq!(sum_counts(&value["bySeverity"]), direct_cases);
+    let direct_open: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM aml_cases
+          WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER')",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("open cases");
+    assert_eq!(value["totalOpen"], json!(direct_open));
+    let direct_frozen: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM aml_cases WHERE status = 'FROZEN'")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("frozen cases");
+    assert_eq!(value["frozen"], json!(direct_frozen));
+    let direct_critical: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM aml_cases
+          WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER') AND severity = 'CRITICAL'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("critical cases");
+    assert_eq!(value["criticalOpen"], json!(direct_critical));
 
     let response = rules_summary_impl(
         &state,
@@ -1428,6 +1504,36 @@ async fn exports_summaries_and_audit_rows() {
     .expect("rule summary");
     let value = body(response).await;
     assert!(value["active"].as_i64().unwrap_or_default() >= 1);
+    // Every figure of the consolidated rule summary must equal its own direct count.
+    let direct_rules: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM aml_rules")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("rule total");
+    let direct_active: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM aml_rules WHERE active")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("active rules");
+    assert_eq!(value["total"], json!(direct_rules));
+    assert_eq!(value["active"], json!(direct_active));
+    assert_eq!(value["inactive"], json!(direct_rules - direct_active));
+    let direct_pending: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM approval_requests
+          WHERE subject_type IN ('AML_RULE','AmlRule','aml_rule') AND state = 'PENDING_REVIEW'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("pending rule approvals");
+    assert_eq!(value["pendingApprovals"], json!(direct_pending));
+    let sum_counts = |object: &Value| -> i64 {
+        object
+            .as_object()
+            .map(|entries| entries.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1)
+    };
+    assert_eq!(sum_counts(&value["bySeverity"]), direct_rules);
+    assert_eq!(sum_counts(&value["byType"]), direct_rules);
+    assert_eq!(sum_counts(&value["byAction"]), direct_rules);
 
     let response = reports_summary_impl(
         &state,
@@ -1439,6 +1545,33 @@ async fn exports_summaries_and_audit_rows() {
     let value = body(response).await;
     assert!(value["total"].as_i64().unwrap_or_default() >= 2);
     assert!(value["submittedThisMonth"].is_number());
+    // Every figure of the consolidated report summary must equal its own direct count.
+    let direct_reports: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM regulatory_reports")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("report total");
+    assert_eq!(value["total"], json!(direct_reports));
+    let sum_counts = |object: &Value| -> i64 {
+        object
+            .as_object()
+            .map(|entries| entries.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1)
+    };
+    assert_eq!(sum_counts(&value["byStatus"]), direct_reports);
+    assert_eq!(sum_counts(&value["byType"]), direct_reports);
+    let direct_submitted: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM regulatory_reports
+          WHERE submitted_at >= date_trunc('month', now())::timestamp",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("submitted this month");
+    assert_eq!(value["submittedThisMonth"], json!(direct_submitted));
+    let pending = value["byStatus"]
+        .get("PENDING_CHECKER")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    assert_eq!(value["pendingChecker"], json!(pending));
 
     // Exports return the fixture rows and write their audit rows.
     let response = screenings_export_impl(

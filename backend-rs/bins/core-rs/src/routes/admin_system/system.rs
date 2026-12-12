@@ -39,71 +39,58 @@ pub async fn jobs_outbox_summary(
     _request: &HttpRequest,
 ) -> Result<Value, ApiError> {
     let since = Utc::now().naive_utc() - Duration::hours(24);
-    let unpublished: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM outbox_events WHERE processed_at IS NULL")
-            .fetch_one(&state.pools.main)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let oldest_outbox: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT created_at FROM outbox_events WHERE processed_at IS NULL ORDER BY id ASC LIMIT 1",
-    )
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let audit_queued: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM audit_outbox WHERE shipped_at IS NULL")
-            .fetch_one(&state.pools.main)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let oldest_audit: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT created_at FROM audit_outbox WHERE shipped_at IS NULL ORDER BY created_at ASC LIMIT 1",
-    )
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let job_rows = sqlx::query(
-        "SELECT state::text AS state, count(*)::bigint AS count
-           FROM background_jobs
-          WHERE created_at >= $1
-          GROUP BY state
-          ORDER BY state",
+    // One round trip for every independent scalar on the page (outbox, audit outbox, failed
+    // notifications and the 24 h job breakdown). The endpoint is polled by the Jobs & Outbox
+    // monitor; seven sequential queries were seven pool round trips for the same numbers.
+    let row = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM outbox_events WHERE processed_at IS NULL) AS unpublished,
+            (SELECT created_at FROM outbox_events
+              WHERE processed_at IS NULL ORDER BY id ASC LIMIT 1) AS oldest_outbox,
+            (SELECT count(*)::bigint FROM audit_outbox WHERE shipped_at IS NULL) AS audit_queued,
+            (SELECT created_at FROM audit_outbox
+              WHERE shipped_at IS NULL ORDER BY created_at ASC LIMIT 1) AS oldest_audit,
+            (SELECT count(*)::bigint FROM notifications WHERE status = 'FAILED') AS failed_notifications,
+            (SELECT COALESCE(jsonb_object_agg(state, count), '{}'::jsonb)
+               FROM (SELECT state::text AS state, count(*)::bigint AS count
+                       FROM background_jobs
+                      WHERE created_at >= $1
+                      GROUP BY state) AS grouped) AS jobs",
     )
     .bind(since)
-    .fetch_all(&state.pools.main)
+    .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let mut jobs = [
-        ("QUEUED", 0i64),
-        ("RUNNING", 0),
-        ("SUCCEEDED", 0),
-        ("FAILED", 0),
-    ];
-    for row in &job_rows {
-        let state: String = row
-            .try_get("state")
-            .map_err(crate::routes::common::database_error)?;
-        let count: i64 = row
-            .try_get("count")
-            .map_err(crate::routes::common::database_error)?;
-        if let Some(entry) = jobs.iter_mut().find(|(name, _)| *name == state) {
-            entry.1 = count;
-        }
-    }
-    let failed_notifications: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM notifications WHERE status = 'FAILED'")
-            .fetch_one(&state.pools.main)
-            .await
-            .map_err(crate::routes::common::database_error)?;
+    let unpublished: i64 = row
+        .try_get("unpublished")
+        .map_err(crate::routes::common::database_error)?;
+    let oldest_outbox: Option<chrono::DateTime<Utc>> = row
+        .try_get("oldest_outbox")
+        .map_err(crate::routes::common::database_error)?;
+    let audit_queued: i64 = row
+        .try_get("audit_queued")
+        .map_err(crate::routes::common::database_error)?;
+    let oldest_audit: Option<chrono::DateTime<Utc>> = row
+        .try_get("oldest_audit")
+        .map_err(crate::routes::common::database_error)?;
+    let failed_notifications: i64 = row
+        .try_get("failed_notifications")
+        .map_err(crate::routes::common::database_error)?;
+    let jobs_value: Value = row
+        .try_get("jobs")
+        .map_err(crate::routes::common::database_error)?;
+    let job_count =
+        |state: &str| -> i64 { jobs_value.get(state).and_then(Value::as_i64).unwrap_or(0) };
     Ok(json!({
         "unpublishedOutbox": unpublished,
         "oldestUnpublishedOutboxAt": iso_tz_or_null(oldest_outbox),
         "auditOutboxQueued": audit_queued,
         "oldestAuditOutboxAt": iso_tz_or_null(oldest_audit),
         "jobs24h": {
-            "queued": jobs[0].1,
-            "running": jobs[1].1,
-            "succeeded": jobs[2].1,
-            "failed": jobs[3].1,
+            "queued": job_count("QUEUED"),
+            "running": job_count("RUNNING"),
+            "succeeded": job_count("SUCCEEDED"),
+            "failed": job_count("FAILED"),
         },
         "failedNotifications": failed_notifications,
         "ledger": ledger_automation_stats(state).await?,

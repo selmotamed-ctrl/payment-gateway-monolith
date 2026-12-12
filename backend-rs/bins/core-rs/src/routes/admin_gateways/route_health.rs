@@ -310,37 +310,31 @@ async fn route_summary(state: &AppState, _request: &HttpRequest) -> Result<Value
         by_status.insert(col_text(row, "key")?, Value::from(col_i64(row, "count")?));
     }
 
+    // The effective health is the same CASE the `effective_health` helper applies (an unexpired
+    // override wins, otherwise the computed state). Aggregating it in SQL keeps the summary from
+    // transferring every route row just to count it.
+    let now = Utc::now();
     let health_rows = sqlx::query(
-        "SELECT health_state::text AS health_state, health_computed_state::text AS health_computed_state,
-                health_override_state::text AS health_override_state, health_override_expires_at
-           FROM rail_routes",
+        "SELECT effective, count(*)::bigint AS count FROM (
+            SELECT CASE
+                WHEN health_override_state IS NOT NULL
+                     AND (health_override_expires_at IS NULL OR health_override_expires_at > $1)
+                    THEN health_override_state::text
+                ELSE health_computed_state::text
+            END AS effective
+              FROM rail_routes
+        ) rows GROUP BY effective",
     )
+    .bind(now.naive_utc())
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
-    let now = Utc::now();
     let mut by_health = Map::new();
     for row in &health_rows {
-        let mut route = Map::new();
-        route.insert(
-            "healthState".to_owned(),
-            Value::String(col_text(row, "health_state")?),
+        by_health.insert(
+            col_text(row, "effective")?,
+            Value::from(col_i64(row, "count")?),
         );
-        route.insert(
-            "healthComputedState".to_owned(),
-            Value::String(col_text(row, "health_computed_state")?),
-        );
-        route.insert(
-            "healthOverrideState".to_owned(),
-            col_opt_text(row, "health_override_state")?.map_or(Value::Null, Value::String),
-        );
-        route.insert(
-            "healthOverrideExpiresAt".to_owned(),
-            col_opt_date(row, "health_override_expires_at")?.map_or(Value::Null, Value::String),
-        );
-        let state = effective_health(&route, now);
-        let count = by_health.get(&state).and_then(Value::as_i64).unwrap_or(0) + 1;
-        by_health.insert(state, Value::from(count));
     }
 
     let pair_rows = sqlx::query(

@@ -362,79 +362,90 @@ async fn adjustments_export(
 }
 
 async fn adjustment_summary(state: &AppState, currency: &str) -> Result<Value, ApiError> {
-    let state_rows = sqlx::query(
-        "SELECT a.state::text AS state, count(*) AS count, COALESCE(SUM(a.amount),0) AS amount
-         FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
-         WHERE ga.currency = $1 GROUP BY a.state",
-    )
-    .bind(currency)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let type_rows = sqlx::query(
-        "SELECT a.type::text AS type, count(*) AS count, COALESCE(SUM(a.amount),0) AS amount
-         FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
-         WHERE ga.currency = $1 GROUP BY a.type",
-    )
-    .bind(currency)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let open = sqlx::query(
-        "SELECT count(*) AS count, COALESCE(SUM(a.amount),0) AS amount
-         FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
-         WHERE ga.currency = $1 AND a.state::text = ANY($2::text[])",
+    // One round trip: the state and type distributions (counts and amounts each), the open and
+    // executed buckets and the per-currency roll-up were five sequential queries. Amounts stay
+    // typed `numeric` so the shared `money4` formatting is unchanged.
+    let rows = sqlx::query(
+        "SELECT kind, key, count, amount FROM (
+            SELECT 'state' AS kind, a.state::text AS key, count(*)::bigint AS count,
+                   COALESCE(SUM(a.amount), 0)::numeric AS amount
+              FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
+             WHERE ga.currency = $1 GROUP BY a.state
+            UNION ALL
+            SELECT 'type', a.type::text, count(*), COALESCE(SUM(a.amount), 0)::numeric
+              FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
+             WHERE ga.currency = $1 GROUP BY a.type
+            UNION ALL
+            SELECT 'currency', COALESCE(ga.currency, pa.currency)::text, count(*),
+                   COALESCE(SUM(a.amount), 0)::numeric
+              FROM adjustments a
+              LEFT JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
+              LEFT JOIN payment_attempts pa ON pa.id = a.source_attempt_id
+             GROUP BY COALESCE(ga.currency, pa.currency)::text
+            UNION ALL
+            SELECT 'open', '', count(*), COALESCE(SUM(a.amount), 0)::numeric
+              FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
+             WHERE ga.currency = $1 AND a.state::text = ANY($2::text[])
+            UNION ALL
+            SELECT 'executed', '', count(*), COALESCE(SUM(a.amount), 0)::numeric
+              FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
+             WHERE ga.currency = $1 AND a.state::text = ANY($3::text[])
+        ) parts",
     )
     .bind(currency)
     .bind(ADJUSTMENT_OPEN_STATES)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let executed = sqlx::query(
-        "SELECT count(*) AS count, COALESCE(SUM(a.amount),0) AS amount
-         FROM adjustments a JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
-         WHERE ga.currency = $1 AND a.state::text = ANY($2::text[])",
-    )
-    .bind(currency)
     .bind(ADJUSTMENT_EXECUTED_STATES)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let currency_rows = sqlx::query(
-        "SELECT COALESCE(ga.currency, pa.currency)::text AS currency, count(*) AS count,
-                COALESCE(SUM(a.amount),0) AS amount
-         FROM adjustments a
-         LEFT JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
-         LEFT JOIN payment_attempts pa ON pa.id = a.source_attempt_id
-         GROUP BY 1 ORDER BY 1",
-    )
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
 
     let mut by_state = Map::new();
     let mut amount_by_state = Map::new();
-    for row in &state_rows {
-        by_state.insert(text(row, "state"), Value::from(count(row)));
-        amount_by_state.insert(text(row, "state"), money(row, "amount"));
-    }
     let mut by_type = Map::new();
     let mut amount_by_type = Map::new();
-    for row in &type_rows {
-        by_type.insert(text(row, "type"), Value::from(count(row)));
-        amount_by_type.insert(text(row, "type"), money(row, "amount"));
+    let mut by_currency: Vec<(String, i64, Value)> = Vec::new();
+    let mut open_count = 0i64;
+    let mut open_amount = money_value(Some(Decimal::ZERO));
+    let mut executed_count = 0i64;
+    let mut executed_amount = money_value(Some(Decimal::ZERO));
+    for row in &rows {
+        match text(row, "kind").as_str() {
+            "state" => {
+                let key = text(row, "key");
+                by_state.insert(key.clone(), Value::from(count(row)));
+                amount_by_state.insert(key, money(row, "amount"));
+            }
+            "type" => {
+                let key = text(row, "key");
+                by_type.insert(key.clone(), Value::from(count(row)));
+                amount_by_type.insert(key, money(row, "amount"));
+            }
+            "currency" => {
+                by_currency.push((text(row, "key"), count(row), money(row, "amount")));
+            }
+            "open" => {
+                open_count = count(row);
+                open_amount = money(row, "amount");
+            }
+            "executed" => {
+                executed_count = count(row);
+                executed_amount = money(row, "amount");
+            }
+            _ => {}
+        }
     }
+    by_currency.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(json!({
         "currency": currency,
-        "byCurrency": currency_rows.iter().map(|row| json!({
-            "currency": text(row, "currency"),
-            "count": count(row),
-            "amount": money(row, "amount"),
+        "byCurrency": by_currency.iter().map(|(currency, count, amount)| json!({
+            "currency": currency,
+            "count": count,
+            "amount": amount,
         })).collect::<Vec<_>>(),
-        "totalOpen": count(&open),
-        "openAmount": money(&open, "amount"),
-        "executedCount": count(&executed),
-        "executedAmount": money(&executed, "amount"),
+        "totalOpen": open_count,
+        "openAmount": open_amount,
+        "executedCount": executed_count,
+        "executedAmount": executed_amount,
         "byState": by_state,
         "amountByState": amount_by_state,
         "byType": by_type,
@@ -658,63 +669,75 @@ async fn cashouts_export(
 }
 
 async fn cashout_summary(state: &AppState, currency: &str) -> Result<Value, ApiError> {
-    let state_rows = sqlx::query(
-        "SELECT c.state::text AS state, count(*) AS count, COALESCE(SUM(c.amount),0) AS amount
-         FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
-         WHERE w.currency = $1 GROUP BY c.state",
-    )
-    .bind(currency)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let currency_rows = sqlx::query(
-        "SELECT w.currency::text AS currency, count(*) AS count, COALESCE(SUM(c.amount),0) AS amount
-         FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
-         GROUP BY w.currency ORDER BY w.currency",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let open = sqlx::query(
-        "SELECT count(*) AS count, COALESCE(SUM(c.amount),0) AS amount
-         FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
-         WHERE w.currency = $1 AND c.state::text = ANY($2::text[])",
+    // One round trip: the state distribution, per-currency roll-up, open bucket and oldest
+    // pending request were four sequential queries. Amounts stay typed `numeric` for `money4`.
+    let rows = sqlx::query(
+        "SELECT kind, key, count, amount, created_at FROM (
+            SELECT 'state' AS kind, c.state::text AS key, count(*)::bigint AS count,
+                   COALESCE(SUM(c.amount), 0)::numeric AS amount, NULL::timestamp AS created_at
+              FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
+             WHERE w.currency = $1 GROUP BY c.state
+            UNION ALL
+            SELECT 'currency', w.currency::text, count(*), COALESCE(SUM(c.amount), 0)::numeric,
+                   NULL::timestamp
+              FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
+             GROUP BY w.currency
+            UNION ALL
+            SELECT 'open', '', count(*), COALESCE(SUM(c.amount), 0)::numeric, NULL::timestamp
+              FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
+             WHERE w.currency = $1 AND c.state::text = ANY($2::text[])
+            UNION ALL
+            SELECT 'oldest', '', 0::bigint, 0::numeric, min(c.created_at)
+              FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
+             WHERE w.currency = $1 AND c.state = 'PENDING'
+        ) parts",
     )
     .bind(currency)
     .bind(CASHOUT_OPEN_STATES)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let oldest = sqlx::query(
-        "SELECT c.created_at FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id
-         WHERE w.currency = $1 AND c.state = 'PENDING' ORDER BY c.created_at ASC LIMIT 1",
-    )
-    .bind(currency)
-    .fetch_optional(&state.pools.main)
+    .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
 
     let mut by_state = Map::new();
     let mut amount_by_state = Map::new();
-    for row in &state_rows {
-        by_state.insert(text(row, "state"), Value::from(count(row)));
-        amount_by_state.insert(text(row, "state"), money(row, "amount"));
+    let mut by_currency: Vec<(String, i64, Value)> = Vec::new();
+    let mut open_count = 0i64;
+    let mut open_amount = money_value(Some(Decimal::ZERO));
+    let mut oldest = None;
+    for row in &rows {
+        match text(row, "kind").as_str() {
+            "state" => {
+                let key = text(row, "key");
+                by_state.insert(key.clone(), Value::from(count(row)));
+                amount_by_state.insert(key, money(row, "amount"));
+            }
+            "currency" => {
+                by_currency.push((text(row, "key"), count(row), money(row, "amount")));
+            }
+            "open" => {
+                open_count = count(row);
+                open_amount = money(row, "amount");
+            }
+            "oldest" => oldest = timestamp(row, "created_at"),
+            _ => {}
+        }
     }
+    by_currency.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(json!({
         "currency": currency,
-        "byCurrency": currency_rows.iter().map(|row| json!({
-            "currency": text(row, "currency"),
-            "count": count(row),
-            "amount": money(row, "amount"),
+        "byCurrency": by_currency.iter().map(|(currency, count, amount)| json!({
+            "currency": currency,
+            "count": count,
+            "amount": amount,
         })).collect::<Vec<_>>(),
-        "totalOpen": count(&open),
-        "openAmount": money(&open, "amount"),
+        "totalOpen": open_count,
+        "openAmount": open_amount,
         "pendingCount": by_state.get("PENDING").cloned().unwrap_or(Value::from(0)),
         "processingCount": by_state.get("PROCESSING").cloned().unwrap_or(Value::from(0)),
         "completedCount": by_state.get("COMPLETE").cloned().unwrap_or(Value::from(0)),
         "subtractedCount": by_state.get("SUBTRACTED").cloned().unwrap_or(Value::from(0)),
         "rejectedCount": by_state.get("REJECTED").cloned().unwrap_or(Value::from(0)),
-        "oldestPendingAgeHours": oldest.as_ref().map_or(0, |row| age_hours(timestamp(row, "created_at"), Utc::now())),
+        "oldestPendingAgeHours": age_hours(oldest, Utc::now()),
         "byState": by_state,
         "amountByState": amount_by_state,
     }))

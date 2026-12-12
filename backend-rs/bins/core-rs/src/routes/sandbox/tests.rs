@@ -415,6 +415,63 @@ async fn a_staff_principal_must_name_the_sandbox_merchant() {
     assert_eq!(named.body["plane"].as_str(), Some("SANDBOX"));
     assert!(named.body["counts"]["wallets"].as_i64().unwrap_or(0) >= 1);
     assert!(named.body.get("syncAudits").is_some());
+    // The consolidated counter statement must equal direct counts for this fixture merchant.
+    let direct_applications: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM applications WHERE merchant_id = $1")
+            .bind(fixture.merchant_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("applications");
+    assert_eq!(
+        named.body["counts"]["applications"],
+        serde_json::json!(direct_applications)
+    );
+    let direct_links: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_links l
+           JOIN applications a ON a.id = l.application_id WHERE a.merchant_id = $1",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("links");
+    assert_eq!(
+        named.body["counts"]["links"],
+        serde_json::json!(direct_links)
+    );
+    let direct_attempts: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1")
+            .bind(fixture.merchant_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("attempts");
+    assert_eq!(
+        named.body["counts"]["payments"],
+        serde_json::json!(direct_attempts)
+    );
+    let direct_cashouts: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM cashout_requests
+          WHERE merchant_id = $1 AND state IN ('PENDING','PROCESSING')",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("pending cashouts");
+    assert_eq!(
+        named.body["counts"]["pendingCashouts"],
+        serde_json::json!(direct_cashouts)
+    );
+    let direct_tokens: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM access_tokens
+          WHERE merchant_id = $1 AND env = 'SANDBOX' AND revoked_at IS NULL",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("sandbox tokens");
+    assert_eq!(
+        named.body["counts"]["activeTestTokens"],
+        serde_json::json!(direct_tokens)
+    );
 
     remove_fixture(&state, &fixture).await;
 }
@@ -439,6 +496,75 @@ async fn a_merchant_without_a_read_grant_is_forbidden() {
     .await;
     assert_eq!(response.status, 403, "{}", response.body);
     assert_eq!(response.code(), "AUTHORITY_REQUIRED");
+}
+
+#[tokio::test]
+async fn the_admin_overview_counters_match_direct_counts() {
+    let Some(state) = state_or_skip(ExecutionPlane::Sandbox).await else {
+        return;
+    };
+    let staff = staff_principal();
+    let tables = [
+        (
+            "sandbox.merchants",
+            "SELECT count(*)::bigint FROM merchants",
+        ),
+        ("sandbox.wallets", "SELECT count(*)::bigint FROM wallets"),
+        (
+            "sandbox.applications",
+            "SELECT count(*)::bigint FROM applications",
+        ),
+        (
+            "sandbox.links",
+            "SELECT count(*)::bigint FROM payment_links",
+        ),
+        (
+            "sandbox.attempts",
+            "SELECT count(*)::bigint FROM payment_attempts",
+        ),
+        ("reference.rails", "SELECT count(*)::bigint FROM rails"),
+        (
+            "reference.gateways",
+            "SELECT count(*)::bigint FROM gateways",
+        ),
+        (
+            "reference.routes",
+            "SELECT count(*)::bigint FROM rail_routes",
+        ),
+    ];
+    let mut before = Vec::new();
+    for (_, sql) in &tables {
+        before.push(
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(*sql))
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("count before"),
+        );
+    }
+    let overview = call(
+        &state,
+        "/internal/sandbox/admin/overview",
+        Some(&staff),
+        &[],
+    )
+    .await;
+    assert_eq!(overview.status, 200, "{}", overview.body);
+    for (index, (path, sql)) in tables.iter().enumerate() {
+        let after: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(*sql))
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("count after");
+        let value = path.split('.').fold(&overview.body, |current, key| {
+            current.get(key).unwrap_or(&Value::Null)
+        });
+        let actual = value.as_i64().unwrap_or(-1);
+        let low = before[index].min(after);
+        let high = before[index].max(after);
+        assert!(
+            actual >= low && actual <= high,
+            "{path}={actual} outside the concurrent fixture range {low}..={high}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -469,6 +595,56 @@ async fn the_admin_portfolio_list_and_summary_have_the_typescript_shape() {
     assert!(summary["openDisputes"].is_number());
     assert!(summary["fakeAccounts"].is_number());
     assert!(summary["byCurrency"].is_object());
+    // `total` is derived from the status groups, so it must equal their sum exactly.
+    let status_total: i64 = summary["status"]
+        .as_object()
+        .map(|groups| groups.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(summary["total"].as_i64(), Some(status_total));
+    // The merged portfolio counters still match direct counts around a fresh call.
+    let counter_sql = [
+        ("attempts", "SELECT count(*)::bigint FROM payment_attempts"),
+        (
+            "pendingCashouts",
+            "SELECT count(*)::bigint FROM cashout_requests
+              WHERE state IN ('PENDING','PROCESSING')",
+        ),
+        (
+            "openDisputes",
+            "SELECT count(*)::bigint FROM disputes
+              WHERE status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED')",
+        ),
+    ];
+    let mut before = Vec::new();
+    for (_, sql) in &counter_sql {
+        before.push(
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(*sql))
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("counter before"),
+        );
+    }
+    let again = call(
+        &state,
+        "/internal/sandbox/admin/merchants/summary",
+        Some(&staff),
+        &[],
+    )
+    .await;
+    assert_eq!(again.status, 200, "{}", again.body);
+    for (index, (key, sql)) in counter_sql.iter().enumerate() {
+        let after: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(*sql))
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("counter after");
+        let actual = again.body["summary"][*key].as_i64().unwrap_or(-1);
+        let low = before[index].min(after);
+        let high = before[index].max(after);
+        assert!(
+            actual >= low && actual <= high,
+            "{key}={actual} outside the concurrent fixture range {low}..={high}"
+        );
+    }
 
     let search = format!(
         "Sandbox Test portfolio {}",
@@ -518,6 +694,83 @@ async fn the_admin_portfolio_list_and_summary_have_the_typescript_shape() {
     assert_eq!(detail.body["wallets"].as_array().map(Vec::len), Some(1));
     assert!(detail.body["applications"].is_array());
     assert!(detail.body["audits"].is_array());
+    // The merged wallet amount read must match the direct shard/checkpoint aggregates.
+    let shard_sum: rust_decimal::Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(current_balance), 0) FROM gl_account_shards
+          WHERE gl_account_id = $1",
+    )
+    .bind(fixture.gl_account_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("shard sum");
+    let shard_count: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM gl_account_shards WHERE gl_account_id = $1",
+    )
+    .bind(fixture.gl_account_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("shard count");
+    let natural = if shard_sum.is_zero() {
+        shard_sum
+    } else {
+        -shard_sum
+    };
+    let wallet = &detail.body["walletAmounts"][0];
+    assert_eq!(
+        wallet["availableBalance"].as_str(),
+        Some(pg_types::Money4(natural).to_string().as_str())
+    );
+    assert_eq!(wallet["checkpointBalance"].as_str(), Some("0.0000"));
+    assert_eq!(wallet["shardCount"], serde_json::json!(shard_count));
+    assert_eq!(wallet["pendingLines"], serde_json::json!(0));
+    assert_eq!(wallet["checkpointStatus"].as_str(), Some("OK"));
+    // The consolidated merchant-overview counters must equal the direct counts.
+    let overview = call(
+        &state,
+        &format!(
+            "/internal/sandbox/admin/merchants/{}/overview",
+            fixture.merchant_id
+        ),
+        Some(&staff),
+        &[],
+    )
+    .await;
+    assert_eq!(overview.status, 200, "{}", overview.body);
+    for (key, sql) in [
+        (
+            "applications",
+            "SELECT count(*)::bigint FROM applications WHERE merchant_id = $1",
+        ),
+        (
+            "links",
+            "SELECT count(*)::bigint FROM payment_links l
+               JOIN applications a ON a.id = l.application_id WHERE a.merchant_id = $1",
+        ),
+        (
+            "attempts",
+            "SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1",
+        ),
+        (
+            "cashouts",
+            "SELECT count(*)::bigint FROM cashout_requests WHERE merchant_id = $1",
+        ),
+        (
+            "disputes",
+            "SELECT count(*)::bigint FROM disputes d
+              WHERE d.attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        ),
+    ] {
+        let direct: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(fixture.merchant_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("merchant detail counter");
+        assert_eq!(
+            overview.body["counts"][key],
+            serde_json::json!(direct),
+            "{key}"
+        );
+    }
 
     // A merchant principal cannot use the staff surface.
     let merchant = merchant_principal(fixture.merchant_id);
@@ -563,6 +816,232 @@ async fn a_populated_wallet_reads_through_the_summary_and_detail_routes() {
         summary.body["summary"]["byCurrency"]["LYD"].as_str(),
         Some("0.0000")
     );
+    // The consolidated wallet-page counters must equal the direct counts for the fixture.
+    for (key, sql) in [
+        (
+            "applications",
+            "SELECT count(*)::bigint FROM applications WHERE merchant_id = $1",
+        ),
+        (
+            "links",
+            "SELECT count(*)::bigint FROM payment_links l
+               JOIN applications a ON a.id = l.application_id WHERE a.merchant_id = $1",
+        ),
+        (
+            "payments",
+            "SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1",
+        ),
+        (
+            "pendingCashouts",
+            "SELECT count(*)::bigint FROM cashout_requests
+              WHERE merchant_id = $1 AND state IN ('PENDING','PROCESSING')",
+        ),
+    ] {
+        let direct: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(fixture.merchant_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("wallet counter");
+        assert_eq!(
+            summary.body["summary"][key],
+            serde_json::json!(direct),
+            "{key}"
+        );
+    }
+
+    let applications_summary = call(
+        &state,
+        "/internal/sandbox/merchant/studio/applications/summary",
+        Some(&principal),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        applications_summary.status, 200,
+        "{}",
+        applications_summary.body
+    );
+    let direct_links: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_links l
+           JOIN applications a ON a.id = l.application_id WHERE a.merchant_id = $1",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("application links");
+    assert_eq!(
+        applications_summary.body["summary"]["links"],
+        serde_json::json!(direct_links)
+    );
+    let direct_payments: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1")
+            .bind(fixture.merchant_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("application payments");
+    assert_eq!(
+        applications_summary.body["summary"]["payments"],
+        serde_json::json!(direct_payments)
+    );
+
+    let tokens_summary = call(
+        &state,
+        "/internal/sandbox/merchant/studio/tokens/summary",
+        Some(&principal),
+        &[],
+    )
+    .await;
+    assert_eq!(tokens_summary.status, 200, "{}", tokens_summary.body);
+    let direct_tokens: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*)::bigint,
+                count(*) FILTER (WHERE revoked_at IS NULL)::bigint,
+                count(*) FILTER (WHERE revoked_at IS NOT NULL)::bigint
+           FROM access_tokens
+          WHERE merchant_id = $1 AND env = 'SANDBOX'",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("token counts");
+    assert_eq!(
+        tokens_summary.body["summary"]["total"],
+        serde_json::json!(direct_tokens.0)
+    );
+    assert_eq!(
+        tokens_summary.body["summary"]["active"],
+        serde_json::json!(direct_tokens.1)
+    );
+    assert_eq!(
+        tokens_summary.body["summary"]["revoked"],
+        serde_json::json!(direct_tokens.2)
+    );
+
+    // Link/payment summaries: the state/status distribution and the totals come from one
+    // statement. Seed one link (payments stay empty to cover the all-zero totals path).
+    let application_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO applications
+           (id, created_at, updated_at, merchant_id, name, business_use_description,
+            assigned_wallet_id, status)
+         VALUES ($1, now(), now(), $2, 'Summary link app', 'summary test', $3,
+                 'ACTIVE'::\"ApplicationStatus\")",
+    )
+    .bind(application_id)
+    .bind(fixture.merchant_id)
+    .bind(fixture.wallet_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert summary application");
+    let link_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO payment_links
+           (id, created_at, updated_at, key, title, description, application_id, wallet_id,
+            amount, currency, fee_bearer, infinite_use, use_count, confirmed_count, env, state)
+         VALUES ($1, now(), now(), $2, 'Summary link', 'summary test', $3, $4, 25.0000,
+                 'LYD', 'MERCHANT_ABSORBS'::\"FeeBearer\", true, 3, 1,
+                 'LIVE'::\"GatewayEnvironmentType\", 'PENDING'::\"PaymentLinkState\")",
+    )
+    .bind(link_id)
+    .bind(format!("summary-{}", &link_id.to_string()[..8]))
+    .bind(application_id)
+    .bind(fixture.wallet_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert summary link");
+
+    let links_summary = call(
+        &state,
+        "/internal/sandbox/merchant/studio/links/summary?currency=LYD",
+        Some(&principal),
+        &[],
+    )
+    .await;
+    assert_eq!(links_summary.status, 200, "{}", links_summary.body);
+    assert_eq!(links_summary.body["summary"]["total"], serde_json::json!(1));
+    assert_eq!(
+        links_summary.body["summary"]["states"]["PENDING"],
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        links_summary.body["summary"]["amount"].as_str(),
+        Some("25.0000")
+    );
+    assert_eq!(links_summary.body["summary"]["uses"], serde_json::json!(3));
+    assert_eq!(
+        links_summary.body["summary"]["confirmed"],
+        serde_json::json!(1)
+    );
+
+    let payments_summary = call(
+        &state,
+        "/internal/sandbox/merchant/studio/payments/summary?currency=LYD",
+        Some(&principal),
+        &[],
+    )
+    .await;
+    assert_eq!(payments_summary.status, 200, "{}", payments_summary.body);
+    let direct_payments: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_attempts
+          WHERE merchant_id = $1 AND currency = 'LYD'",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct payment count");
+    assert_eq!(
+        payments_summary.body["summary"]["total"],
+        serde_json::json!(direct_payments)
+    );
+    assert_eq!(
+        payments_summary.body["summary"]["charged"].as_str(),
+        Some("0.0000")
+    );
+
+    // The per-wallet counters come from one UNION ALL statement; verify non-zero counts too.
+    let wallets_after = call(
+        &state,
+        "/internal/sandbox/merchant/studio/wallets?pageSize=10",
+        Some(&principal),
+        &[],
+    )
+    .await;
+    assert_eq!(wallets_after.status, 200, "{}", wallets_after.body);
+    let wallet_row = &wallets_after.body["wallets"][0];
+    let direct_counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT
+            (SELECT count(*)::bigint FROM applications WHERE assigned_wallet_id = $1),
+            (SELECT count(*)::bigint FROM payment_links WHERE wallet_id = $1),
+            (SELECT count(*)::bigint FROM payment_attempts pa
+               JOIN payment_links l ON l.id = pa.link_id WHERE l.wallet_id = $1),
+            (SELECT count(*)::bigint FROM cashout_requests
+              WHERE wallet_id = $1 AND state IN ('PENDING','PROCESSING'))",
+    )
+    .bind(fixture.wallet_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("wallet counters");
+    assert_eq!(direct_counts, (1, 1, 0, 0));
+    assert_eq!(
+        wallet_row["applications"],
+        serde_json::json!(direct_counts.0)
+    );
+    assert_eq!(wallet_row["links"], serde_json::json!(direct_counts.1));
+    assert_eq!(wallet_row["payments"], serde_json::json!(direct_counts.2));
+    assert_eq!(
+        wallet_row["pendingCashouts"],
+        serde_json::json!(direct_counts.3)
+    );
+
+    sqlx::query("DELETE FROM payment_links WHERE id = $1")
+        .bind(link_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete summary link");
+    sqlx::query("DELETE FROM applications WHERE id = $1")
+        .bind(application_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete summary application");
 
     let list = call(
         &state,
@@ -665,6 +1144,36 @@ async fn the_studio_overview_reports_the_currency_and_money_shape() {
     assert!(response.body["recentPayments"].is_array());
     assert!(response.body.get("syncAudits").is_some());
     assert!(response.body["statusCounts"].is_object());
+    // The grouped overview totals must equal the direct aggregates for the fixture merchant.
+    let direct_count: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_attempts
+          WHERE merchant_id = $1 AND currency = 'LYD'",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("attempt count");
+    assert_eq!(
+        response.body["counts"]["payments"],
+        serde_json::json!(direct_count)
+    );
+    let status_total: i64 = response.body["statusCounts"]
+        .as_object()
+        .map(|statuses| statuses.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(status_total, direct_count);
+    let direct_charged: rust_decimal::Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(total_charged_amount), 0)
+           FROM payment_attempts WHERE merchant_id = $1 AND currency = 'LYD'",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("charged total");
+    assert_eq!(
+        response.body["money"]["charged"].as_str(),
+        Some(pg_types::Money4(direct_charged).to_string().as_str())
+    );
 
     remove_fixture(&state, &fixture).await;
 }

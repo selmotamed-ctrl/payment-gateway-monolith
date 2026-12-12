@@ -23,7 +23,7 @@
 mod backup_client;
 mod backups;
 mod content;
-mod gateways;
+pub(crate) mod gateways;
 mod inbound;
 mod platform;
 mod storage;

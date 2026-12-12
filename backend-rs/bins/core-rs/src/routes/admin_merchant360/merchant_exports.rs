@@ -86,7 +86,7 @@ pub async fn export_merchants(
     }
 
     let mut rows: Vec<Value> = Vec::new();
-    let mut total = 0_i64;
+    let mut total: Option<i64> = None;
     let mut page = 1_i64;
     while rows.len() < EXPORT_LIMIT {
         let mut paged = filters.clone();
@@ -95,11 +95,14 @@ pub async fn export_merchants(
             "pageSize".to_owned(),
             Value::String(EXPORT_PAGE_SIZE.to_string()),
         );
+        if page > 1 {
+            // Only the first page needs the count; the rest would repeat the same query.
+            paged.insert("includeTotal".to_owned(), Value::String("false".to_owned()));
+        }
         let response = merchants::list(pool, principal, &encode_query(&paged)).await?;
-        total = response
-            .get("total")
-            .and_then(Value::as_i64)
-            .unwrap_or(rows.len() as i64);
+        if let Some(value) = response.get("total").and_then(Value::as_i64) {
+            total = Some(value);
+        }
         let batch = response
             .get("merchants")
             .and_then(Value::as_array)
@@ -112,6 +115,7 @@ pub async fn export_merchants(
         }
         page += 1;
     }
+    let total = total.unwrap_or(rows.len() as i64);
     rows.truncate(EXPORT_LIMIT);
 
     let exported = rows.len() as i64;
@@ -143,11 +147,22 @@ pub async fn export_merchants(
 
 /// `buildMerchantSummary` (`admin.ts:5451`): the `summary` object.
 pub async fn build_summary(pool: &PgPool) -> Result<Value, ApiError> {
-    let now = Utc::now();
+    // One grouped statement for the portfolio distributions, the two review buckets and the
+    // pending-approval scalar; the summary used to stream every merchant row and aggregate it in
+    // Rust, then run a second count.
     let rows = sqlx::query(
-        "SELECT status::text AS status, kyb_status::text AS kyb, risk_tier::text AS risk, \
-         onboarding_channel AS channel, next_kyb_review_at \
-         FROM merchants ORDER BY created_at ASC, id ASC",
+        "SELECT status::text AS status, kyb_status::text AS kyb, risk_tier::text AS risk,
+                onboarding_channel AS channel, count(*)::bigint AS count,
+                count(*) FILTER (WHERE next_kyb_review_at < now())::bigint AS review_overdue,
+                count(*) FILTER (
+                    WHERE next_kyb_review_at >= now()
+                      AND next_kyb_review_at <= now() + interval '30 days'
+                )::bigint AS review_due_soon,
+                (SELECT count(DISTINCT subject_id)::bigint FROM approval_requests
+                  WHERE subject_type = 'MERCHANT'
+                    AND state::text IN ('DRAFT', 'PENDING_REVIEW')) AS pending_approvals
+           FROM merchants
+          GROUP BY status, kyb_status, risk_tier, onboarding_channel",
     )
     .fetch_all(pool)
     .await
@@ -157,42 +172,30 @@ pub async fn build_summary(pool: &PgPool) -> Result<Value, ApiError> {
     let mut by_kyb: Vec<(String, i64)> = Vec::new();
     let mut by_risk: Vec<(String, i64)> = Vec::new();
     let mut by_channel: Vec<(String, i64)> = Vec::new();
+    let mut total = 0_i64;
     let mut review_overdue = 0_i64;
     let mut review_due_soon = 0_i64;
+    let mut pending_approvals = 0_i64;
 
-    let bump = |list: &mut Vec<(String, i64)>, key: &str| match list
+    let add = |list: &mut Vec<(String, i64)>, key: &str, count: i64| match list
         .iter_mut()
         .find(|(existing, _)| existing == key)
     {
-        Some((_, count)) => *count += 1,
-        None => list.push((key.to_owned(), 1)),
+        Some((_, current)) => *current += count,
+        None => list.push((key.to_owned(), count)),
     };
 
     for row in &rows {
-        let status = common::text(row, "status")?;
-        let kyb = common::text(row, "kyb")?;
-        let risk = common::text(row, "risk")?;
-        let channel = common::text(row, "channel")?;
-        bump(&mut by_status, &status);
-        bump(&mut by_kyb, &kyb);
-        bump(&mut by_risk, &risk);
-        bump(&mut by_channel, &channel);
-        if let Some(review_at) = common::opt_naive(row, "next_kyb_review_at")? {
-            if review_at < now.naive_utc() {
-                review_overdue += 1;
-            } else if (review_at - now.naive_utc()).num_milliseconds() <= 30 * 24 * 60 * 60 * 1000 {
-                review_due_soon += 1;
-            }
-        }
+        let count: i64 = common::i64_of(row, "count")?;
+        total += count;
+        add(&mut by_status, &common::text(row, "status")?, count);
+        add(&mut by_kyb, &common::text(row, "kyb")?, count);
+        add(&mut by_risk, &common::text(row, "risk")?, count);
+        add(&mut by_channel, &common::text(row, "channel")?, count);
+        review_overdue += common::i64_of(row, "review_overdue")?;
+        review_due_soon += common::i64_of(row, "review_due_soon")?;
+        pending_approvals = common::i64_of(row, "pending_approvals")?;
     }
-
-    let pending_approvals: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT subject_id) FROM approval_requests \
-         WHERE subject_type = 'MERCHANT' AND state::text IN ('DRAFT', 'PENDING_REVIEW')",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)?;
 
     let map = |entries: &[(String, i64)]| {
         entries.iter().fold(Map::new(), |mut map, (key, count)| {
@@ -208,7 +211,7 @@ pub async fn build_summary(pool: &PgPool) -> Result<Value, ApiError> {
     };
 
     Ok(json!({
-        "total": rows.len() as i64,
+        "total": total,
         "active": count_of(&by_status, "ACTIVE"),
         "pending": count_of(&by_status, "PENDING"),
         "suspended": count_of(&by_status, "SUSPENDED"),

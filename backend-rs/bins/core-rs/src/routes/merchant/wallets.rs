@@ -868,65 +868,41 @@ pub fn stats_overview<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let wallet_rows =
-            sqlx::query("SELECT id, currency, gl_account_id FROM wallets WHERE merchant_id = $1")
-                .bind(merchant_id)
-                .fetch_all(&state.pools.main)
-                .await;
+        // One statement for the merchant's wallets and their shard-sum balances; looking the
+        // balances up afterwards was a second round trip for the same account set.
+        let wallet_rows = sqlx::query(
+            "SELECT w.id, w.currency, w.gl_account_id, g.account_type::text AS account_type, \
+                    COALESCE(SUM(s.current_balance), 0) AS total, \
+                    (SELECT count(*)::bigint FROM cashout_requests c \
+                      WHERE c.merchant_id = w.merchant_id AND c.wallet_id = w.id \
+                        AND c.state IN ('PENDING', 'PROCESSING')) AS pending_cashouts \
+               FROM wallets w \
+               LEFT JOIN gl_accounts g ON g.id = w.gl_account_id \
+               LEFT JOIN gl_account_shards s ON s.gl_account_id = g.id \
+              WHERE w.merchant_id = $1 \
+              GROUP BY w.id, w.currency, w.gl_account_id, g.account_type",
+        )
+        .bind(merchant_id)
+        .fetch_all(&state.pools.main)
+        .await;
         let wallet_rows = match wallet_rows {
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let wallets_for_currency: Vec<Uuid> = wallet_rows
-            .iter()
-            .filter(|row| {
-                normalize_currency(&row.get::<String, _>("currency")) == requested_currency
-            })
-            .map(|row| row.get("id"))
-            .collect();
-        let pending_cashouts: i64 = if wallets_for_currency.is_empty() {
-            0
-        } else {
-            let count: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM cashout_requests \
-                  WHERE merchant_id = $1 AND state IN ('PENDING', 'PROCESSING') \
-                    AND wallet_id = ANY($2::uuid[])",
-            )
-            .bind(merchant_id)
-            .bind(&wallets_for_currency)
-            .fetch_one(&state.pools.main)
-            .await;
-            match count {
-                Ok(value) => value.unwrap_or(0),
-                Err(error) => return error_response(request, database_error(error)),
-            }
-        };
-        let account_ids: Vec<Uuid> = wallet_rows
-            .iter()
-            .map(|row| row.get("gl_account_id"))
-            .collect();
-        let live_rows = if account_ids.is_empty() {
-            Vec::new()
-        } else {
-            let rows = sqlx::query(
-                "SELECT g.id, g.account_type::text AS account_type, \
-                        COALESCE(SUM(s.current_balance), 0) AS total \
-                   FROM gl_accounts g LEFT JOIN gl_account_shards s ON s.gl_account_id = g.id \
-                  WHERE g.id = ANY($1::uuid[]) GROUP BY g.id, g.account_type",
-            )
-            .bind(&account_ids)
-            .fetch_all(&state.pools.main)
-            .await;
-            match rows {
-                Ok(rows) => rows,
-                Err(error) => return error_response(request, database_error(error)),
-            }
-        };
         let mut balance_by_account: BTreeMap<Uuid, Decimal> = BTreeMap::new();
-        for row in &live_rows {
-            let account_type: String = row.get("account_type");
+        let mut pending_cashouts = 0i64;
+        for row in &wallet_rows {
+            let account_type: Option<String> = row.try_get("account_type").unwrap_or(None);
             let total: Decimal = row.get("total");
-            balance_by_account.insert(row.get("id"), natural_shard_balance(&account_type, total));
+            balance_by_account.insert(
+                row.get("gl_account_id"),
+                natural_shard_balance(account_type.as_deref().unwrap_or_default(), total),
+            );
+            // The per-wallet pending count rides on the wallet statement; only the selected
+            // currency's wallets contribute to the overview card.
+            if normalize_currency(&row.get::<String, _>("currency")) == requested_currency {
+                pending_cashouts += row.try_get::<i64, _>("pending_cashouts").unwrap_or(0);
+            }
         }
 
         let mut attempts_by_currency: BTreeMap<String, i64> = BTreeMap::new();

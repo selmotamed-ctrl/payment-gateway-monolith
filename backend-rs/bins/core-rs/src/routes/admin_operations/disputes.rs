@@ -268,78 +268,85 @@ async fn export(
 async fn summary_value(state: &AppState, currency: &str) -> Result<Value, ApiError> {
     let now = Utc::now().naive_utc();
     let soon = now + Duration::hours(48);
-    let status_rows = sqlx::query(
-        "SELECT status::text AS status, count(*) AS count FROM disputes WHERE currency = $1 GROUP BY status",
-    )
-    .bind(currency)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let currency_rows = sqlx::query(
-        "SELECT currency::text AS currency, count(*) AS count, COALESCE(SUM(amount),0) AS amount
-         FROM disputes GROUP BY currency ORDER BY currency",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let open = sqlx::query(
-        "SELECT count(*) AS count, COALESCE(SUM(amount),0) AS amount
-         FROM disputes WHERE currency = $1 AND status::text = ANY($2::text[])",
+    // One round trip for the whole polled dispute summary: the status distribution, the
+    // per-currency roll-up, the open bucket, the overdue and due-soon counts and the earliest
+    // evidence deadline were six sequential queries.
+    let rows = sqlx::query(
+        "SELECT kind, key, count, amount, evidence_due_at FROM (
+            SELECT 'status' AS kind, status::text AS key, count(*)::bigint AS count,
+                   COALESCE(SUM(amount), 0)::numeric AS amount, NULL::timestamp AS evidence_due_at
+              FROM disputes WHERE currency = $1 GROUP BY status
+            UNION ALL
+            SELECT 'currency', currency::text, count(*), COALESCE(SUM(amount), 0)::numeric,
+                   NULL::timestamp
+              FROM disputes GROUP BY currency
+            UNION ALL
+            SELECT 'open', '', count(*), COALESCE(SUM(amount), 0)::numeric, NULL::timestamp
+              FROM disputes WHERE currency = $1 AND status::text = ANY($2::text[])
+            UNION ALL
+            SELECT 'overdue', '', count(*), 0::numeric, NULL::timestamp
+              FROM disputes
+             WHERE currency = $1 AND status::text = ANY($3::text[]) AND evidence_due_at < $4
+            UNION ALL
+            SELECT 'due_soon', '', count(*), 0::numeric, NULL::timestamp
+              FROM disputes
+             WHERE currency = $1 AND status::text = ANY($3::text[])
+               AND evidence_due_at >= $4 AND evidence_due_at <= $5
+            UNION ALL
+            SELECT 'earliest', '', 0::bigint, 0::numeric, min(evidence_due_at)
+              FROM disputes
+             WHERE currency = $1 AND status::text = ANY($3::text[]) AND evidence_due_at IS NOT NULL
+        ) parts",
     )
     .bind(currency)
     .bind(OPEN_STATUSES)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let overdue: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM disputes
-         WHERE currency = $1 AND status::text = ANY($2::text[]) AND evidence_due_at < $3",
-    )
-    .bind(currency)
-    .bind(EVIDENCE_PENDING_STATUSES)
-    .bind(now)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let due_soon: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM disputes
-         WHERE currency = $1 AND status::text = ANY($2::text[]) AND evidence_due_at >= $3 AND evidence_due_at <= $4",
-    )
-    .bind(currency)
     .bind(EVIDENCE_PENDING_STATUSES)
     .bind(now)
     .bind(soon)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let earliest = sqlx::query(
-        "SELECT evidence_due_at FROM disputes
-         WHERE currency = $1 AND status::text = ANY($2::text[]) AND evidence_due_at IS NOT NULL
-         ORDER BY evidence_due_at ASC LIMIT 1",
-    )
-    .bind(currency)
-    .bind(EVIDENCE_PENDING_STATUSES)
-    .fetch_optional(&state.pools.main)
+    .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
     let mut by_status = serde_json::Map::new();
-    for row in &status_rows {
-        let count: i64 = row.try_get("count").unwrap_or_default();
-        by_status.insert(text(row, "status"), Value::from(count));
+    let mut by_currency: Vec<(String, i64, Value)> = Vec::new();
+    let mut open_count = 0i64;
+    let mut open_amount = money_value(Some(Decimal::ZERO));
+    let mut overdue = 0i64;
+    let mut due_soon = 0i64;
+    let mut earliest = Value::Null;
+    for row in &rows {
+        match text(row, "kind").as_str() {
+            "status" => {
+                let count: i64 = row.try_get("count").unwrap_or_default();
+                by_status.insert(text(row, "key"), Value::from(count));
+            }
+            "currency" => {
+                let count: i64 = row.try_get("count").unwrap_or_default();
+                by_currency.push((text(row, "key"), count, money(row, "amount")));
+            }
+            "open" => {
+                open_count = row.try_get("count").unwrap_or_default();
+                open_amount = money(row, "amount");
+            }
+            "overdue" => overdue = row.try_get("count").unwrap_or_default(),
+            "due_soon" => due_soon = row.try_get("count").unwrap_or_default(),
+            "earliest" => earliest = ts_json(row, "evidence_due_at"),
+            _ => {}
+        }
     }
-    let open_count: i64 = open.try_get("count").unwrap_or_default();
+    by_currency.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(json!({
         "currency": currency,
-        "byCurrency": currency_rows.iter().map(|row| {
-            let count: i64 = row.try_get("count").unwrap_or_default();
-            json!({"currency": text(row,"currency"), "count": count, "amount": money(row,"amount")})
-        }).collect::<Vec<_>>(),
+        "byCurrency": by_currency.iter().map(|(currency, count, amount)| json!({
+            "currency": currency,
+            "count": count,
+            "amount": amount,
+        })).collect::<Vec<_>>(),
         "totalOpen": open_count,
-        "openAmount": money(&open, "amount"),
+        "openAmount": open_amount,
         "byStatus": by_status,
         "overdue": overdue,
         "dueSoon": due_soon,
-        "earliestEvidenceDueAt": earliest.as_ref().map_or(Value::Null, |row| ts_json(row, "evidence_due_at")),
+        "earliestEvidenceDueAt": earliest,
     }))
 }
 

@@ -474,57 +474,79 @@ async fn join_export(
 }
 
 async fn join_summary_value(state: &AppState) -> Result<Value, ApiError> {
+    let now = Utc::now().naive_utc();
+    let soon = now + chrono::Duration::hours(24);
+    // One statement for the whole summary: the status/risk distributions and every open-queue
+    // bucket were aggregated in Rust over every join request row.
     let rows = sqlx::query(
-        "SELECT status::text AS status, proposed_risk_tier::text AS risk_tier, sla_due_at, sla_paused_at,
-                assigned_reviewer_id, four_eyes_required
-         FROM join_requests",
+        "SELECT kind, key, count FROM (
+            SELECT 'status' AS kind, status::text AS key, count(*)::bigint AS count
+              FROM join_requests GROUP BY status
+            UNION ALL
+            SELECT 'risk', proposed_risk_tier::text, count(*)
+              FROM join_requests GROUP BY proposed_risk_tier
+            UNION ALL
+            SELECT 'total', '', count(*) FROM join_requests
+            UNION ALL
+            SELECT 'open', '', count(*) FROM join_requests
+              WHERE status::text = ANY($1::text[])
+            UNION ALL
+            SELECT 'overdue', '', count(*) FROM join_requests
+              WHERE status::text = ANY($1::text[])
+                AND sla_paused_at IS NULL AND sla_due_at < $2
+            UNION ALL
+            SELECT 'due_soon', '', count(*) FROM join_requests
+              WHERE status::text = ANY($1::text[])
+                AND sla_paused_at IS NULL AND sla_due_at >= $2 AND sla_due_at <= $3
+            UNION ALL
+            SELECT 'unassigned', '', count(*) FROM join_requests
+              WHERE status::text = ANY($1::text[]) AND assigned_reviewer_id IS NULL
+            UNION ALL
+            SELECT 'pending_checker', '', count(*) FROM join_requests
+              WHERE status = 'PENDING_CHECKER'
+            UNION ALL
+            SELECT 'four_eyes', '', count(*) FROM join_requests
+              WHERE status::text = ANY($1::text[]) AND four_eyes_required
+        ) parts",
     )
+    .bind(JOIN_OPEN_STATUSES)
+    .bind(now)
+    .bind(soon)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let now = Utc::now().naive_utc();
-    let soon = now + chrono::Duration::hours(24);
     let mut by_status: Map<String, Value> = Map::new();
     let mut by_risk: Map<String, Value> = Map::new();
+    let mut total = 0i64;
+    let mut open = 0i64;
     let mut overdue = 0i64;
     let mut due_soon = 0i64;
     let mut unassigned = 0i64;
     let mut pending_checker = 0i64;
     let mut four_eyes = 0i64;
-    let mut open = 0i64;
     for row in &rows {
-        let status = text(row, "status");
-        let risk = text(row, "risk_tier");
-        let count = by_status.get(&status).and_then(Value::as_i64).unwrap_or(0);
-        by_status.insert(status.clone(), Value::from(count + 1));
-        let count = by_risk.get(&risk).and_then(Value::as_i64).unwrap_or(0);
-        by_risk.insert(risk, Value::from(count + 1));
-        let is_open = JOIN_OPEN_STATUSES.contains(&status.as_str());
-        if is_open {
-            open += 1;
-        }
-        if is_open && super::support::timestamp(row, "sla_paused_at").is_none() {
-            if let Some(due) = super::support::timestamp(row, "sla_due_at") {
-                if due < now {
-                    overdue += 1;
-                } else if due <= soon {
-                    due_soon += 1;
-                }
+        let key = text(row, "key");
+        let value: i64 = row.try_get("count").unwrap_or_default();
+        match text(row, "kind").as_str() {
+            "status" => {
+                by_status.insert(key, Value::from(value));
             }
-        }
-        if status == "PENDING_CHECKER" {
-            pending_checker += 1;
-        }
-        if is_open && uuid_json(row, "assigned_reviewer_id").is_null() {
-            unassigned += 1;
-        }
-        if is_open && super::support::bool_value(row, "four_eyes_required") {
-            four_eyes += 1;
+            "risk" => {
+                by_risk.insert(key, Value::from(value));
+            }
+            "total" => total = value,
+            "open" => open = value,
+            "overdue" => overdue = value,
+            "due_soon" => due_soon = value,
+            "unassigned" => unassigned = value,
+            "pending_checker" => pending_checker = value,
+            "four_eyes" => four_eyes = value,
+            _ => {}
         }
     }
     Ok(json!({
         "summary": {
-            "total": rows.len(),
+            "total": total,
             "open": open,
             "submitted": by_status.get("SUBMITTED").cloned().unwrap_or(Value::from(0)),
             "inReview": by_status.get("IN_REVIEW").cloned().unwrap_or(Value::from(0)),
@@ -1398,56 +1420,82 @@ async fn kyb_export(
 }
 
 async fn kyb_summary_value(state: &AppState) -> Result<Value, ApiError> {
-    let now = Utc::now().date_naive();
+    // One statement for the whole summary: the three distributions, the expiry buckets and the
+    // cross-merchant duplicate count were two queries over every KYB document row.
     let rows = sqlx::query(
-        "SELECT kd.status::text AS status, kd.av_status::text AS av_status, kd.doc_type::text AS doc_type,
-                kd.expires_on, kd.sha256
-         FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
-         WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'",
+        "SELECT kind, key, count FROM (
+            SELECT 'status' AS kind, kd.status::text AS key, count(*)::bigint AS count
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'
+             GROUP BY kd.status
+            UNION ALL
+            SELECT 'av', kd.av_status::text, count(*)
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'
+             GROUP BY kd.av_status
+            UNION ALL
+            SELECT 'doc', kd.doc_type::text, count(*)
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'
+             GROUP BY kd.doc_type
+            UNION ALL
+            SELECT 'total', '', count(*)
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'
+            UNION ALL
+            SELECT 'expired', '', count(*) FILTER (WHERE kd.expires_on < CURRENT_DATE)
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'
+            UNION ALL
+            SELECT 'expiring_soon', '', count(*)
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE (kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT')
+               AND kd.expires_on >= CURRENT_DATE
+               AND kd.expires_on <= CURRENT_DATE + $1::int
+            UNION ALL
+            SELECT 'duplicates', '', count(*)
+              FROM kyb_documents kd LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+             WHERE (kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT')
+               AND kd.sha256 IN (
+                   SELECT sha256 FROM kyb_documents
+                    GROUP BY sha256 HAVING count(DISTINCT merchant_id) > 1
+               )
+        ) parts",
     )
+    .bind(KYB_EXPIRY_WARNING_DAYS as i32)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let duplicate_rows = sqlx::query(
-        "SELECT sha256 FROM kyb_documents GROUP BY sha256 HAVING COUNT(DISTINCT merchant_id) > 1",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let duplicate_hashes: std::collections::BTreeSet<String> = duplicate_rows
-        .iter()
-        .map(|row| text(row, "sha256"))
-        .collect();
     let mut by_status: Map<String, Value> = Map::new();
     let mut by_av: Map<String, Value> = Map::new();
     let mut by_doc: Map<String, Value> = Map::new();
-    let mut expiring_soon = 0i64;
+    let mut total = 0i64;
     let mut expired = 0i64;
+    let mut expiring_soon = 0i64;
     let mut duplicates = 0i64;
     for row in &rows {
-        let status = text(row, "status");
-        let av = text(row, "av_status");
-        let doc = text(row, "doc_type");
-        let count = by_status.get(&status).and_then(Value::as_i64).unwrap_or(0);
-        by_status.insert(status, Value::from(count + 1));
-        let count = by_av.get(&av).and_then(Value::as_i64).unwrap_or(0);
-        by_av.insert(av, Value::from(count + 1));
-        let count = by_doc.get(&doc).and_then(Value::as_i64).unwrap_or(0);
-        by_doc.insert(doc, Value::from(count + 1));
-        if duplicate_hashes.contains(&text(row, "sha256")) {
-            duplicates += 1;
-        }
-        if let Some(expires) = super::support::date(row, "expires_on") {
-            if expires < now {
-                expired += 1;
-            } else if (expires - now).num_days() <= KYB_EXPIRY_WARNING_DAYS {
-                expiring_soon += 1;
+        let key = text(row, "key");
+        let value: i64 = row.try_get("count").unwrap_or_default();
+        match text(row, "kind").as_str() {
+            "status" => {
+                by_status.insert(key, Value::from(value));
             }
+            "av" => {
+                by_av.insert(key, Value::from(value));
+            }
+            "doc" => {
+                by_doc.insert(key, Value::from(value));
+            }
+            "total" => total = value,
+            "expired" => expired = value,
+            "expiring_soon" => expiring_soon = value,
+            "duplicates" => duplicates = value,
+            _ => {}
         }
     }
     Ok(json!({
         "summary": {
-            "total": rows.len(),
+            "total": total,
             "pending": by_status.get("UPLOADED").cloned().unwrap_or(Value::from(0)),
             "accepted": by_status.get("ACCEPTED").cloned().unwrap_or(Value::from(0)),
             "rejected": by_status.get("REJECTED").cloned().unwrap_or(Value::from(0)),

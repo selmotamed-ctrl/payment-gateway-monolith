@@ -12,7 +12,6 @@ code:
   - backend-rs/tools/allocator-bench
   - backend-rs/tools/benchmark-snapshot.sh
   - backend-rs/tools/benchmark-pairs.py
-  - backend-rs/reports/optimization-campaign-v3
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
   - backend-rs/bins/core-rs/tests
@@ -26,7 +25,6 @@ tests:
   - backend-rs/tools/allocator-bench
   - backend-rs/tools/benchmark-snapshot.sh
   - backend-rs/tools/benchmark-pairs.py
-  - backend-rs/reports/optimization-campaign-v3
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
   - backend-rs/bins/core-rs/tests

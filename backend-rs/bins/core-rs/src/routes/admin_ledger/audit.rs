@@ -465,19 +465,21 @@ async fn audit_logs_export_inner(
 async fn audit_summary_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
     let since = Utc::now() - chrono::Duration::hours(24);
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log")
-        .fetch_one(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let last_24h: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE created_at >= $1")
-        .bind(since.naive_utc())
-        .fetch_one(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let actors: i64 = sqlx::query_scalar("SELECT count(DISTINCT actor_id) FROM audit_log")
-        .fetch_one(pool)
-        .await
-        .map_err(sqlx_error)?;
+    // One statement for the three audit scalars (total, last 24 h, distinct actors); the two
+    // distributions below need their own grouped result sets.
+    let scalars = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM audit_log) AS total,
+            (SELECT count(*)::bigint FROM audit_log WHERE created_at >= $1) AS last_24h,
+            (SELECT count(DISTINCT actor_id)::bigint FROM audit_log) AS actors",
+    )
+    .bind(since.naive_utc())
+    .fetch_one(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let total: i64 = scalars.try_get("total").map_err(sqlx_error)?;
+    let last_24h: i64 = scalars.try_get("last_24h").map_err(sqlx_error)?;
+    let actors: i64 = scalars.try_get("actors").map_err(sqlx_error)?;
     let action_rows = sqlx::query(
         "SELECT action, count(*)::bigint AS total FROM audit_log
          GROUP BY action ORDER BY total DESC, action ASC LIMIT 25",

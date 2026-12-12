@@ -18,7 +18,8 @@ use pg_db::{ColumnKind, ColumnMap, DateFilter, ListSpec, SortDirection};
 use pg_domain_auth::Principal;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use uuid::Uuid;
 
 use pg_http::ApiError;
 
@@ -429,37 +430,125 @@ fn row(approval: &sqlx::postgres::PgRow) -> Value {
 
 /// Attach the human-readable subject context to list rows.
 ///
-/// UUID-keyed subjects are resolved in **one** batched query per page: the per-subject projections
-/// are combined with `UNION ALL` and `id = ANY($n)` (each projection already selects
-/// `jsonb_build_object(...) AS data`). A 50-row page therefore runs three queries total (list,
-/// count, context) instead of 52. String-keyed subjects (worker controls, feature flags, platform
-/// settings, backup policies, shard repair) keep the per-row projection with bounded concurrency
-/// because they are rare and keyed by text. AML case context keeps the confidential-access gate
-/// used by the detail route: an unauthorized caller gets the placeholder without any query.
-/// The detail route reuses `subject_context` unchanged.
+/// UUID-keyed subjects are resolved in one batched query per subject type for the whole page
+/// (`id = ANY($n)`) instead of one query per row. The projection is the same one the detail route
+/// uses, so list and detail carry identical `subjectContext` values. String-keyed subjects
+/// (worker controls, feature flags, platform settings, backup policies, shard repair) keep the
+/// per-row projection with bounded concurrency because they are rare and keyed by text. AML case
+/// context keeps the confidential-access gate used by the detail route.
+async fn hydrate_subject_contexts(
+    state: &AppState,
+    items: Vec<Value>,
+    principal: Option<&Principal>,
+) -> Result<Vec<Value>, ApiError> {
+    // Batch the UUID-keyed subject contexts: one query per subject type for the whole page
+    // instead of one query per row. The context SQL is the same projection the detail uses, so
+    // the list and detail carry byte-identical `subjectContext` values.
+    let mut contexts: Vec<Option<Value>> = (0..items.len()).map(|_| None).collect();
+    let mut groups: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut fallbacks: Vec<(usize, String, String, Value)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let subject_type = item
+            .get("subjectType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let subject_id = item
+            .get("subjectId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let payload = item.get("payloadDiff").cloned().unwrap_or(Value::Null);
+        let normalized = normalize_subject_type(&subject_type);
+        if normalized == "AML_CASE" && require_confidential_aml(principal).is_err() {
+            contexts[index] = Some(json!({
+                "contextType": "AML_CASE",
+                "confidential": true,
+            }));
+            continue;
+        }
+        if uuid_context_sql(&normalized).is_some() && Uuid::parse_str(&subject_id).is_ok() {
+            groups
+                .entry(normalized)
+                .or_default()
+                .push((index, subject_id));
+        } else {
+            fallbacks.push((index, subject_type, subject_id, payload));
+        }
+    }
+    for (subject, entries) in groups {
+        let Some(template) = uuid_context_sql(&subject) else {
+            continue;
+        };
+        // Every UUID context query compares its primary key once (`= $1`); widen it to the page's
+        // id set and reuse the identical projection.
+        let sql = template.replace(" = $1", " = ANY($1)");
+        let ids: Vec<Uuid> = entries
+            .iter()
+            .filter_map(|(_, id)| Uuid::parse_str(id).ok())
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&ids)
+            .fetch_all(&state.pools.main)
+            .await
+            .map_err(super::support::database_error)?;
+        let mut by_id: HashMap<String, Value> = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let data: Value = row
+                .try_get("data")
+                .map_err(super::support::database_error)?;
+            if let Some(id) = data.get("id").and_then(Value::as_str) {
+                by_id.insert(id.to_owned(), data);
+            }
+        }
+        for (index, id) in entries {
+            // Several approvals can reference the same subject (for example a retained executed
+            // role change beside a new one); keep the context for every occurrence.
+            contexts[index] = Some(by_id.get(&id).cloned().unwrap_or(Value::Null));
+        }
+    }
+    if !fallbacks.is_empty() {
+        use futures_util::StreamExt;
+        let calls =
+            fallbacks
+                .into_iter()
+                .map(|(index, subject_type, subject_id, payload)| async move {
+                    let context =
+                        subject_context(state, &subject_type, &subject_id, &payload).await?;
+                    Ok::<(usize, Value), ApiError>((index, context))
+                });
+        let mut stream = futures_util::stream::iter(calls).buffer_unordered(8);
+        while let Some(result) = stream.next().await {
+            let (index, context) = result?;
+            contexts[index] = Some(context);
+        }
+        drop(stream);
+    }
+    let mut hydrated = Vec::with_capacity(items.len());
+    for (index, mut item) in items.into_iter().enumerate() {
+        let context = contexts[index].take().unwrap_or(Value::Null);
+        if let Some(object) = item.as_object_mut() {
+            object.insert("subjectContext".to_owned(), context);
+        }
+        hydrated.push(item);
+    }
+    Ok(hydrated)
+}
+
 async fn list(
     state: &AppState,
     request: &HttpRequest,
-    _principal: Option<&Principal>,
+    principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     validate_filters(request)?;
     let built = build_list(request, &spec(), &columns())?;
     let extra = approval_extra(request, &built)?;
     let rows = fetch_list(&state.pools.main, &built, PROJECTION, FROM, Some(&extra)).await?;
     let total = count_list(&state.pools.main, &built, FROM, Some(&extra)).await?;
-    // The list deliberately carries no per-row `subjectContext`: the drawer fetches the detail
-    // endpoint, which hydrates it on demand. Hydrating every row here cost one query per row for a
-    // field the list never renders. The key is kept as `null` so the list payload shape is stable.
-    let items: Vec<Value> = rows
-        .iter()
-        .map(|item_row| {
-            let mut item = row(item_row);
-            if let Some(object) = item.as_object_mut() {
-                object.insert("subjectContext".to_owned(), Value::Null);
-            }
-            item
-        })
-        .collect();
+    let items = hydrate_subject_contexts(state, rows.iter().map(row).collect(), principal).await?;
     let response = list_envelope("approvals", Value::Array(items), total, &built);
     Ok(super::support::with_cursor(
         response,
@@ -521,42 +610,59 @@ async fn export(
 // ---------------------------------------------------------------- summary
 
 async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
+    let clock = Utc::now();
+    let now = clock.naive_utc();
+    let soon = now + Duration::hours(24);
+    // One grouped aggregate for the queue instead of transferring every pending row and
+    // aggregating it in Rust. The groups are (subject type, state, mode) so the row count is at
+    // most a few dozen regardless of how large the queue grows; the per-group oldest timestamp,
+    // expiry buckets and ratification bucket aggregate exactly the same values.
     let rows = sqlx::query(
-        "SELECT subject_type, state::text AS state, mode::text AS mode, created_at, expires_at, ratify_due_at
-         FROM approval_requests WHERE state::text = ANY($1::text[])",
+        "SELECT subject_type, state::text AS state, mode::text AS mode,
+                count(*)::bigint AS count,
+                min(created_at) AS oldest_created_at,
+                count(*) FILTER (WHERE expires_at < $2)::bigint AS expired,
+                count(*) FILTER (WHERE expires_at >= $2 AND expires_at <= $3)::bigint AS expiring_soon,
+                count(*) FILTER (WHERE mode::text = 'EMERGENCY_RATIFICATION'
+                                   AND ratify_due_at <= $2)::bigint AS emergency_due
+           FROM approval_requests
+          WHERE state::text = ANY($1::text[])
+          GROUP BY subject_type, state::text, mode::text",
     )
     .bind(PENDING_STATES)
+    .bind(now)
+    .bind(soon)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let now = Utc::now().naive_utc();
-    let soon = now + Duration::hours(24);
     let mut by_state: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut by_subject: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut by_domain: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let mut total = 0i64;
     let mut expired = 0i64;
     let mut expiring_soon = 0i64;
     let mut emergency_due = 0i64;
     let mut oldest_age = 0i64;
     for row in &rows {
-        *by_state.entry(text(row, "state")).or_insert(0) += 1;
+        let count: i64 = row
+            .try_get("count")
+            .map_err(super::support::database_error)?;
+        let state = text(row, "state");
+        total += count;
+        *by_state.entry(state).or_insert(0) += count;
         let subject = normalize_subject_type(&text(row, "subject_type"));
-        *by_subject.entry(subject.clone()).or_insert(0) += 1;
-        *by_domain.entry(domain_of(&subject)).or_insert(0) += 1;
-        let age = age_hours(timestamp(row, "created_at"), Utc::now());
-        oldest_age = oldest_age.max(age);
-        if let Some(expires) = timestamp(row, "expires_at") {
-            if expires < now {
-                expired += 1;
-            } else if expires <= soon {
-                expiring_soon += 1;
-            }
-        }
-        if text(row, "mode") == "EMERGENCY_RATIFICATION"
-            && timestamp(row, "ratify_due_at").is_some_and(|due| due <= now)
-        {
-            emergency_due += 1;
-        }
+        *by_subject.entry(subject.clone()).or_insert(0) += count;
+        *by_domain.entry(domain_of(&subject)).or_insert(0) += count;
+        oldest_age = oldest_age.max(age_hours(timestamp(row, "oldest_created_at"), clock));
+        expired += row
+            .try_get::<i64, _>("expired")
+            .map_err(super::support::database_error)?;
+        expiring_soon += row
+            .try_get::<i64, _>("expiring_soon")
+            .map_err(super::support::database_error)?;
+        emergency_due += row
+            .try_get::<i64, _>("emergency_due")
+            .map_err(super::support::database_error)?;
     }
     let by_state: Map<String, Value> = by_state
         .into_iter()
@@ -567,7 +673,7 @@ async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
     let mut domains: Vec<(String, i64)> = by_domain.into_iter().collect();
     domains.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     Ok(json!({
-        "totalPending": rows.len(),
+        "totalPending": total,
         "byState": by_state,
         "bySubjectType": subjects.into_iter().map(|(subject_type, count)| json!({"subjectType": subject_type, "count": count})).collect::<Vec<_>>(),
         "byDomain": domains.into_iter().map(|(domain, count)| json!({"domain": domain, "count": count})).collect::<Vec<_>>(),

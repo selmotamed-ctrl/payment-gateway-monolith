@@ -35,11 +35,41 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     let since_naive = since.naive_utc();
     let requested_currency = resolve_reporting_currency(params.get("currency"));
 
-    let merchants = sqlx::query(
-        "SELECT count(*) FILTER (WHERE status = 'ACTIVE')::bigint AS active,
-                count(*) FILTER (WHERE status = 'PENDING')::bigint AS pending
-           FROM merchants",
+    // One round trip for the six independent monitor scalars (merchant counts, UNKNOWN backlog,
+    // join-request/AML/operator queues). They were five sequential queries on the polled
+    // dashboard; the period attempt aggregate below needs its own grouped result set.
+    let scalars = sqlx::query(
+        "SELECT
+            (SELECT count(*) FILTER (WHERE status = 'ACTIVE')::bigint FROM merchants)
+                AS merchant_active,
+            (SELECT count(*) FILTER (WHERE status = 'PENDING')::bigint FROM merchants)
+                AS merchant_pending,
+            (SELECT count(*)::bigint FROM payment_attempts WHERE status = 'UNKNOWN')
+                AS unknown_count,
+            (SELECT min(created_at) FROM payment_attempts WHERE status = 'UNKNOWN')
+                AS unknown_oldest,
+            (SELECT count(*)::bigint FROM join_requests
+              WHERE status IN ('DRAFT','SUBMITTED','IN_REVIEW','INFO_REQUESTED','PENDING_CHECKER'))
+                AS join_open,
+            (SELECT count(*)::bigint FROM join_requests
+              WHERE status IN ('DRAFT','SUBMITTED','IN_REVIEW','INFO_REQUESTED','PENDING_CHECKER')
+                AND sla_due_at < $1) AS join_breaches,
+            (SELECT count(*)::bigint FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER','FROZEN','ESCALATED_STR'))
+                AS aml_open,
+            (SELECT count(*)::bigint FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER','FROZEN','ESCALATED_STR')
+                AND sla_due_at < $1) AS aml_breaches,
+            (SELECT count(*)::bigint FROM operator_cases
+              WHERE state IN ('OPEN','IN_PROGRESS','PENDING_CHECKER')) AS operator_open,
+            (SELECT count(*)::bigint FROM operator_cases
+              WHERE state IN ('OPEN','IN_PROGRESS','PENDING_CHECKER') AND priority = 'P1')
+                AS operator_p1,
+            (SELECT count(*)::bigint FROM operator_cases
+              WHERE state IN ('OPEN','IN_PROGRESS','PENDING_CHECKER') AND sla_due_at < $1)
+                AS operator_breaches",
     )
+    .bind(now_naive)
     .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
@@ -58,56 +88,18 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     .await
     .map_err(crate::routes::common::database_error)?;
 
-    let unknown = sqlx::query(
-        "SELECT count(*)::bigint AS count, min(created_at) AS oldest
-           FROM payment_attempts
-          WHERE status = 'UNKNOWN'",
-    )
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
     let approvals = sqlx::query(
-        "SELECT subject_type, mode::text AS mode, created_at, expires_at, ratify_due_at
+        "SELECT subject_type, count(*)::bigint AS count,
+                min(created_at) AS oldest_created_at,
+                count(*) FILTER (WHERE expires_at < $1)::bigint AS expired,
+                count(*) FILTER (WHERE mode::text = 'EMERGENCY_RATIFICATION'
+                                   AND ratify_due_at <= $1)::bigint AS emergency_due
            FROM approval_requests
           WHERE state IN ('DRAFT', 'PENDING_REVIEW')
-          ORDER BY created_at ASC, id ASC",
+          GROUP BY subject_type",
     )
+    .bind(now_naive)
     .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let join_requests = sqlx::query(
-        "SELECT count(*)::bigint AS open,
-                count(*) FILTER (WHERE sla_due_at < $1)::bigint AS breaches
-           FROM join_requests
-          WHERE status IN ('DRAFT', 'SUBMITTED', 'IN_REVIEW', 'INFO_REQUESTED', 'PENDING_CHECKER')",
-    )
-    .bind(now_naive)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let aml = sqlx::query(
-        "SELECT count(*)::bigint AS open,
-                count(*) FILTER (WHERE sla_due_at < $1)::bigint AS breaches
-           FROM aml_cases
-          WHERE status IN ('OPEN', 'IN_REVIEW', 'PENDING_CHECKER', 'FROZEN', 'ESCALATED_STR')",
-    )
-    .bind(now_naive)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let operator = sqlx::query(
-        "SELECT count(*)::bigint AS open,
-                count(*) FILTER (WHERE priority = 'P1')::bigint AS p1,
-                count(*) FILTER (WHERE sla_due_at < $1)::bigint AS breaches
-           FROM operator_cases
-          WHERE state IN ('OPEN', 'IN_PROGRESS', 'PENDING_CHECKER')",
-    )
-    .bind(now_naive)
-    .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
 
@@ -211,11 +203,11 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         }
     }
 
-    let unknown_count: i64 = unknown
-        .try_get("count")
+    let unknown_count: i64 = scalars
+        .try_get("unknown_count")
         .map_err(crate::routes::common::database_error)?;
-    let unknown_oldest: Option<NaiveDateTime> = unknown
-        .try_get("oldest")
+    let unknown_oldest: Option<NaiveDateTime> = scalars
+        .try_get("unknown_oldest")
         .map_err(crate::routes::common::database_error)?;
 
     let mut by_domain: Vec<ApprovalDomainAge> = Vec::new();
@@ -225,40 +217,36 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         let subject_type: String = row
             .try_get("subject_type")
             .map_err(crate::routes::common::database_error)?;
-        let domain = approval_domain(&subject_type);
-        let created_at: NaiveDateTime = row
-            .try_get("created_at")
+        let count: i64 = row
+            .try_get("count")
             .map_err(crate::routes::common::database_error)?;
+        let created_at: NaiveDateTime = row
+            .try_get("oldest_created_at")
+            .map_err(crate::routes::common::database_error)?;
+        let domain = approval_domain(&subject_type);
         if let Some(entry) = by_domain.iter_mut().find(|entry| entry.domain == domain) {
-            entry.count += 1;
+            entry.count += count;
             if created_at < entry.oldest {
                 entry.oldest = created_at;
             }
         } else {
             by_domain.push(ApprovalDomainAge {
                 domain: domain.to_owned(),
-                count: 1,
+                count,
                 oldest: created_at,
             });
         }
-        let expires_at: Option<NaiveDateTime> = row
-            .try_get("expires_at")
+        approval_expired += row
+            .try_get::<i64, _>("expired")
             .map_err(crate::routes::common::database_error)?;
-        if expires_at.is_some_and(|value| value < now_naive) {
-            approval_expired += 1;
-        }
-        let mode: String = row
-            .try_get("mode")
+        approval_emergency_due += row
+            .try_get::<i64, _>("emergency_due")
             .map_err(crate::routes::common::database_error)?;
-        let ratify_due_at: Option<NaiveDateTime> = row
-            .try_get("ratify_due_at")
-            .map_err(crate::routes::common::database_error)?;
-        if mode == "EMERGENCY_RATIFICATION" && ratify_due_at.is_some_and(|value| value <= now_naive)
-        {
-            approval_emergency_due += 1;
-        }
     }
     by_domain.sort_by_key(|entry| std::cmp::Reverse(entry.count));
+    // The grouped rows are (subject type, count) aggregates, so the queue size is the sum of the
+    // group counts, not the number of rows.
+    let approval_pending: i64 = by_domain.iter().map(|entry| entry.count).sum();
 
     let mut route_health: BTreeMap<String, i64> = BTreeMap::new();
     let mut forced: i64 = 0;
@@ -316,33 +304,33 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         }
     }
 
-    let join_open: i64 = join_requests
-        .try_get("open")
+    let join_open: i64 = scalars
+        .try_get("join_open")
         .map_err(crate::routes::common::database_error)?;
-    let join_breaches: i64 = join_requests
-        .try_get("breaches")
+    let join_breaches: i64 = scalars
+        .try_get("join_breaches")
         .map_err(crate::routes::common::database_error)?;
-    let aml_open: i64 = aml
-        .try_get("open")
+    let aml_open: i64 = scalars
+        .try_get("aml_open")
         .map_err(crate::routes::common::database_error)?;
-    let aml_breaches: i64 = aml
-        .try_get("breaches")
+    let aml_breaches: i64 = scalars
+        .try_get("aml_breaches")
         .map_err(crate::routes::common::database_error)?;
-    let operator_open: i64 = operator
-        .try_get("open")
+    let operator_open: i64 = scalars
+        .try_get("operator_open")
         .map_err(crate::routes::common::database_error)?;
-    let operator_p1: i64 = operator
-        .try_get("p1")
+    let operator_p1: i64 = scalars
+        .try_get("operator_p1")
         .map_err(crate::routes::common::database_error)?;
-    let operator_breaches: i64 = operator
-        .try_get("breaches")
+    let operator_breaches: i64 = scalars
+        .try_get("operator_breaches")
         .map_err(crate::routes::common::database_error)?;
 
-    let active_merchants: i64 = merchants
-        .try_get("active")
+    let active_merchants: i64 = scalars
+        .try_get("merchant_active")
         .map_err(crate::routes::common::database_error)?;
-    let pending_merchants: i64 = merchants
-        .try_get("pending")
+    let pending_merchants: i64 = scalars
+        .try_get("merchant_pending")
         .map_err(crate::routes::common::database_error)?;
 
     let by_currency: Vec<Value> = per_currency
@@ -418,7 +406,7 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         "webhookInboxLagSeconds": js_number_value(inbox_lag as f64),
         "reconciliationMatchRate": rate_fixed_4(reconciliation_matched, reconciliation_items),
         "reconciliationItems": reconciliation_items,
-        "approvalPending": approvals.len() as i64,
+        "approvalPending": approval_pending,
         "approvalExpired": approval_expired,
         "approvalEmergencyDue": approval_emergency_due,
         "approvalQueueAgeing": ageing,

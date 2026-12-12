@@ -684,6 +684,54 @@ async fn wallets_balances_and_checkpoints() {
         check_eq!(number(&row, "cashoutCount"), 1);
         check_eq!(number(&row, "pendingCashoutCount"), 1);
         check_eq!(rows(&row, "redactedFields").len(), 0);
+        // The inline list subqueries must equal the direct aggregates.
+        let direct_live: rust_decimal::Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(s.current_balance), 0)
+               FROM gl_account_shards s
+               JOIN wallets w ON w.gl_account_id = s.gl_account_id
+              WHERE w.id = $1",
+        )
+        .bind(fixture.wallet)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct live balance: {error}"))?;
+        let natural = if direct_live.is_zero() {
+            direct_live
+        } else {
+            -direct_live
+        };
+        check_eq!(
+            test_support::text(&row, "balance"),
+            pg_types::Money4(natural).to_string()
+        );
+        let direct_checkpoint: rust_decimal::Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(c.checkpoint_balance), 0)
+               FROM gl_shard_checkpoints c
+               JOIN wallets w ON w.gl_account_id = c.gl_account_id
+              WHERE w.id = $1",
+        )
+        .bind(fixture.wallet)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct checkpoint: {error}"))?;
+        let natural_checkpoint = if direct_checkpoint.is_zero() {
+            direct_checkpoint
+        } else {
+            -direct_checkpoint
+        };
+        check_eq!(
+            test_support::text(&row, "checkpointBalance"),
+            pg_types::Money4(natural_checkpoint).to_string()
+        );
+        let direct_pending: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM cashout_requests
+              WHERE wallet_id = $1 AND state::text IN ('PENDING','PROCESSING')",
+        )
+        .bind(fixture.wallet)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct pending cash-outs: {error}"))?;
+        check_eq!(number(&row, "pendingCashoutCount"), direct_pending);
 
         let reader = test_support::staff("OPERATOR", &["merchant:read"]);
         let list = ok(
@@ -702,6 +750,134 @@ async fn wallets_balances_and_checkpoints() {
             .await
             .expect_err("missing merchant");
         check_eq!(missing.status, 404);
+        Ok(())
+    })
+    .await;
+    if let Err(error) = outcome {
+        panic!("{error}");
+    }
+}
+
+#[tokio::test]
+async fn merchant_export_counts_once_across_pages() {
+    let outcome = with_extras("export pages", |pool, fixture, _extras| async move {
+        let full = staff_as(fixture.user, "GATEWAY_ADMIN", &["*"]);
+        let prefix = format!("page-export-{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO merchants
+               (id, updated_at, legal_name, trade_name, status, kyb_status,
+                onboarding_channel, country, contact_email)
+             SELECT gen_random_uuid(), now(), $1 || ' ' || g, $1 || ' ' || g,
+                    'ACTIVE'::\"MerchantStatus\", 'VERIFIED'::\"KybStatus\",
+                    'ADMIN_ASSISTED', 'LY', $1 || '-' || g || '@export.test'
+               FROM generate_series(1, 201) AS g",
+        )
+        .bind(&prefix)
+        .execute(&pool)
+        .await
+        .map_err(|error| format!("insert export merchants: {error}"))?;
+
+        let stats_enabled: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(false);
+        if stats_enabled {
+            sqlx::query("SELECT pg_stat_statements_reset()")
+                .execute(&pool)
+                .await
+                .map_err(|error| format!("reset stats: {error}"))?;
+        }
+
+        let export = merchant_exports::export_merchants(
+            &pool,
+            false,
+            Some(&full),
+            &format!("search={prefix}"),
+        )
+        .await;
+        let cleanup = sqlx::query("DELETE FROM merchants WHERE contact_email LIKE $1")
+            .bind(format!("{prefix}-%"))
+            .execute(&pool)
+            .await;
+        let export = ok("multi-page export", export)?;
+        cleanup.map_err(|error| format!("delete export merchants: {error}"))?;
+        check_eq!(number(&export, "total"), 201);
+        check_eq!(number(&export, "exported"), 201);
+        check_eq!(
+            export.get("truncated").and_then(Value::as_bool),
+            Some(false)
+        );
+        check_eq!(rows(&export, "merchants").len(), 201);
+
+        if stats_enabled {
+            let count_calls: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(sum(calls), 0)::bigint FROM pg_stat_statements
+                  WHERE query ~* '^select count\\(\\*\\)' AND query ILIKE '%merchants%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("count statements: {error}"))?;
+            check_eq!(count_calls, 1);
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(error) = outcome {
+        panic!("{error}");
+    }
+}
+
+#[tokio::test]
+async fn merchant_portfolio_summary_matches_direct_counts() {
+    let outcome = with_extras("portfolio summary", |pool, _fixture, _extras| async move {
+        let summary = ok("summary", merchant_exports::build_summary(&pool).await)?;
+        let total = number(&summary, "total");
+        let sum_map = |key: &str| {
+            summary[key]
+                .as_object()
+                .map(|entries| entries.values().filter_map(Value::as_i64).sum::<i64>())
+                .unwrap_or(-1)
+        };
+        check_eq!(sum_map("byStatus"), total);
+        check_eq!(sum_map("byKyb"), total);
+        check_eq!(sum_map("byRisk"), total);
+        check_eq!(sum_map("byChannel"), total);
+        let count_of = |key: &str, name: &str| {
+            summary[key]
+                .as_object()
+                .and_then(|entries| entries.get(name))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+        };
+        check_eq!(number(&summary, "active"), count_of("byStatus", "ACTIVE"));
+        check_eq!(
+            number(&summary, "kybVerified"),
+            count_of("byKyb", "VERIFIED")
+        );
+        check_eq!(number(&summary, "highRisk"), count_of("byRisk", "HIGH"));
+        let direct_total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM merchants")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct merchant count: {error}"))?;
+        check_eq!(total, direct_total);
+        let direct_pending: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT subject_id)::bigint FROM approval_requests
+              WHERE subject_type = 'MERCHANT'
+                AND state::text IN ('DRAFT', 'PENDING_REVIEW')",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct pending approvals: {error}"))?;
+        check_eq!(number(&summary, "pendingApprovals"), direct_pending);
+        let direct_overdue: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM merchants WHERE next_kyb_review_at < now()",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct overdue reviews: {error}"))?;
+        check_eq!(number(&summary, "reviewOverdue"), direct_overdue);
         Ok(())
     })
     .await;

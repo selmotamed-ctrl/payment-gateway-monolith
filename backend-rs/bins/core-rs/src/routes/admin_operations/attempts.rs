@@ -141,19 +141,30 @@ fn route(
 
 async fn transaction_summary(state: &AppState) -> Result<Value, ApiError> {
     let since = Utc::now().naive_utc() - Duration::hours(24);
+    // One round trip: the per-status distribution and the escalated count were two queries.
+    // The escalated scalar is identical for every group, so it rides along with the group rows;
+    // an empty window yields no rows and no escalated attempts either.
     let rows = sqlx::query(
-        "SELECT status::text AS status, count(*) AS count
-         FROM payment_attempts WHERE created_at >= $1 GROUP BY status",
+        "SELECT status::text AS status, count(*)::bigint AS count,
+                (SELECT count(*)::bigint
+                   FROM payment_attempts a
+                  WHERE a.created_at >= $1
+                    AND EXISTS (SELECT 1 FROM operator_cases oc
+                                 WHERE oc.attempt_id = a.id AND oc.state <> 'RESOLVED'))
+                    AS escalated
+           FROM payment_attempts WHERE created_at >= $1 GROUP BY status",
     )
     .bind(since)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
     let mut counts: Map<String, Value> = Map::new();
+    let mut escalated = 0i64;
     for row in &rows {
         let status = text(row, "status");
         let count: i64 = row.try_get("count").unwrap_or_default();
         counts.insert(status, Value::from(count));
+        escalated = row.try_get("escalated").unwrap_or_default();
     }
     let count_of = |statuses: &[&str]| -> i64 {
         statuses
@@ -162,16 +173,6 @@ async fn transaction_summary(state: &AppState) -> Result<Value, ApiError> {
             .sum()
     };
     let total: i64 = counts.values().filter_map(Value::as_i64).sum();
-    let escalated: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM payment_attempts a
-         WHERE a.created_at >= $1
-           AND EXISTS (SELECT 1 FROM operator_cases oc
-                       WHERE oc.attempt_id = a.id AND oc.state <> 'RESOLVED')",
-    )
-    .bind(since)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
     Ok(json!({
         "total24h": total,
         "settled24h": count_of(SETTLED_STATUSES),

@@ -23,9 +23,9 @@ use pg_http::ApiError;
 use crate::state::AppState;
 
 use super::support::{
-    build_page, checklist, col_bool, col_date, col_i32, col_json, col_opt_date, col_opt_text,
-    col_opt_uuid, col_text, col_uuid, database_error, date_iso, filters_json, object, query_string,
-    write_audit,
+    build_page, checklist, col_bool, col_date, col_i32, col_i64, col_json, col_opt_date,
+    col_opt_json, col_opt_text, col_opt_uuid, col_text, col_uuid, database_error, date_iso,
+    filters_json, object, query_string, write_audit,
 };
 
 const USERS_FROM: &str = "users";
@@ -160,34 +160,32 @@ fn and_sql(where_sql: &str, predicate: &str) -> String {
 }
 
 async fn user_summary(state: &AppState) -> Result<Value, ApiError> {
+    // One grouped statement for the staff-user counts; the summary used to stream every user row.
     let rows = sqlx::query(
-        "SELECT role::text AS role, status::text AS status, is_maker, is_checker
-           FROM users WHERE merchant_id IS NULL",
+        "SELECT role::text AS role, status::text AS status, count(*)::bigint AS count,
+                count(*) FILTER (WHERE is_maker)::bigint AS makers,
+                count(*) FILTER (WHERE is_checker)::bigint AS checkers,
+                count(*) FILTER (WHERE is_maker AND is_checker)::bigint AS four_eyes
+           FROM users WHERE merchant_id IS NULL
+          GROUP BY role, status",
     )
     .fetch_all(&state.pools.main)
     .await
     .map_err(database_error)?;
     let mut by_role: Map<String, Value> = Map::new();
     let mut by_status: Map<String, Value> = Map::new();
+    let mut total = 0_i64;
     let mut makers = 0_i64;
     let mut checkers = 0_i64;
     let mut four_eyes = 0_i64;
     for row in &rows {
-        let role = col_text(row, "role")?;
-        let status = col_text(row, "status")?;
-        increment(&mut by_role, &role);
-        increment(&mut by_status, &status);
-        let maker = col_bool(row, "is_maker")?;
-        let checker = col_bool(row, "is_checker")?;
-        if maker {
-            makers += 1;
-        }
-        if checker {
-            checkers += 1;
-        }
-        if maker && checker {
-            four_eyes += 1;
-        }
+        let count = col_i64(row, "count")?;
+        total += count;
+        add_count(&mut by_role, &col_text(row, "role")?, count);
+        add_count(&mut by_status, &col_text(row, "status")?, count);
+        makers += col_i64(row, "makers")?;
+        checkers += col_i64(row, "checkers")?;
+        four_eyes += col_i64(row, "four_eyes")?;
     }
     let active = by_status.get("ACTIVE").and_then(Value::as_i64).unwrap_or(0);
     let invited = by_status
@@ -205,7 +203,7 @@ async fn user_summary(state: &AppState) -> Result<Value, ApiError> {
     Ok(object(vec![(
         "summary",
         object(vec![
-            ("total", Value::from(rows.len() as i64)),
+            ("total", Value::from(total)),
             ("active", Value::from(active)),
             ("invited", Value::from(invited)),
             ("suspended", Value::from(suspended)),
@@ -219,9 +217,10 @@ async fn user_summary(state: &AppState) -> Result<Value, ApiError> {
     )]))
 }
 
-fn increment(map: &mut Map<String, Value>, key: &str) {
+/// Add a grouped count to a `{key: number}` object.
+fn add_count(map: &mut Map<String, Value>, key: &str, count: i64) {
     let current = map.get(key).and_then(Value::as_i64).unwrap_or(0);
-    map.insert(key.to_owned(), Value::from(current + 1));
+    map.insert(key.to_owned(), Value::from(current + count));
 }
 
 /// `GET /internal/admin/users/summary/export` (`admin.ts:1780`).
@@ -445,53 +444,41 @@ pub(crate) async fn settings_export(
 }
 
 async fn settings_summary(state: &AppState) -> Result<Value, ApiError> {
-    let rows = sqlx::query(
-        "SELECT key, scope, version, effective_from, updated_at
-           FROM platform_settings ORDER BY key ASC, version DESC",
+    // One statement: the latest-version counts, the version-scope distribution and the two
+    // latest-version time buckets (the summary used to stream every settings version).
+    let row = sqlx::query(
+        "WITH latest AS (
+            SELECT DISTINCT ON (key) key, effective_from, updated_at
+              FROM platform_settings
+             ORDER BY key, version DESC
+        )
+        SELECT
+            (SELECT count(*)::bigint FROM platform_settings) AS versions,
+            (SELECT count(*)::bigint FROM latest) AS keys,
+            (SELECT count(*)::bigint FROM latest
+              WHERE effective_from > now()) AS future_effective,
+            (SELECT count(*)::bigint FROM latest
+              WHERE updated_at >= now() - interval '24 hours') AS updated_last_24h,
+            (SELECT COALESCE(jsonb_object_agg(scope, count), '{}'::jsonb)
+               FROM (SELECT scope::text AS scope, count(*)::bigint AS count
+                       FROM platform_settings GROUP BY scope) AS scopes) AS scopes",
     )
-    .fetch_all(&state.pools.main)
+    .fetch_one(&state.pools.main)
     .await
     .map_err(database_error)?;
-    let now = chrono::Utc::now();
-    let mut latest: std::collections::BTreeMap<String, (String, String)> =
-        std::collections::BTreeMap::new();
-    let mut scopes: Map<String, Value> = Map::new();
-    for row in &rows {
-        let key = col_text(row, "key")?;
-        let scope = col_text(row, "scope")?;
-        increment(&mut scopes, &scope);
-        latest.entry(key).or_insert((
-            col_date(row, "effective_from")?,
-            col_date(row, "updated_at")?,
-        ));
-    }
-    let future_effective = latest
-        .values()
-        .filter(|(effective_from, _)| {
-            chrono::DateTime::parse_from_rfc3339(effective_from)
-                .map(|value| value.with_timezone(&chrono::Utc) > now)
-                .unwrap_or(false)
-        })
-        .count();
-    let updated_last_24h = latest
-        .values()
-        .filter(|(_, updated_at)| {
-            chrono::DateTime::parse_from_rfc3339(updated_at)
-                .map(|value| {
-                    now.with_timezone(&chrono::Utc) - value.with_timezone(&chrono::Utc)
-                        <= chrono::Duration::hours(24)
-                })
-                .unwrap_or(false)
-        })
-        .count();
+    let versions: i64 = col_i64(&row, "versions")?;
+    let keys: i64 = col_i64(&row, "keys")?;
+    let future_effective: i64 = col_i64(&row, "future_effective")?;
+    let updated_last_24h: i64 = col_i64(&row, "updated_last_24h")?;
+    let scopes: Value = col_json(&row, "scopes")?;
     Ok(object(vec![(
         "summary",
         object(vec![
-            ("keys", Value::from(latest.len() as i64)),
-            ("versions", Value::from(rows.len() as i64)),
-            ("scopes", Value::Object(scopes)),
-            ("futureEffective", Value::from(future_effective as i64)),
-            ("updatedLast24h", Value::from(updated_last_24h as i64)),
+            ("keys", Value::from(keys)),
+            ("versions", Value::from(versions)),
+            ("scopes", scopes),
+            ("futureEffective", Value::from(future_effective)),
+            ("updatedLast24h", Value::from(updated_last_24h)),
         ]),
     )]))
 }
@@ -532,19 +519,30 @@ pub(crate) async fn settings_summary_export(
 const CHECKOUT_SUPPORT_KEY: &str = "checkout.support_config";
 
 async fn checkout_support_summary(state: &AppState) -> Result<Value, ApiError> {
-    let rows = sqlx::query(
-        "SELECT version, value_json, effective_from, updated_at
-           FROM platform_settings WHERE key = $1 ORDER BY version DESC",
+    // One statement: the latest version row plus the total version count (the summary used to
+    // stream every version of the key just to read the newest one).
+    let row = sqlx::query(
+        "WITH latest AS (
+            SELECT version, value_json, effective_from, updated_at
+              FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT 1
+        ), totals AS (
+            SELECT count(*)::bigint AS versions FROM platform_settings WHERE key = $1
+        )
+        SELECT totals.versions, latest.version, latest.value_json,
+               latest.effective_from, latest.updated_at
+          FROM totals LEFT JOIN latest ON true",
     )
     .bind(CHECKOUT_SUPPORT_KEY)
-    .fetch_all(&state.pools.main)
+    .fetch_one(&state.pools.main)
     .await
     .map_err(database_error)?;
-    let latest = rows.first();
-    let value = latest
-        .map(|row| col_json(row, "value_json"))
-        .transpose()?
-        .unwrap_or(Value::Null);
+    let versions: i64 = col_i64(&row, "versions")?;
+    let current_version: i32 = row
+        .try_get::<Option<i32>, _>("version")
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    let value = col_opt_json(&row, "value_json")?.unwrap_or(Value::Null);
     let channels: Vec<Value> = ["support_phone", "support_whatsapp", "support_email"]
         .iter()
         .filter(|key| {
@@ -559,19 +557,13 @@ async fn checkout_support_summary(state: &AppState) -> Result<Value, ApiError> {
         .get("faq_items")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let effective_from = match latest {
-        Some(row) => col_date(row, "effective_from")?,
-        None => String::new(),
-    };
-    let updated_at = match latest {
-        Some(row) => col_date(row, "updated_at")?,
-        None => String::new(),
-    };
-    let future_effective = latest.is_some_and(|_| {
+    let effective_from = col_opt_date(&row, "effective_from")?.unwrap_or_default();
+    let updated_at = col_opt_date(&row, "updated_at")?.unwrap_or_default();
+    let future_effective = !effective_from.is_empty() && {
         chrono::DateTime::parse_from_rfc3339(&effective_from)
             .map(|value| value.with_timezone(&chrono::Utc) > chrono::Utc::now())
             .unwrap_or(false)
-    });
+    };
     Ok(object(vec![(
         "summary",
         object(vec![
@@ -598,15 +590,8 @@ async fn checkout_support_summary(state: &AppState) -> Result<Value, ApiError> {
             ("faqItems", Value::from(faq_items as i64)),
             ("channels", Value::Array(channels.clone())),
             ("channelCount", Value::from(channels.len() as i64)),
-            ("versions", Value::from(rows.len() as i64)),
-            (
-                "currentVersion",
-                latest.map_or(Value::from(0), |row| {
-                    col_i32(row, "version")
-                        .map(Value::from)
-                        .unwrap_or(Value::from(0))
-                }),
-            ),
+            ("versions", Value::from(versions)),
+            ("currentVersion", Value::from(current_version)),
             (
                 "updatedAt",
                 if updated_at.is_empty() {

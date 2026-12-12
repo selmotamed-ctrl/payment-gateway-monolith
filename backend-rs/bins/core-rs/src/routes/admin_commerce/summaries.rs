@@ -223,10 +223,14 @@ pub async fn wallets_summary_value(
     pool: &PgPool,
     flags: &common::Flags,
 ) -> Result<Value, ApiError> {
+    // One statement for the wallet counts and the pending-cash-out wallet count (two queries
+    // before). `count(DISTINCT wallet_id)` counts a wallet with any pending cash-out once.
     let counts = sqlx::query(
         "SELECT count(*)::bigint AS total,
                 count(*) FILTER (WHERE status = 'ACTIVE')::bigint AS active,
-                count(*) FILTER (WHERE status = 'FROZEN')::bigint AS frozen
+                count(*) FILTER (WHERE status = 'FROZEN')::bigint AS frozen,
+                (SELECT count(DISTINCT wallet_id)::bigint FROM cashout_requests
+                  WHERE state::text IN ('PENDING', 'PROCESSING')) AS pending_cashout_wallets
          FROM wallets",
     )
     .fetch_one(pool)
@@ -235,15 +239,7 @@ pub async fn wallets_summary_value(
     let total_wallets = common::i64_of(&counts, "total")?;
     let active_wallets = common::i64_of(&counts, "active")?;
     let frozen_wallets = common::i64_of(&counts, "frozen")?;
-
-    // `cashoutRequest.groupBy({by:["walletId"]})`: one wallet with any pending cash-out counts once.
-    let pending_wallets: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT wallet_id)::bigint FROM cashout_requests \
-         WHERE state::text IN ('PENDING', 'PROCESSING')",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)?;
+    let pending_wallets = common::i64_of(&counts, "pending_cashout_wallets")?;
 
     let (totals, redacted) = if flags.can_financial {
         // Sum of the shard balances per currency. A wallet's GL account is `MERCHANT_WALLET`, which
