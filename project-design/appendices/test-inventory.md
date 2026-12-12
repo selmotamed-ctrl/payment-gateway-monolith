@@ -527,9 +527,9 @@
 | `backend-rs/bins/core-rs/src/routes/admin_ledger/writes.rs` | 1191 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_ledger.rs` | 248 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360/changes.rs` | 264 | 2 |
-| `backend-rs/bins/core-rs/src/routes/admin_merchant360/db_tests.rs` | 1245 | 8 |
+| `backend-rs/bins/core-rs/src/routes/admin_merchant360/db_tests.rs` | 1316 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360/lists.rs` | 1423 | 5 |
-| `backend-rs/bins/core-rs/src/routes/admin_merchant360/merchant_exports.rs` | 455 | 3 |
+| `backend-rs/bins/core-rs/src/routes/admin_merchant360/merchant_exports.rs` | 459 | 3 |
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360/stats.rs` | 344 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360/support.rs` | 604 | 8 |
 | `backend-rs/bins/core-rs/src/routes/admin_merchant360.rs` | 600 | 5 |
@@ -1006,4 +1006,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **1000**
-- Total literal test declarations: **6554**
+- Total literal test declarations: **6555**
