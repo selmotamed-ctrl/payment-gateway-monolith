@@ -325,28 +325,27 @@ async fn inquiry_list(state: &AppState, request: &HttpRequest) -> Result<Value, 
 
 get_json!(summary, inquiry_summary);
 async fn inquiry_summary(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
+    // One statement: the status distribution plus the overdue scalar (an empty table has no
+    // overdue rows either).
     let rows = sqlx::query(
-        "SELECT status::text AS key, count(*) AS count FROM gateway_inquiry_schedules GROUP BY status",
+        "SELECT status::text AS key, count(*)::bigint AS count,
+                (SELECT count(*)::bigint FROM gateway_inquiry_schedules
+                  WHERE status IN ('SCHEDULED', 'RETRYING') AND next_run_at <= $1) AS overdue
+           FROM gateway_inquiry_schedules GROUP BY status",
     )
+    .bind(Utc::now().naive_utc())
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
     let mut by_status = Map::new();
     let mut total = 0_i64;
+    let mut overdue = 0_i64;
     for row in &rows {
         let count = col_i64(row, "count")?;
         total += count;
+        overdue = row.try_get("overdue").unwrap_or_default();
         by_status.insert(col_text(row, "key")?, Value::from(count));
     }
-    let overdue: i64 = sqlx::query(
-        "SELECT count(*) FROM gateway_inquiry_schedules
-          WHERE status IN ('SCHEDULED', 'RETRYING') AND next_run_at <= $1",
-    )
-    .bind(Utc::now().naive_utc())
-    .fetch_one(&state.pools.main)
-    .await
-    .map(|row| row.get::<i64, _>(0))
-    .map_err(common::database_error)?;
     let count = |key: &str| by_status.get(key).and_then(Value::as_i64).unwrap_or(0);
     Ok(object(vec![(
         "summary",

@@ -297,6 +297,288 @@ async fn admin_operation_summaries_and_catalog_answer() {
         );
     }
 
+    let summary = call(
+        &state,
+        "/internal/admin/approvals/summary",
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(summary.status, 200, "{}", summary.body);
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM approval_requests WHERE state::text = ANY($1::text[])",
+    )
+    .bind(&["DRAFT", "PENDING_REVIEW"][..])
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("pending count");
+    assert_eq!(summary.body["totalPending"], total);
+    assert_eq!(
+        summary.body["bySubjectType"]
+            .as_array()
+            .map(|rows| rows
+                .iter()
+                .filter_map(|row| row["count"].as_i64())
+                .sum::<i64>())
+            .unwrap_or(0),
+        total,
+        "subject-type counts must sum to the queue size"
+    );
+    assert_eq!(
+        summary.body["byDomain"]
+            .as_array()
+            .map(|rows| rows
+                .iter()
+                .filter_map(|row| row["count"].as_i64())
+                .sum::<i64>())
+            .unwrap_or(0),
+        total,
+        "domain counts must sum to the queue size"
+    );
+    assert_eq!(
+        summary.body["byState"]
+            .as_object()
+            .map(|states| states.values().filter_map(Value::as_i64).sum::<i64>())
+            .unwrap_or(0),
+        total,
+        "state counts must sum to the queue size"
+    );
+    let expired = summary.body["expired"].as_i64().unwrap_or(-1);
+    let soon = summary.body["expiringSoon"].as_i64().unwrap_or(-1);
+    let emergency = summary.body["emergencyDue"].as_i64().unwrap_or(-1);
+    assert!(expired >= 0 && soon >= 0 && emergency >= 0);
+    assert!(expired + soon <= total && emergency <= total);
+
+    // The consolidated dispute summary must match direct counts and stay sorted by currency.
+    let disputes = call(
+        &state,
+        "/internal/admin/disputes/summary",
+        &["dispute:read"],
+    )
+    .await;
+    assert_eq!(disputes.status, 200, "{}", disputes.body);
+    let currency = disputes.body["currency"]
+        .as_str()
+        .expect("summary currency")
+        .to_owned();
+    let direct_open: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM disputes
+          WHERE currency = $1 AND status::text = ANY($2::text[])",
+    )
+    .bind(&currency)
+    .bind(&["OPENED", "EVIDENCE_REQUESTED", "EVIDENCE_SUBMITTED"][..])
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("open disputes");
+    assert_eq!(disputes.body["totalOpen"], json!(direct_open));
+    let direct_currency: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM disputes WHERE currency = $1")
+            .bind(&currency)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("currency disputes");
+    let by_status_total: i64 = disputes.body["byStatus"]
+        .as_object()
+        .map(|statuses| statuses.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(by_status_total, direct_currency);
+    let by_currency = disputes.body["byCurrency"]
+        .as_array()
+        .expect("byCurrency array");
+    let currencies: Vec<&str> = by_currency
+        .iter()
+        .filter_map(|entry| entry["currency"].as_str())
+        .collect();
+    let mut sorted = currencies.clone();
+    sorted.sort_unstable();
+    assert_eq!(currencies, sorted, "byCurrency stays currency-sorted");
+    if direct_currency > 0 {
+        let matching = by_currency
+            .iter()
+            .find(|entry| entry["currency"].as_str() == Some(currency.as_str()))
+            .expect("selected currency row");
+        assert_eq!(matching["count"], json!(direct_currency));
+    }
+
+    // The consolidated adjustment and cash-out summaries must match direct counts too.
+    for (path, authority, open_states, currency_total_sql) in [
+        (
+            "/internal/admin/adjustments/summary",
+            "finance:read",
+            &["DRAFT", "PENDING_REVIEW", "APPROVED", "EXECUTING"][..],
+            "SELECT count(*)::bigint FROM adjustments a
+               JOIN gl_accounts ga ON ga.id = a.target_gl_account_id WHERE ga.currency = $1",
+        ),
+        (
+            "/internal/admin/cashouts/summary",
+            "cashout:read",
+            &["PENDING", "PROCESSING"][..],
+            "SELECT count(*)::bigint FROM cashout_requests c
+               JOIN wallets w ON w.id = c.wallet_id WHERE w.currency = $1",
+        ),
+    ] {
+        let open_states_sql = if path.contains("adjustments") {
+            "SELECT count(*)::bigint FROM adjustments a
+               JOIN gl_accounts ga ON ga.id = a.target_gl_account_id
+              WHERE ga.currency = $1 AND a.state::text = ANY($2::text[])"
+        } else {
+            "SELECT count(*)::bigint FROM cashout_requests c
+               JOIN wallets w ON w.id = c.wallet_id
+              WHERE w.currency = $1 AND c.state::text = ANY($2::text[])"
+        };
+        let summary = call(&state, path, &[authority]).await;
+        assert_eq!(summary.status, 200, "{path}: {}", summary.body);
+        let currency = summary.body["currency"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let direct_open: i64 = sqlx::query_scalar(open_states_sql)
+            .bind(&currency)
+            .bind(open_states)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("open bucket");
+        assert_eq!(summary.body["totalOpen"], json!(direct_open), "{path}");
+        let direct_currency: i64 = sqlx::query_scalar(currency_total_sql)
+            .bind(&currency)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("currency total");
+        let by_state_total: i64 = summary.body["byState"]
+            .as_object()
+            .map(|states| states.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1);
+        assert_eq!(by_state_total, direct_currency, "{path} byState sum");
+        let by_currency = summary.body["byCurrency"]
+            .as_array()
+            .expect("byCurrency array");
+        let currencies: Vec<&str> = by_currency
+            .iter()
+            .filter_map(|entry| entry["currency"].as_str())
+            .collect();
+        let mut sorted = currencies.clone();
+        sorted.sort_unstable();
+        assert_eq!(currencies, sorted, "{path} keeps byCurrency sorted");
+        if direct_currency > 0 {
+            let matching = by_currency
+                .iter()
+                .find(|entry| entry["currency"].as_str() == Some(currency.as_str()))
+                .expect("selected currency row");
+            assert_eq!(matching["count"], json!(direct_currency), "{path}");
+        }
+    }
+
+    // The consolidated join-request summary aggregates every queue bucket in SQL.
+    let join = call(
+        &state,
+        "/internal/admin/join-requests/summary",
+        &["kyb:read"],
+    )
+    .await;
+    assert_eq!(join.status, 200, "{}", join.body);
+    let direct_join: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM join_requests")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("join requests");
+    assert_eq!(join.body["summary"]["total"], json!(direct_join));
+    let join_status_total: i64 = join.body["summary"]["byStatus"]
+        .as_object()
+        .map(|statuses| statuses.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(join_status_total, direct_join);
+    let direct_unassigned: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM join_requests
+          WHERE status IN ('DRAFT','SUBMITTED','IN_REVIEW','INFO_REQUESTED','PENDING_CHECKER')
+            AND assigned_reviewer_id IS NULL",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("unassigned join requests");
+    assert_eq!(join.body["summary"]["unassigned"], json!(direct_unassigned));
+
+    // The consolidated KYB summary aggregates the eligible documents and duplicate hashes in SQL.
+    let kyb = call(
+        &state,
+        "/internal/admin/kyb-documents/summary",
+        &["kyb:read"],
+    )
+    .await;
+    assert_eq!(kyb.status, 200, "{}", kyb.body);
+    let direct_kyb: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM kyb_documents kd
+           LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+          WHERE kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("kyb documents");
+    assert_eq!(kyb.body["summary"]["total"], json!(direct_kyb));
+    let kyb_status_total: i64 = kyb.body["summary"]["byStatus"]
+        .as_object()
+        .map(|statuses| statuses.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(kyb_status_total, direct_kyb);
+    let direct_duplicates: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM kyb_documents kd
+           LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+          WHERE (kd.join_request_id IS NULL OR jr.status::text <> 'DRAFT')
+            AND kd.sha256 IN (
+                SELECT sha256 FROM kyb_documents
+                 GROUP BY sha256 HAVING count(DISTINCT merchant_id) > 1)",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("duplicate kyb documents");
+    assert_eq!(kyb.body["summary"]["duplicates"], json!(direct_duplicates));
+
+    // The consolidated transaction summary keep its distribution and escalated count accurate.
+    let transactions = call(
+        &state,
+        "/internal/admin/transactions/summary",
+        &["attempt:read"],
+    )
+    .await;
+    assert_eq!(transactions.status, 200, "{}", transactions.body);
+    let direct_total: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_attempts
+          WHERE created_at >= now() - interval '24 hours'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("attempts 24h");
+    assert_eq!(transactions.body["total24h"], json!(direct_total));
+    let direct_escalated: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_attempts a
+          WHERE a.created_at >= now() - interval '24 hours'
+            AND EXISTS (SELECT 1 FROM operator_cases oc
+                         WHERE oc.attempt_id = a.id AND oc.state <> 'RESOLVED')",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("escalated 24h");
+    assert_eq!(transactions.body["escalated24h"], json!(direct_escalated));
+
+    // The reconciliation summary reads the source count and runs from one statement.
+    let reconciliation = call(
+        &state,
+        "/internal/admin/reconciliation/summary",
+        &["reconciliation:read"],
+    )
+    .await;
+    assert_eq!(reconciliation.status, 200, "{}", reconciliation.body);
+    let direct_sources: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM statement_sources")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("statement sources");
+    assert_eq!(reconciliation.body["sources"], json!(direct_sources));
+    let direct_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM reconciliation_runs
+          WHERE created_at >= now() - interval '30 days'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("reconciliation runs");
+    assert_eq!(reconciliation.body["runs"], json!(direct_runs));
+
     let catalog = call(
         &state,
         "/internal/admin/operator-cases/catalog",
@@ -450,6 +732,144 @@ async fn every_list_honours_page_size_one() {
         );
         assert!(response.body["total"].as_i64().is_some(), "{path}");
     }
+}
+
+#[tokio::test]
+async fn the_approvals_list_batches_subject_context_hydration() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let list = call(
+        &state,
+        "/internal/admin/approvals?page=1&pageSize=5",
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    let rows = list.body["approvals"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if rows.is_empty() {
+        eprintln!("SKIP: no approvals in the test database");
+        return;
+    }
+    let mut hydrated = 0;
+    for row in &rows {
+        assert!(
+            row.get("subjectContext").is_some(),
+            "the list payload keeps the key for shape stability"
+        );
+        // The list preserves the queue's human context, and it must be exactly what the drawer
+        // receives: both paths share `subject_context`, batched for the page.
+        let id = row["id"].as_str().expect("approval id");
+        let detail = call(
+            &state,
+            &format!("/internal/admin/approvals/{id}"),
+            &["approval:read"],
+        )
+        .await;
+        if detail.status == 404 {
+            // Another parallel DB test may have removed a row between the list and detail read.
+            continue;
+        }
+        assert_eq!(detail.status, 200, "{}", detail.body);
+        let detail_context = detail.body["approval"]
+            .get("subjectContext")
+            .expect("detail carries subjectContext");
+        assert_eq!(
+            &row["subjectContext"], detail_context,
+            "list and detail contexts diverge for approval {id}"
+        );
+        if !row["subjectContext"].is_null() {
+            hydrated += 1;
+        }
+    }
+    if hydrated == 0 {
+        eprintln!("SKIP: the listed approvals have no surviving subject rows");
+    }
+}
+
+#[tokio::test]
+async fn the_approvals_list_resolves_a_noncanonical_uuid_subject() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some(merchant): Option<Uuid> = sqlx::query_scalar("SELECT id FROM merchants LIMIT 1")
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("merchant")
+    else {
+        eprintln!("SKIP: no merchant in the test database");
+        return;
+    };
+    let Some(maker): Option<Uuid> = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("maker")
+    else {
+        eprintln!("SKIP: no user in the test database");
+        return;
+    };
+    let approval_id = Uuid::new_v4();
+    // The context query returns the canonical lowercase id; the stored subject id is uppercase.
+    // The list must canonicalise it before looking the batched row up, exactly as the detail
+    // route does after parsing.
+    let uppercase = merchant.to_string().to_uppercase();
+    sqlx::query(
+        "INSERT INTO approval_requests
+            (id, created_at, updated_at, subject_type, subject_id, payload_diff_json,
+             maker_user_id, state, mode, expires_at)
+         VALUES ($1, now(), now(), 'MERCHANT', $2, '{}'::jsonb, $3,
+                 'PENDING_REVIEW', 'STANDARD', now() + interval '1 day')",
+    )
+    .bind(approval_id)
+    .bind(&uppercase)
+    .bind(maker)
+    .execute(&state.pools.main)
+    .await
+    .expect("approval");
+
+    let list = call(
+        &state,
+        "/internal/admin/approvals?page=1&pageSize=200",
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    let row = list.body["approvals"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["id"].as_str() == Some(&approval_id.to_string()))
+        })
+        .cloned();
+    let Some(row) = row else {
+        eprintln!("SKIP: the inserted approval is not on the first page");
+        return;
+    };
+    let detail = call(
+        &state,
+        &format!("/internal/admin/approvals/{approval_id}"),
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(detail.status, 200, "{}", detail.body);
+    let detail_context = &detail.body["approval"]["subjectContext"];
+    assert!(
+        !detail_context.is_null(),
+        "the detail should resolve the merchant context"
+    );
+    assert_eq!(
+        &row["subjectContext"], detail_context,
+        "the list must canonicalise the stored UUID before the batched lookup"
+    );
+
+    sqlx::query("DELETE FROM approval_requests WHERE id = $1")
+        .bind(approval_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup");
 }
 
 #[tokio::test]

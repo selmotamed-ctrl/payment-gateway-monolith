@@ -160,6 +160,66 @@ async fn merchants_list_and_detail() {
             "ADMIN_ASSISTED"
         );
 
+        // The list's pending-approval count and latest join request come from one UNION ALL.
+        let approval_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO approval_requests (id, updated_at, subject_type, subject_id, \
+             payload_diff_json, maker_reason, mode, base_version, maker_user_id, state, expires_at) \
+             VALUES ($1, now(), 'MERCHANT', $2, '{\"kind\":\"SUSPEND\"}'::jsonb, 'list extras', \
+             'STANDARD', 1, $3, 'PENDING_REVIEW', now() + interval '7 days')",
+        )
+        .bind(approval_id)
+        .bind(fixture.merchant.to_string())
+        .bind(fixture.user)
+        .execute(&pool)
+        .await
+        .map_err(|error| format!("insert pending approval: {error}"))?;
+        let join_again = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO join_requests (id, created_at, updated_at, merchant_id, \
+                submitted_by_user_id, status, onboarding_channel, sla_due_at, proposed_risk_tier, \
+                four_eyes_required, four_eyes_reasons, profile_json) \
+             VALUES ($1, now(), now(), $2, (SELECT id FROM users ORDER BY created_at LIMIT 1), \
+                'DRAFT', 'ADMIN_ASSISTED', now(), 'STANDARD', false, '[]'::jsonb, '{}'::jsonb)",
+        )
+        .bind(join_again)
+        .bind(fixture.merchant)
+        .execute(&pool)
+        .await
+        .map_err(|error| format!("insert list join request: {error}"))?;
+        let list_extras = ok(
+            "merchant list extras",
+            merchants::list(&pool, Some(&full), &format!("search={}", fixture.unique)).await,
+        )?;
+        let merchant_row = rows(&list_extras, "merchants")
+            .into_iter()
+            .next()
+            .ok_or("merchant row with extras")?;
+        let direct_pending: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM approval_requests
+              WHERE subject_type = 'MERCHANT' AND state::text = 'PENDING_REVIEW'
+                AND subject_id = $1",
+        )
+        .bind(fixture.merchant.to_string())
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct pending approvals: {error}"))?;
+        check_eq!(direct_pending, 1);
+        check_eq!(number(&merchant_row, "pendingApprovalCount"), direct_pending);
+        let latest = merchant_row
+            .get("latestJoinRequest")
+            .ok_or("latestJoinRequest")?;
+        check_eq!(test_support::text(latest, "id"), join_again.to_string());
+        check_eq!(test_support::text(latest, "status"), "DRAFT");
+        let _ = sqlx::query("DELETE FROM join_requests WHERE id = $1")
+            .bind(join_again)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM approval_requests WHERE id = $1")
+            .bind(approval_id)
+            .execute(&pool)
+            .await;
+
         let missing = merchants::detail(&pool, Some(&full), &Uuid::new_v4().to_string())
             .await
             .expect_err("missing merchant");
@@ -695,4 +755,57 @@ async fn assets_list_and_detail() {
     if let Err(error) = outcome {
         panic!("{error}");
     }
+}
+
+#[tokio::test]
+async fn wallets_summary_matches_direct_counts() {
+    let Some(pool) = test_support::pool_or_skip().await else {
+        return;
+    };
+    let flags = super::common::Flags {
+        support: false,
+        can_financial: true,
+        can_sensitive: true,
+        can_aml: true,
+    };
+    let before: (i64, i64, i64, i64) = direct_wallet_counts(&pool).await;
+    let summary = super::summaries::wallets_summary_value(&pool, &flags)
+        .await
+        .expect("wallets summary");
+    let after: (i64, i64, i64, i64) = direct_wallet_counts(&pool).await;
+    let field = |key: &str| summary.get(key).and_then(Value::as_i64).unwrap_or(-1);
+    for (key, low, high) in [
+        ("totalWallets", before.0, after.0),
+        ("activeWallets", before.1, after.1),
+        ("frozenWallets", before.2, after.2),
+        ("pendingCashoutWallets", before.3, after.3),
+    ] {
+        let value = field(key);
+        assert!(
+            value >= low.min(high) && value <= low.max(high),
+            "{key}={value} outside the concurrent fixture range {low}..={high}"
+        );
+    }
+    assert!(summary["totalBalanceByCurrency"].is_array());
+}
+
+async fn direct_wallet_counts(pool: &sqlx::PgPool) -> (i64, i64, i64, i64) {
+    let row = sqlx::query(
+        "SELECT count(*)::bigint AS total,
+                count(*) FILTER (WHERE status = 'ACTIVE')::bigint AS active,
+                count(*) FILTER (WHERE status = 'FROZEN')::bigint AS frozen,
+                (SELECT count(DISTINCT wallet_id)::bigint FROM cashout_requests
+                  WHERE state::text IN ('PENDING', 'PROCESSING')) AS pending
+           FROM wallets",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("wallet counts");
+    use sqlx::Row as _;
+    (
+        row.get("total"),
+        row.get("active"),
+        row.get("frozen"),
+        row.get("pending"),
+    )
 }

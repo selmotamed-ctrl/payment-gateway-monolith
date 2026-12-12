@@ -3,8 +3,8 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-08
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-12
+verified_against: v5-search-short-term-2026-12-12
 code:
   - backend-rs/crates/pg-search/src/**
   - backend-rs/bins/core-rs/src/routes/search.rs
@@ -27,7 +27,7 @@ gaps:
   - Token kind is parsed (`SHA256_HEX`, `EMAIL`, `PHONE`, `ID_OR_REF`, `FREE_TEXT`) but no provider narrows on it.
   - Several operator-relevant columns are absent from provider WHERE clauses (audit request id/client IP, attempt link key, merchant support fields).
   - The palette sends only query and limit; the All/Records/Pages/Guide tabs are client-side.
-  - There is no deep-search scale, latency or concurrency benchmark.
+  - There is no deep-search concurrent-load benchmark; the 2026-12-12 V5 check measured single-client latency on a 520,000-attempt disposable database.
 ---
 
 # Global Search
@@ -66,7 +66,7 @@ The design's "20 groups" is stale: the working tree registers **21** providers (
 - providers run sequentially (not concurrently) and only on the main pool;
 - token kind does not narrow the provider set;
 - the rate limiter is per admin-edge process, not a shared Redis limiter;
-- there is no scale, latency or concurrency benchmark for deep search.
+- there is no concurrent-load benchmark for deep search; the 2026-12-12 check measured single-client SQL latency on a 520,000-attempt disposable database.
 
 ## 3. As-built architecture
 
@@ -156,12 +156,12 @@ It is a defensive allow-list plus deny-list; it does not redact text inside allo
 
 ### 3.6 Provider query pattern
 
-Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`.
+Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`. Every enum column in a provider projection is cast with `::text` before sqlx decodes it; a missing cast makes `fetch_all` fail on the first returned row and marks the whole search `partial` (the `adjustments.type` cast was missing until 2026-12-12, so any term matching an adjustment hid that group and set `partial`).
 
 Examples:
 
 - `merchant` searches id, legal/trade/display name, contact email/phone and conditionally tax/registration, plus phone variants.
-- `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name.
+- `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name. Its SQL is tiered by term length: terms of three or more characters first try the newest 20,000 attempts through the covering `(created_at DESC, id DESC)` index and fall back to the unbounded GIN-driven branches when the window holds fewer than `take` matches; terms shorter than three characters cannot use the trigram GIN, so the covering index is walked with early stop over the newest **2,000** attempts (`LIMIT take` inside a materialised CTE, response joins after it). If that bounded window holds fewer than `take` matches, the query falls through to the unbounded OR branches, so the result is still the exact newest-`take` set. On the 2026-12-12 520,000-attempt fixture (remote 16-core host, three paired trials): common `PA` 81.6 ms → 0.41 ms, old-match `QZ` 52.2 ms → 34.8 ms (bounded window + fallback), absent `ZZ` 49.9 ms → 31.7 ms; an earlier unbounded short-term variant was 110–115 ms for the last two terms.
 - `operator_case` searches the case reference/title/summary/subject and nested attempt/merchant references.
 - `join_request`, `kyb_document`, `dispute`, `adjustment` and `cashout` search the relevant references and nested merchant names.
 - `reconciliation_run` searches run references and file names.

@@ -469,6 +469,22 @@ fn decode_merchant_candidates(
 /// inside a window that has `take`).
 const RECENT_WINDOW_ATTEMPTS: i64 = 20_000;
 
+/// The bounded recency window used for a 1-2 character term. The covering index is walked from
+/// the newest row and stops at this many entries; a term whose matches are all older falls back
+/// to the unbounded branch instead of walking the whole index (measured 442-479 ms at 520k
+/// attempts before the bound).
+const SHORT_TERM_WINDOW_ATTEMPTS: i64 = 2_000;
+
+/// The shortest pattern the `pg_trgm` GIN index can serve. PostgreSQL falls back to a filtered
+/// scan for shorter `LIKE '%…%'` patterns, so a 1-2 character term never benefits from the GIN.
+const TRIGRAM_MIN_CHARS: usize = 3;
+
+/// Whether a term is too short for the trigram index (counted in characters, like PostgreSQL's
+/// `pg_trgm` pattern extraction, so Arabic terms are classified correctly).
+fn is_short_search_term(term: &str) -> bool {
+    term.chars().count() < TRIGRAM_MIN_CHARS
+}
+
 async fn payment_attempts(
     pool: &PgPool,
     parsed: &pg_search::ParsedSearchQuery,
@@ -476,11 +492,25 @@ async fn payment_attempts(
 ) -> Result<Vec<SearchCandidate>, sqlx::Error> {
     // A full UUID is an exact primary-key probe; the window scan cannot help and the GIN path is
     // the right one. For every other term the window is tried first: it is the fast, early-stop
-    // path for common prefixes and costs ~10 ms when the term is rare and the fallback runs.
+    // path for common prefixes and costs ~50 ms at 520k attempts when it finds nothing and the
+    // fallback runs.
     if parse_uuid(&parsed.term).is_none() {
-        let rows = payment_attempts_recent(pool, parsed, take, RECENT_WINDOW_ATTEMPTS).await?;
-        if rows.len() as i64 >= take {
-            return Ok(rows);
+        if is_short_search_term(&parsed.term) {
+            // The trigram index cannot serve a 1-2 character pattern, so the fallback below would
+            // materialise every match (500k-row filtered scan, ~400 ms at 520k attempts) before
+            // sorting. Walk a bounded newest window of the covering recency index and stop early
+            // when it already has `take` matches. If the window is exhausted, fall through to the
+            // unbounded branches (the exact newest-`take` answer) rather than scanning the whole
+            // index for a term whose matches are old or absent.
+            let rows = payment_attempts_short_term(pool, parsed, take).await?;
+            if rows.len() as i64 >= take {
+                return Ok(rows);
+            }
+        } else {
+            let rows = payment_attempts_recent(pool, parsed, take, RECENT_WINDOW_ATTEMPTS).await?;
+            if rows.len() as i64 >= take {
+                return Ok(rows);
+            }
         }
     }
     // Either a UUID term or a term whose window did not contain `take` matches; the unbounded
@@ -517,11 +547,12 @@ fn merge_attempt_candidates(
     merged
 }
 
-/// Cheap exact-window query for 1-2 character terms: the newest `window` attempts are read
-/// through the covering `(created_at DESC, id DESC)` index (index-only), filtered on the attempt
-/// columns plus a merchant-name subquery, and only the matches are joined back to the heap for
-/// the full response projection. If this returns fewer than `take` rows the caller re-runs the
-/// unbounded branches, so the visible result is the exact newest-`take` set.
+/// Cheap exact-window query tried first for terms of three or more characters: the newest
+/// `window` attempts are read through the covering `(created_at DESC, id DESC)` index
+/// (index-only), filtered on the attempt columns plus a merchant-name subquery, and only the
+/// matches are joined back to the heap for the full response projection. If this returns fewer
+/// than `take` rows the caller re-runs the unbounded branches, so the visible result is the exact
+/// newest-`take` set.
 async fn payment_attempts_recent(
     pool: &PgPool,
     parsed: &pg_search::ParsedSearchQuery,
@@ -559,31 +590,107 @@ async fn payment_attempts_recent(
             .push_bind(status)
             .push("::\"AttemptStatus\"");
     }
+    push_attempt_match(&mut builder, parsed, "rec.", "rec.merchant_id");
+    builder
+        .push(" ORDER BY a.created_at DESC, a.id DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    decode_attempt_candidates(&rows)
+}
+
+/// Appends the shared attempt match predicate: the five reference/key columns on `attempt_prefix`.
+///
+/// The final `OR` arm matches the owning merchant's names; `merchant_column` must belong to the
+/// same relation as `attempt_prefix` so the bounded window and the unbounded fallback agree
+/// (RADV-01). At least one `or_like` always emits a predicate, so the merchant arm always needs
+/// the leading `OR`.
+fn push_attempt_match(
+    builder: &mut QueryBuilder<Postgres>,
+    parsed: &pg_search::ParsedSearchQuery,
+    attempt_prefix: &str,
+    merchant_column: &str,
+) {
     builder.push(" AND (");
     let mut first = true;
     for column in [
-        "rec.reference",
-        "rec.provider_reference",
-        "rec.network_reference",
-        "rec.gateway_reference",
-        "rec.idempotency_key",
+        "reference",
+        "provider_reference",
+        "network_reference",
+        "gateway_reference",
+        "idempotency_key",
     ] {
-        or_like(&mut builder, &mut first, column, &parsed.term);
+        or_like(
+            builder,
+            &mut first,
+            &format!("{attempt_prefix}{column}"),
+            &parsed.term,
+        );
     }
-    // The five `or_like` calls always emit at least one predicate, so the merchant arm is
-    // always appended with an OR.
     builder.push(" OR ");
-    // The merchant arm must use exactly the same predicate as `or_like` (including the
-    // Arabic-normalised branch) or the bounded window could return different rows than the
-    // unbounded fallback (RADV-01).
-    builder.push("rec.merchant_id IN (SELECT m2.id FROM merchants m2 WHERE (");
-    let mut sub_first = true;
-    or_like(&mut builder, &mut sub_first, "m2.trade_name", &parsed.term);
-    or_like(&mut builder, &mut sub_first, "m2.legal_name", &parsed.term);
-    builder.push("))");
     builder
-        .push(") ORDER BY a.created_at DESC, a.id DESC LIMIT ")
+        .push(merchant_column)
+        .push(" IN (SELECT m2.id FROM merchants m2 WHERE (");
+    let mut sub_first = true;
+    or_like(builder, &mut sub_first, "m2.trade_name", &parsed.term);
+    or_like(builder, &mut sub_first, "m2.legal_name", &parsed.term);
+    builder.push("))");
+    builder.push(")");
+}
+
+/// Exact newest-`take` matches for a 1-2 character term.
+///
+/// A pattern shorter than three characters cannot use the trigram GIN, so the generic branch
+/// filters every attempt. The covering recency index is walked in `created_at DESC, id DESC`
+/// order over the newest [`SHORT_TERM_WINDOW_ATTEMPTS`] entries and stops as soon as `take` rows
+/// match; the bounded window is materialised so the limit is applied before the response joins.
+/// If the window holds fewer than `take` matches the caller falls back to the unbounded branches.
+async fn payment_attempts_short_term(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "WITH top AS MATERIALIZED ( \
+             SELECT a.id, a.reference, a.provider_reference, a.network_reference, \
+                    a.gateway_reference, a.requested_amount, a.total_charged_amount, \
+                    a.currency, a.status, a.merchant_id, a.rail_id, a.created_at \
+               FROM payment_attempts a WHERE true",
+    );
+    builder.push(
+        " AND a.created_at >= ( \
+             SELECT min(created_at) FROM ( \
+               SELECT created_at FROM payment_attempts \
+                ORDER BY created_at DESC, id DESC LIMIT ",
+    );
+    builder.push_bind(SHORT_TERM_WINDOW_ATTEMPTS);
+    builder.push(") recent)");
+
+    if let Some(merchant) = parsed.scoped_merchant_id.as_deref().and_then(parse_uuid) {
+        builder.push(" AND a.merchant_id = ").push_bind(merchant);
+    }
+    if let Some(status) = scoped_status(SearchType::PaymentAttempt, parsed.scoped_status.as_deref())
+    {
+        builder
+            .push(" AND a.status = ")
+            .push_bind(status)
+            .push("::\"AttemptStatus\"");
+    }
+    push_attempt_match(&mut builder, parsed, "a.", "a.merchant_id");
+    builder
+        .push(" ORDER BY a.created_at DESC, a.id DESC LIMIT ")
         .push_bind(take);
+    builder.push(
+        ") \
+         SELECT top.id, top.reference, top.provider_reference, top.network_reference, \
+                top.gateway_reference, top.requested_amount, top.total_charged_amount, \
+                top.currency, top.status::text AS status, top.merchant_id, top.created_at, \
+                m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
+                r.code AS rail_code \
+           FROM top \
+           LEFT JOIN merchants m ON m.id = top.merchant_id \
+           LEFT JOIN rails r ON r.id = top.rail_id \
+          ORDER BY top.created_at DESC, top.id DESC",
+    );
     let rows = builder.build().fetch_all(pool).await?;
     decode_attempt_candidates(&rows)
 }
@@ -945,9 +1052,10 @@ async fn adjustments(
     take: i64,
 ) -> Result<Vec<SearchCandidate>, sqlx::Error> {
     let mut builder = QueryBuilder::new(
-        "SELECT j.id, j.type, j.amount, j.reason, j.external_dispute_ref, j.provider_refund_ref, \
-                j.state::text AS state, j.created_at, a.reference AS attempt_reference, \
-                a.merchant_id, a.currency AS attempt_currency \
+        "SELECT j.id, j.type::text AS type, j.amount, j.reason, j.external_dispute_ref, \
+                j.provider_refund_ref, j.state::text AS state, j.created_at, \
+                a.reference AS attempt_reference, a.merchant_id, \
+                a.currency AS attempt_currency \
            FROM adjustments j \
            LEFT JOIN payment_attempts a ON a.id = j.source_attempt_id \
           WHERE true",
@@ -2316,6 +2424,16 @@ mod tests {
         assert_eq!(IMPLEMENTED.len(), pg_search::all_ordered().len());
         for provider in pg_search::all_ordered() {
             assert!(implemented(*provider), "{provider} is not implemented");
+        }
+    }
+
+    #[test]
+    fn short_search_terms_are_the_ones_the_trigram_index_cannot_serve() {
+        for term in ["a", "ab", "PL", "12", "لا", "٠١"] {
+            assert!(is_short_search_term(term), "{term} should be short");
+        }
+        for term in ["abc", "PAY-1", "لا م", "123"] {
+            assert!(!is_short_search_term(term), "{term} should not be short");
         }
     }
 

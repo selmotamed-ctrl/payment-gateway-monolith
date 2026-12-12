@@ -3,7 +3,7 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-10
+last_verified: 2026-12-12
 verified_against: access-roles-direct-authorities-2026-12-10
 code:
   - backend-rs/db/migrations/**
@@ -45,7 +45,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 49** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **76 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **77 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **160 tables** (156 metadata-modelled domain tables plus 4 migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).

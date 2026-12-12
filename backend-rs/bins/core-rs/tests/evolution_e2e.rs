@@ -688,13 +688,19 @@ async fn duplicate_staff_activation_requests_are_rejected_and_superseded() {
         .await
         .expect("maker email");
     let (target_id, target_email) = insert_invited_staff_user(&state).await;
-    let target_version = pg_gov_exec::commerce::user_state_version(
+    // The served `currentVersion` includes role ids and direct/denied authority lists, even when
+    // they are empty (access-role feature), so the test must hash the same shape.
+    let no_ids: Vec<String> = Vec::new();
+    let target_version = pg_gov_exec::commerce::user_state_version_with_roles(
         "OPERATOR",
         "INVITED",
         &json!([]),
         false,
         false,
         true,
+        &no_ids,
+        &no_ids,
+        &no_ids,
     );
     let maker_token = format!("Bearer {}", admin_token(maker_id));
     let maker_headers = [("authorization", maker_token.as_str())];

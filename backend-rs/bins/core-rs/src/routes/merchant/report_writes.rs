@@ -96,6 +96,7 @@ use super::{
 };
 use crate::http::error_response;
 use crate::routes::common::{database_error, json_ok, json_response};
+use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::state::AppState;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, ScopeRule};
 
@@ -3583,7 +3584,9 @@ async fn studio_save_inner(
     let category = report.category.clone().unwrap_or_default();
     let desired_version = i64::from(report.version.unwrap_or(1));
 
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let previous: Option<i32> = sqlx::query_scalar(
         "SELECT MAX(version) FROM merchant_report_specs WHERE merchant_id = $1 AND code = $2",
     )
@@ -3757,7 +3760,9 @@ async fn studio_publish_inner(
         .with_details(json!({ "verification": verification })));
     }
 
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let newer: Option<i32> = sqlx::query_scalar(
         "SELECT version FROM merchant_report_specs
           WHERE merchant_id = $1 AND code = $2 AND status = 'PUBLISHED' AND version > $3
@@ -3878,7 +3883,9 @@ async fn studio_archive_inner(
         })));
     }
 
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     sqlx::query(
         "UPDATE merchant_report_specs SET status = 'ARCHIVED', is_latest_published = false,
                 updated_at = now()
@@ -4089,7 +4096,9 @@ async fn studio_clone_inner(
     let default_locale = default_locale_of(&cloned);
     let spec_sha256 = pg_report_engine::spec_hash(&cloned);
 
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let id = pg_types::new_v7();
     let inserted = sqlx::query(
         r#"INSERT INTO merchant_report_specs (
@@ -4333,7 +4342,9 @@ async fn save_chrome_transaction(
     publish: bool,
     make_default_requested: bool,
 ) -> Result<SavedChrome, ApiError> {
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let previous: Option<i32> = sqlx::query_scalar(
         "SELECT MAX(version) FROM merchant_report_chrome_specs
           WHERE merchant_id = $1 AND code = $2",
@@ -4517,7 +4528,9 @@ async fn chrome_archive_inner(
         })));
     }
     let actor = merchant_actor(principal, request);
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     sqlx::query(
         "UPDATE merchant_report_chrome_specs
             SET status = 'ARCHIVED',
@@ -4604,7 +4617,9 @@ async fn chrome_set_default_inner(
         }
     }
     let actor = merchant_actor(principal, request);
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     if is_default {
         sqlx::query(
             "UPDATE merchant_report_chrome_specs
@@ -4999,7 +5014,9 @@ async fn catalog_execute_inner_with(
         .clone()
         .unwrap_or_else(|| default_locale_of(&row.spec_json));
     let actor = merchant_actor(principal, request);
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     sqlx::query(
         r#"INSERT INTO merchant_report_execution_audit (
                id, merchant_spec_id, merchant_id, report_code, report_version, engine_version,

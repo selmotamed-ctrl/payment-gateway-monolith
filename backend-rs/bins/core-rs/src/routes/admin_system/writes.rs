@@ -116,6 +116,16 @@ where
     })
 }
 
+/// The `:id` segment of a `.../:id/<action>` route.
+///
+/// The first port read the last segment, which is the action name (`retry`/`requeue`), so every
+/// retry was parsed as a 404 before the database lookup.
+fn id_before_action(path: &str) -> &str {
+    let mut segments = path.trim_end_matches('/').rsplit('/');
+    let _action = segments.next();
+    segments.next().unwrap_or_default()
+}
+
 fn iso(date: NaiveDateTime) -> String {
     pg_types::JsDate(DateTime::<Utc>::from_naive_utc_and_offset(date, Utc)).to_iso_string()
 }
@@ -735,7 +745,7 @@ pub fn requeue_job<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let raw_id = request.path().rsplit('/').next().unwrap_or_default();
+        let raw_id = id_before_action(request.path());
         let Ok(id) = Uuid::parse_str(raw_id) else {
             return Err(ApiError::new(
                 404,
@@ -834,7 +844,7 @@ pub fn retry_notification<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     respond(request, async move {
-        let raw_id = request.path().rsplit('/').next().unwrap_or_default();
+        let raw_id = id_before_action(request.path());
         let Ok(id) = Uuid::parse_str(raw_id) else {
             return Err(ApiError::new(
                 404,
@@ -923,6 +933,23 @@ pub fn retry_notification<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_routes_take_the_id_before_the_action_segment() {
+        assert_eq!(
+            id_before_action(
+                "/internal/admin/system/notifications/10be6c18-d37b-747e-8889-0000000291ff/retry"
+            ),
+            "10be6c18-d37b-747e-8889-0000000291ff"
+        );
+        assert_eq!(
+            id_before_action(
+                "/internal/admin/system/jobs/01a26679-8a12-71c8-9c22-2b233fb9c075/requeue/"
+            ),
+            "01a26679-8a12-71c8-9c22-2b233fb9c075"
+        );
+        assert_eq!(id_before_action("retry/"), "");
+    }
 
     #[test]
     fn reason_body_requires_ten_characters_and_filters_nothing_here() {

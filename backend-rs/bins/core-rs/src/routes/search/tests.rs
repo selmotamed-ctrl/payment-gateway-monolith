@@ -343,3 +343,128 @@ async fn the_approval_provider_returns_a_real_row_and_status_filter() {
         .expect("delete approval");
     cleanup(&state, None, user).await;
 }
+
+/// The adjustment provider projected the `AdjustmentType` enum without a `::text` cast, so sqlx
+/// failed to decode every row and the whole provider reported `partial` on every search. The
+/// provider must return the seeded adjustment instead.
+#[tokio::test]
+async fn the_adjustment_provider_decodes_its_type_enum() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some((adjustment, term)): Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, COALESCE(NULLIF(reason, ''), external_dispute_ref, id::text) \
+           FROM adjustments ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("load adjustment") else {
+        eprintln!("SKIP: the search database has no adjustments");
+        return;
+    };
+    let term: String = term.chars().take(12).collect();
+    let parsed = pg_search::parse_query_with_limit(&term, 5).expect("term is valid");
+    let authorities = vec!["finance:read".to_owned()];
+    let actor = super::Actor {
+        role: "FINANCE",
+        authorities: &authorities,
+    };
+    let candidates = super::providers::run(
+        &state.pools.main,
+        SearchType::Adjustment,
+        &parsed,
+        actor,
+        15,
+    )
+    .await
+    .expect("adjustment provider must not fail decoding");
+    assert!(
+        candidates
+            .iter()
+            .any(|row| row.hit.id == adjustment.to_string()),
+        "the seeded adjustment is missing from its own search: {term:?}"
+    );
+
+    // The whole route must report the group and stay non-partial for the same term.
+    let caller = principal(Uuid::new_v4(), "FINANCE", &["finance:read"]);
+    let (status, body) = call_search(
+        &state,
+        Some(&caller),
+        &json!({ "query": term, "types": ["adjustment"] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["partial"], false, "{body}");
+    assert_eq!(providers(&body), vec!["adjustment"], "{body}");
+}
+
+/// The 1-2 character early-stop path must return exactly the newest `take` matches of the full
+/// predicate (attempt columns plus merchant names), in the same order. The reference query below
+/// is the unbounded OR; on a seeded dataset it is what the former generic branch produced.
+#[tokio::test]
+async fn short_terms_return_the_same_newest_attempts_as_the_unbounded_or() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some(reference): Option<String> = sqlx::query_scalar(
+        "SELECT reference FROM payment_attempts ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("load reference") else {
+        eprintln!("SKIP: the search database has no payment_attempts");
+        return;
+    };
+    let term: String = reference.chars().take(2).collect();
+    assert_eq!(
+        term.chars().count(),
+        2,
+        "seeded reference is too short: {reference}"
+    );
+
+    let parsed = pg_search::parse_query_with_limit(&term, 5).expect("term is valid");
+    let authorities = vec!["attempt:read".to_owned(), "merchant:read".to_owned()];
+    let actor = super::Actor {
+        role: "COMPLIANCE",
+        authorities: &authorities,
+    };
+    let take = 15_i64;
+    let candidates = super::providers::run(
+        &state.pools.main,
+        SearchType::PaymentAttempt,
+        &parsed,
+        actor,
+        take,
+    )
+    .await
+    .expect("attempt provider");
+    let actual: Vec<String> = candidates.iter().map(|row| row.hit.id.clone()).collect();
+
+    let expected: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT a.id FROM payment_attempts a \
+          WHERE (a.reference ILIKE '%' || $1 || '%' \
+              OR a.provider_reference ILIKE '%' || $1 || '%' \
+              OR a.network_reference ILIKE '%' || $1 || '%' \
+              OR a.gateway_reference ILIKE '%' || $1 || '%' \
+              OR a.idempotency_key ILIKE '%' || $1 || '%' \
+              OR a.merchant_id IN (SELECT m2.id FROM merchants m2 \
+                    WHERE m2.trade_name ILIKE '%' || $1 || '%' \
+                       OR m2.legal_name ILIKE '%' || $1 || '%')) \
+          ORDER BY a.created_at DESC, a.id DESC LIMIT $2",
+    )
+    .bind(&term)
+    .bind(take)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("reference query");
+    let expected: Vec<String> = expected.into_iter().map(|id| id.to_string()).collect();
+
+    assert_eq!(
+        actual, expected,
+        "term {term:?} returned a different newest set"
+    );
+    assert!(
+        actual.len() <= usize::try_from(take).expect("take"),
+        "limit respected"
+    );
+}

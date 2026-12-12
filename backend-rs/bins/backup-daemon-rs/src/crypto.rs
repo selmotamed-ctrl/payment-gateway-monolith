@@ -16,7 +16,7 @@
 //! Compression (zstd) happens BEFORE encryption.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -34,6 +34,14 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const ENVELOPE_MAGIC: &[u8] = b"PGBKv2";
 pub const ENVELOPE_VERSION: u8 = 2;
+/// Chunked streaming envelope (P2): `PGBKv3 | v3 | salt(16) | prefix(7)` then frames
+/// `final(1) | len(u32be) | ciphertext | tag(16)`.  Readable alongside `PGBKv2`, which is kept for
+/// every artifact written before this change.
+pub const ENVELOPE_V3_MAGIC: &[u8] = b"PGBKv3";
+pub const ENVELOPE_V3_VERSION: u8 = 3;
+pub const V3_PREFIX_BYTES: usize = 7;
+pub const V3_CHUNK_BYTES: usize = 1024 * 1024;
+pub const V3_HEADER_BYTES: usize = ENVELOPE_V3_MAGIC.len() + 1 + SALT_BYTES + V3_PREFIX_BYTES;
 pub const SALT_BYTES: usize = 16;
 pub const IV_BYTES: usize = 12;
 pub const TAG_BYTES: usize = 16;
@@ -203,10 +211,178 @@ pub async fn seal_file(
     dest_path: &Path,
     options: &SealOptions,
 ) -> Result<SealResult, CryptoError> {
-    let plain = fs::read(source)
+    // P2: stream through fixed buffers instead of buffering the whole artifact.  The plaintext is
+    // hashed in its own sequential pass, compression runs file-to-file, and the PGBKv3 chunk
+    // cipher writes one 1 MiB frame at a time.
+    let (uncompressed, sha256_plaintext) = hash_file(source).await?;
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+    }
+    let mut staging_holder = None;
+    let staged: PathBuf = if options.compress {
+        let staging = temp_sibling(dest_path).with_extension("zst");
+        zstd_compress(source, &staging, options.level, options.threads).await?;
+        staging_holder = Some(staging.clone());
+        staging
+    } else {
+        source.to_path_buf()
+    };
+
+    let salt = random_bytes(SALT_BYTES)?;
+    let prefix = random_bytes(V3_PREFIX_BYTES)?;
+    let mut header = Vec::with_capacity(V3_HEADER_BYTES);
+    header.extend_from_slice(ENVELOPE_V3_MAGIC);
+    header.push(ENVELOPE_V3_VERSION);
+    header.extend_from_slice(&salt);
+    header.extend_from_slice(&prefix);
+    let key = derive_payload_key(&options.master, &salt, &options.target, &options.id)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| CryptoError::Envelope("invalid payload key".to_owned()))?;
+    let mut prefix_array = [0_u8; V3_PREFIX_BYTES];
+    prefix_array.copy_from_slice(&prefix);
+
+    let tmp = temp_sibling(dest_path);
+    let write_result = async {
+        use tokio::io::AsyncWriteExt;
+        let mut input = fs::File::open(&staged)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        let mut output = fs::File::create(&tmp)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        let mut cipher_hasher = Sha256::new();
+        output
+            .write_all(&header)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        cipher_hasher.update(&header);
+        let mut pending = vec![0_u8; V3_CHUNK_BYTES];
+        let mut next = vec![0_u8; V3_CHUNK_BYTES];
+        let mut pending_len = read_full(&mut input, &mut pending)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        let mut index: u32 = 0;
+        loop {
+            let next_len = read_full(&mut input, &mut next)
+                .await
+                .map_err(|error| CryptoError::Io(error.to_string()))?;
+            let final_flag = next_len == 0;
+            let aad = v3_aad(&header, &options.target, &options.id, index, final_flag);
+            let nonce = Nonce::from(v3_nonce(&prefix_array, index, final_flag));
+            let sealed = cipher
+                .encrypt(
+                    &nonce,
+                    Payload {
+                        msg: &pending[..pending_len],
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| CryptoError::Envelope("encryption failed".to_owned()))?;
+            let mut frame = Vec::with_capacity(1 + 4 + sealed.len());
+            frame.push(u8::from(final_flag));
+            frame.extend_from_slice(&(pending_len as u32).to_be_bytes());
+            frame.extend_from_slice(&sealed);
+            output
+                .write_all(&frame)
+                .await
+                .map_err(|error| CryptoError::Io(error.to_string()))?;
+            cipher_hasher.update(&frame);
+            if final_flag {
+                break;
+            }
+            std::mem::swap(&mut pending, &mut next);
+            pending_len = next_len;
+            index = index
+                .checked_add(1)
+                .ok_or_else(|| CryptoError::Envelope("too many envelope chunks".to_owned()))?;
+        }
+        output
+            .sync_all()
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        drop(output);
+        fs::rename(&tmp, dest_path)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        Ok::<String, CryptoError>(hex::encode(cipher_hasher.finalize()))
+    }
+    .await;
+    if let Some(holder) = staging_holder {
+        let _ = fs::remove_file(holder).await;
+    }
+    let sha256_ciphertext = match write_result {
+        Ok(sha) => sha,
+        Err(error) => {
+            let _ = fs::remove_file(&tmp).await;
+            return Err(error);
+        }
+    };
+    let ciphertext_bytes = fs::metadata(dest_path)
         .await
-        .map_err(|error| CryptoError::Io(format!("{}: {error}", source.display())))?;
-    seal_bytes(&plain, dest_path, options).await
+        .map_err(|error| CryptoError::Io(error.to_string()))?
+        .len();
+
+    Ok(SealResult {
+        salt_hex: hex::encode(&salt),
+        iv_hex: hex::encode(&prefix),
+        auth_tag_hex: String::new(),
+        sha256_plaintext,
+        sha256_ciphertext,
+        uncompressed_bytes: uncompressed,
+        compressed_bytes: ciphertext_bytes,
+    })
+}
+
+async fn hash_file(path: &Path) -> Result<(u64, String), CryptoError> {
+    use tokio::io::AsyncReadExt;
+    let mut file = fs::File::open(path)
+        .await
+        .map_err(|error| CryptoError::Io(format!("{}: {error}", path.display())))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; V3_CHUNK_BYTES];
+    let mut total = 0_u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+    Ok((total, hex::encode(hasher.finalize())))
+}
+
+async fn read_full(file: &mut fs::File, buffer: &mut [u8]) -> std::io::Result<usize> {
+    use tokio::io::AsyncReadExt;
+    let mut filled = 0_usize;
+    while filled < buffer.len() {
+        let read = file.read(&mut buffer[filled..]).await?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    Ok(filled)
+}
+
+fn v3_nonce(prefix: &[u8; V3_PREFIX_BYTES], index: u32, final_flag: bool) -> [u8; IV_BYTES] {
+    let mut nonce = [0_u8; IV_BYTES];
+    nonce[..V3_PREFIX_BYTES].copy_from_slice(prefix);
+    nonce[V3_PREFIX_BYTES..IV_BYTES - 1].copy_from_slice(&index.to_be_bytes());
+    nonce[IV_BYTES - 1] = u8::from(final_flag);
+    nonce
+}
+
+fn v3_aad(header: &[u8], target: &str, id: &str, index: u32, final_flag: bool) -> Vec<u8> {
+    let mut aad = aad(header, target, id);
+    aad.extend_from_slice(&index.to_be_bytes());
+    aad.push(u8::from(final_flag));
+    aad
 }
 
 pub async fn seal_buffer(
@@ -332,6 +508,18 @@ pub async fn open_to_buffer(
     id: &str,
     compress: bool,
 ) -> Result<Vec<u8>, CryptoError> {
+    // Every artifact written since R1 is PGBKv3 (chunked). WAL fetch and duplicate detection both
+    // call this function, so it must understand both formats; PGBKv2 stays readable for old
+    // artifacts. The decrypt still materialises one artifact (a WAL segment is 16 MiB) exactly as
+    // the pre-R1 code did, but it goes through the streaming implementation.
+    if envelope_is_v3(source).await? {
+        let directory = tempfile::tempdir().map_err(|error| CryptoError::Io(error.to_string()))?;
+        let plain = directory.path().join("plain.bin");
+        open_v3_to_file(source, &plain, master, target, id, compress).await?;
+        return fs::read(&plain)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()));
+    }
     let ciphertext = fs::read(source)
         .await
         .map_err(|error| CryptoError::Io(format!("{}: {error}", source.display())))?;
@@ -404,12 +592,16 @@ pub async fn open_to_file(
     id: &str,
     compress: bool,
 ) -> Result<OpenResult, CryptoError> {
-    let plain = open_to_buffer(source, master, target, id, compress).await?;
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)
             .await
             .map_err(|error| CryptoError::Io(error.to_string()))?;
     }
+    if envelope_is_v3(source).await? {
+        return open_v3_to_file(source, dest_path, master, target, id, compress).await;
+    }
+    // Legacy PGBKv2 artifacts stay readable; they are only ever the pre-change backups.
+    let plain = open_to_buffer(source, master, target, id, compress).await?;
     let tmp = temp_sibling(dest_path);
     let write_result = async {
         use tokio::io::AsyncWriteExt;
@@ -434,6 +626,166 @@ pub async fn open_to_file(
     Ok(OpenResult {
         sha256_plaintext: hex::encode(Sha256::digest(&plain)),
         bytes: plain.len() as u64,
+    })
+}
+
+async fn envelope_is_v3(source: &Path) -> Result<bool, CryptoError> {
+    use tokio::io::AsyncReadExt;
+    let mut file = fs::File::open(source)
+        .await
+        .map_err(|error| CryptoError::Io(format!("{}: {error}", source.display())))?;
+    let mut magic = [0_u8; 6];
+    match file.read_exact(&mut magic).await {
+        Ok(_) => Ok(magic == *ENVELOPE_V3_MAGIC),
+        Err(_) => Err(CryptoError::Envelope(
+            "cipher authentication failed: envelope is truncated".to_owned(),
+        )),
+    }
+}
+
+async fn open_v3_to_file(
+    source: &Path,
+    dest_path: &Path,
+    master: &[u8],
+    target: &str,
+    id: &str,
+    compress: bool,
+) -> Result<OpenResult, CryptoError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut input = fs::File::open(source)
+        .await
+        .map_err(|error| CryptoError::Io(format!("{}: {error}", source.display())))?;
+    let mut header = vec![0_u8; V3_HEADER_BYTES];
+    input.read_exact(&mut header).await.map_err(|_| {
+        CryptoError::Envelope("cipher authentication failed: envelope is truncated".to_owned())
+    })?;
+    if &header[..ENVELOPE_V3_MAGIC.len()] != ENVELOPE_V3_MAGIC {
+        return Err(CryptoError::Envelope(
+            "not a pg-backup v3 envelope (bad magic)".to_owned(),
+        ));
+    }
+    if header[ENVELOPE_V3_MAGIC.len()] != ENVELOPE_V3_VERSION {
+        return Err(CryptoError::Envelope(format!(
+            "unsupported envelope version {}",
+            header[ENVELOPE_V3_MAGIC.len()]
+        )));
+    }
+    let salt_start = ENVELOPE_V3_MAGIC.len() + 1;
+    let salt = &header[salt_start..salt_start + SALT_BYTES];
+    let prefix_start = salt_start + SALT_BYTES;
+    let mut prefix_bytes = [0_u8; V3_PREFIX_BYTES];
+    prefix_bytes.copy_from_slice(&header[prefix_start..prefix_start + V3_PREFIX_BYTES]);
+    let key = derive_payload_key(master, salt, target, id)?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| CryptoError::Envelope("invalid payload key".to_owned()))?;
+
+    let staging_dir = tempfile::tempdir().map_err(|error| CryptoError::Io(error.to_string()))?;
+    let staged = staging_dir.path().join("payload.bin");
+    let tmp = temp_sibling(dest_path);
+    let result = async {
+        let mut staged_file = if compress {
+            fs::File::create(&staged)
+                .await
+                .map_err(|error| CryptoError::Io(error.to_string()))?
+        } else {
+            fs::File::create(&tmp)
+                .await
+                .map_err(|error| CryptoError::Io(error.to_string()))?
+        };
+        let mut plain_hasher = Sha256::new();
+        let mut total = 0_u64;
+        let mut index: u32 = 0;
+        loop {
+            let mut flag = [0_u8; 1];
+            input.read_exact(&mut flag).await.map_err(|_| {
+                CryptoError::Envelope(
+                    "cipher authentication failed: envelope is truncated".to_owned(),
+                )
+            })?;
+            let final_flag = flag[0] != 0;
+            let mut len_bytes = [0_u8; 4];
+            input.read_exact(&mut len_bytes).await.map_err(|_| {
+                CryptoError::Envelope(
+                    "cipher authentication failed: envelope is truncated".to_owned(),
+                )
+            })?;
+            let plain_len = u32::from_be_bytes(len_bytes) as usize;
+            if plain_len > V3_CHUNK_BYTES {
+                return Err(CryptoError::Envelope(format!(
+                    "envelope chunk exceeds {V3_CHUNK_BYTES} bytes"
+                )));
+            }
+            let mut sealed = vec![0_u8; plain_len + TAG_BYTES];
+            input.read_exact(&mut sealed).await.map_err(|_| {
+                CryptoError::Envelope(
+                    "cipher authentication failed: envelope is truncated".to_owned(),
+                )
+            })?;
+            let aad = v3_aad(&header, target, id, index, final_flag);
+            let nonce = Nonce::from(v3_nonce(&prefix_bytes, index, final_flag));
+            let chunk = cipher
+                .decrypt(
+                    &nonce,
+                    Payload {
+                        msg: &sealed,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| {
+                    CryptoError::Envelope(
+                        "cipher authentication failed: ciphertext, header or context was modified"
+                            .to_owned(),
+                    )
+                })?;
+            plain_hasher.update(&chunk);
+            total += chunk.len() as u64;
+            staged_file
+                .write_all(&chunk)
+                .await
+                .map_err(|error| CryptoError::Io(error.to_string()))?;
+            index = index
+                .checked_add(1)
+                .ok_or_else(|| CryptoError::Envelope("too many envelope chunks".to_owned()))?;
+            if final_flag {
+                break;
+            }
+        }
+        let mut trailing = [0_u8; 1];
+        if input
+            .read(&mut trailing)
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?
+            != 0
+        {
+            return Err(CryptoError::Envelope(
+                "cipher authentication failed: trailing bytes after the final chunk".to_owned(),
+            ));
+        }
+        staged_file
+            .sync_all()
+            .await
+            .map_err(|error| CryptoError::Io(error.to_string()))?;
+        drop(staged_file);
+        if compress {
+            zstd_decompress(&staged, &tmp).await?;
+            let (size, sha) = hash_file(&tmp).await?;
+            return Ok::<(u64, String), CryptoError>((size, sha));
+        }
+        Ok::<(u64, String), CryptoError>((total, hex::encode(plain_hasher.finalize())))
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = fs::remove_file(&tmp).await;
+        return Err(error);
+    }
+    let (bytes, sha256_plaintext) = result?;
+    if let Err(error) = fs::rename(&tmp, dest_path).await {
+        let _ = fs::remove_file(&tmp).await;
+        return Err(CryptoError::Io(error.to_string()));
+    }
+    Ok(OpenResult {
+        sha256_plaintext,
+        bytes,
     })
 }
 
@@ -627,6 +979,148 @@ mod tests {
         assert!(master_key_from_hex("abcd").is_err());
         assert!(master_key_from_hex(&"zz".repeat(16)).is_err());
         assert!(master_key_from_hex(&"a".repeat(33)).is_err());
+    }
+
+    #[tokio::test]
+    async fn streaming_envelope_round_trips_and_matches_the_manifest_hashes() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("payload.bin");
+        let payload: Vec<u8> = (0..(3 * 1024 * 1024 + 12_345_u32))
+            .map(|value| (value % 251) as u8)
+            .collect();
+        fs::write(&source, &payload).await.expect("write payload");
+        let sealed = directory.path().join("payload.pgbk");
+        let master = master_key_from_hex(KEY).expect("key");
+        let mut options = SealOptions::new(&master, "postgres_core", "bkp_stream");
+        options.compress = false;
+        let seal = seal_file(&source, &sealed, &options).await.expect("seal");
+        assert_eq!(seal.uncompressed_bytes, payload.len() as u64);
+        assert_eq!(seal.sha256_plaintext, hex::encode(Sha256::digest(&payload)));
+        assert_eq!(
+            seal.sha256_ciphertext,
+            hex::encode(Sha256::digest(
+                fs::read(&sealed).await.expect("read sealed")
+            ))
+        );
+        // Streaming header: magic + version + salt + prefix.
+        let head = fs::read(&sealed).await.expect("head");
+        assert_eq!(&head[..ENVELOPE_V3_MAGIC.len()], ENVELOPE_V3_MAGIC);
+        assert_eq!(head[ENVELOPE_V3_MAGIC.len()], ENVELOPE_V3_VERSION);
+
+        let restored = directory.path().join("restored.bin");
+        let open = open_to_file(
+            &sealed,
+            &restored,
+            &master,
+            "postgres_core",
+            "bkp_stream",
+            false,
+        )
+        .await
+        .expect("open");
+        assert_eq!(open.bytes, payload.len() as u64);
+        assert_eq!(open.sha256_plaintext, seal.sha256_plaintext);
+        assert_eq!(fs::read(&restored).await.expect("restored"), payload);
+
+        // A flipped byte must fail authentication and must not publish the destination.
+        let failed = directory.path().join("failed.bin");
+        let mut corrupted = fs::read(&sealed).await.expect("corrupt read");
+        let last = corrupted.len() - 1;
+        corrupted[last] ^= 0x01;
+        let corrupted_path = directory.path().join("corrupted.pgbk");
+        fs::write(&corrupted_path, &corrupted).await.expect("write");
+        assert!(open_to_file(
+            &corrupted_path,
+            &failed,
+            &master,
+            "postgres_core",
+            "bkp_stream",
+            false
+        )
+        .await
+        .is_err());
+        assert!(!failed.exists());
+    }
+
+    #[tokio::test]
+    async fn streaming_envelope_round_trips_with_compression() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("payload.bin");
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 7_u32))
+            .map(|value| (value % 251) as u8)
+            .collect();
+        fs::write(&source, &payload).await.expect("write");
+        let sealed = directory.path().join("payload.pgbk");
+        let master = master_key_from_hex(KEY).expect("key");
+        let mut options = SealOptions::new(&master, "postgres_core", "bkp_zstd");
+        options.compress = true;
+        let seal = seal_file(&source, &sealed, &options).await.expect("seal");
+        assert_eq!(seal.uncompressed_bytes, payload.len() as u64);
+        let restored = directory.path().join("restored.bin");
+        open_to_file(
+            &sealed,
+            &restored,
+            &master,
+            "postgres_core",
+            "bkp_zstd",
+            true,
+        )
+        .await
+        .expect("open");
+        assert_eq!(fs::read(&restored).await.expect("restored"), payload);
+    }
+
+    #[tokio::test]
+    async fn the_buffered_reader_opens_a_streamed_wal_envelope() {
+        // Regression: WAL fetch and the duplicate check call `open_to_buffer`; before the fix it
+        // only understood PGBKv2 and every streamed WAL segment failed to decrypt.
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("wal.bin");
+        let payload = vec![0x5a_u8; 16 * 1024];
+        fs::write(&source, &payload).await.expect("write");
+        let sealed = directory.path().join("wal.enc");
+        let master = master_key_from_hex(KEY).expect("key");
+        let mut options =
+            SealOptions::new(&master, "wal:postgres_core", "000000010000000000000001");
+        options.level = 3;
+        options.threads = "-T1";
+        let seal = seal_file(&source, &sealed, &options).await.expect("seal");
+        assert!(!seal.auth_tag_hex.is_empty() || seal.iv_hex.len() == V3_PREFIX_BYTES * 2);
+        let opened = open_to_buffer(
+            &sealed,
+            &master,
+            "wal:postgres_core",
+            "000000010000000000000001",
+            true,
+        )
+        .await
+        .expect("v3 buffer open");
+        assert_eq!(opened, payload);
+    }
+
+    #[tokio::test]
+    async fn streaming_envelope_supports_an_empty_object() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("empty.bin");
+        fs::write(&source, b"").await.expect("write");
+        let sealed = directory.path().join("empty.pgbk");
+        let master = master_key_from_hex(KEY).expect("key");
+        let mut options = SealOptions::new(&master, "postgres_core", "bkp_empty");
+        options.compress = false;
+        let seal = seal_file(&source, &sealed, &options).await.expect("seal");
+        assert_eq!(seal.uncompressed_bytes, 0);
+        let restored = directory.path().join("empty.out");
+        open_to_file(
+            &sealed,
+            &restored,
+            &master,
+            "postgres_core",
+            "bkp_empty",
+            false,
+        )
+        .await
+        .expect("open");
+        assert_eq!(fs::metadata(&restored).await.expect("meta").len(), 0);
     }
 
     #[test]

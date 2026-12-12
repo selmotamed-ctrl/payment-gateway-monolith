@@ -1233,34 +1233,68 @@ pub(crate) async fn gateway_health(
     let mut unknowns_24h = 0_i64;
     let mut p95_weighted = 0_f64;
     let mut p95_weight = 0_f64;
-    let mut result = Vec::with_capacity(routes.len());
-    for route in &routes {
-        let route_id = col_uuid(route, "id")?;
-        let rail_code = col_text(route, "rail_code")?;
-        let samples = sqlx::query(
-            "SELECT window_start, successes, definitive_failures, ambiguous_unknowns,
-                    rate_limits_429, p50_ms, p95_ms, p99_ms
-               FROM gateway_health_samples
-              WHERE route_id = $1::uuid
-              ORDER BY window_start DESC
-              LIMIT $2",
+    // One statement each for every route's samples and daily volumes; the per-route loop used
+    // to issue two queries per route. The samples are bounded per route in SQL (`LATERAL ...
+    // LIMIT`) instead of fetching every window for every route and truncating in Rust: a gateway
+    // with N routes and a long sample retention otherwise transfers N x all-windows rows.
+    let route_uuids: Vec<Uuid> = routes
+        .iter()
+        .filter_map(|route| col_uuid(route, "id").ok())
+        .filter_map(|id| Uuid::parse_str(&id).ok())
+        .collect();
+    let mut samples_by_route: BTreeMap<Uuid, Vec<sqlx::postgres::PgRow>> = BTreeMap::new();
+    if !route_uuids.is_empty() {
+        let rows = sqlx::query(
+            "SELECT r.id AS route_id, h.window_start, h.successes, h.definitive_failures,
+                    h.ambiguous_unknowns, h.rate_limits_429, h.p50_ms, h.p95_ms, h.p99_ms
+               FROM unnest($1::uuid[]) AS r(id)
+               CROSS JOIN LATERAL (
+                 SELECT window_start, successes, definitive_failures, ambiguous_unknowns,
+                        rate_limits_429, p50_ms, p95_ms, p99_ms
+                   FROM gateway_health_samples
+                  WHERE route_id = r.id
+                  ORDER BY window_start DESC
+                  LIMIT $2
+               ) h
+              ORDER BY r.id, h.window_start DESC",
         )
-        .bind(Uuid::parse_str(&route_id).map_err(|_| ApiError::server_error())?)
+        .bind(&route_uuids)
         .bind(HEALTH_SAMPLES)
         .fetch_all(&state.pools.main)
         .await
         .map_err(database_error)?;
-        let volumes = sqlx::query(
-            "SELECT day, currency::text AS currency, attempt_count, success_count, volume_amount
+        for row in rows {
+            let id: Uuid = row.try_get("route_id").map_err(database_error)?;
+            samples_by_route.entry(id).or_default().push(row);
+        }
+    }
+    let mut volumes_by_route: BTreeMap<Uuid, Vec<sqlx::postgres::PgRow>> = BTreeMap::new();
+    if !route_uuids.is_empty() {
+        let rows = sqlx::query(
+            "SELECT route_id, day, currency::text AS currency, attempt_count, success_count,
+                    volume_amount
                FROM rm_route_daily_volumes
-              WHERE route_id = $1::uuid AND day >= $2::date
-              ORDER BY day ASC, currency ASC",
+              WHERE route_id = ANY($1::uuid[]) AND day >= $2::date
+              ORDER BY route_id, day ASC, currency ASC",
         )
-        .bind(Uuid::parse_str(&route_id).map_err(|_| ApiError::server_error())?)
+        .bind(&route_uuids)
         .bind(since_volume)
         .fetch_all(&state.pools.main)
         .await
         .map_err(database_error)?;
+        for row in rows {
+            let id: Uuid = row.try_get("route_id").map_err(database_error)?;
+            volumes_by_route.entry(id).or_default().push(row);
+        }
+    }
+    let mut result = Vec::with_capacity(routes.len());
+    for route in &routes {
+        let route_id = col_uuid(route, "id")?;
+        let rail_code = col_text(route, "rail_code")?;
+        let route_uuid = Uuid::parse_str(&route_id).map_err(|_| ApiError::server_error())?;
+        let mut samples = samples_by_route.remove(&route_uuid).unwrap_or_default();
+        samples.truncate(usize::try_from(HEALTH_SAMPLES).unwrap_or(usize::MAX));
+        let volumes = volumes_by_route.remove(&route_uuid).unwrap_or_default();
         let mut sample_values: Vec<Value> = Vec::with_capacity(samples.len());
         for sample in &samples {
             let window_start: NaiveDateTime =

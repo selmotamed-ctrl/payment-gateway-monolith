@@ -10,11 +10,12 @@
 use ntex::web::HttpRequest;
 use pg_http::ApiError;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use super::super::common;
 use super::{
-    col_date, col_opt_date, col_opt_decimal, col_opt_text, col_opt_uuid, col_text, col_uuid,
-    decimal_json, get_json, not_found, object, pending_approval_ids, uuid_param,
+    col_date, col_i64, col_opt_date, col_opt_decimal, col_opt_text, col_opt_uuid, col_text,
+    col_uuid, decimal_json, get_json, not_found, object, pending_approval_ids, uuid_param,
 };
 use crate::state::AppState;
 
@@ -113,49 +114,53 @@ async fn commission_summary_handler(
     state: &AppState,
     _request: &HttpRequest,
 ) -> Result<Value, ApiError> {
+    let pending = pending_approval_ids(state, "COMMISSION_PROFILE").await?;
+    let pending_ids: Vec<Uuid> = pending
+        .keys()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    // One grouped statement for every commission-profile counter and distribution; the summary
+    // used to stream every profile row and aggregate it in Rust.
     let rows = sqlx::query(
-        "SELECT id, rail_code, calc_type::text AS calc_type, merchant_id, application_id, max_fee
-           FROM commission_profiles",
+        "SELECT calc_type::text AS calc_type, rail_code,
+                count(*)::bigint AS count,
+                count(*) FILTER (WHERE merchant_id IS NOT NULL)::bigint AS merchant_scoped,
+                count(*) FILTER (WHERE application_id IS NOT NULL)::bigint AS application_scoped,
+                count(*) FILTER (
+                    WHERE merchant_id IS NULL AND application_id IS NULL
+                )::bigint AS global_scoped,
+                count(*) FILTER (WHERE max_fee IS NOT NULL)::bigint AS with_max_fee,
+                count(*) FILTER (WHERE id = ANY($1::uuid[]))::bigint AS pending_lifecycle
+           FROM commission_profiles
+          GROUP BY calc_type, rail_code",
     )
+    .bind(&pending_ids)
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
-    let pending = pending_approval_ids(state, "COMMISSION_PROFILE").await?;
-
     let mut by_calc_type = Map::new();
     let mut by_rail = Map::new();
+    let mut total = 0_i64;
     let mut merchant_scoped = 0_i64;
     let mut application_scoped = 0_i64;
     let mut global_scoped = 0_i64;
     let mut with_max_fee = 0_i64;
     let mut pending_lifecycle = 0_i64;
     for row in &rows {
-        let calc_type = col_text(row, "calc_type")?;
-        let rail = col_text(row, "rail_code")?;
-        increment(&mut by_calc_type, &calc_type);
-        increment(&mut by_rail, &rail);
-        let merchant = col_opt_uuid(row, "merchant_id")?;
-        let application = col_opt_uuid(row, "application_id")?;
-        if merchant.is_some() {
-            merchant_scoped += 1;
-        }
-        if application.is_some() {
-            application_scoped += 1;
-        }
-        if merchant.is_none() && application.is_none() {
-            global_scoped += 1;
-        }
-        if col_opt_decimal(row, "max_fee")?.is_some() {
-            with_max_fee += 1;
-        }
-        if pending.contains_key(&col_uuid(row, "id")?) {
-            pending_lifecycle += 1;
-        }
+        let count = col_i64(row, "count")?;
+        total += count;
+        add_count(&mut by_calc_type, &col_text(row, "calc_type")?, count);
+        add_count(&mut by_rail, &col_text(row, "rail_code")?, count);
+        merchant_scoped += col_i64(row, "merchant_scoped")?;
+        application_scoped += col_i64(row, "application_scoped")?;
+        global_scoped += col_i64(row, "global_scoped")?;
+        with_max_fee += col_i64(row, "with_max_fee")?;
+        pending_lifecycle += col_i64(row, "pending_lifecycle")?;
     }
     Ok(object(vec![(
         "summary",
         object(vec![
-            ("total", Value::from(rows.len() as i64)),
+            ("total", Value::from(total)),
             ("merchantScoped", Value::from(merchant_scoped)),
             ("applicationScoped", Value::from(application_scoped)),
             ("globalScoped", Value::from(global_scoped)),
@@ -165,6 +170,12 @@ async fn commission_summary_handler(
             ("byRail", Value::Object(by_rail)),
         ]),
     )]))
+}
+
+/// Add `count` to a `{key: number}` object (the summaries group in SQL now).
+fn add_count(map: &mut Map<String, Value>, key: &str, count: i64) {
+    let current = map.get(key).and_then(Value::as_i64).unwrap_or(0);
+    map.insert(key.to_owned(), Value::from(current + count));
 }
 
 get_json!(commission_history, commission_history_handler);
@@ -249,44 +260,50 @@ async fn velocity_summary_handler(
     state: &AppState,
     _request: &HttpRequest,
 ) -> Result<Value, ApiError> {
+    let pending = pending_approval_ids(state, "VELOCITY_RULE").await?;
+    let pending_ids: Vec<Uuid> = pending
+        .keys()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    // One grouped statement for the velocity-rule counters and distributions.
     let rows = sqlx::query(
-        "SELECT id, scope_type::text AS scope_type, action::text AS action, window_seconds, max_amount
-           FROM velocity_rules",
+        "SELECT scope_type::text AS scope_type, action::text AS action,
+                count(*)::bigint AS count,
+                count(*) FILTER (WHERE action::text = 'REJECT')::bigint AS reject,
+                count(*) FILTER (WHERE action::text = 'FLAG')::bigint AS flag,
+                count(*) FILTER (WHERE max_amount IS NOT NULL)::bigint AS with_amount_cap,
+                COALESCE(max(window_seconds), 0)::bigint AS longest_window,
+                count(*) FILTER (WHERE id = ANY($1::uuid[]))::bigint AS pending_lifecycle
+           FROM velocity_rules
+          GROUP BY scope_type, action",
     )
+    .bind(&pending_ids)
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
-    let pending = pending_approval_ids(state, "VELOCITY_RULE").await?;
-
     let mut by_scope = Map::new();
     let mut by_action = Map::new();
+    let mut total = 0_i64;
     let mut reject = 0_i64;
     let mut flag = 0_i64;
     let mut with_amount_cap = 0_i64;
     let mut pending_lifecycle = 0_i64;
     let mut longest_window = 0_i32;
     for row in &rows {
-        let scope = col_text(row, "scope_type")?;
-        let action = col_text(row, "action")?;
-        increment(&mut by_scope, &scope);
-        increment(&mut by_action, &action);
-        match action.as_str() {
-            "REJECT" => reject += 1,
-            "FLAG" => flag += 1,
-            _ => {}
-        }
-        if col_opt_decimal(row, "max_amount")?.is_some() {
-            with_amount_cap += 1;
-        }
-        if pending.contains_key(&col_uuid(row, "id")?) {
-            pending_lifecycle += 1;
-        }
-        longest_window = longest_window.max(super::col_i32(row, "window_seconds")?);
+        let count = col_i64(row, "count")?;
+        total += count;
+        add_count(&mut by_scope, &col_text(row, "scope_type")?, count);
+        add_count(&mut by_action, &col_text(row, "action")?, count);
+        reject += col_i64(row, "reject")?;
+        flag += col_i64(row, "flag")?;
+        with_amount_cap += col_i64(row, "with_amount_cap")?;
+        pending_lifecycle += col_i64(row, "pending_lifecycle")?;
+        longest_window = longest_window.max(col_i64(row, "longest_window")? as i32);
     }
     Ok(object(vec![(
         "summary",
         object(vec![
-            ("total", Value::from(rows.len() as i64)),
+            ("total", Value::from(total)),
             ("reject", Value::from(reject)),
             ("flag", Value::from(flag)),
             ("withAmountCap", Value::from(with_amount_cap)),
@@ -304,11 +321,6 @@ async fn velocity_history_handler(
     request: &HttpRequest,
 ) -> Result<Value, ApiError> {
     velocity_history_body(state, request).await
-}
-
-fn increment(map: &mut Map<String, Value>, key: &str) {
-    let count = map.get(key).and_then(Value::as_i64).unwrap_or(0) + 1;
-    map.insert(key.to_owned(), Value::from(count));
 }
 
 async fn commission_history_body(

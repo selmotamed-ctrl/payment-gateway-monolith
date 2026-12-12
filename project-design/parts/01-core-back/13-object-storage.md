@@ -3,7 +3,7 @@ id: core.object-storage
 title: Shared Object & Asset Storage Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-08
+last_verified: 2026-12-12
 verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-objstore/src/**
@@ -89,6 +89,12 @@ frame = uint32be(plaintextLength) | AES-256-GCM ciphertext | 16-byte tag
 - `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact. A deploy delivers it to every core service as a `LoadCredential` file and hydrates `OBJECT_STORAGE_KEK_KEYRING` from `OBJECT_STORAGE_KEK_KEYRING_PATH` at startup, so KYB content, statement downloads and report asset reads work without the value ever appearing in `config.env`. Before that wiring, the core could reach the daemon but every read returned `STORAGE_OBJECT_UNAVAILABLE`.
 
 The daemon filesystem store (`FsBlobStore`, `pg-objstore::blob_store`) is byte-compatible with the historical TypeScript store: HOT/COLD/QUARANTINE directories, a `tmp/<uuid>.part` write with fsync then rename, mode 0640 and the same `.trash/YYYY-MM-DD/` layout. The core and backup daemon use `RemoteMtlsBlobStore` over the daemon's mTLS API.
+
+**Bounded memory (R1 P2).** `seal_pgos1_stream` / `decrypt_pgos1_stream` read and write the same frame format one chunk at a time, and `FsBlobStore::put_file_with_sha256` hashes while copying a source file through a 64 KiB buffer. The daemon spools a PUT body to a random `create_new` file in the vault's disk-backed `tmp/` (8 GiB cap; never the system temp dir), hashing it during the stream, then publishes it with `publish_spooled_file`: the spool is renamed into the vault instead of copied, so a PUT writes the payload once and does not re-read it for a second digest. `put_file_with_sha256` remains for non-spool callers and the cross-filesystem fallback. A GET streams from disk with `ReaderStream` (64 KiB chunks), removing any spool on error; neither direction materialises the object.
+
+Independent 64 MiB disk-backed run (remote 16-core host, three paired trials): PUT **282.0 → 276.9 ms**, GET **119.7 → 89.4 ms**, filesystem writes **64.2 MiB both**, peak RSS **158.1 → 31.0 MiB**. The earlier copy-based spool was 281.5 ms PUT with 128 MiB written; the rename removes that write amplification. At 4 KiB the PUT was 9.9 → 6.1 ms, and at 1 MiB 11.9 → 12.6 ms (within run noise). The R1 report records 30.5 MiB RSS for a 1 GiB mTLS PUT + GET; the independent 64 MiB run is consistent with it.
+
+
 
 ## 4. Lifecycle and policies
 

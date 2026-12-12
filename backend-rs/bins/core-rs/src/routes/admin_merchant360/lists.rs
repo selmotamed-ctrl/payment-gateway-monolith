@@ -26,11 +26,12 @@
 use pg_db::{ColumnKind, ColumnMap, DateFilter, ListSpec, RangeFilter, RangeKind, SortDirection};
 use pg_domain_auth::Principal;
 use pg_http::ApiError;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::PgPool;
 
-use crate::routes::admin_commerce::{common, wallets};
+use crate::routes::admin_commerce::common;
 
 use super::support;
 
@@ -346,7 +347,7 @@ pub async fn transactions(
         .collect::<Result<_, _>>()?;
     let cases = load_operator_cases(pool, &attempt_ids).await?;
 
-    let mut items = Vec::with_capacity(rows.len());
+    let mut items: Vec<Value> = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
     for row in &rows {
         let mut value = transaction_row(row, &flags)?;
@@ -565,6 +566,19 @@ const WALLETS_COLUMNS: &[&str] = &[
     "(SELECT count(*) FROM cashout_requests c WHERE c.wallet_id = w.id) AS cashout_count",
 ];
 
+/// Financial columns are added only for callers that may see balances. Computing them for a
+/// redacted caller cost a shard aggregate, a checkpoint aggregate and a cash-out count per wallet
+/// for values that were then discarded.
+const WALLETS_FINANCIAL_COLUMNS: &[&str] = &[
+    "(SELECT COALESCE(SUM(s.current_balance), 0) FROM gl_account_shards s
+       WHERE s.gl_account_id = w.gl_account_id) AS live_total",
+    "(SELECT COALESCE(SUM(cp.checkpoint_balance), 0) FROM gl_shard_checkpoints cp
+       WHERE cp.gl_account_id = w.gl_account_id) AS checkpoint_total",
+    "(SELECT count(*) FROM cashout_requests pc
+       WHERE pc.wallet_id = w.id AND pc.state::text IN ('PENDING', 'PROCESSING'))
+       AS pending_cashout_total",
+];
+
 fn wallets_columns() -> ColumnMap {
     ColumnMap::new()
         .with("id", "w.id", ColumnKind::Uuid)
@@ -589,59 +603,6 @@ fn wallets_spec() -> ListSpec {
         .with_default_page_size(10.0)
 }
 
-/// `loadAccountCheckpointSummary`: the sum of the shard checkpoints, keyed by account.
-async fn checkpoint_sums(
-    pool: &PgPool,
-    account_ids: &[String],
-) -> Result<std::collections::BTreeMap<String, rust_decimal::Decimal>, ApiError> {
-    let mut map = std::collections::BTreeMap::new();
-    if account_ids.is_empty() {
-        return Ok(map);
-    }
-    let rows = sqlx::query(
-        "SELECT gl_account_id, COALESCE(sum(checkpoint_balance), 0) AS checkpoint \
-         FROM gl_shard_checkpoints WHERE gl_account_id = ANY($1::uuid[]) GROUP BY gl_account_id",
-    )
-    .bind(common::uuid_values(account_ids))
-    .fetch_all(pool)
-    .await
-    .map_err(common::database_error)?;
-    for row in &rows {
-        map.insert(
-            common::uuid_text(row, "gl_account_id")?,
-            common::decimal(row, "checkpoint")?,
-        );
-    }
-    Ok(map)
-}
-
-/// `cashoutRequest.groupBy({by: ["walletId"]})` for the page's wallets.
-async fn pending_cashout_counts(
-    pool: &PgPool,
-    wallet_ids: &[String],
-) -> Result<std::collections::BTreeMap<String, i64>, ApiError> {
-    let mut map = std::collections::BTreeMap::new();
-    if wallet_ids.is_empty() {
-        return Ok(map);
-    }
-    let rows = sqlx::query(
-        "SELECT wallet_id, count(*) AS count FROM cashout_requests \
-         WHERE wallet_id = ANY($1::uuid[]) AND state::text IN ('PENDING', 'PROCESSING') \
-         GROUP BY wallet_id",
-    )
-    .bind(common::uuid_values(wallet_ids))
-    .fetch_all(pool)
-    .await
-    .map_err(common::database_error)?;
-    for row in &rows {
-        map.insert(
-            common::uuid_text(row, "wallet_id")?,
-            common::i64_of(row, "count")?,
-        );
-    }
-    Ok(map)
-}
-
 /// `GET /internal/admin/merchants/:id/wallets`.
 pub async fn wallets_list(
     pool: &PgPool,
@@ -656,7 +617,11 @@ pub async fn wallets_list(
         .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "w.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(WALLETS_FROM, WALLETS_COLUMNS);
+    let mut columns = WALLETS_COLUMNS.to_vec();
+    if flags.can_financial {
+        columns.extend_from_slice(WALLETS_FINANCIAL_COLUMNS);
+    }
+    let sql = built.select_sql(WALLETS_FROM, &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
@@ -664,64 +629,32 @@ pub async fn wallets_list(
         .map_err(common::database_error)?;
     let total = support::count_rows(pool, &built, WALLETS_FROM).await?;
 
-    let wallet_ids: Vec<String> = rows
-        .iter()
-        .map(|row| common::uuid_text(row, "id"))
-        .collect::<Result<_, _>>()?;
-    let account_ids: Vec<String> = rows
-        .iter()
-        .map(|row| common::uuid_text(row, "gl_account_id"))
-        .collect::<Result<_, _>>()?;
-
-    let balances = if flags.can_financial {
-        Some(wallets::merchant_wallet_balance(pool, &merchant_id.to_string()).await?)
-    } else {
-        None
-    };
-    let balance_by_wallet: std::collections::BTreeMap<String, String> = balances
-        .as_ref()
-        .and_then(|value| value.get("wallets"))
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    Some((
-                        entry.get("id")?.as_str()?.to_owned(),
-                        entry.get("balance")?.as_str()?.to_owned(),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let checkpoints = if flags.can_financial {
-        checkpoint_sums(pool, &account_ids).await?
-    } else {
-        std::collections::BTreeMap::new()
-    };
-    let pending = if flags.can_financial {
-        pending_cashout_counts(pool, &wallet_ids).await?
-    } else {
-        std::collections::BTreeMap::new()
-    };
-
-    let mut items = Vec::with_capacity(rows.len());
+    // The page's balances, checkpoints and pending cash-outs ride on the list statement as
+    // scalar subqueries for financial callers; the handler used to run three more set-based
+    // queries (and the shared wallet reader loaded every merchant wallet, not just the page).
+    let mut items: Vec<Value> = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
     for row in &rows {
         let id = common::uuid_text(row, "id")?;
         let gl_account = common::uuid_text(row, "gl_account_id")?;
-        let checkpoint = checkpoints
-            .get(&gl_account)
-            .copied()
-            .map(|stored| support::natural_shard_balance("MERCHANT_WALLET", stored))
-            .unwrap_or_default();
+        let (live_total, checkpoint, pending_cashout_total) = if flags.can_financial {
+            (
+                common::decimal(row, "live_total")?,
+                common::decimal(row, "checkpoint_total")?,
+                common::i64_of(row, "pending_cashout_total")?,
+            )
+        } else {
+            (Decimal::ZERO, Decimal::ZERO, 0)
+        };
+        let live_total = support::natural_shard_balance("MERCHANT_WALLET", live_total);
+        let checkpoint = support::natural_shard_balance("MERCHANT_WALLET", checkpoint);
         items.push(json!({
             "id": id,
             "currency": common::text(row, "currency")?,
             "status": common::text(row, "status")?,
             "glAccountId": gl_account,
             "balance": if flags.can_financial {
-                Value::String(balance_by_wallet.get(&id).cloned().unwrap_or_else(|| "0.0000".to_owned()))
+                Value::String(pg_types::Money4(live_total).to_string())
             } else {
                 Value::Null
             },
@@ -733,7 +666,7 @@ pub async fn wallets_list(
             "applicationCount": common::i64_of(row, "application_count")?,
             "paymentLinkCount": common::i64_of(row, "payment_link_count")?,
             "cashoutCount": common::i64_of(row, "cashout_count")?,
-            "pendingCashoutCount": pending.get(&id).copied().unwrap_or(0),
+            "pendingCashoutCount": pending_cashout_total,
             "createdAt": common::iso_naive(common::naive(row, "created_at")?),
             "redactedFields": if flags.can_financial {
                 Value::Array(Vec::new())

@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, Row};
@@ -867,6 +869,134 @@ pub async fn user_role_summary(
         .collect();
     let (direct, denied) = direct_and_denied(connection, user_id).await?;
     Ok((roles, direct, denied))
+}
+
+/// The per-user access projection used by the staff directory. One value per user, computed from
+/// three set-based queries regardless of page size (the per-user helpers below stay for the
+/// single-user paths).
+#[derive(Debug, Clone, Default)]
+pub struct UserAccessEnrichment {
+    pub roles: Vec<Value>,
+    pub role_ids: Vec<Uuid>,
+    pub direct: Vec<String>,
+    pub denied: Vec<String>,
+    pub provenance: Map<String, Value>,
+}
+
+/// Batch counterpart of [`user_role_summary`] + [`authority_provenance`].
+pub async fn enrich_users(
+    connection: &mut PgConnection,
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, UserAccessEnrichment>, GovExecError> {
+    let mut out: HashMap<Uuid, UserAccessEnrichment> = HashMap::new();
+    if user_ids.is_empty() {
+        return Ok(out);
+    }
+    for id in user_ids {
+        out.insert(*id, UserAccessEnrichment::default());
+    }
+    let role_rows = sqlx::query(
+        "SELECT uar.user_id, ar.id, ar.slug, ar.name, ar.is_system, ar.status, ar.version,
+                count(ara.authority_key) AS authority_count
+           FROM user_access_roles uar
+           JOIN access_roles ar ON ar.id = uar.role_id
+           LEFT JOIN access_role_authorities ara ON ara.role_id = ar.id
+          WHERE uar.user_id = ANY($1::uuid[])
+          GROUP BY uar.user_id, ar.id, ar.slug, ar.name, ar.is_system, ar.status, ar.version
+          ORDER BY uar.user_id, ar.is_system DESC, lower(ar.name)",
+    )
+    .bind(user_ids)
+    .fetch_all(&mut *connection)
+    .await?;
+    for row in &role_rows {
+        let user_id: Uuid = row.get("user_id");
+        let role_id: Uuid = row.get("id");
+        let Some(entry) = out.get_mut(&user_id) else {
+            continue;
+        };
+        entry.role_ids.push(role_id);
+        entry.roles.push(json!({
+            "id": role_id,
+            "slug": row.get::<String, _>("slug"),
+            "name": row.get::<String, _>("name"),
+            "isSystem": row.get::<bool, _>("is_system"),
+            "status": row.get::<String, _>("status"),
+            "version": row.get::<i32, _>("version"),
+            "authorityCount": row.get::<i64, _>("authority_count"),
+        }));
+    }
+    for entry in out.values_mut() {
+        entry.role_ids.sort_unstable();
+    }
+    let direct_rows = sqlx::query(
+        "SELECT id, direct_authorities, denied_authorities FROM users WHERE id = ANY($1::uuid[])",
+    )
+    .bind(user_ids)
+    .fetch_all(&mut *connection)
+    .await?;
+    for row in &direct_rows {
+        let user_id: Uuid = row.get("id");
+        let Some(entry) = out.get_mut(&user_id) else {
+            continue;
+        };
+        entry.direct = string_list(Some(row.try_get("direct_authorities")?));
+        entry.denied = string_list(Some(row.try_get("denied_authorities")?));
+    }
+    let authority_rows = sqlx::query(
+        "SELECT uar.user_id, ara.authority_key, ar.name
+           FROM user_access_roles uar
+           JOIN access_roles ar ON ar.id = uar.role_id
+           JOIN access_role_authorities ara ON ara.role_id = ar.id
+          WHERE uar.user_id = ANY($1::uuid[]) AND ar.status = 'ACTIVE'
+          ORDER BY uar.user_id, ar.name",
+    )
+    .bind(user_ids)
+    .fetch_all(&mut *connection)
+    .await?;
+    for row in &authority_rows {
+        let user_id: Uuid = row.get("user_id");
+        let Some(entry) = out.get_mut(&user_id) else {
+            continue;
+        };
+        let key: String = row.get("authority_key");
+        let role_name: String = row.get("name");
+        let slot = entry
+            .provenance
+            .entry(key)
+            .or_insert_with(|| json!({ "state": "INHERITED", "roles": [] }));
+        if let Some(list) = slot.get_mut("roles").and_then(Value::as_array_mut) {
+            list.push(Value::String(role_name));
+        }
+    }
+    for entry in out.values_mut() {
+        let direct = entry.direct.clone();
+        for key in &direct {
+            let roles_for = entry
+                .provenance
+                .get(key)
+                .and_then(|value| value.get("roles"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            entry.provenance.insert(
+                key.clone(),
+                json!({ "state": "DIRECT_GRANT", "roles": roles_for }),
+            );
+        }
+        let denied = entry.denied.clone();
+        for key in &denied {
+            let roles_for = entry
+                .provenance
+                .get(key)
+                .and_then(|value| value.get("roles"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            entry.provenance.insert(
+                key.clone(),
+                json!({ "state": "DIRECT_DENY", "roles": roles_for }),
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// The `authorityProvenance` map for a staff user projection.

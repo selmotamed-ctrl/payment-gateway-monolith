@@ -148,54 +148,49 @@ pub async fn list_settings(state: &AppState, _request: &HttpRequest) -> Result<V
 
 /// `GET /internal/admin/settings/summary`.
 pub async fn settings_summary(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
-    let rows = sqlx::query(
-        "SELECT key, scope, version, effective_from, updated_at
-           FROM platform_settings
-          ORDER BY key ASC, version DESC",
+    // One statement for the latest-version counts, the scope distribution and the two time
+    // buckets; the summary used to stream every settings version and fold it in Rust.
+    let now = chrono::Utc::now();
+    let row = sqlx::query(
+        "WITH latest AS (
+            SELECT DISTINCT ON (key) key, effective_from, updated_at
+              FROM platform_settings
+             ORDER BY key, version DESC
+        )
+        SELECT
+            (SELECT count(*)::bigint FROM platform_settings) AS versions,
+            (SELECT count(*)::bigint FROM latest) AS keys,
+            (SELECT count(*)::bigint FROM latest WHERE effective_from > $1)
+                AS future_effective,
+            (SELECT count(*)::bigint FROM latest
+              WHERE updated_at >= $1 - interval '24 hours') AS updated_last_24h,
+            (SELECT COALESCE(jsonb_object_agg(scope, count), '{}'::jsonb)
+               FROM (SELECT scope::text AS scope, count(*)::bigint AS count
+                       FROM platform_settings GROUP BY scope) scoped) AS scopes",
     )
-    .fetch_all(&state.pools.main)
+    .bind(now.naive_utc())
+    .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let now = chrono::Utc::now();
-    let mut latest: BTreeMap<String, (i32, NaiveDateTime, NaiveDateTime)> = BTreeMap::new();
-    let mut scopes: BTreeMap<String, i64> = BTreeMap::new();
-    for row in &rows {
-        let key: String = row
-            .try_get("key")
-            .map_err(crate::routes::common::database_error)?;
-        let scope: String = row
-            .try_get("scope")
-            .map_err(crate::routes::common::database_error)?;
-        let version: i32 = row
-            .try_get("version")
-            .map_err(crate::routes::common::database_error)?;
-        let effective_from: NaiveDateTime = row
-            .try_get("effective_from")
-            .map_err(crate::routes::common::database_error)?;
-        let updated_at: NaiveDateTime = row
-            .try_get("updated_at")
-            .map_err(crate::routes::common::database_error)?;
-        *scopes.entry(scope).or_insert(0) += 1;
-        latest
-            .entry(key)
-            .or_insert((version, effective_from, updated_at));
-    }
-    let current: Vec<&(i32, NaiveDateTime, NaiveDateTime)> = latest.values().collect();
-    let now_naive = now.naive_utc();
-    let future_effective = current
-        .iter()
-        .filter(|(_, effective_from, _)| *effective_from > now_naive)
-        .count();
-    let updated_last_24h = current
-        .iter()
-        .filter(|(_, _, updated_at)| {
-            (now_naive - *updated_at).num_milliseconds() <= 24 * 60 * 60 * 1000
-        })
-        .count();
+    let versions: i64 = row
+        .try_get("versions")
+        .map_err(crate::routes::common::database_error)?;
+    let keys: i64 = row
+        .try_get("keys")
+        .map_err(crate::routes::common::database_error)?;
+    let future_effective: i64 = row
+        .try_get("future_effective")
+        .map_err(crate::routes::common::database_error)?;
+    let updated_last_24h: i64 = row
+        .try_get("updated_last_24h")
+        .map_err(crate::routes::common::database_error)?;
+    let scopes: Value = row
+        .try_get("scopes")
+        .map_err(crate::routes::common::database_error)?;
     Ok(json!({
         "summary": {
-            "keys": current.len(),
-            "versions": rows.len(),
+            "keys": keys,
+            "versions": versions,
             "scopes": scopes,
             "futureEffective": future_effective,
             "updatedLast24h": updated_last_24h,

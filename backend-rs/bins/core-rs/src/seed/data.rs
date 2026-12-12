@@ -101,7 +101,7 @@ mod tests {
 
         let settings: serde_json::Value =
             serde_json::from_str(PLATFORM_SETTINGS).expect("platform settings");
-        assert_eq!(settings.as_array().map(Vec::len), Some(20));
+        assert_eq!(settings.as_array().map(Vec::len), Some(21));
 
         let blueprints: serde_json::Value = serde_json::from_str(BLUEPRINTS).expect("blueprints");
         let catalogue = blueprints

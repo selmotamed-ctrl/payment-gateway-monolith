@@ -12,6 +12,8 @@ pub const CORE_RUNTIME_ROLE: &str = "pgw_core_rt";
 pub const WORKER_RUNTIME_ROLE: &str = "pgw_worker_rt";
 pub const REPORT_READONLY_ROLE: &str = "pgw_report_ro";
 pub const TENANT_SETTING_KEY: &str = "app.tenant_id";
+/// Alias requested by the v3.3 P2 mandate; kept in sync with [`TENANT_SETTING_KEY`].
+pub const TENANT_MERCHANT_SETTING_KEY: &str = "app.current_merchant_id";
 pub const TENANT_POLICY_NAME: &str = "pgw_tenant_isolation";
 
 /// Canonical list of tenant-scoped tables protected by `pgw_tenant_isolation` RLS policies.
@@ -42,14 +44,15 @@ pub async fn apply_merchant_tenant_context(
     conn: &mut PgConnection,
     merchant_id: Uuid,
 ) -> Result<(), DbError> {
-    sqlx::query("SET LOCAL ROLE pgw_merchant_rt")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("SELECT set_config($1, $2, true)")
-        .bind(TENANT_SETTING_KEY)
-        .bind(merchant_id.to_string())
-        .execute(&mut *conn)
-        .await?;
+    // One round trip: the role switch and both GUCs are transaction-local (`SET LOCAL` semantics).
+    sqlx::query(
+        "SELECT set_config('role', 'pgw_merchant_rt', true), \
+                set_config('app.tenant_id', $1, true), \
+                set_config('app.current_merchant_id', $1, true)",
+    )
+    .bind(merchant_id.to_string())
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 

@@ -183,11 +183,17 @@ async fn build_runtime() -> std::io::Result<Runtime> {
     )
     .map_err(io_err)?;
 
-    if catalog.list_runs(1).is_empty() {
+    // An empty catalog is a fresh host; a *recovered* catalog is a corrupt local file rebuilt from
+    // the mirror and may be older than the repository. In both cases merge the manifests, which are
+    // idempotent by run id, so a recent run that the mirror missed is not lost.
+    if catalog.list_runs(1).is_empty() || catalog.was_recovered() {
         let rebuilt = engine.reconstruct_runs().await.unwrap_or_default();
         if !rebuilt.is_empty() {
             let count = catalog.import_runs(rebuilt).await;
-            info!("rebuilt {count} backup run(s) from the repository manifests");
+            info!(
+                recovered = catalog.was_recovered(),
+                "rebuilt {count} backup run(s) from the repository manifests"
+            );
         }
     }
 
@@ -286,6 +292,19 @@ async fn serve() -> std::io::Result<()> {
         "restored {} idempotency key(s) for finished jobs",
         restored.restored_keys
     );
+    let sweep = backup_daemon::startup::sweep_stale_staging(
+        Path::new(&config.staging_dir),
+        backup_daemon::startup::STAGING_MAX_AGE,
+        std::time::SystemTime::now(),
+    );
+    if sweep.removed_entries > 0 || sweep.failed > 0 {
+        info!(
+            removed = sweep.removed_entries,
+            bytes = sweep.removed_bytes,
+            failed = sweep.failed,
+            "swept stale backup staging entries"
+        );
+    }
 
     let scheduler = Arc::new(BackupScheduler::new(
         Arc::clone(&config),

@@ -429,8 +429,21 @@ mod tests {
     #[test]
     fn every_route_has_an_exact_origin_and_a_staff_session_guard() {
         let routes = routes();
-        assert_eq!(routes.len(), 35);
+        assert_eq!(routes.len(), 36);
         for route in &routes {
+            // The edge-facing auth-limit policy is deliberately session-less: the admin edge
+            // calls it over mTLS and it is not in the public edge route table.
+            if route.policy.path == "/internal/admin/runtime/auth-limit" {
+                assert_eq!(route.policy.channel, pg_http::Channel::Admin);
+                assert_eq!(route.policy.authn, Authn::None);
+                assert_eq!(route.guard, PrincipalGuard::None);
+                assert_eq!(
+                    route.policy.ts_origin,
+                    "feature:security.login_attempt_limit"
+                );
+                assert!(route.policy.authorities.is_empty());
+                continue;
+            }
             assert_eq!(route.policy.channel, pg_http::Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
             assert_eq!(route.guard, PrincipalGuard::Staff);
@@ -501,6 +514,76 @@ mod tests {
         ] {
             assert!(body.get(key).is_some(), "missing {key}");
         }
+        // The consolidated scalar statement and the grouped approval aggregate must match the
+        // same direct counts the individual queries produced.
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM approval_requests
+              WHERE state IN ('DRAFT', 'PENDING_REVIEW')",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("approval pending");
+        assert_eq!(body["approvalPending"], json!(pending));
+        let expired: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM approval_requests
+              WHERE state IN ('DRAFT', 'PENDING_REVIEW') AND expires_at < now()",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("approval expired");
+        assert_eq!(body["approvalExpired"], json!(expired));
+        let emergency: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM approval_requests
+              WHERE state IN ('DRAFT', 'PENDING_REVIEW')
+                AND mode::text = 'EMERGENCY_RATIFICATION' AND ratify_due_at <= now()",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("approval emergency");
+        assert_eq!(body["approvalEmergencyDue"], json!(emergency));
+        let ageing_total: i64 = body["approvalQueueAgeing"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry["count"].as_i64())
+                    .sum()
+            })
+            .unwrap_or(-1);
+        assert_eq!(ageing_total, pending, "queue ageing counts sum to pending");
+        let join_open: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM join_requests
+              WHERE status IN ('DRAFT','SUBMITTED','IN_REVIEW','INFO_REQUESTED','PENDING_CHECKER')",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("join open");
+        assert_eq!(body["joinRequestOpen"], json!(join_open));
+        let aml_open: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM aml_cases
+              WHERE status IN ('OPEN','IN_REVIEW','PENDING_CHECKER','FROZEN','ESCALATED_STR')",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("aml open");
+        assert_eq!(body["amlOpen"], json!(aml_open));
+        let operator_open: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM operator_cases
+              WHERE state IN ('OPEN','IN_PROGRESS','PENDING_CHECKER')",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("operator open");
+        assert_eq!(body["operatorOpen"], json!(operator_open));
+        let operator_p1: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM operator_cases
+              WHERE state IN ('OPEN','IN_PROGRESS','PENDING_CHECKER') AND priority = 'P1'",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("operator p1");
+        assert_eq!(body["operatorP1"], json!(operator_p1));
+
         assert_eq!(body["period"], "90d");
         assert_eq!(body["currency"], "LYD");
         assert!(body["since"]
@@ -587,6 +670,24 @@ mod tests {
         assert!(summary["summary"]["versions"]
             .as_i64()
             .is_some_and(|value| value >= 1));
+        // The consolidated settings summary must equal the direct counts.
+        let direct_keys: i64 =
+            sqlx::query_scalar("SELECT count(DISTINCT key)::bigint FROM platform_settings")
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("settings keys");
+        assert_eq!(summary["summary"]["keys"], json!(direct_keys));
+        let direct_versions: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM platform_settings")
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("settings versions");
+        assert_eq!(summary["summary"]["versions"], json!(direct_versions));
+        let scope_total: i64 = summary["summary"]["scopes"]
+            .as_object()
+            .map(|scopes| scopes.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1);
+        assert_eq!(scope_total, direct_versions);
 
         sqlx::query("DELETE FROM platform_setting_secrets WHERE key = 'communication.email' AND scope = 'PLATFORM' AND version = $1")
             .bind(version)
@@ -661,6 +762,60 @@ mod tests {
         assert_eq!(detail["capabilities"]["viewSecurity"], true);
         assert_eq!(detail["user"]["passwordSet"], true);
         assert_eq!(detail["user"]["invitationAccepted"], true);
+
+        // The batch enrichment used by the list must match the single-user enrichment used by the
+        // detail. Assign a real role so assignedRoles/provenance are not trivially empty.
+        if let Ok(Some(role_id)) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM access_roles WHERE status = 'ACTIVE' ORDER BY is_system DESC, lower(name) LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        {
+            sqlx::query(
+                "INSERT INTO user_access_roles (user_id, role_id, assigned_at)
+                 VALUES ($1, $2, now()) ON CONFLICT DO NOTHING",
+            )
+            .bind(user_id)
+            .bind(role_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("assign role");
+        }
+        let list = users::list_users(
+            &state,
+            &request(&format!(
+                "/internal/admin/users?search={email}&pageSize=200"
+            )),
+        )
+        .await
+        .expect("list users after role assignment");
+        let row = list["users"]
+            .as_array()
+            .expect("users array")
+            .iter()
+            .find(|row| row["id"] == user_id.to_string())
+            .expect("inserted user");
+        let detail = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&detail_principal),
+        )
+        .await
+        .expect("detail after role assignment");
+        for key in [
+            "assignedRoles",
+            "directAuthorities",
+            "deniedAuthorities",
+            "effectiveAuthorities",
+            "authorityProvenance",
+            "sodWarnings",
+            "version",
+        ] {
+            assert_eq!(
+                row[key], detail["user"][key],
+                "list and detail enrichment must agree on {key}"
+            );
+        }
 
         // Invitation acceptance persists the password and clears the token while the status
         // remains INVITED until a different security administrator approves activation.
@@ -828,6 +983,47 @@ mod tests {
         .expect("summary");
         assert!(summary_module["jobs24h"].is_object());
         assert!(summary_module["ledger"]["shards"].is_number());
+        // The consolidated scalar query must return exactly what the individual counts say.
+        let direct_unpublished: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE processed_at IS NULL",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("unpublished");
+        assert_eq!(summary_module["unpublishedOutbox"], direct_unpublished);
+        let direct_audit: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_outbox WHERE shipped_at IS NULL",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("audit queued");
+        assert_eq!(summary_module["auditOutboxQueued"], direct_audit);
+        let direct_failed: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM notifications WHERE status = 'FAILED'",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("failed notifications");
+        assert_eq!(summary_module["failedNotifications"], direct_failed);
+        for (key, state_name) in [
+            ("queued", "QUEUED"),
+            ("running", "RUNNING"),
+            ("succeeded", "SUCCEEDED"),
+            ("failed", "FAILED"),
+        ] {
+            let direct: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint FROM background_jobs
+                  WHERE created_at >= now() - interval '24 hours' AND state::text = $1",
+            )
+            .bind(state_name)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("job count");
+            assert_eq!(
+                summary_module["jobs24h"][key], direct,
+                "jobs24h.{key} must match the direct count"
+            );
+        }
     }
 
     #[tokio::test]
@@ -851,6 +1047,38 @@ mod tests {
         let summary = call(&state, "/internal/admin/users/summary", Some(&token)).await;
         assert_eq!(summary.status, 200);
         assert!(summary.body["summary"]["total"].is_number());
+        // The grouped staff-user summary must equal the direct counts.
+        let direct_users: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM users WHERE merchant_id IS NULL")
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("staff users");
+        assert_eq!(summary.body["summary"]["total"], json!(direct_users));
+        let role_total: i64 = summary.body["summary"]["byRole"]
+            .as_object()
+            .map(|roles| roles.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1);
+        assert_eq!(role_total, direct_users);
+        let status_total: i64 = summary.body["summary"]["byStatus"]
+            .as_object()
+            .map(|statuses| statuses.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1);
+        assert_eq!(status_total, direct_users);
+        let direct_makers: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM users WHERE merchant_id IS NULL AND is_maker",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("makers");
+        assert_eq!(summary.body["summary"]["makers"], json!(direct_makers));
+        let direct_four_eyes: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM users
+              WHERE merchant_id IS NULL AND is_maker AND is_checker",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("four eyes");
+        assert_eq!(summary.body["summary"]["fourEyes"], json!(direct_four_eyes));
 
         let merchants = call(&state, "/internal/admin/options/merchants", Some(&token)).await;
         assert_eq!(merchants.status, 200);
@@ -984,5 +1212,134 @@ mod tests {
                 assert!(row.get(key).is_some(), "missing {key}");
             }
         }
+    }
+    #[tokio::test]
+    async fn storage_summary_matches_direct_counts() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let body =
+            super::storage::summary(&state, &request("/internal/admin/object-storage/summary"))
+                .await
+                .expect("storage summary");
+        let total_objects: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM storage_objects")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("total objects");
+        assert_eq!(body["totalObjects"], json!(total_objects));
+        let active_locks: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM storage_object_locks WHERE released_at IS NULL",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("active locks");
+        assert_eq!(body["activeLocksCount"], json!(active_locks));
+        let legal_holds: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM storage_objects WHERE legal_hold")
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("legal holds");
+        assert_eq!(body["legalHoldCount"], json!(legal_holds));
+        let quarantine: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM storage_objects
+              WHERE status = 'QUARANTINE_PENDING_AV'",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("quarantine backlog");
+        assert_eq!(body["quarantinePendingCount"], json!(quarantine));
+        let statuses = body["countsByStatus"].as_object().expect("status counts");
+        let status_total: i64 = statuses.values().filter_map(Value::as_i64).sum();
+        assert_eq!(status_total, total_objects);
+        let namespaces = body["bytesByNamespace"]
+            .as_object()
+            .expect("namespace counts");
+        let namespace_total: i64 = namespaces
+            .values()
+            .filter_map(|entry| entry["objects"].as_i64())
+            .sum();
+        assert_eq!(namespace_total, total_objects);
+    }
+    #[tokio::test]
+    async fn checkout_support_summary_reads_the_latest_version_only() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let base: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(max(version), 0)::int FROM platform_settings
+              WHERE key = 'checkout.support_config'",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("latest support version");
+        let first = base + 1;
+        let second = base + 2;
+        for (version, future) in [(first, false), (second, true)] {
+            let effective = if future {
+                "now() + interval '1 day'"
+            } else {
+                "now()"
+            };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO platform_settings
+                   (id, updated_at, key, scope, value_json, version, source, effective_from)
+                 VALUES ($1, now(), 'checkout.support_config', 'PLATFORM', $2::jsonb, $3,
+                         'ADMIN', {effective})"
+            )))
+            .bind(Uuid::new_v4())
+            .bind(json!({
+                "enabled": true,
+                "faq_items": [
+                    { "question": "How do I pay?", "answer": "Use the link." },
+                    { "question": "Is it secure?", "answer": "Yes." }
+                ],
+                "support_phone": "+218910000000"
+            }))
+            .bind(version)
+            .execute(&state.pools.main)
+            .await
+            .expect("insert support setting");
+        }
+        let user = insert_user(&state, json!(["settings:read"])).await;
+        let now = Utc::now();
+        let token = mint_admin_session(user, &["settings:read"], now);
+        let response = call(
+            &state,
+            "/internal/admin/settings/checkout-support/summary",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        let summary = &response.body["summary"];
+        let direct_versions: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM platform_settings
+              WHERE key = 'checkout.support_config'",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("support versions");
+        assert_eq!(summary["versions"], json!(direct_versions));
+        assert_eq!(summary["currentVersion"], json!(second));
+        assert_eq!(summary["faqItems"], json!(2));
+        assert_eq!(summary["enabled"], json!(true));
+        assert_eq!(summary["futureEffective"], json!(true));
+        assert!(summary["effectiveFrom"].is_string());
+        assert!(summary["updatedAt"].is_string());
+        let channels = summary["channels"].as_array().expect("channels");
+        assert!(channels
+            .iter()
+            .any(|channel| channel.as_str() == Some("support_phone")));
+
+        for version in [first, second] {
+            sqlx::query(
+                "DELETE FROM platform_settings
+                  WHERE key = 'checkout.support_config' AND scope = 'PLATFORM' AND version = $1",
+            )
+            .bind(version)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete support setting");
+        }
+        delete_user(&state, user).await;
     }
 }

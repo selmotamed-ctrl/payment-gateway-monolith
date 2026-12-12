@@ -221,9 +221,45 @@ pub async fn list_users(state: &AppState, request: &HttpRequest) -> Result<Value
     let total = pg_db::count_unless_skipped(&built, "users u", &state.pools.main)
         .await
         .map_err(crate::auth::db_error)?;
+    // One connection and three set-based queries for the whole page. The per-row variant ran
+    // ~6 queries (role summary, assigned ids, direct/denied, provenance) for every user.
     let mut users = Vec::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len());
     for row in &rows {
-        users.push(enrich_user_access(state, user_row(row)?).await?);
+        let user = user_row(row)?;
+        if let Some(id) = user
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+        {
+            ids.push(id);
+        }
+        users.push(user);
+    }
+    if !ids.is_empty() {
+        let mut connection = state
+            .pools
+            .main
+            .acquire()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let mut access = pg_gov_exec::access_roles::enrich_users(&mut connection, &ids)
+            .await
+            .map_err(gov_error)?;
+        drop(connection);
+        for user in &mut users {
+            let Some(id) = user
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|raw| Uuid::parse_str(raw).ok())
+            else {
+                continue;
+            };
+            if let Some(entry) = access.remove(&id) {
+                let current = std::mem::take(user);
+                *user = apply_user_access(current, &entry);
+            }
+        }
     }
     let source = source_rows(&built, &users);
     Ok(list_response(
@@ -511,31 +547,10 @@ fn gov_error(error: pg_gov_exec::GovExecError) -> ApiError {
 
 /// Decorate a user projection with the access-role layer, direct overrides, provenance, SoD
 /// warnings and the access-layer-aware optimistic version.
-async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, ApiError> {
-    let Some(id) = user
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|raw| Uuid::parse_str(raw).ok())
-    else {
-        return Ok(user);
-    };
-    let mut connection = state
-        .pools
-        .main
-        .acquire()
-        .await
-        .map_err(crate::routes::common::database_error)?;
-    let (roles, provenance, denied) =
-        pg_gov_exec::access_roles::authority_provenance(&mut connection, id)
-            .await
-            .map_err(gov_error)?;
-    let role_uuids = pg_gov_exec::access_roles::assigned_role_ids(&mut connection, id)
-        .await
-        .map_err(gov_error)?;
-    let (direct, _) = pg_gov_exec::access_roles::direct_and_denied(&mut connection, id)
-        .await
-        .map_err(gov_error)?;
-    drop(connection);
+fn apply_user_access(
+    mut user: Value,
+    access: &pg_gov_exec::access_roles::UserAccessEnrichment,
+) -> Value {
     let authorities_map = user.get("authoritiesMap").cloned().unwrap_or(Value::Null);
     let effective: Vec<String> = match &authorities_map {
         Value::Array(items) => items
@@ -547,13 +562,14 @@ async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, 
             .filter(|(_, value)| value.as_bool() == Some(true))
             .map(|(key, _)| key.clone())
             .collect(),
-        _ => provenance
+        _ => access
+            .provenance
             .iter()
             .filter(|(_, entry)| entry.get("state").and_then(Value::as_str) != Some("DIRECT_DENY"))
             .map(|(key, _)| key.clone())
             .collect(),
     };
-    let role_ids: Vec<String> = role_uuids.iter().map(Uuid::to_string).collect();
+    let role_ids: Vec<String> = access.role_ids.iter().map(Uuid::to_string).collect();
     if let Some(object) = user.as_object_mut() {
         let role = object
             .get("role")
@@ -565,11 +581,17 @@ async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, 
             .and_then(Value::as_str)
             .unwrap_or("INVITED")
             .to_owned();
-        object.insert("assignedRoles".to_owned(), Value::Array(roles));
-        object.insert("directAuthorities".to_owned(), json!(direct));
-        object.insert("deniedAuthorities".to_owned(), json!(denied));
+        object.insert(
+            "assignedRoles".to_owned(),
+            Value::Array(access.roles.clone()),
+        );
+        object.insert("directAuthorities".to_owned(), json!(access.direct));
+        object.insert("deniedAuthorities".to_owned(), json!(access.denied));
         object.insert("effectiveAuthorities".to_owned(), json!(effective.clone()));
-        object.insert("authorityProvenance".to_owned(), Value::Object(provenance));
+        object.insert(
+            "authorityProvenance".to_owned(),
+            Value::Object(access.provenance.clone()),
+        );
         object.insert(
             "sodWarnings".to_owned(),
             Value::Array(pg_domain_auth::sod_warnings(&effective)),
@@ -591,12 +613,34 @@ async fn enrich_user_access(state: &AppState, mut user: Value) -> Result<Value, 
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             &role_ids,
-            &direct,
-            &denied,
+            &access.direct,
+            &access.denied,
         );
         object.insert("version".to_owned(), json!(version));
     }
-    Ok(user)
+    user
+}
+
+async fn enrich_user_access(state: &AppState, user: Value) -> Result<Value, ApiError> {
+    let Some(id) = user
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
+        return Ok(user);
+    };
+    let mut connection = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let mut access = pg_gov_exec::access_roles::enrich_users(&mut connection, &[id])
+        .await
+        .map_err(gov_error)?;
+    drop(connection);
+    let access = access.remove(&id).unwrap_or_default();
+    Ok(apply_user_access(user, &access))
 }
 
 /// `GET /internal/admin/users/:id`.

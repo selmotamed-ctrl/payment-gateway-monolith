@@ -413,40 +413,41 @@ pub async fn summary(state: &AppState, _request: &HttpRequest) -> Result<Value, 
             .map_err(crate::routes::common::database_error)?;
         bytes_by_namespace.insert(namespace, json!({ "objects": objects, "bytes": bytes }));
     }
-    let active_locks: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM storage_object_locks WHERE released_at IS NULL",
+    // One statement for the five independent storage scalars (active locks, legal holds,
+    // quarantine backlog, scrub errors and total objects); they were five sequential queries.
+    let scalars = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM storage_object_locks WHERE released_at IS NULL)
+                AS active_locks,
+            (SELECT count(*)::bigint FROM storage_objects WHERE legal_hold) AS legal_holds,
+            (SELECT count(*)::bigint FROM storage_objects
+              WHERE status = 'QUARANTINE_PENDING_AV') AS quarantine_pending,
+            (SELECT COALESCE(sum(scrub_error_count), 0)::bigint FROM storage_objects
+              WHERE status = 'ACTIVE' AND scrub_error_count > 0) AS scrub_errors,
+            (SELECT count(*)::bigint FROM storage_objects
+              WHERE status = 'ACTIVE' AND scrub_error_count > 0) AS scrub_objects,
+            (SELECT count(*)::bigint FROM storage_objects) AS total_objects",
     )
     .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let legal_holds: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM storage_objects WHERE legal_hold")
-            .fetch_one(&state.pools.main)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-    let quarantine_pending: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM storage_objects WHERE status = 'QUARANTINE_PENDING_AV'",
-    )
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let scrub = sqlx::query(
-        "SELECT COALESCE(sum(scrub_error_count), 0)::bigint AS errors, count(*)::bigint AS objects
-           FROM storage_objects
-          WHERE status = 'ACTIVE' AND scrub_error_count > 0",
-    )
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let scrub_errors: i64 = scrub
-        .try_get("errors")
+    let active_locks: i64 = scalars
+        .try_get("active_locks")
         .map_err(crate::routes::common::database_error)?;
-    let scrub_objects: i64 = scrub
-        .try_get("objects")
+    let legal_holds: i64 = scalars
+        .try_get("legal_holds")
         .map_err(crate::routes::common::database_error)?;
-    let total_objects: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM storage_objects")
-        .fetch_one(&state.pools.main)
-        .await
+    let quarantine_pending: i64 = scalars
+        .try_get("quarantine_pending")
+        .map_err(crate::routes::common::database_error)?;
+    let scrub_errors: i64 = scalars
+        .try_get("scrub_errors")
+        .map_err(crate::routes::common::database_error)?;
+    let scrub_objects: i64 = scalars
+        .try_get("scrub_objects")
+        .map_err(crate::routes::common::database_error)?;
+    let total_objects: i64 = scalars
+        .try_get("total_objects")
         .map_err(crate::routes::common::database_error)?;
     Ok(json!({
         "health": storage_health().await,

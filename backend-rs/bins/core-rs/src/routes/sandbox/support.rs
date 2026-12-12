@@ -309,75 +309,69 @@ pub async fn wallet_amounts(
     }
     let account_ids: Vec<Uuid> = wallets.iter().map(|wallet| wallet.gl_account_id).collect();
 
-    // Live balance: the sum of the account's shard rows (every account has shard 0).
-    let live = sqlx::query(
+    // One statement for the live shard sum and the checkpoint summary per account; they were two
+    // queries over the same account id set.
+    let amounts = sqlx::query(
         "SELECT g.id AS gl_account_id, g.account_type::text AS account_type,
-                COALESCE(s.total, 0)::text AS total
+                COALESCE(cp.shard_count, 0) AS shard_count,
+                COALESCE(live.total, 0)::text AS live_total,
+                COALESCE(cp.checkpoint_balance, 0)::text AS checkpoint_balance,
+                cp.checkpoint_at AS checkpoint_at,
+                COALESCE(cp.pending_lines, 0)::bigint AS pending_lines,
+                COALESCE(cp.status, 'OK') AS checkpoint_status
            FROM gl_accounts g
            LEFT JOIN (
              SELECT gl_account_id, SUM(current_balance) AS total
                FROM gl_account_shards
               WHERE gl_account_id = ANY($1::uuid[])
               GROUP BY gl_account_id
-           ) s ON s.gl_account_id = g.id
+           ) live ON live.gl_account_id = g.id
+           LEFT JOIN (
+             SELECT s.gl_account_id,
+                    g.shard_count::int AS shard_count,
+                    SUM(c.checkpoint_balance) AS checkpoint_balance,
+                    MIN(c.checkpoint_at) AS checkpoint_at,
+                    SUM(s.line_seq - COALESCE(c.checkpoint_seq, 0)) AS pending_lines,
+                    CASE WHEN bool_or(c.status = 'PARITY') THEN 'PARITY'
+                         WHEN bool_or(c.status = 'GAP') THEN 'GAP' ELSE 'OK' END AS status
+               FROM gl_account_shards s
+               INNER JOIN gl_accounts g ON g.id = s.gl_account_id
+               LEFT JOIN gl_shard_checkpoints c
+                 ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id
+              WHERE s.gl_account_id = ANY($1::uuid[])
+              GROUP BY s.gl_account_id, g.shard_count
+           ) cp ON cp.gl_account_id = g.id
           WHERE g.id = ANY($1::uuid[])",
     )
     .bind(&account_ids)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
-    let mut live_by_account: std::collections::HashMap<Uuid, (String, Decimal)> =
-        std::collections::HashMap::new();
-    for row in &live {
-        let account_type: String = row.try_get("account_type").map_err(database_error)?;
-        let total: String = row.try_get("total").map_err(database_error)?;
-        live_by_account.insert(
-            row.try_get("gl_account_id").map_err(database_error)?,
-            (account_type, parse_decimal(&total)),
-        );
-    }
-
-    // Checkpoint summary: the same shape as `loadAccountCheckpointSummary`.
-    let checkpoints = sqlx::query(
-        "SELECT s.gl_account_id AS gl_account_id,
-                g.account_type::text AS account_type,
-                g.shard_count::int AS shard_count,
-                COALESCE(SUM(c.checkpoint_balance), 0)::text AS checkpoint_balance,
-                MIN(c.checkpoint_at) AS checkpoint_at,
-                COALESCE(SUM(s.line_seq - COALESCE(c.checkpoint_seq, 0)), 0)::bigint
-                  AS pending_lines,
-                CASE WHEN bool_or(c.status = 'PARITY') THEN 'PARITY'
-                     WHEN bool_or(c.status = 'GAP') THEN 'GAP' ELSE 'OK' END AS status
-           FROM gl_account_shards s
-           INNER JOIN gl_accounts g ON g.id = s.gl_account_id
-           LEFT JOIN gl_shard_checkpoints c
-             ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id
-          WHERE s.gl_account_id = ANY($1::uuid[])
-          GROUP BY s.gl_account_id, g.account_type, g.shard_count",
-    )
-    .bind(&account_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(database_error)?;
-    struct Checkpoint {
-        status: String,
+    struct AccountAmounts {
+        account_type: String,
+        shard_count: i32,
+        live_total: Decimal,
         checkpoint_balance: Decimal,
         checkpoint_at: Option<DateTime<Utc>>,
         pending_lines: i64,
-        shard_count: i32,
+        status: String,
     }
-    let mut checkpoint_by_account: std::collections::HashMap<Uuid, Checkpoint> =
+    let mut amounts_by_account: std::collections::HashMap<Uuid, AccountAmounts> =
         std::collections::HashMap::new();
-    for row in &checkpoints {
-        let balance: String = row.try_get("checkpoint_balance").map_err(database_error)?;
-        checkpoint_by_account.insert(
+    for row in &amounts {
+        let live_total: String = row.try_get("live_total").map_err(database_error)?;
+        let checkpoint_balance: String =
+            row.try_get("checkpoint_balance").map_err(database_error)?;
+        amounts_by_account.insert(
             row.try_get("gl_account_id").map_err(database_error)?,
-            Checkpoint {
-                status: row.try_get("status").map_err(database_error)?,
-                checkpoint_balance: parse_decimal(&balance),
+            AccountAmounts {
+                account_type: row.try_get("account_type").map_err(database_error)?,
+                shard_count: row.try_get("shard_count").map_err(database_error)?,
+                live_total: parse_decimal(&live_total),
+                checkpoint_balance: parse_decimal(&checkpoint_balance),
                 checkpoint_at: row.try_get("checkpoint_at").map_err(database_error)?,
                 pending_lines: row.try_get("pending_lines").map_err(database_error)?,
-                shard_count: row.try_get("shard_count").map_err(database_error)?,
+                status: row.try_get("checkpoint_status").map_err(database_error)?,
             },
         );
     }
@@ -385,24 +379,26 @@ pub async fn wallet_amounts(
     Ok(wallets
         .iter()
         .map(|wallet| {
-            let (account_type, live_total) = live_by_account
-                .get(&wallet.gl_account_id)
-                .cloned()
-                .unwrap_or_else(|| ("MERCHANT_WALLET".to_owned(), Decimal::ZERO));
-            let checkpoint = checkpoint_by_account.get(&wallet.gl_account_id);
+            let amounts = amounts_by_account.get(&wallet.gl_account_id);
+            let account_type = amounts
+                .map(|amounts| amounts.account_type.clone())
+                .unwrap_or_else(|| "MERCHANT_WALLET".to_owned());
             // `walletAmounts` negates the debit-positive checkpoint of a merchant wallet.
-            let checkpoint_balance = checkpoint
-                .map(|checkpoint| natural_balance(&account_type, checkpoint.checkpoint_balance))
+            let checkpoint_balance = amounts
+                .map(|amounts| natural_balance(&account_type, amounts.checkpoint_balance))
                 .unwrap_or_default();
             WalletAmount {
                 wallet_id: wallet.id,
-                available_balance: money(Some(natural_balance(&account_type, live_total))),
+                available_balance: money(Some(natural_balance(
+                    &account_type,
+                    amounts.map_or(Decimal::ZERO, |amounts| amounts.live_total),
+                ))),
                 checkpoint_balance: money(Some(checkpoint_balance)),
-                checkpoint_at: checkpoint.and_then(|checkpoint| checkpoint.checkpoint_at),
-                pending_lines: checkpoint.map_or(0, |checkpoint| checkpoint.pending_lines),
-                shard_count: checkpoint.map_or(0, |checkpoint| checkpoint.shard_count),
-                checkpoint_status: checkpoint
-                    .map(|checkpoint| checkpoint.status.clone())
+                checkpoint_at: amounts.and_then(|amounts| amounts.checkpoint_at),
+                pending_lines: amounts.map_or(0, |amounts| amounts.pending_lines),
+                shard_count: amounts.map_or(0, |amounts| amounts.shard_count),
+                checkpoint_status: amounts
+                    .map(|amounts| amounts.status.clone())
                     .unwrap_or_else(|| "OK".to_owned()),
             }
         })

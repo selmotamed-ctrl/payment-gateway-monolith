@@ -576,8 +576,16 @@ fn item_row(row: &sqlx::postgres::PgRow) -> Value {
 
 async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
     let since = chrono::Utc::now().naive_utc() - Duration::days(30);
-    let runs = sqlx::query(
-        "SELECT ingested_at, stats_json FROM reconciliation_runs WHERE created_at >= $1",
+    // One round trip for the source count and every run's aggregate stats; the result
+    // distribution follows in its own grouped query (three queries before).
+    let run_rows = sqlx::query(
+        "SELECT kind, stats_json, ingested_at, sources FROM (
+            SELECT 'source' AS kind, NULL::jsonb AS stats_json, NULL::timestamp AS ingested_at,
+                   (SELECT count(*)::bigint FROM statement_sources) AS sources
+            UNION ALL
+            SELECT 'run', stats_json, ingested_at, NULL::bigint
+              FROM reconciliation_runs WHERE created_at >= $1
+        ) parts",
     )
     .bind(since)
     .fetch_all(&state.pools.main)
@@ -591,11 +599,6 @@ async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let source_count = sqlx::query("SELECT count(*) FROM statement_sources")
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(super::support::database_error)?
-        .get::<i64, _>(0);
     let mut result_counts = Map::new();
     for row in &result_rows {
         result_counts.insert(
@@ -603,11 +606,18 @@ async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
             Value::from(row.try_get::<i64, _>("count").unwrap_or_default()),
         );
     }
+    let mut source_count = 0i64;
+    let mut run_count = 0i64;
     let mut total_rows = 0i64;
     let mut matched_rows = 0i64;
     let mut mismatched_rows = 0i64;
     let mut completed = 0i64;
-    for row in &runs {
+    for row in &run_rows {
+        if text(row, "kind") == "source" {
+            source_count = row.try_get("sources").unwrap_or_default();
+            continue;
+        }
+        run_count += 1;
         let stats = jsonb_or_empty_object(row, "stats_json");
         total_rows += numeric_stat(&stats, &["totalRows", "statementLines"]);
         matched_rows += numeric_stat(&stats, &["matched"]);
@@ -631,9 +641,9 @@ async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
     }
     Ok(json!({
         "sources": source_count,
-        "runs": runs.len(),
+        "runs": run_count,
         "completedRuns": completed,
-        "processingRuns": runs.len() as i64 - completed,
+        "processingRuns": run_count - completed,
         "totalRows": total_rows,
         "matchedRows": matched_rows,
         "mismatchedRows": mismatched_rows,

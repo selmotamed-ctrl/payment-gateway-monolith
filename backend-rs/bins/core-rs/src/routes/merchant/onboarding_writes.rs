@@ -83,6 +83,7 @@ use uuid::Uuid;
 
 use crate::http::{error_response, parse_json_body, read_payload, BodyLimit};
 use crate::routes::common::{database_error, json_response};
+use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::routes::write_support::{write_audit_on, AuditActor};
 use crate::routes::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
@@ -1658,6 +1659,7 @@ async fn bind_kyb_lock_on(
 
 /// `workerClient.applyScanVerdict(..., 'INFECTED')` best effort (`.catch(() => undefined)`).
 async fn apply_scan_verdict(state: &AppState, object_id: Uuid, signature: &str) {
+    // Worker-side verdict application is trusted core work (no merchant session).
     let mut transaction = match state.pools.main.begin().await {
         Ok(transaction) => transaction,
         Err(_) => return,
@@ -1953,7 +1955,7 @@ fn put_join_request<'a>(
                 }
                 None => None,
             };
-            let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+            let mut tx = begin_merchant_tx(state, merchant_id).await.map_err(database_error)?;
             sqlx::query(
                 "UPDATE merchants SET \
                      updated_at = $2, \
@@ -2254,7 +2256,9 @@ async fn commit_kyb_upload(
     } else {
         "UPLOADED"
     };
-    let mut transaction = state.pools.main.begin().await.map_err(database_error)?;
+    let mut transaction = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let uploaded_by = principal
         .user_id
         .as_deref()
@@ -2648,7 +2652,9 @@ fn post_withdraw<'a>(
                 ));
             }
             let now = Utc::now().naive_utc();
-            let mut transaction = state.pools.main.begin().await.map_err(database_error)?;
+            let mut transaction = begin_merchant_tx(state, merchant_id)
+                .await
+                .map_err(database_error)?;
             if let Some(approval_request_id) = approval_request_id {
                 sqlx::query(
                     "UPDATE approval_requests \
@@ -3754,7 +3760,9 @@ async fn run_onboarding_screening(
     let subjects = merchant_screening_subjects(&merchant, &owners, merchant_id, &decrypted);
 
     let now = Utc::now().naive_utc();
-    let mut transaction = state.pools.main.begin().await.map_err(database_error)?;
+    let mut transaction = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     // The watch list is published into the provider before the screening.
     let watchlist: Option<Value> = sqlx::query_scalar(
         "SELECT value_json FROM platform_settings WHERE key = $1 \

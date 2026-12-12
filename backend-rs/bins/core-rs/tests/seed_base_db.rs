@@ -213,7 +213,7 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
         let first: SeedSummary = seed_base(&pool, &options)
             .await
             .map_err(|error| format!("first base seed failed: {error}"))?;
-        assert_eq!(first.platform_settings, 20);
+        assert_eq!(first.platform_settings, 21);
         assert_eq!(first.gl_accounts, 33);
         assert_eq!(first.admin_users, 7);
         assert_eq!(first.chrome_specs, 2);
@@ -241,8 +241,8 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
 
         // The concrete numbers pin the contract; the second-run equality below proves idempotency.
         let expected = [
-            // 20 defaults + checkout.support_config (the environment mode arrives with Fake Rails).
-            ("platform_settings", 21_i64),
+            // 21 JSON defaults + checkout.support_config (the environment mode arrives with Fake Rails).
+            ("platform_settings", 22_i64),
             ("gl_accounts", 33),         // 11 account types × LYD/USD/EUR
             ("gl_account_shards", 2688), // 6 hot accounts × 128 + wallet × 64 + 4 × 16, per currency
             ("admin_users", 7),

@@ -28,7 +28,7 @@ use pg_objstore::blob_store::{BlobListEntry, BlobStore, BucketTier, FsBlobStore,
 use serde_json::json;
 use tracing::{error, info, warn};
 
-const DEFAULT_MAX_BODY_BYTES: usize = 1200 * 1024 * 1024;
+const DEFAULT_MAX_BODY_BYTES: usize = 8 * 1024 * 1024 * 1024;
 const DAEMON_ERROR_FORBIDDEN: &str = "client certificate is not authorized";
 
 #[derive(Parser, Debug)]
@@ -68,6 +68,9 @@ struct RouteRequest {
     query: String,
     headers: BTreeMap<String, String>,
     body: Vec<u8>,
+    /// Set for streaming PUTs: the request body has been spooled to this file.
+    body_file: Option<std::path::PathBuf>,
+    body_sha256: Option<String>,
 }
 
 impl RouteRequest {
@@ -338,11 +341,34 @@ async fn dispatch_request(
         .get(ntex::http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<usize>().ok());
-    let body = match read_body(body, max_body, content_length).await {
-        Ok(body) => body,
-        Err(error) => {
-            return RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": error}))
-                .into_http()
+    let streaming_put =
+        req.method() == ntex::http::Method::PUT && req.path().starts_with("/v1/blobs/");
+    if streaming_put {
+        if let Err(error) = tokio::fs::create_dir_all(state.store.tmp_dir()).await {
+            return RouteResponse::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("TEMP_DIR_ERROR: {error}")}),
+            )
+            .into_http();
+        }
+    }
+    let (body, body_file, body_sha256) = if streaming_put {
+        let path = upload_temp_path(state);
+        match read_body_to_file(body, max_body, content_length, &path).await {
+            Ok((_size, sha)) => (Vec::new(), Some(path), Some(sha)),
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&path).await;
+                return RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": error}))
+                    .into_http();
+            }
+        }
+    } else {
+        match read_body(body, max_body, content_length).await {
+            Ok(body) => (body, None, None),
+            Err(error) => {
+                return RouteResponse::json(StatusCode::BAD_REQUEST, json!({"error": error}))
+                    .into_http()
+            }
         }
     };
     let mut headers = BTreeMap::new();
@@ -351,18 +377,95 @@ async fn dispatch_request(
             headers.insert(name.as_str().to_ascii_lowercase(), value.to_owned());
         }
     }
+    let method = req.method().as_str().to_owned();
+    let path = req.path().to_owned();
+    // GET streams the blob from disk in 64 KiB chunks so a multi-GB restore never lands in the
+    // daemon's address space (P2 bounded-memory requirement).
+    if method == "GET" {
+        if let Some(rest) = path.strip_prefix("/v1/blobs/") {
+            let response = stream_blob(state, rest).await;
+            if let Some(temp) = &body_file {
+                let _ = tokio::fs::remove_file(temp).await;
+            }
+            return response;
+        }
+    }
     let response = handle_route(
         state,
         RouteRequest {
-            method: req.method().as_str().to_owned(),
-            path: req.path().to_owned(),
+            method,
+            path,
             query: req.query_string().to_owned(),
             headers,
             body,
+            body_file: body_file.clone(),
+            body_sha256,
         },
     )
     .await;
+    if let Some(path) = &body_file {
+        let _ = tokio::fs::remove_file(path).await;
+    }
     response.into_http()
+}
+
+/// Stream a stored blob from disk (P2: bounded memory on download).
+async fn stream_blob(state: &DaemonState, rest: &str) -> HttpResponse {
+    let Some((bucket, rel)) = split_bucket(rest) else {
+        return RouteResponse::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "MISSING_BUCKET_OR_PATH"}),
+        )
+        .into_http();
+    };
+    let Ok(rel) = percent_decode(rel) else {
+        return RouteResponse::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "INVALID_PERCENT_ENCODING"}),
+        )
+        .into_http();
+    };
+    let path = match state.store.path_for(bucket, &rel) {
+        Ok(path) => path,
+        Err(error) => return storage_error_response(error).into_http(),
+    };
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => {
+            return RouteResponse::json(StatusCode::NOT_FOUND, json!({"error": "BLOB_NOT_FOUND"}))
+                .into_http();
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return RouteResponse::json(StatusCode::NOT_FOUND, json!({"error": "BLOB_NOT_FOUND"}))
+                .into_http();
+        }
+        Err(error) => {
+            return RouteResponse::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("STAT_FAILED: {error}")}),
+            )
+            .into_http();
+        }
+    };
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(error) => {
+            return RouteResponse::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("READ_FAILED: {error}")}),
+            )
+            .into_http();
+        }
+    };
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
+    // `tokio_util` and `ntex` ship different `Bytes` types; converting each 64 KiB chunk keeps the
+    // body streamed rather than buffered.
+    use futures_util::TryStreamExt as _;
+    let stream = stream.map_ok(|chunk| ntex::util::Bytes::from(chunk.to_vec()));
+    let mut builder = HttpResponse::Ok();
+    builder.content_type("application/octet-stream");
+    builder.header("content-length", metadata.len().to_string());
+    builder.streaming(stream)
 }
 
 async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteResponse {
@@ -391,11 +494,14 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
         };
         return match request.method.as_str() {
             "PUT" => {
-                let verified_sha = if let Some(expected) = request
+                let actual = match request.body_sha256.as_deref() {
+                    Some(sha) => sha.to_owned(),
+                    None => hex::encode(pg_crypto::sha256(&request.body)),
+                };
+                if let Some(expected) = request
                     .header("x-content-sha256")
                     .filter(|value| value.len() == 64)
                 {
-                    let actual = hex::encode(pg_crypto::sha256(&request.body));
                     if actual != expected {
                         return RouteResponse::json(
                             StatusCode::BAD_REQUEST,
@@ -406,15 +512,20 @@ async fn handle_route(state: &DaemonState, request: RouteRequest) -> RouteRespon
                             }),
                         );
                     }
-                    Some(actual)
+                }
+                let result = if let Some(path) = &request.body_file {
+                    // `actual` was computed while the body was spooled; publish by rename.
+                    state
+                        .store
+                        .publish_spooled_file(bucket, &rel, path, &actual)
+                        .await
                 } else {
-                    None
+                    state
+                        .store
+                        .put_with_sha256(bucket, &rel, &request.body, Some(&actual))
+                        .await
                 };
-                match state
-                    .store
-                    .put_with_sha256(bucket, &rel, &request.body, verified_sha.as_deref())
-                    .await
-                {
+                match result {
                     Ok((byte_size, sha256_hex)) => RouteResponse::json(
                         StatusCode::CREATED,
                         json!({"byteSize": byte_size, "sha256Hex": sha256_hex}),
@@ -608,6 +719,63 @@ fn valid_day(value: &str) -> bool {
             .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
 }
 
+/// Spool path for a streaming PUT. It lives inside the vault's disk-backed `tmp/` directory,
+/// never the (possibly tmpfs) system temp dir, and uses a random suffix so two concurrent PUTs
+/// cannot collide.
+fn upload_temp_path(state: &DaemonState) -> std::path::PathBuf {
+    state
+        .store
+        .tmp_dir()
+        .join(format!("upload-{}.part", uuid::Uuid::new_v4()))
+}
+
+async fn read_body_to_file(
+    mut body: web::types::Payload,
+    max: usize,
+    content_length: Option<usize>,
+    path: &std::path::Path,
+) -> Result<(u64, String), String> {
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+    if let Some(len) = content_length {
+        if len > max {
+            return Err(format!("Request body exceeds {max} bytes"));
+        }
+    }
+    let spooled = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o640)
+            .open(path)
+            .await
+            .map_err(|error| format!("TEMP_FILE_ERROR: {error}"))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|error| format!("PAYLOAD_ERROR: {error}"))?;
+            if total as usize + chunk.len() > max {
+                return Err(format!("Request body exceeds {max} bytes"));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk)
+                .await
+                .map_err(|error| format!("TEMP_FILE_ERROR: {error}"))?;
+            total += chunk.len() as u64;
+        }
+        file.sync_all()
+            .await
+            .map_err(|error| format!("TEMP_FILE_ERROR: {error}"))?;
+        Ok((total, hex::encode(hasher.finalize())))
+    }
+    .await;
+    if spooled.is_err() {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    spooled
+}
+
 async fn read_body(
     mut body: web::types::Payload,
     max: usize,
@@ -741,6 +909,8 @@ mod tests {
             query: String::new(),
             headers: BTreeMap::new(),
             body: body.to_vec(),
+            body_file: None,
+            body_sha256: None,
         }
     }
 

@@ -71,21 +71,6 @@ fn wallet_balance_for(value: &Value, currency: &str) -> Value {
     })
 }
 
-async fn merchant_wallet_ids(
-    pool: &PgPool,
-    merchant_id: uuid::Uuid,
-    currency: &str,
-) -> Result<Vec<uuid::Uuid>, ApiError> {
-    sqlx::query_scalar::<_, uuid::Uuid>(
-        "SELECT id FROM wallets WHERE merchant_id = $1 AND currency = $2 ORDER BY created_at ASC",
-    )
-    .bind(merchant_id)
-    .bind(currency)
-    .fetch_all(pool)
-    .await
-    .map_err(common::database_error)
-}
-
 /// `GET /internal/admin/merchants/:id/stats`.
 pub async fn stats(
     pool: &PgPool,
@@ -201,7 +186,20 @@ pub async fn stats(
         }));
     }
 
-    let wallet_ids = merchant_wallet_ids(pool, merchant_id, &requested_currency).await?;
+    // The shared wallet reader already loads the merchant's wallets; derive the requested-currency
+    // ids from it instead of issuing the same wallet query again.
+    let all_balances = wallets::merchant_wallet_balance(pool, &merchant_id.to_string()).await?;
+    let wallet_ids: Vec<uuid::Uuid> = all_balances
+        .get("wallets")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| row["currency"].as_str() == Some(requested_currency.as_str()))
+                .filter_map(|row| row["id"].as_str())
+                .filter_map(|id| uuid::Uuid::parse_str(id).ok())
+                .collect()
+        })
+        .unwrap_or_default();
     let (pending_cashout_count, pending_cashout_amount) = if wallet_ids.is_empty() {
         (0_i64, Decimal::ZERO)
     } else {
@@ -221,25 +219,22 @@ pub async fn stats(
         )
     };
 
-    let open_disputes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM disputes d JOIN payment_attempts pa ON pa.id = d.attempt_id \
-         WHERE pa.merchant_id = $1 AND d.status::text IN \
-         ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')",
+    let companion = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM disputes d JOIN payment_attempts pa ON pa.id = d.attempt_id
+              WHERE pa.merchant_id = $1 AND d.status::text IN
+                    ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')) AS open_disputes,
+            (SELECT count(*)::bigint FROM approval_requests
+              WHERE subject_type = 'MERCHANT' AND subject_id = $2::text
+                AND state::text = 'PENDING_REVIEW') AS pending_approvals",
     )
     .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)?;
-    let pending_approvals: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM approval_requests \
-         WHERE subject_type = 'MERCHANT' AND subject_id = $1::text AND state::text = 'PENDING_REVIEW'",
-    )
     .bind(merchant_id.to_string())
     .fetch_one(pool)
     .await
     .map_err(common::database_error)?;
-
-    let all_balances = wallets::merchant_wallet_balance(pool, &merchant_id.to_string()).await?;
+    let open_disputes: i64 = common::i64_of(&companion, "open_disputes")?;
+    let pending_approvals: i64 = common::i64_of(&companion, "pending_approvals")?;
     let wallet_balance = wallet_balance_for(&all_balances, &requested_currency);
     let negative_balance_ceiling = common::decimal(&merchant, "negative_balance_ceiling")?;
     let next_kyb_review_at = common::opt_naive(&merchant, "next_kyb_review_at")?;

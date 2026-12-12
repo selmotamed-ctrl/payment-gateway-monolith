@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -92,6 +92,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("request body exceeds {0} bytes")]
     BodyTooLarge(usize),
+    #[error("BLOB_SHA256_MISMATCH: expected {0}")]
+    HashMismatch(String),
     #[error(
         "plaintext object-storage transport is refused for '{0}'; configure mTLS (https) or opt in explicitly"
     )]
@@ -227,6 +229,156 @@ impl FsBlobStore {
             None => hex::encode(Sha256::digest(data)),
         };
         Ok((data.len() as u64, sha256_hex))
+    }
+
+    /// Stream a source file into a blob with a fixed 64 KiB buffer, computing the SHA-256 and
+    /// never materialising the payload in memory. Used by the object-storage daemon for
+    /// multi-GB PUTs.
+    pub async fn put_file_with_sha256(
+        &self,
+        bucket: BucketTier,
+        rel_path: &str,
+        source: &Path,
+        known_sha256_hex: Option<&str>,
+    ) -> Result<(u64, String), StorageError> {
+        let target = self.resolve(bucket, rel_path)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let tmp_path = self
+            .root_dir
+            .join("tmp")
+            .join(format!("{}.part", Uuid::new_v4()));
+        let copied = async {
+            let mut input = fs::File::open(source).await?;
+            let mut output = tokio::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o640)
+                .open(&tmp_path)
+                .await?;
+            let mut hasher = Sha256::new();
+            let mut buffer = vec![0_u8; 64 * 1024];
+            let mut total = 0_u64;
+            loop {
+                let read = input.read(&mut buffer).await?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                output.write_all(&buffer[..read]).await?;
+                total += read as u64;
+            }
+            output.sync_all().await?;
+            Ok::<(u64, String), StorageError>((total, hex::encode(hasher.finalize())))
+        }
+        .await;
+        let (total, sha256_hex) = match copied {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = fs::remove_file(&tmp_path).await;
+                return Err(error);
+            }
+        };
+        if let Some(expected) = known_sha256_hex {
+            if expected != sha256_hex {
+                let _ = fs::remove_file(&tmp_path).await;
+                return Err(StorageError::HashMismatch(expected.to_owned()));
+            }
+        }
+        if let Err(error) = fs::rename(&tmp_path, &target).await {
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(error.into());
+        }
+        if let Some(parent) = target.parent() {
+            if let Ok(directory) = fs::File::open(parent).await {
+                let _ = directory.sync_all().await;
+            }
+        }
+        Ok((total, sha256_hex))
+    }
+
+    /// Verify a fully written spool file and publish it with a rename, without copying its bytes.
+    ///
+    /// The daemon spools an upload into [`Self::tmp_dir`] on the same filesystem as the target.
+    /// Hashing the spool is a read-only pass; the payload is then moved into place atomically, so
+    /// a multi-GB PUT is written once instead of twice.
+    pub async fn put_spooled_file_with_sha256(
+        &self,
+        bucket: BucketTier,
+        rel_path: &str,
+        source: &Path,
+        expected_sha256_hex: &str,
+    ) -> Result<(u64, String), StorageError> {
+        let mut input = fs::File::open(source).await?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let read = input.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let sha256_hex = hex::encode(hasher.finalize());
+        if sha256_hex != expected_sha256_hex {
+            let _ = fs::remove_file(source).await;
+            return Err(StorageError::HashMismatch(expected_sha256_hex.to_owned()));
+        }
+        self.publish_spooled_file(bucket, rel_path, source, &sha256_hex)
+            .await
+    }
+
+    /// Publish a spool file whose SHA-256 was computed while it was written.
+    ///
+    /// No second read is needed: the daemon hashed the bytes during the streaming spool and has
+    /// not published this random, `create_new` path to any other writer. The rename keeps the
+    /// write count at one payload size; the only extra work is the directory fsync.
+    pub async fn publish_spooled_file(
+        &self,
+        bucket: BucketTier,
+        rel_path: &str,
+        source: &Path,
+        sha256_hex: &str,
+    ) -> Result<(u64, String), StorageError> {
+        let tmp_dir = self.tmp_dir();
+        if !source.starts_with(&tmp_dir) {
+            return Err(StorageError::Traversal(source.display().to_string()));
+        }
+        let target = self.resolve(bucket, rel_path)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let total = fs::metadata(source).await?.len();
+        if let Err(error) = fs::rename(source, &target).await {
+            // The spool and vault are normally on one filesystem. If they are not, keep the
+            // original streaming-copy path (the caller cleans the spool up).
+            if error.raw_os_error() == Some(18) {
+                return self
+                    .put_file_with_sha256(bucket, rel_path, source, Some(sha256_hex))
+                    .await;
+            }
+            return Err(error.into());
+        }
+        // Best effort, as in `put_file_with_sha256`: the rename is already atomic, and a crash
+        // may lose the directory entry but never a partially written blob.
+        if let Some(parent) = target.parent() {
+            if let Ok(directory) = fs::File::open(parent).await {
+                let _ = directory.sync_all().await;
+            }
+        }
+        Ok((total, sha256_hex.to_owned()))
+    }
+
+    /// Directory used for daemon spool files (disk-backed, inside the vault root).
+    #[must_use]
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.root_dir.join("tmp")
+    }
+
+    /// Resolve a blob path for streaming readers (GET). The path is validated by `resolve`.
+    pub fn path_for(&self, bucket: BucketTier, rel_path: &str) -> Result<PathBuf, StorageError> {
+        self.resolve(bucket, rel_path)
     }
 
     fn resolve(&self, bucket: BucketTier, rel_path: &str) -> Result<PathBuf, StorageError> {
@@ -515,6 +667,40 @@ mod tests {
         assert!(sanitize_rel_path("").is_err());
         assert!(sanitize_rel_path(".").is_err());
         assert!(sanitize_rel_path("a/../../b").is_err());
+    }
+
+    #[tokio::test]
+    async fn spooled_put_publishes_by_rename_and_rejects_a_bad_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = FsBlobStore::new(dir.path()).await.expect("store");
+        let spool = store.tmp_dir().join("upload-test.part");
+        fs::create_dir_all(store.tmp_dir()).await.expect("tmp");
+        fs::write(&spool, b"hello").await.expect("spool");
+        let sha = hex::encode(Sha256::digest(b"hello"));
+        let (size, got) = store
+            .publish_spooled_file(BucketTier::Hot, "a/b.bin", &spool, &sha)
+            .await
+            .expect("publish");
+        assert_eq!(size, 5);
+        assert_eq!(got, sha);
+        assert!(!spool.exists(), "the spool is moved into the vault");
+        assert_eq!(
+            store
+                .read_bytes(BucketTier::Hot, "a/b.bin")
+                .await
+                .expect("read"),
+            b"hello"
+        );
+
+        let bad = store.tmp_dir().join("upload-bad.part");
+        fs::write(&bad, b"hello").await.expect("bad spool");
+        assert!(matches!(
+            store
+                .put_spooled_file_with_sha256(BucketTier::Hot, "a/c.bin", &bad, &"0".repeat(64))
+                .await,
+            Err(StorageError::HashMismatch(_))
+        ));
+        assert!(!bad.exists(), "a rejected spool is removed");
     }
 
     #[tokio::test]

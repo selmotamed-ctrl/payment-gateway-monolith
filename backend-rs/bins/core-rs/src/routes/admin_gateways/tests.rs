@@ -1602,6 +1602,41 @@ async fn routes_list_detail_and_health_reads() {
     assert!(summary["byStatus"].is_object());
     assert!(summary["byHealth"].is_object());
     assert!(summary["railGatewayPairs"].as_i64().unwrap_or(0) >= 2);
+    // The SQL effective-health CASE must reproduce the helper's counts exactly.
+    let total = summary["total"].as_i64().unwrap_or(-1);
+    let status_total: i64 = summary["byStatus"]
+        .as_object()
+        .map(|rows| rows.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(status_total, total);
+    let health_total: i64 = summary["byHealth"]
+        .as_object()
+        .map(|rows| rows.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(health_total, total);
+    let direct: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT effective, count(*)::bigint FROM (
+            SELECT CASE
+                WHEN health_override_state IS NOT NULL
+                     AND (health_override_expires_at IS NULL OR health_override_expires_at > now())
+                    THEN health_override_state::text
+                ELSE health_computed_state::text
+            END AS effective
+              FROM rail_routes
+        ) rows GROUP BY effective",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("effective health counts");
+    for (state_name, count) in direct {
+        assert_eq!(
+            summary["byHealth"][state_name.as_str()]
+                .as_i64()
+                .unwrap_or(0),
+            count,
+            "byHealth[{state_name}] must match the direct CASE count"
+        );
+    }
 
     let (status, missing) = call(super::route_health::detail(
         &state,
@@ -1622,6 +1657,32 @@ async fn routes_list_detail_and_health_reads() {
     .await;
     assert_eq!(status, 404);
     assert_eq!(missing_health["code"], "ROUTE_NOT_FOUND");
+
+    // The per-gateway health read batches samples and daily volumes for all its routes in one
+    // statement each; the per-route payload must still show the inserted sample.
+    let gateway_health = super::super::admin_extras::gateways::gateway_health(
+        &state,
+        &request(&format!("/internal/admin/gateways/{gateway}/health")),
+        None,
+    )
+    .await
+    .expect("gateway health");
+    let health_routes = gateway_health["routes"]
+        .as_array()
+        .expect("health routes array");
+    let active_health = health_routes
+        .iter()
+        .find(|entry| entry["routeId"] == active.to_string())
+        .expect("active route health");
+    let samples = active_health["samples"].as_array().expect("samples");
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0]["successes"], 8);
+    assert_eq!(samples[0]["definitiveFailures"], 2);
+    assert!(
+        gateway_health["summary"]["successRate24h"].is_number()
+            || gateway_health["summary"]["successRate24h"].is_string()
+    );
+    assert!(active_health["dailyVolume"].is_array());
 
     fx.cleanup().await;
 }
@@ -1801,6 +1862,33 @@ async fn commission_profiles_and_velocity_rules_reads() {
     assert!(summary["summary"]["total"].as_i64().unwrap_or(0) >= 1);
     assert!(summary["summary"]["pendingLifecycle"].as_i64().unwrap_or(0) >= 1);
     assert!(summary["summary"]["byCalcType"].is_object());
+    // The grouped summary must equal the direct counts and sums.
+    let summary = &summary["summary"];
+    let direct_profiles: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM commission_profiles")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("commission profiles");
+    assert_eq!(summary["total"], json!(direct_profiles));
+    let sum_groups = |key: &str| -> i64 {
+        summary[key]
+            .as_object()
+            .map(|groups| groups.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1)
+    };
+    assert_eq!(sum_groups("byCalcType"), direct_profiles);
+    assert_eq!(sum_groups("byRail"), direct_profiles);
+    let direct_pending: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM commission_profiles cp
+          WHERE EXISTS (SELECT 1 FROM approval_requests ar
+                         WHERE ar.subject_type = 'COMMISSION_PROFILE'
+                           AND ar.subject_id = cp.id::text
+                           AND ar.state IN ('DRAFT','PENDING_REVIEW'))",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("pending commission profiles");
+    assert_eq!(summary["pendingLifecycle"], json!(direct_pending));
 
     let (status, history) = call(super::pricing::commission_history(
         &state,
@@ -1863,6 +1951,26 @@ async fn commission_profiles_and_velocity_rules_reads() {
             .unwrap_or(0)
             >= 3600
     );
+    let summary = &summary["summary"];
+    let direct_rules: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM velocity_rules")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("velocity rules");
+    assert_eq!(summary["total"], json!(direct_rules));
+    let sum_groups = |key: &str| -> i64 {
+        summary[key]
+            .as_object()
+            .map(|groups| groups.values().filter_map(Value::as_i64).sum())
+            .unwrap_or(-1)
+    };
+    assert_eq!(sum_groups("byScopeType"), direct_rules);
+    assert_eq!(sum_groups("byAction"), direct_rules);
+    let direct_longest: i64 =
+        sqlx::query_scalar("SELECT COALESCE(max(window_seconds), 0)::bigint FROM velocity_rules")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("longest velocity window");
+    assert_eq!(summary["longestWindowSeconds"], json!(direct_longest));
 
     let (status, history) = call(super::pricing::velocity_history(
         &state,
@@ -2021,6 +2129,21 @@ async fn gateway_inquiries_list_summary_and_detail() {
     assert!(summary["scheduled"].as_i64().unwrap_or(0) >= 1);
     assert!(summary["overdue"].as_i64().unwrap_or(0) >= 1);
     assert!(summary["byStatus"]["SCHEDULED"].as_i64().unwrap_or(0) >= 1);
+    // The merged summary statement: the status groups must sum to the total and the overdue
+    // scalar must equal the direct count.
+    let status_total: i64 = summary["byStatus"]
+        .as_object()
+        .map(|groups| groups.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(summary["total"].as_i64(), Some(status_total));
+    let direct_overdue: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM gateway_inquiry_schedules
+          WHERE status IN ('SCHEDULED','RETRYING') AND next_run_at <= now()",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("overdue schedules");
+    assert_eq!(summary["overdue"].as_i64(), Some(direct_overdue));
 
     let (status, detail) = call(super::inquiries::detail(
         &state,

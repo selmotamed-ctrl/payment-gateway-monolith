@@ -74,16 +74,31 @@ async fn journal_entry_summary(
     let since_window = now - chrono::Duration::days(UNBALANCED_WINDOW_DAYS);
     let pool = crate::routes::common::read_pool(&state.pools.main, consistency).await;
 
-    let total_entries: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_entries")
-        .fetch_one(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let entries_24h: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM journal_entries WHERE created_at >= $1")
-            .bind(since_24h.naive_utc())
-            .fetch_one(pool)
-            .await
-            .map_err(sqlx_error)?;
+    // One statement for the three journal-entry scalars; the 24 h volume distribution follows.
+    let scalars = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM journal_entries) AS total_entries,
+            (SELECT count(*)::bigint FROM journal_entries WHERE created_at >= $1) AS entries_24h,
+            (SELECT count(*)::bigint
+               FROM journal_entries je
+               LEFT JOIN (
+                 SELECT entry_id,
+                        SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE -amount END) AS diff
+                   FROM journal_lines
+                  WHERE created_at >= $2
+                  GROUP BY entry_id
+               ) l ON l.entry_id = je.id
+              WHERE je.created_at >= $2
+                AND (l.entry_id IS NULL OR l.diff <> 0)) AS unbalanced",
+    )
+    .bind(since_24h.naive_utc())
+    .bind(since_window.naive_utc())
+    .fetch_one(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let total_entries: i64 = scalars.try_get("total_entries").map_err(sqlx_error)?;
+    let entries_24h: i64 = scalars.try_get("entries_24h").map_err(sqlx_error)?;
+    let unbalanced: i64 = scalars.try_get("unbalanced").map_err(sqlx_error)?;
     let volume_rows = sqlx::query(
         "SELECT g.currency::text AS currency, SUM(jl.amount)::text AS total
          FROM journal_lines jl
@@ -103,23 +118,6 @@ async fn journal_entry_summary(
             "total": money4_text(Some(total.as_str())),
         }));
     }
-    let unbalanced: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint AS count
-         FROM journal_entries je
-         LEFT JOIN (
-           SELECT entry_id, SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE -amount END) AS diff
-           FROM journal_lines
-           WHERE created_at >= $1
-           GROUP BY entry_id
-         ) l ON l.entry_id = je.id
-         WHERE je.created_at >= $1
-           AND (l.entry_id IS NULL OR l.diff <> 0)",
-    )
-    .bind(since_window.naive_utc())
-    .fetch_one(pool)
-    .await
-    .map_err(sqlx_error)?;
-
     Ok(json!({
         "totalEntries": total_entries,
         "entries24h": entries_24h,

@@ -832,8 +832,9 @@ impl RailEngine {
                 (None, Some(public_outputs), Some(state))
             } else {
                 let ciphertext = if let Some(vault) = &self.vault {
-                    let plaintext =
-                        serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned());
+                    let plaintext = serde_json::to_string(&state).map_err(|error| {
+                        EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error.to_string())
+                    })?;
                     Some(vault.seal(&plaintext, "attempt-context").map_err(|error| {
                         EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error)
                     })?)
@@ -1942,7 +1943,9 @@ impl RailEngine {
             state.insert(TRUSTED_SUCCESS_OBSERVED.to_owned(), Value::Bool(true));
         }
         let ciphertext = if let Some(vault) = &self.vault {
-            let plaintext = serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned());
+            let plaintext = serde_json::to_string(&state).map_err(|error| {
+                EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error.to_string())
+            })?;
             Some(
                 vault
                     .seal(&plaintext, "attempt-context")
@@ -2050,7 +2053,9 @@ impl RailEngine {
         network_reference: Option<&str>,
     ) -> Result<(), EngineError> {
         let ciphertext = if let Some(vault) = &self.vault {
-            let plaintext = serde_json::to_string(state).unwrap_or_else(|_| "{}".to_owned());
+            let plaintext = serde_json::to_string(state).map_err(|error| {
+                EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error.to_string())
+            })?;
             Some(
                 vault
                     .seal(&plaintext, "attempt-context")
