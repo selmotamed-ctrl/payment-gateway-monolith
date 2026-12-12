@@ -17,40 +17,44 @@ export type UserSummary = {
 type Translate = (key: string) => string;
 
 /**
- * The summary cards mirror the table filters exactly. Suspended and disabled are distinct
- * statuses: a disabled system account must never appear as a suspended operator.
+ * Headline counts for the directory: who can sign in and what is waiting on a person.
+ * `invited` and `activationPending` deliberately overlap (an accepted invitation is still an
+ * invited account until a second checker activates it), so they are never summed as states.
  */
-export const userMetricItems = (data: UserSummary, t: Translate): MetricItem[] => [
-    { key: "total", label: t("Admin users"), value: String(data.total) },
-    { key: "active", label: t("Active"), value: String(data.active), badge: t("Active"), badgeTone: "success" },
-    {
-        key: "invited",
-        label: t("Invited"),
-        value: String(data.invited),
-        badge: data.invited > 0 ? t("Watch") : t("Clear"),
-        badgeTone: data.invited > 0 ? "warning" : "success",
-    },
+export const userPrimaryMetricItems = (data: UserSummary, t: Translate): MetricItem[] => [
+    { key: "total", label: t("Total"), value: String(data.total) },
+    { key: "active", label: t("Active"), value: String(data.active) },
+    { key: "invited", label: t("Invited"), value: String(data.invited) },
     {
         key: "activation",
         label: t("Activation pending"),
         value: String(data.activationPending),
-        badge: data.activationPending > 0 ? t("Watch") : t("Clear"),
-        badgeTone: data.activationPending > 0 ? "warning" : "success",
     },
+];
+
+/**
+ * Supporting totals. Suspended/disabled are separate statuses; a disabled system account must
+ * never be presented as a suspended operator. Tone is text/dot emphasis, not a tinted row.
+ */
+export const userSecondaryMetricItems = (data: UserSummary, t: Translate): MetricItem[] => [
     {
         key: "suspended",
         label: t("Suspended"),
         value: String(data.suspended),
-        badge: data.suspended > 0 ? t("Critical") : t("Clear"),
-        badgeTone: data.suspended > 0 ? "danger" : "success",
+        tone: data.suspended > 0 ? "danger" : "neutral",
     },
     {
         key: "disabled",
         label: t("Disabled"),
         value: String(data.disabled),
-        badge: data.disabled > 0 ? t("Watch") : t("Clear"),
-        badgeTone: data.disabled > 0 ? "warning" : "success",
+        tone: data.disabled > 0 ? "warning" : "neutral",
     },
     { key: "makers", label: t("Makers"), value: String(data.makers) },
     { key: "checkers", label: t("Checkers"), value: String(data.checkers) },
+];
+
+/** Flat list kept for callers that still render one strip. */
+export const userMetricItems = (data: UserSummary, t: Translate): MetricItem[] => [
+    ...userPrimaryMetricItems(data, t),
+    ...userSecondaryMetricItems(data, t),
 ];

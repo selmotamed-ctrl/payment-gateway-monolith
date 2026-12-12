@@ -70,10 +70,16 @@
 .pg-card {
   background: var(--pg-bg-surface);
   border: 1px solid var(--pg-border-subtle);
-  border-radius: var(--pg-radius-md);
+  border-radius: var(--pg-radius-lg);
   box-shadow: var(--pg-shadow-xs);
   overflow: hidden;
   min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .pg-card {
+    border-radius: var(--pg-radius-md);
+  }
 }
 
 .pg-card__header {

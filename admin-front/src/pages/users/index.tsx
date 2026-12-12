@@ -4,7 +4,7 @@ import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { areChecklistsVisible } from "@/constants/env";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton, PgCheckbox, PgAutocomplete, PgTextField, PgStack, PgAuthorityMatrix} from "@pg/ui";
+import {PgAlert, PgButton, PgCheckbox, PgAutocomplete, PgTextField, PgStack, PgAuthorityMatrix, PgIcon, PgMetricStrip, PgMenu} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -38,14 +38,13 @@ import {
     type UserAccessCapabilities,
     type UserAccessDraft,
 } from "@/components/users/userAccess";
-import { userMetricItems, type UserSummary } from "@/pages/users/metrics";
+import { userPrimaryMetricItems, userSecondaryMetricItems, type UserSummary } from "@/pages/users/metrics";
 import { loadRoles, authorityCatalog, type Role, type AuthorityCatalog } from "@/api/roles";
 import { localizeAuthorityCatalog } from "@/constants/i18n/roles";
 
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import {FormChecklist} from "@pg/ui";
-import {SummaryExportCard} from "@pg/ui";
 import {MetaPill} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
 type UserRow = {
@@ -174,6 +173,7 @@ const UsersPage = dc(() => {
     const userExportChecklist = ref<Record<string, boolean>>({});
     const userExportChecklistComplete = computed(() => !showChecklists || USER_EXPORT_CHECKS.every((check) => userExportChecklist.value[check.key] === true));
     const summaryExportLoading = ref(false);
+    const summaryExportOpen = ref(false);
     const summaryExportChecklist = ref<Record<string, boolean>>({});
     const selectedUsers = ref<Record<string, UserRow>>({});
     const bulkOpen = ref(false);
@@ -386,6 +386,7 @@ const UsersPage = dc(() => {
                 ["total", snapshot.total],
                 ["active", snapshot.active],
                 ["invited", snapshot.invited],
+                ["activation_pending", snapshot.activationPending],
                 ["suspended", snapshot.suspended],
                 ["disabled", snapshot.disabled],
                 ["makers", snapshot.makers],
@@ -400,6 +401,8 @@ const UsersPage = dc(() => {
                 lines,
             });
             showSnackBar({ type: "success", message: t("Admin user summary exported") });
+            summaryExportOpen.value = false;
+            summaryExportChecklist.value = {};
         } catch (error) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(error) });
         } finally {
@@ -407,8 +410,11 @@ const UsersPage = dc(() => {
         }
     };
 
-    const metricItems = computed<MetricItem[]>(() =>
-        summary.value ? userMetricItems(summary.value, t) : [],
+    const primaryMetricItems = computed<MetricItem[]>(() =>
+        summary.value ? userPrimaryMetricItems(summary.value, t) : [],
+    );
+    const secondaryMetricItems = computed<MetricItem[]>(() =>
+        summary.value ? userSecondaryMetricItems(summary.value, t) : [],
     );
 
     const onFiltersChanged = (key: string, value: unknown) => {
@@ -900,53 +906,71 @@ const UsersPage = dc(() => {
     return () => (
         <ScreenContainer>
             <PgStack gap="lg">
-                <PageHeader title={t("Admin Users")} subtitle={t("Platform operators, makers, checkers, and access posture.")}>
-                        <ThemedView style={{ flexDirection: "row", gap: "8px", flexWrap: "wrap" }}>
-                            <PgButton variant="tonal" prependIcon="mdi-refresh" onClick={refreshAll}>{t("Refresh")}</PgButton>
-                            <PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => { userExportChecklist.value = {}; userExportOpen.value = true; }}>{t("Export Excel")}</PgButton>
+                <PageHeader title={t("Admin users")} subtitle={t("Who can sign in and what needs review.")}>
+                        <ThemedView style={{ flexDirection: "row", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                            <PgButton variant="text" icon="mdi-refresh" ariaLabel={t("Refresh")} onClick={refreshAll} />
+                            <PgMenu>
+                                {{
+                                    activator: () => (
+                                        <PgButton variant="tonal" prependIcon="mdi-download">{t("Export")}</PgButton>
+                                    ),
+                                    default: () => (
+                                        <div class="pg-menu-list" role="group" aria-label={t("Export")}>
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                class="pg-menu-item"
+                                                onClick={() => { summaryExportChecklist.value = {}; summaryExportOpen.value = true; }}
+                                            >
+                                                {t("Export summary")}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                class="pg-menu-item"
+                                                onClick={() => { userExportChecklist.value = {}; userExportOpen.value = true; }}
+                                            >
+                                                {t("Export records")}
+                                            </button>
+                                        </div>
+                                    ),
+                                }}
+                            </PgMenu>
                             {canManageList.value && (
                                 <PgButton color="primary" variant="flat" prependIcon="mdi-account-plus-outline" onClick={() => void openCreate()}>{t("Invite user")}</PgButton>
                             )}
                         </ThemedView>
                 </PageHeader>
 
-                <PgAlert tone="info">
-                    {t("Role, authority, maker/checker and MFA-disable changes require a different checker. Restrictive status changes and enabling MFA apply immediately.")}
-                </PgAlert>
+                {summary.value && (
+                    <ThemedView style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                        <PgMetricStrip items={primaryMetricItems.value} ariaLabel={t("User counts")} />
+                        <PgMetricStrip variant="supporting" items={secondaryMetricItems.value} ariaLabel={t("Supporting user totals")} />
+                    </ThemedView>
+                )}
+
+                <ThemedView class="users-policy users-policy--wide" style={{ display: "flex", alignItems: "flex-start", gap: "8px", maxWidth: "92ch" }}>
+                    <PgIcon icon="mdi-shield-check-outline" size={18} style={{ flex: "0 0 auto", marginTop: "2px", color: "var(--pg-ink-muted)" }} />
+                    <ThemedText style={{ fontSize: "13px", lineHeight: 1.55, color: "var(--pg-ink-secondary)" }}>
+                        {t("Role, authority, maker/checker and MFA-disable changes require a different checker. Restrictive status changes and enabling MFA apply immediately.")}
+                    </ThemedText>
+                </ThemedView>
+                <details class="users-policy users-policy--narrow">
+                    <summary>
+                        <PgIcon icon="mdi-shield-check-outline" size={16} />
+                        <span>{t("Access rules")}</span>
+                    </summary>
+                    <ThemedText style={{ fontSize: "13px", lineHeight: 1.55, color: "var(--pg-ink-secondary)" }}>
+                        {t("Role, authority, maker/checker and MFA-disable changes require a different checker. Restrictive status changes and enabling MFA apply immediately.")}
+                    </ThemedText>
+                </details>
 
                 {roleFilterId.value ? (
-                    <PgAlert tone="info">
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                            <span>{t("Filtered by role")}: <strong>{roleFilterLabel.value}</strong></span>
-                            <PgButton size="sm" variant="tonal" onClick={clearRoleFilter}>{t("Clear filter")}</PgButton>
-                        </div>
-                    </PgAlert>
+                    <ThemedView style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "13px" }}>
+                        <span>{t("Filtered by role")}: <strong>{roleFilterLabel.value}</strong></span>
+                        <PgButton size="sm" variant="text" onClick={clearRoleFilter}>{t("Clear filter")}</PgButton>
+                    </ThemedView>
                 ) : null}
-
-                {summary.value && (
-                    <SummaryExportCard
-                        title={t("Access governance")}
-                        metrics={metricItems.value}
-                        exportLoading={summaryExportLoading.value}
-                        exportDisabled={!summaryExportChecklistComplete.value}
-                        onExport={() => void exportSummary()}
-                    >
-                        <FormChecklist
-                            checks={[...SUMMARY_EXPORT_CHECKS]}
-                            modelValue={summaryExportChecklist.value}
-                            onUpdate:modelValue={(value: Record<string, boolean>) => (summaryExportChecklist.value = value)}
-                            show={showChecklists}
-                            title={t("Summary export checklist")}
-                            complete={summaryExportChecklistComplete.value}
-                            incompleteMessage={t("Complete all summary export checklist items before exporting")}
-                        />
-                        <ThemedView style={{ flexDirection: "row", gap: "6px", flexWrap: "wrap" }}>
-                            {Object.entries(summary.value.byRole ?? {}).map(([role, count]) => (
-                                <MetaPill key={role} size="x-small" variant="tonal">{role.replaceAll("_", " ")}: {count}</MetaPill>
-                            ))}
-                        </ThemedView>
-                    </SummaryExportCard>
-                )}
 
                 {selectedCount.value > 0 && (
                     <ThemedView
@@ -970,7 +994,6 @@ const UsersPage = dc(() => {
                 )}
 
                 <ApiTable<UserRow>
-                    title={t("Internal users")}
                     url={urlsMap.adminUsers}
                     localSearch={false}
                     xlsx={false}
@@ -1026,16 +1049,44 @@ const UsersPage = dc(() => {
             </PgStack>
 
             <FormModal
+                modelValue={summaryExportOpen.value}
+                onUpdate:modelValue={(value: boolean) => {
+                    summaryExportOpen.value = value;
+                    if (!value) summaryExportChecklist.value = {};
+                }}
+                title={t("Export summary")}
+                size="md"
+                onSubmit={() => void exportSummary()}
+                submitLabel={t("Download summary XLSX")}
+                loading={summaryExportLoading.value}
+            >
+                <PgAlert tone="info">
+                    {t("A role and status summary for the current filter. This is a summary, not the user records export.")}
+                </PgAlert>
+                <FormChecklist
+                    checks={[...SUMMARY_EXPORT_CHECKS]}
+                    modelValue={summaryExportChecklist.value}
+                    onUpdate:modelValue={(value: Record<string, boolean>) => (summaryExportChecklist.value = value)}
+                    show={showChecklists}
+                    title={t("Summary export checklist")}
+                    complete={summaryExportChecklistComplete.value}
+                    incompleteMessage={t("Complete all summary export checklist items before exporting")}
+                />
+            </FormModal>
+            <FormModal
                 modelValue={userExportOpen.value}
-                onUpdate:modelValue={(value: boolean) => (userExportOpen.value = value)}
-                title={t("Export admin users")}
+                onUpdate:modelValue={(value: boolean) => {
+                    userExportOpen.value = value;
+                    if (!value) userExportChecklist.value = {};
+                }}
+                title={t("Export records")}
                 size="md"
                 onSubmit={() => void exportExcel()}
-                submitLabel={t("Export")}
+                submitLabel={t("Download records XLSX")}
                 loading={exportLoading.value}
             >
                 <PgAlert tone="warning">
-                    {t("The export includes user identities, phone numbers, roles and authority keys. Respect the approved scope.")}
+                    {t("The export includes user identities, phone numbers, roles and authority keys. It covers the current search and filters across all pages, not only the visible page.")}
                 </PgAlert>
                 <FormChecklist
                     checks={[...USER_EXPORT_CHECKS]}

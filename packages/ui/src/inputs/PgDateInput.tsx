@@ -38,6 +38,19 @@ import {
 export type { PgDateRange } from "../lib/date";
 export { toIsoDate } from "../lib/date";
 
+/**
+ * Caller `class`/`style` (and `data-*`) belong to the field shell, like every other input.
+ * Applying them to the inner trigger made `flex` sizing resolve against its height inside the
+ * shell's column flexbox (a 130px-tall date field in flex rows).
+ */
+const callerShellAttrs = (attrs: Record<string, any>): Record<string, any> => {
+    const shell: Record<string, any> = { class: attrs.class, style: attrs.style };
+    for (const key of Object.keys(attrs)) {
+        if (key.startsWith("data-")) shell[key] = attrs[key];
+    }
+    return shell;
+};
+
 const shiftMonth = (date: Date, delta: number): Date =>
     new Date(date.getFullYear(), date.getMonth() + delta, 1, 12, 0, 0, 0);
 
@@ -771,6 +784,7 @@ export const PgDateInput = dc(
 
         return () => (
             <PgFieldShell
+                {...callerShellAttrs(attrs)}
                 forId={fieldId}
                 label={props.label}
                 hint={props.hint}
@@ -789,11 +803,9 @@ export const PgDateInput = dc(
                         open.value ? "pg-control-box--focused" : "",
                         error.value ? "pg-control-box--error" : "",
                         props.disabled ? "pg-control-box--disabled" : "",
-                        attrs.class,
                     ]
                         .filter(Boolean)
                         .join(" ")}
-                    style={attrs.style}
                     onClick={() => {
                         if (open.value) (inputRef.value ?? triggerRef.value)?.focus?.();
                         else void openPanel();
@@ -977,7 +989,7 @@ export const PgDateInput = dc(
             sheet: { type: [Boolean, String], default: "auto" },
         },
         emits: ["update:modelValue", "change", "clear"],
-        inheritAttrs: true,
+        inheritAttrs: false,
     },
 );
 
@@ -1228,6 +1240,7 @@ export const PgDateRangeInput = dc(
 
         return () => (
             <PgFieldShell
+                {...callerShellAttrs(attrs)}
                 forId={fieldId}
                 label={props.label}
                 hint={props.hint}
@@ -1248,11 +1261,9 @@ export const PgDateRangeInput = dc(
                         open.value ? "pg-control-box--focused" : "",
                         error.value ? "pg-control-box--error" : "",
                         props.disabled ? "pg-control-box--disabled" : "",
-                        attrs.class,
                     ]
                         .filter(Boolean)
                         .join(" ")}
-                    style={attrs.style}
                     tabindex={props.disabled ? -1 : 0}
                     onClick={() => (open.value ? undefined : void openPanel())}
                     onKeydown={(event: KeyboardEvent) => {
@@ -1529,7 +1540,7 @@ export const PgDateRangeInput = dc(
             sheet: { type: [Boolean, String], default: "auto" },
         },
         emits: ["update:modelValue", "change", "apply", "clear"],
-        inheritAttrs: true,
+        inheritAttrs: false,
     },
 );
 

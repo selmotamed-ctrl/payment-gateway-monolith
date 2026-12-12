@@ -315,7 +315,7 @@
   gap: 16px;
   align-items: flex-start;
   flex-wrap: wrap;
-  padding-bottom: 18px;
+  padding-bottom: 0;
 }
 
 .pg-page-header__title-row {
@@ -326,20 +326,29 @@
 
 .pg-page-title {
   margin: 0;
-  font-size: 24px;
+  font-size: 1.875rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2667;
   letter-spacing: -0.02em;
   color: var(--pg-ink-primary);
 }
 
+@media (max-width: 640px) {
+  .pg-page-header { gap: 12px; }
+
+  .pg-page-title {
+    font-size: 1.5rem;
+    line-height: 1.3333;
+  }
+}
+
 .pg-page-subtitle {
   margin: 6px 0 0;
-  font-size: 13.5px;
+  font-size: 0.9375rem;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.6;
   color: var(--pg-ink-muted);
-  max-width: 78ch;
+  max-width: 68ch;
 }
 
 .pg-page-header__actions {

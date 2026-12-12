@@ -83,10 +83,21 @@ describe("PgMetricStrip", () => {
         unmount();
     });
 
-    it("keeps the 5-column rule for wide screens and collapses to 2/1 (CSS contract)", () => {
+    it("renders supporting totals as one quiet line", () => {
+        const { el, unmount } = mount(PgMetricStrip, { items: metricItems(4), variant: "supporting" });
+        const strip = el.querySelector(".pg-metric-strip") as HTMLElement;
+        expect(strip.classList.contains("pg-metric-strip--supporting")).toBe(true);
+        expect(el.querySelectorAll(".pg-metric-tile")).toHaveLength(4);
+        // The supporting plane carries no frame; labels and values stay readable.
+        expect(dataCss).toMatch(/\.pg-metric-strip--supporting\s*\{[\s\S]*?border:\s*0/);
+        expect(dataCss).toMatch(/\.pg-metric-strip--supporting \.pg-metric-value\s*\{[\s\S]*?font-size:\s*16px/);
+        unmount();
+    });
+
+    it("keeps the 5-column rule for wide screens and collapses to 2/2 on phone (CSS contract)", () => {
         expect(dataCss).toMatch(/@media \(min-width: 1280px\)[\s\S]*?data-cols="5"[\s\S]*?--pg-metric-cols: 5/);
         expect(dataCss).toMatch(/@media \(max-width: 1200px\)[\s\S]*?data-cols="4"[\s\S]*?--pg-metric-cols: 2/);
-        expect(dataCss).toMatch(/@media \(max-width: 640px\)[\s\S]*?--pg-metric-cols: 1/);
+        expect(dataCss).toMatch(/@media \(max-width: 640px\)[\s\S]*?--pg-metric-cols: 2/);
     });
 });
 

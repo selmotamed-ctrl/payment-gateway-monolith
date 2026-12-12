@@ -20,7 +20,9 @@ const nonEmpty = (values: string[] | null | undefined): string[] =>
 
 export const PerRailInstructionsBanner = dc(
     (props: PerRailInstructionsBannerProps) => {
-        const expanded = ref(true);
+        // Instructions are a reference, not the decision: start collapsed so the total, methods
+        // and the pay action stay in the first phone viewport.
+        const expanded = ref(false);
 
         const isArabic = computed(() => props.locale === "ar");
 

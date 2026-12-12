@@ -116,7 +116,7 @@ layout classes that existed before the migration.
 
 | Export | Notes |
 | :--- | :--- |
-| `PgMetricStrip` / `MetricStrip` / `MiniStats` | One rounded KPI surface with 1 px internal separators, square child cells and no exposed gray cells. |
+| `PgMetricStrip` / `MetricStrip` / `MiniStats` | One rounded KPI surface with 1 px internal separators, square child cells and no exposed gray cells. Pass `variant="supporting"` for a quiet one-line secondary-totals row (no frame, 16 px values) under the headline metrics. |
 | `PgMoneyText` / `MoneyDisplay` | Tabular 3-decimal LYD / 2-decimal USD, sign colouring. |
 | `PgMonoRef` / `MonoRef` | Monospace reference with one-click copy. |
 | `PgDescriptionList`, `PgField`, `PgFieldsSection`, `PgSectionFields` | Key/value detail surfaces with copy and help tooltips. |

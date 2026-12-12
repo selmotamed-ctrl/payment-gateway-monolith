@@ -6,7 +6,6 @@ import { dc } from "../../lib/dc";
 const branch = createIf as any;
 import { usePgUiConfig } from "../../lib/config";
 import { useLocale } from "../../lib/locale";
-import { useDisplay } from "../../lib/display";
 import { PgCard } from "../../layout/PgLayout";
 import { PgStateView } from "../../feedback/PgStateView";
 import { PgButton } from "../../actions/PgButton";
@@ -54,6 +53,8 @@ export type PgApiTableProps<T, RawData = any> = BaseTableProps<T> & {
     filters?: TableFilter[];
     filterValues?: FilterValues;
     filterTotal?: number;
+    /** Open the optional filter disclosure on first render (default closed). */
+    initialFiltersOpen?: boolean;
     onFilterChange?: (key: string, value: unknown) => void;
     onFilterClear?: () => void;
     localSearch?: boolean;
@@ -150,8 +151,7 @@ export const PgApiTable = dc(
     ) => {
         const config = usePgUiConfig();
         const { t } = useLocale();
-        const display = useDisplay();
-        const filterSurface = createTableFilterSurface(!display.mobile.value);
+        const filterSurface = createTableFilterSurface(props.initialFiltersOpen === true);
         provide(tableFilterSurfaceKey, filterSurface);
 
         const isModern = typeof props.fetcher === "function" || Boolean(props.endpoint);

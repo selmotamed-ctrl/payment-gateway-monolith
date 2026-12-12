@@ -253,7 +253,7 @@
 | `backend-rs/crates/pg-mtls/src/crl.rs` | 416 | 5 |
 | `backend-rs/crates/pg-mtls/src/lib.rs` | 459 | 4 |
 | `backend-rs/crates/pg-mtls/src/reload.rs` | 1408 | 7 |
-| `backend-rs/crates/pg-objstore/src/blob_store.rs` | 531 | 3 |
+| `backend-rs/crates/pg-objstore/src/blob_store.rs` | 550 | 4 |
 | `backend-rs/crates/pg-objstore/src/pgos1.rs` | 514 | 7 |
 | `backend-rs/crates/pg-objstore/src/remote.rs` | 511 | 3 |
 | `backend-rs/crates/pg-objstore/src/sdk.rs` | 620 | 4 |
@@ -379,7 +379,7 @@
 | `backend-rs/crates/pg-workers/src/platform_workers/gateway_health.rs` | 2215 | 13 |
 | `backend-rs/crates/pg-workers/src/platform_workers/ledger.rs` | 1151 | 13 |
 | `backend-rs/crates/pg-workers/src/platform_workers/mod.rs` | 213 | 2 |
-| `backend-rs/crates/pg-workers/src/platform_workers/object_storage.rs` | 1547 | 9 |
+| `backend-rs/crates/pg-workers/src/platform_workers/object_storage.rs` | 1603 | 10 |
 | `backend-rs/crates/pg-workers/src/policy_registry.rs` | 1056 | 11 |
 | `backend-rs/crates/pg-workers/src/poll.rs` | 934 | 10 |
 | `backend-rs/crates/pg-workers/src/remaining_workers/consistency_audit.rs` | 295 | 2 |
@@ -399,13 +399,13 @@
 | `backend-rs/bins/admin-edge/src/access_log.rs` | 676 | 13 |
 | `backend-rs/bins/admin-edge/src/auth.rs` | 442 | 6 |
 | `backend-rs/bins/admin-edge/src/client.rs` | 435 | 2 |
-| `backend-rs/bins/admin-edge/src/config.rs` | 408 | 5 |
+| `backend-rs/bins/admin-edge/src/config.rs` | 422 | 5 |
 | `backend-rs/bins/admin-edge/src/contract.rs` | 3309 | 13 |
 | `backend-rs/bins/admin-edge/src/contract_tests.rs` | 820 | 7 |
 | `backend-rs/bins/admin-edge/src/cron.rs` | 151 | 2 |
 | `backend-rs/bins/admin-edge/src/dispatch.rs` | 2646 | 6 |
 | `backend-rs/bins/admin-edge/src/error.rs` | 277 | 3 |
-| `backend-rs/bins/admin-edge/src/limits.rs` | 308 | 3 |
+| `backend-rs/bins/admin-edge/src/limits.rs` | 436 | 4 |
 | `backend-rs/bins/admin-edge/src/metrics.rs` | 148 | 4 |
 | `backend-rs/bins/admin-edge/src/routes.rs` | 2654 | 7 |
 | `backend-rs/bins/admin-edge/src/sandbox.rs` | 274 | 4 |
@@ -413,15 +413,15 @@
 | `backend-rs/bins/admin-edge/src/upload.rs` | 524 | 8 |
 | `backend-rs/bins/backup-daemon-rs/src/artifacts.rs` | 1026 | 4 |
 | `backend-rs/bins/backup-daemon-rs/src/command_runner.rs` | 313 | 3 |
-| `backend-rs/bins/backup-daemon-rs/src/config.rs` | 1005 | 6 |
+| `backend-rs/bins/backup-daemon-rs/src/config.rs` | 1035 | 7 |
 | `backend-rs/bins/backup-daemon-rs/src/cron.rs` | 315 | 1 |
 | `backend-rs/bins/backup-daemon-rs/src/crypto.rs` | 653 | 2 |
 | `backend-rs/bins/backup-daemon-rs/src/drill.rs` | 1485 | 2 |
-| `backend-rs/bins/backup-daemon-rs/src/engine/alternate.rs` | 1396 | 16 |
+| `backend-rs/bins/backup-daemon-rs/src/engine/alternate.rs` | 1419 | 16 |
 | `backend-rs/bins/backup-daemon-rs/src/engine/barman.rs` | 1036 | 14 |
-| `backend-rs/bins/backup-daemon-rs/src/engine/pg_native.rs` | 1655 | 4 |
-| `backend-rs/bins/backup-daemon-rs/src/engine/wal_g.rs` | 1273 | 22 |
-| `backend-rs/bins/backup-daemon-rs/src/engine.rs` | 1171 | 6 |
+| `backend-rs/bins/backup-daemon-rs/src/engine/pg_native.rs` | 1681 | 4 |
+| `backend-rs/bins/backup-daemon-rs/src/engine/wal_g.rs` | 1289 | 22 |
+| `backend-rs/bins/backup-daemon-rs/src/engine.rs` | 1305 | 7 |
 | `backend-rs/bins/backup-daemon-rs/src/instance_lock.rs` | 328 | 1 |
 | `backend-rs/bins/backup-daemon-rs/src/job_queue.rs` | 451 | 2 |
 | `backend-rs/bins/backup-daemon-rs/src/metrics.rs` | 858 | 8 |
@@ -487,7 +487,7 @@
 | `backend-rs/bins/core-rs/src/health.rs` | 212 | 2 |
 | `backend-rs/bins/core-rs/src/http.rs` | 822 | 14 |
 | `backend-rs/bins/core-rs/src/logging.rs` | 547 | 6 |
-| `backend-rs/bins/core-rs/src/main.rs` | 909 | 6 |
+| `backend-rs/bins/core-rs/src/main.rs` | 922 | 6 |
 | `backend-rs/bins/core-rs/src/migrate/auditlog.rs` | 1392 | 11 |
 | `backend-rs/bins/core-rs/src/migrate/checksum.rs` | 184 | 5 |
 | `backend-rs/bins/core-rs/src/migrate/deploy.rs` | 1036 | 3 |
@@ -518,7 +518,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_commerce.rs` | 453 | 4 |
 | `backend-rs/bins/core-rs/src/routes/admin_evolution.rs` | 2732 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_extras/tests.rs` | 995 | 12 |
-| `backend-rs/bins/core-rs/src/routes/admin_extras/writes.rs` | 2322 | 7 |
+| `backend-rs/bins/core-rs/src/routes/admin_extras/writes.rs` | 2373 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_gateways/tests.rs` | 2048 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_ledger/support.rs` | 843 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_ledger/writes.rs` | 1191 | 7 |
@@ -543,12 +543,12 @@
 | `backend-rs/bins/core-rs/src/routes/admin_system/dashboard.rs` | 555 | 1 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/helpers.rs` | 688 | 10 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/roles.rs` | 1450 | 2 |
-| `backend-rs/bins/core-rs/src/routes/admin_system/settings.rs` | 1021 | 3 |
+| `backend-rs/bins/core-rs/src/routes/admin_system/settings.rs` | 1069 | 3 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/storage.rs` | 1123 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/system.rs` | 904 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/users.rs` | 1343 | 4 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/writes.rs` | 998 | 4 |
-| `backend-rs/bins/core-rs/src/routes/admin_system.rs` | 975 | 10 |
+| `backend-rs/bins/core-rs/src/routes/admin_system.rs` | 989 | 10 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml.rs` | 10018 | 30 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml_context.rs` | 916 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/catalog.rs` | 9321 | 22 |
@@ -662,7 +662,7 @@
 | `backend-rs/bins/core-rs/src/workers.rs` | 192 | 2 |
 | `backend-rs/bins/core-rs/tests/admin_ledger.rs` | 1071 | 10 |
 | `backend-rs/bins/core-rs/tests/evolution_e2e.rs` | 898 | 5 |
-| `backend-rs/bins/core-rs/tests/inventory_parity.rs` | 196 | 2 |
+| `backend-rs/bins/core-rs/tests/inventory_parity.rs` | 209 | 2 |
 | `backend-rs/bins/core-rs/tests/migrate_pg.rs` | 452 | 6 |
 | `backend-rs/bins/core-rs/tests/report_transcripts.rs` | 286 | 7 |
 | `backend-rs/bins/core-rs/tests/seed_base_db.rs` | 441 | 2 |
@@ -810,7 +810,7 @@
 | `admin-front/src/components/builders/model/maintenanceWindows.ts` | 120 | 1 |
 | `admin-front/src/components/builders/model/parserConfig.ts` | 234 | 1 |
 | `admin-front/src/components/builders/model/routeScope.ts` | 100 | 3 |
-| `admin-front/src/components/builders/model/settingsSchemas.ts` | 1482 | 4 |
+| `admin-front/src/components/builders/model/settingsSchemas.ts` | 1518 | 4 |
 | `admin-front/src/components/guide/markdownRefs.ts` | 236 | 1 |
 | `admin-front/src/components/guide/widgets/engine/crypto.ts` | 137 | 1 |
 | `admin-front/src/components/guide/widgets/engine/ledger.ts` | 301 | 3 |
@@ -1003,4 +1003,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **997**
-- Total literal test declarations: **6523**
+- Total literal test declarations: **6528**

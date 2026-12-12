@@ -1,8 +1,7 @@
 import { dc } from "@/utils/dc";
 import { useLocale } from "@/utils/vael-compat";
-import {PgIcon} from "@pg/ui";
-import {ThemedText} from "@pg/ui";
-import {MetaPill, SurfaceCard} from "@pg/ui";
+import { PgIcon } from "@pg/ui";
+import { ThemedText } from "@pg/ui";
 import type { RailDescriptor } from "@/components/renderers/types";
 
 export type RailCardsProps = {
@@ -31,51 +30,64 @@ const collectionModeIcon = (mode: string): string => {
     }
 };
 
+/** Human words for the collection mode; never expose the raw enum on the payer surface. */
+const collectionModeLabel = (mode: string): string => {
+    switch (mode) {
+        case "OTP_PULL":
+            return "One-time code";
+        case "REDIRECT":
+            return "Redirect";
+        case "EMBEDDED":
+            return "Embedded card";
+        case "QR_DISPLAY":
+            return "QR code";
+        case "PAY_CODE":
+            return "Payment code";
+        case "PUSH_APPROVAL":
+            return "App approval";
+        case "DEEP_LINK":
+            return "Deep link";
+        default:
+            return "Pay directly";
+    }
+};
+
+/**
+ * One decision: which method to use. The whole row activates the option and carries radio
+ * semantics, so the selected state has both the ring and the radio indicator (never colour alone).
+ */
 export const RailCards = dc(
     (props: RailCardsProps) => {
         const { t, current } = useLocale();
 
         return () => (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
+            <div class="pg-rail-choice" style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%", minWidth: 0 }}>
                 <ThemedText type="defaultSemiBold" style={{ color: "var(--pg-ink-primary)" }}>
                     {t("Choose Payment Method")}
                 </ThemedText>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
+                <div role="radiogroup" aria-label={t("Choose Payment Method")} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     {(props.rails ?? []).map((rail) => {
                         const selected = rail.code === props.selectedCode;
                         const title =
                             current.value === "ar" ? rail.displayNameAr || rail.displayNameEn : rail.displayNameEn || rail.displayNameAr;
                         return (
-                            <SurfaceCard
+                            <button
                                 key={rail.code}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected ? "true" : "false"}
+                                class={["pg-rail-choice__row", selected ? "pg-rail-choice__row--selected" : ""].filter(Boolean).join(" ")}
                                 onClick={() => props.onSelect(rail)}
-                                color={selected ? "info" : ""}
-                                bodyPadding="12px"
-                                bodyGap="6px"
-                                style={{
-                                    minWidth: "160px",
-                                    flex: "1 1 160px",
-                                }}
                             >
-                                <PgIcon
-                                    icon={collectionModeIcon(rail.collectionMode)}
-                                    size={24}
-                                    style={{
-                                        color: selected
-                                            ? "var(--pg-status-info-text)"
-                                            : "var(--pg-ink-secondary)",
-                                    }}
-                                />
-                                <ThemedText
-                                    type="defaultSemiBold"
-                                    style={{ fontSize: "14px", color: "var(--pg-ink-primary)" }}
-                                >
-                                    {title}
-                                </ThemedText>
-                                <MetaPill size="x-small" variant="tonal">
-                                    {rail.collectionMode}
-                                </MetaPill>
-                            </SurfaceCard>
+                                <span class="pg-rail-choice__icon" aria-hidden="true">
+                                    <PgIcon icon={collectionModeIcon(rail.collectionMode)} size={22} />
+                                </span>
+                                <span class="pg-rail-choice__body">
+                                    <span class="pg-rail-choice__name">{title}</span>
+                                    <span class="pg-rail-choice__meta">{t(collectionModeLabel(rail.collectionMode))}</span>
+                                </span>
+                                <span class="pg-rail-choice__radio" aria-hidden="true" />
+                            </button>
                         );
                     })}
                 </div>

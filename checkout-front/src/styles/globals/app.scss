@@ -407,3 +407,95 @@ html {
         padding: 16px 12px 48px;
     }
 }
+
+/* === Payer method choice — one decision at a time ========================= */
+.pg-rail-choice__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 14px;
+  border: 1px solid var(--pg-border-subtle);
+  border-radius: var(--pg-radius-md);
+  background: var(--pg-bg-surface);
+  color: var(--pg-ink-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pg-rail-choice__row:hover {
+  background: var(--pg-bg-surface-hover);
+  border-color: var(--pg-border-strong);
+}
+
+.pg-rail-choice__row:focus-visible {
+  outline: 2px solid var(--pg-border-focus);
+  outline-offset: 2px;
+}
+
+.pg-rail-choice__row--selected {
+  background: var(--pg-bg-surface-active);
+  border-color: var(--pg-accent-primary);
+  box-shadow: inset 0 0 0 1px var(--pg-accent-primary);
+}
+
+.pg-rail-choice__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: var(--pg-radius-sm);
+  background: var(--pg-bg-surface-subtle);
+  color: var(--pg-ink-secondary);
+}
+
+.pg-rail-choice__row--selected .pg-rail-choice__icon {
+  background: var(--pg-accent-brand-soft);
+  color: var(--pg-accent-primary);
+}
+
+.pg-rail-choice__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.pg-rail-choice__name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--pg-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.pg-rail-choice__meta {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--pg-ink-muted);
+}
+
+.pg-rail-choice__radio {
+  position: relative;
+  flex: 0 0 auto;
+  inline-size: 20px;
+  block-size: 20px;
+  border: 2px solid var(--pg-border-strong);
+  border-radius: 50%;
+}
+
+.pg-rail-choice__row--selected .pg-rail-choice__radio {
+  border-color: var(--pg-accent-primary);
+}
+
+.pg-rail-choice__row--selected .pg-rail-choice__radio::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--pg-accent-primary);
+}

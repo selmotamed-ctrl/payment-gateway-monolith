@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { userMetricItems, type UserSummary } from "@/pages/users/metrics";
+import {
+    userMetricItems,
+    userPrimaryMetricItems,
+    userSecondaryMetricItems,
+    type UserSummary,
+} from "@/pages/users/metrics";
 
 const summary: UserSummary = {
     total: 29,
@@ -17,24 +22,37 @@ const summary: UserSummary = {
 
 const t = (key: string) => key;
 
-describe("admin user summary cards", () => {
-    it("shows suspended and disabled as separate, filter-matching counts", () => {
-        const items = userMetricItems(summary, t);
+describe("admin user summary groups", () => {
+    it("puts the four headline counts first and keeps invited/activation distinct", () => {
+        const items = userPrimaryMetricItems(summary, t);
+        expect(items.map((item) => item.key)).toEqual(["total", "active", "invited", "activation"]);
+        expect(items.find((item) => item.key === "total")?.value).toBe("29");
+        expect(items.find((item) => item.key === "activation")).toMatchObject({
+            label: "Activation pending",
+            value: "2",
+        });
+        // No repeated Watch/Clear chips on the headline plane.
+        expect(items.every((item) => !item.badge)).toBe(true);
+    });
+
+    it("keeps suspended and disabled as separate, filter-matching supporting totals", () => {
+        const items = userSecondaryMetricItems(summary, t);
+        expect(items.map((item) => item.key)).toEqual(["suspended", "disabled", "makers", "checkers"]);
         expect(items.find((item) => item.key === "suspended")).toMatchObject({
             label: "Suspended",
             value: "0",
-            badgeTone: "success",
+            tone: "neutral",
         });
         expect(items.find((item) => item.key === "disabled")).toMatchObject({
             label: "Disabled",
             value: "1",
-            badgeTone: "warning",
+            tone: "warning",
         });
+        expect(items.find((item) => item.key === "makers")?.value).toBe("17");
     });
 
-    it("keeps the total and maker/checker coverage", () => {
-        const items = userMetricItems(summary, t);
-        expect(items.map((item) => item.key)).toEqual([
+    it("keeps the flat compatibility list in primary-then-supporting order", () => {
+        expect(userMetricItems(summary, t).map((item) => item.key)).toEqual([
             "total",
             "active",
             "invited",
@@ -44,12 +62,5 @@ describe("admin user summary cards", () => {
             "makers",
             "checkers",
         ]);
-        expect(items.find((item) => item.key === "activation")).toMatchObject({
-            label: "Activation pending",
-            value: "2",
-            badgeTone: "warning",
-        });
-        expect(items.find((item) => item.key === "total")?.value).toBe("29");
-        expect(items.find((item) => item.key === "makers")?.value).toBe("17");
     });
 });

@@ -82,11 +82,6 @@ export const RailFieldForm = dc(
                         </FormField>
                     );
                 })}
-                {visibleFields.value.length === 0 && (
-                    <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)" }}>
-                        {t("Continue To Payment")}
-                    </ThemedText>
-                )}
             </ThemedView>
         );
     },

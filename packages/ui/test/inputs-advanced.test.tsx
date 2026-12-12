@@ -294,6 +294,67 @@ describe("PgAutocomplete — DOM and input hygiene", () => {
     });
 });
 
+describe("PgAutocomplete — caller layout attributes", () => {
+    it("puts class/style on the field shell, never the trigger (flex sizing must not become height)", () => {
+        const LayoutHarness = dc(
+            () => () => (
+                <div style={{ display: "flex" }}>
+                    <PgAutocomplete
+                        items={["A"]}
+                        modelValue={null}
+                        class="caller-ac"
+                        style={{ flex: "0 0 130px" }}
+                        hideDetails
+                    />
+                </div>
+            ),
+            { props: {} },
+        );
+        const { el, unmount } = mount(LayoutHarness, {});
+        const field = el.querySelector(".pg-field") as HTMLElement;
+        const trigger = el.querySelector(".pg-control-box") as HTMLElement;
+        expect(field.classList.contains("caller-ac")).toBe(true);
+        expect(field.style.flexBasis).toBe("130px");
+        expect(trigger.classList.contains("caller-ac")).toBe(false);
+        expect(trigger.style.flexBasis).toBe("");
+        unmount();
+    });
+});
+
+describe("PgDateInput — caller layout attributes", () => {
+    it("puts class/style on the field shell, never the trigger", () => {
+        const LayoutHarness = dc(
+            () => () => (
+                <div style={{ display: "flex" }}>
+                    <PgDateInput modelValue="" class="caller-date" style={{ flex: "1 1 220px" }} hideDetails />
+                    <PgDateRangeInput
+                        modelValue={{ start: "", end: "" }}
+                        class="caller-range"
+                        style={{ flex: "1 1 260px" }}
+                        hideDetails
+                    />
+                </div>
+            ),
+            { props: {} },
+        );
+        const { el, unmount } = mount(LayoutHarness, {});
+        const fields = [...el.querySelectorAll(".pg-field")] as HTMLElement[];
+        expect(fields).toHaveLength(2);
+        expect(fields[0]!.classList.contains("caller-date")).toBe(true);
+        expect(fields[0]!.style.flexBasis).toBe("220px");
+        expect(fields[1]!.classList.contains("caller-range")).toBe(true);
+        expect(fields[1]!.style.flexBasis).toBe("260px");
+        const dateTriggers = [...el.querySelectorAll("[data-pg-date]")] as HTMLElement[];
+        expect(dateTriggers).toHaveLength(2);
+        for (const trigger of dateTriggers) {
+            expect(trigger.classList.contains("caller-date")).toBe(false);
+            expect(trigger.classList.contains("caller-range")).toBe(false);
+            expect(trigger.style.flexBasis).toBe("");
+        }
+        unmount();
+    });
+});
+
 describe("PgAutocomplete — non-searchable select", () => {
     it("still opens, selects a number value and closes (page-size contract)", async () => {
         const PageSizeHarness = dc(

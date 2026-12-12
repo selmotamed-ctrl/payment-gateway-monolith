@@ -16537,7 +16537,7 @@ Voucher half: none. Acceptance requires the voucher module, routes, UI, schema, 
 
 <a id="futuredeferred"></a>
 
-> **Part ID:** `future.deferred` · **Status:** `deferred` · **Last verified:** 2026-12-02 · **Verified against:** `f1-f5-finalization`
+> **Part ID:** `future.deferred` · **Status:** `deferred` · **Last verified:** 2026-12-12 · **Verified against:** `2d3be466 (D-21 visual baseline; D-01–D-20 retain the F1–F5 review)`
 
 # Deferred and Partial Features
 
@@ -16580,6 +16580,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-18 | Fake Rails production hardening | `partial` | Loopback/allowlist by default, HTTPS webhook targets, control tokens; it is still a test emulator with SQLite | Keep it out of production or add TLS/shared limiter/redaction requirements |
 | D-19 | Merchant/checkout IDOR and schema fuzz | `partial` | Checkout zero-trust matrix, merchant security/sandbox forwarding, admin strict schemas and authority tests | Add explicit cross-tenant IDOR and Zod/JSON-schema fuzz matrices if new surfaces appear |
 | D-20 | Backup/audit retention | `implemented (targeted)` | `RetentionWorker` (ledger excluded), audit shipper retention, object GC/trash retention and backup retention policies | Define a single retention matrix per data class and test purge dry-runs |
+| D-21 | Dark-first portal comfort | `deferred` | At 1440 × 900 the first mocked Admin Users row starts at y=1173. The proposed view fits six full rows. | Follow `design/06-ui/dark_first_portal_comfort_plan.md` §6: verify first-viewport tasks, contrast, EN/AR, light/dark, guarded actions and sustained-use comfort. |
 
 ## 4. Detail on the material gaps
 
@@ -16618,6 +16619,7 @@ The seeder covers a documented subset with safety gates and a post-seed audit. A
 | D-11–D-14/D-18 | `backend-rs/bins/fake-rails-rs/src/**`, `bins/core-rs` checkout embedded contract |
 | D-15 | `backend-rs/bins/core-rs/src/synthetic_seed/**` |
 | D-16/D-17/D-19 | `backend-rs/crates/**/tests`, `tests/**`, edge suites |
+| D-21 | `packages/ui/src`, `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front` |
 
 ## 6. Operational usage
 
@@ -16649,7 +16651,7 @@ D-07, D-11, D-15, D-18, D-19.
 
 ### Missing / deferred
 
-D-01, D-03, D-09, D-10.
+D-01, D-03, D-09, D-10, D-21.
 
 ### Historical
 

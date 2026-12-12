@@ -226,9 +226,9 @@ const PayPage = dc(() => {
             const payload = response.data?.data ?? response.data ?? {};
             summary.value = payload.summary ?? payload;
             const rails = summary.value?.visibleRails ?? [];
-            if (rails.length) {
-                selectedRail.value = rails[0]!;
-            }
+            // Never preselect a payment method: the payer must make that decision explicitly.
+            // `resumeAttempt()` restores the rail of an existing attempt when there is one.
+            selectedRail.value = null;
             phase.value = "FORM";
             await resumeAttempt();
         } catch (e) {
@@ -275,12 +275,8 @@ const PayPage = dc(() => {
                 currency: currency.value,
             });
         }
-        items.push({
-            label: t("Amount Charged"),
-            value: data.totalAmount,
-            money: true,
-            currency: currency.value,
-        });
+        // The charged total is already the strongest value above; repeating it in the breakdown
+        // adds a line without adding information.
         return items;
     });
 
@@ -1070,15 +1066,18 @@ const PayPage = dc(() => {
                     <>
                         <SurfaceCard title={t("Payment Summary")}>
                             <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
-                                <span
-                                    style={{
-                                        fontSize: "13px",
-                                        color: "var(--pg-ink-secondary)",
-                                        overflowWrap: "anywhere",
-                                    }}
-                                >
-                                    {summary.value?.description ?? summary.value?.title ?? t("Payment Link")}
-                                </span>
+                                {(summary.value?.description ||
+                                    (summary.value?.title && summary.value.title !== t("Payment Link"))) && (
+                                    <span
+                                        style={{
+                                            fontSize: "13px",
+                                            color: "var(--pg-ink-secondary)",
+                                            overflowWrap: "anywhere",
+                                        }}
+                                    >
+                                        {summary.value.description ?? summary.value.title}
+                                    </span>
+                                )}
                                 <div
                                     style={{
                                         display: "flex",
@@ -1127,7 +1126,7 @@ const PayPage = dc(() => {
 
                         {phase.value === "FORM" && (
                             <SurfaceCard>
-                                <div style={{ display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: "14px", minWidth: 0 }}>
                                     <RailCards
                                         rails={summary.value?.visibleRails ?? []}
                                         selectedCode={selectedRail.value?.code ?? null}
@@ -1142,12 +1141,6 @@ const PayPage = dc(() => {
                                             formValues.value = {};
                                             formErrors.value = {};
                                         }}
-                                    />
-
-                                    <PerRailInstructionsBanner
-                                        rail={selectedRail.value}
-                                        locale={currentLocale.value}
-                                        onOpenHelp={() => (helpOpen.value = true)}
                                     />
 
                                     {selectedRail.value && (
@@ -1182,6 +1175,14 @@ const PayPage = dc(() => {
                                     >
                                         {t("Pay Now")}
                                     </PgButton>
+
+                                    {/* Instructions are reference material: keep them below the
+                                        decision so the total, methods and action own the fold. */}
+                                    <PerRailInstructionsBanner
+                                        rail={selectedRail.value}
+                                        locale={currentLocale.value}
+                                        onOpenHelp={() => (helpOpen.value = true)}
+                                    />
                                 </div>
                             </SurfaceCard>
                         )}

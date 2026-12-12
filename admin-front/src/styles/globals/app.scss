@@ -1285,3 +1285,33 @@ html[dir="rtl"] .pg-nav__section {
   gap: 12px;
   padding: 0 12px 12px;
 }
+
+/* === Users: keep the access rule visible without spending the phone fold ===== */
+.users-policy--narrow { display: none; }
+
+.users-policy--narrow > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--pg-ink-secondary);
+}
+
+.users-policy--narrow > summary::-webkit-details-marker { display: none; }
+
+.users-policy--narrow > summary:focus-visible {
+  outline: 2px solid var(--pg-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--pg-radius-xs);
+}
+
+.users-policy--narrow[open] > summary { margin-block-end: 4px; }
+
+@media (max-width: 640px) {
+  .users-policy--wide { display: none !important; }
+  .users-policy--narrow { display: block; }
+}

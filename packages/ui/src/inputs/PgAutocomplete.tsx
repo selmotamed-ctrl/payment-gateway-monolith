@@ -425,8 +425,16 @@ export const PgAutocomplete = dc(
         multiple.value && selectedOptions.value.length > 0
           ? ""
           : props.placeholder || t("Search or select…");
+      // `class`/`style` (and `data-*`) belong to the field shell, like every other input. Putting
+      // them on the trigger made `flex` sizing resolve against the trigger height inside the
+      // shell's column flexbox (a 130px-tall autocomplete in flex rows).
+      const shellAttrs: Record<string, any> = { class: attrs.class, style: attrs.style };
+      for (const key of Object.keys(attrs)) {
+        if (key.startsWith("data-")) shellAttrs[key] = attrs[key];
+      }
       return (
         <PgFieldShell
+          {...shellAttrs}
           forId={fieldId}
           label={props.label}
           hint={props.hint}
@@ -446,11 +454,9 @@ export const PgAutocomplete = dc(
               error.value ? "pg-control-box--error" : "",
               props.disabled ? "pg-control-box--disabled" : "",
               props.readonly ? "pg-ac-trigger--readonly" : "",
-              attrs.class,
             ]
               .filter(Boolean)
               .join(" ")}
-            style={attrs.style}
             aria-disabled={props.disabled ? "true" : undefined}
             aria-readonly={props.readonly ? "true" : undefined}
             onClick={() => {
@@ -786,7 +792,7 @@ export const PgAutocomplete = dc(
       "retry",
     ],
 
-    inheritAttrs: true,
+    inheritAttrs: false,
   },
 );
 

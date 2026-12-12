@@ -2,7 +2,8 @@
  * Data table area — the 2026 operational table.
  *
  * Loaded after `components.css`. `components.css` owns the shared card/toolbar
- * foundation; this file tightens the table geometry (48px rows, 11.5px header),
+ * foundation; this file owns the comfortable 56px/44px geometry and the explicit compact
+ * 48px/40px override,
  * the sticky action column edge shadow, the row-action popover and the footer
  * pagination controls. Only `--pg-*` tokens; logical properties throughout.
  */
@@ -66,22 +67,22 @@
 /* --------------------------------------------------------------- header */
 
 .pg-table-shell .pg-unified-table > thead > tr > th {
-  height: 42px !important;
-  padding-block: 11px !important;
-  padding-inline: 16px !important;
-  font-size: 11.5px !important;
+  height: var(--pg-table-header-h) !important;
+  padding-block: var(--pg-table-header-pad-block) !important;
+  padding-inline: var(--pg-table-cell-pad-inline) !important;
+  font-size: var(--pg-table-header-font) !important;
   font-weight: 600 !important;
-  line-height: 1.3 !important;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  line-height: 1.5385 !important;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--pg-ink-muted) !important;
-  background: var(--pg-bg-surface-subtle) !important;
+  background: var(--pg-bg-table-head) !important;
   border-bottom: 1px solid var(--pg-border-subtle) !important;
   white-space: nowrap !important;
 }
 
 html[dir="rtl"] .pg-table-shell .pg-unified-table > thead > tr > th {
-  font-size: 12px !important;
+  font-size: var(--pg-table-header-font) !important;
   letter-spacing: 0;
   text-transform: none;
 }
@@ -135,17 +136,17 @@ html[dir="rtl"] .pg-table-shell .pg-unified-table > thead > tr > th {
 /* ---------------------------------------------------------------- rows */
 
 .pg-table-shell .pg-unified-table > tbody > tr {
-  height: 48px !important;
+  height: var(--pg-table-row-h) !important;
   transition: background-color 120ms ease;
 }
 
 .pg-table-shell .pg-unified-table > tbody > tr > td {
-  height: 48px !important;
+  height: var(--pg-table-row-h) !important;
   max-height: none !important;
-  padding-block: 12px !important;
-  padding-inline: 16px !important;
-  font-size: 13px !important;
-  line-height: 1.4 !important;
+  padding-block: var(--pg-table-cell-pad-block) !important;
+  padding-inline: var(--pg-table-cell-pad-inline) !important;
+  font-size: var(--pg-table-font) !important;
+  line-height: 1.5 !important;
   color: var(--pg-ink-primary);
   border-bottom: 1px solid var(--pg-border-subtle) !important;
   vertical-align: middle !important;
@@ -168,13 +169,13 @@ html[dir="rtl"] .pg-table-shell .pg-unified-table > thead > tr > th {
  * the table whenever a row menu or checkbox was clicked. */
 
 /* Dense variant used by embedded drawers. */
-.pg-table-shell--compact .pg-unified-table > tbody > tr,
-.pg-table-shell--compact .pg-unified-table > tbody > tr > td {
-  height: 40px !important;
-}
-
-.pg-table-shell--compact .pg-unified-table > tbody > tr > td {
-  padding-block: 8px !important;
+.pg-table-shell--compact {
+  --pg-table-header-h: 40px;
+  --pg-table-row-h: 48px;
+  --pg-table-cell-pad-block: 12px;
+  --pg-table-header-pad-block: 0px;
+  --pg-table-header-font: 12.5px;
+  --pg-table-font: 13.5px;
 }
 
 /* -------------------------------------------------------- sticky actions */

@@ -46,12 +46,18 @@ const metricValue = (item: PgMetricItem) => {
  * own hairline and shadow, so a wrapped row never exposes a grey dead cell.
  */
 export const PgMetricStrip = dc(
-    (props: { items: PgMetricItem[]; loading?: boolean; ariaLabel?: string }, _expose, { attrs }) => {
+    (props: { items: PgMetricItem[]; loading?: boolean; ariaLabel?: string; variant?: "primary" | "supporting" }, _expose, { attrs }) => {
         const items = computed(() => props.items ?? []);
         return () => (
             <section
                 {...attrs}
-                class={["pg-metric-strip", attrs.class].filter(Boolean).join(" ")}
+                class={[
+                    "pg-metric-strip",
+                    props.variant === "supporting" ? "pg-metric-strip--supporting" : "",
+                    attrs.class,
+                ]
+                    .filter(Boolean)
+                    .join(" ")}
                 data-cols={metricColumns(items.value.length)}
                 aria-label={props.ariaLabel || "Key metrics"}
                 aria-busy={props.loading ? "true" : "false"}
@@ -91,6 +97,7 @@ export const PgMetricStrip = dc(
             items: { type: Array as () => PgMetricItem[], default: () => [] },
             loading: { type: Boolean, default: false },
             ariaLabel: { type: String, default: "" },
+            variant: { type: String, default: "primary" },
         },
         inheritAttrs: true,
     },

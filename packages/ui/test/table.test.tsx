@@ -13,6 +13,7 @@ import { readCell, sortRowsByHeader, type TableHeader } from "../src/data/table/
 import { mount, wait } from "./helpers/render";
 
 const tableCss = readFileSync("src/tokens/parts/table.css", "utf8");
+const tokenCss = readFileSync("src/tokens/fintech-2026.css", "utf8");
 const rowActionsSource = readFileSync("src/data/table/TableRowActions.tsx", "utf8");
 const componentsCss = readFileSync("src/tokens/components.css", "utf8");
 
@@ -56,14 +57,20 @@ describe("PgTable", () => {
         unmount();
     });
 
-    it("declares the 48px row and opaque sticky action contracts in the table CSS", () => {
+    it("declares the comfortable 56/44 geometry, explicit compact 48/40 and opaque sticky actions", () => {
+        expect(tokenCss).toMatch(/--pg-table-row-h:\s*56px/);
+        expect(tokenCss).toMatch(/--pg-table-header-h:\s*44px/);
         expect(tableCss).toMatch(
-            /\.pg-table-shell \.pg-unified-table > tbody > tr > td\s*\{[\s\S]*?height:\s*48px/,
+            /\.pg-table-shell \.pg-unified-table > tbody > tr > td\s*\{[\s\S]*?height:\s*var\(--pg-table-row-h\)/,
         );
+        expect(tableCss).toMatch(
+            /thead > tr > th\s*\{[\s\S]*?height:\s*var\(--pg-table-header-h\)[\s\S]*?font-size:\s*var\(--pg-table-header-font\)[\s\S]*?text-transform:\s*none/,
+        );
+        expect(tableCss).toMatch(/\.pg-table-shell--compact\s*\{[\s\S]*?--pg-table-row-h:\s*48px/);
+        expect(tableCss).toMatch(/\.pg-table-shell--compact\s*\{[\s\S]*?--pg-table-header-h:\s*40px/);
         expect(tableCss).toMatch(
             /\.pg-table-shell \.pg-col-actions\s*\{[\s\S]*?position:\s*sticky[\s\S]*?inset-inline-end:\s*0[\s\S]*?background:/,
         );
-        expect(tableCss).toMatch(/font-size:\s*11\.5px[\s\S]*?text-transform:\s*uppercase/);
         expect(tableCss).toMatch(/overflow-x:\s*auto/);
     });
 
