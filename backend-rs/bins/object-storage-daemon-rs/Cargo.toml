@@ -27,6 +27,9 @@ pg-mtls.workspace = true
 pg-objstore.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+tokio-util.workspace = true
 pg-crypto.workspace = true
 sd-notify.workspace = true
 

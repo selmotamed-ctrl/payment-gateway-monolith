@@ -399,6 +399,8 @@
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `PG_REPLICATION_USER` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `PG_REPLICA_NODES` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `PG_SSLMODE` |
+| `backend-rs/bins/backup-daemon-rs/src/config.rs` | `REDIS_BACKUP_TIMEOUT_MS` |
+| `backend-rs/bins/backup-daemon-rs/src/config.rs` | `REDIS_BGSAVE_STUCK_SECONDS` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `REDIS_CLI_BIN` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `REDIS_URL` |
 | `backend-rs/bins/backup-daemon-rs/src/config.rs` | `SCHEDULER_ENABLED` |
@@ -462,6 +464,7 @@
 | `backend-rs/bins/admin-edge/src/config.rs` | `ADMIN_RATE_LIMIT_WINDOW_MS` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `APP_COMMIT` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `APP_RELEASE` |
+| `backend-rs/bins/admin-edge/src/config.rs` | `AUTH_POLICY_REFRESH_MS` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `AUTH_RATE_LIMIT_MAX` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `AUTH_RATE_LIMIT_WINDOW_MS` |
 | `backend-rs/bins/admin-edge/src/config.rs` | `BACKUP_JOB_RATE_LIMIT_MAX` |

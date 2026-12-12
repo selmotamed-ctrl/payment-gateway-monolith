@@ -82,6 +82,7 @@ use super::{
     path_uuid, policy_authorities, require_merchant_principal, require_merchant_session,
 };
 use crate::http::{self, error_response};
+use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::routes::write_support::{self, AuditActor};
 use crate::state::AppState;
 
@@ -1818,7 +1819,9 @@ async fn insert_wallet(
     let now = Utc::now().naive_utc();
     let gl_account_id = Uuid::now_v7();
     let wallet_id = Uuid::now_v7();
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     sqlx::query(
         "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency, shard_count) \
          VALUES ($1, $2, $2, 'MERCHANT_WALLET'::\"GlAccountType\", $3, $4::char(3), 64)",
@@ -2244,7 +2247,9 @@ async fn update_application(
         .clone()
         .unwrap_or_else(|| application.status.clone());
     let now = Utc::now().naive_utc();
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let row = sqlx::query(
         "UPDATE applications SET \
             name = $2, business_use_description = $3, expected_monthly_volume = $4, \
@@ -2543,7 +2548,9 @@ async fn insert_link(
     // The link row and its `link.created` event commit together: the outbox fan-out turns the event
     // into the merchant event and webhook delivery, so a merchant that polls `/merchant/events`
     // never sees a link without its event.
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let mut tx = begin_merchant_tx(state, merchant_id)
+        .await
+        .map_err(database_error)?;
     let row = sqlx::query(
         "INSERT INTO payment_links \
            (id, created_at, updated_at, key, title, description, application_id, wallet_id, \
@@ -2766,7 +2773,7 @@ pub fn cancel_link<'a>(
             );
         }
         // The state change and `link.cancelled` commit together (`link.created` symmetry).
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -2889,7 +2896,7 @@ pub fn cancel_external_link<'a>(
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -3165,7 +3172,7 @@ pub fn create_cashout<'a>(
             Ok(None) => {}
             Err(error) => return error_response(request, error),
         }
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(value) => value,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -3704,7 +3711,7 @@ pub fn upload_dispute_attachment<'a>(
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(value) => value,
             Err(error) => {
                 discard_staged(&state.pools.main, staged.object_id).await;

@@ -90,6 +90,8 @@ frame = uint32be(plaintextLength) | AES-256-GCM ciphertext | 16-byte tag
 
 The daemon filesystem store (`FsBlobStore`, `pg-objstore::blob_store`) is byte-compatible with the historical TypeScript store: HOT/COLD/QUARANTINE directories, a `tmp/<uuid>.part` write with fsync then rename, mode 0640 and the same `.trash/YYYY-MM-DD/` layout. The core and backup daemon use `RemoteMtlsBlobStore` over the daemon's mTLS API.
 
+**Bounded memory (R1 P2).** `seal_pgos1_stream` / `decrypt_pgos1_stream` read and write the same frame format one chunk at a time, and `FsBlobStore::put_file_with_sha256` hashes while copying a source file through a 64 KiB buffer. The daemon spools a PUT body to a random `create_new` file in the vault's disk-backed `tmp/` (8 GiB cap; never the system temp dir) and streams a GET from disk with `ReaderStream` (64 KiB chunks), removing the spool on any error; neither direction materialises the object. A measured 1 GiB mTLS PUT + GET left the release daemon's `VmHWM` at 30.5 MiB (ceiling < 64 MiB).
+
 ## 4. Lifecycle and policies
 
 `NAMESPACE_POLICIES` in `pg-objstore::sdk` defines nine namespaces:

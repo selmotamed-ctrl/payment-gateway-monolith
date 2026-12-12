@@ -3,8 +3,8 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-08
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-12
+verified_against: v5-search-short-term-2026-12-12
 code:
   - backend-rs/crates/pg-search/src/**
   - backend-rs/bins/core-rs/src/routes/search.rs
@@ -27,7 +27,7 @@ gaps:
   - Token kind is parsed (`SHA256_HEX`, `EMAIL`, `PHONE`, `ID_OR_REF`, `FREE_TEXT`) but no provider narrows on it.
   - Several operator-relevant columns are absent from provider WHERE clauses (audit request id/client IP, attempt link key, merchant support fields).
   - The palette sends only query and limit; the All/Records/Pages/Guide tabs are client-side.
-  - There is no deep-search scale, latency or concurrency benchmark.
+  - There is no deep-search concurrent-load benchmark; the 2026-12-12 V5 check measured single-client latency on a 520,000-attempt disposable database.
 ---
 
 # Global Search
@@ -156,12 +156,12 @@ It is a defensive allow-list plus deny-list; it does not redact text inside allo
 
 ### 3.6 Provider query pattern
 
-Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`.
+Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`. Every enum column in a provider projection is cast with `::text` before sqlx decodes it; a missing cast makes `fetch_all` fail on the first returned row and marks the whole search `partial` (the `adjustments.type` cast was missing until 2026-12-12, so any term matching an adjustment hid that group and set `partial`).
 
 Examples:
 
 - `merchant` searches id, legal/trade/display name, contact email/phone and conditionally tax/registration, plus phone variants.
-- `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name.
+- `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name. Its SQL is tiered by term length: terms of three or more characters first try the newest 20,000 attempts through the covering `(created_at DESC, id DESC)` index and fall back to the unbounded GIN-driven branches when the window holds fewer than `take` matches; terms shorter than three characters cannot use the trigram GIN, so the covering index is walked with early stop (`LIMIT take` inside a materialised CTE, response joins after it). The short-term path returns the same newest-`take` set as the unbounded OR and replaced a 1.16 s filtered scan of 520,000 attempts with ~92 ms on the 2026-12-12 scale fixture.
 - `operator_case` searches the case reference/title/summary/subject and nested attempt/merchant references.
 - `join_request`, `kyb_document`, `dispute`, `adjustment` and `cashout` search the relevant references and nested merchant names.
 - `reconciliation_run` searches run references and file names.

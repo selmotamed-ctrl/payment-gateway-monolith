@@ -53,6 +53,7 @@ use super::{
 };
 use crate::http::error_response;
 use crate::routes::common::{database_error, json_ok};
+use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::state::AppState;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, RateClass, ScopeRule};
 
@@ -309,7 +310,7 @@ pub fn cancel_screen<'a>(
                         .and_then(|value| value.to_str().ok())
                         .map(str::to_owned),
                 };
-                if let Ok(mut tx) = state.pools.main.begin().await {
+                if let Ok(mut tx) = begin_merchant_tx(state, merchant_id).await {
                     let audited = crate::routes::write_support::write_audit_on(
                         &mut tx,
                         &actor,

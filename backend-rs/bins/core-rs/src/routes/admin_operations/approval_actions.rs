@@ -2455,6 +2455,18 @@ mod live_governance {
             result.status,
             Some(pg_gov_exec::GovernanceOutcome::Executed)
         );
+        // The approval route closes the request in the same transaction; a second request for the
+        // same subject may only be opened after this one leaves DRAFT/PENDING_REVIEW.
+        sqlx::query(
+            "UPDATE approval_requests SET state = 'EXECUTED'::\"ApprovalState\",
+                    checker_user_id = $2::uuid, updated_at = now()
+              WHERE id = $1::uuid",
+        )
+        .bind(approval_id)
+        .bind(checker)
+        .execute(&mut *tx)
+        .await
+        .expect("close executed approval");
         let row = sqlx::query(
             "SELECT status::text AS status, version, suspension_reason_code
                FROM merchants WHERE id = $1::uuid",

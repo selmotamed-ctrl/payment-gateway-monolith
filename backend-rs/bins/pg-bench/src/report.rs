@@ -148,6 +148,7 @@ pub struct StageResource {
     pub locks_waiting_max: u64,
     pub commits_per_s: f64,
     pub wal_mb_per_s: f64,
+    pub postgres_counters: PostgresStageCounters,
     pub net_rx_mb_per_s: f64,
     pub net_tx_mb_per_s: f64,
     pub service_cpu_pct: BTreeMap<String, f64>,
@@ -157,6 +158,117 @@ pub struct StageResource {
     pub server_p50_estimate_ms: f64,
     pub server_p95_estimate_ms: f64,
     pub server_p99_estimate_ms: f64,
+}
+
+/// Missing samples or reset counters provide no evidence of a zero delta.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct PostgresStageCounters {
+    pub sample_window_ms: Option<[i64; 2]>,
+    pub wal_fpi: Option<u64>,
+    pub wal_buffers_full: Option<u64>,
+    pub checkpoints_timed: Option<u64>,
+    pub checkpoints_requested: Option<u64>,
+    pub slru: BTreeMap<String, SlruStageCounters>,
+    pub hot_update_pct: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlruStageCounters {
+    pub blks_hit: u64,
+    pub blks_read: u64,
+    pub flushes: u64,
+}
+
+impl PostgresStageCounters {
+    /// Build stage counters from the already stage-filtered sampler timeline.
+    ///
+    /// The sampler's own `Sample.ts` is the clock for the window, so a remote generator and a
+    /// remote PostgreSQL never mix clocks. A reset inside the window yields `null`, never a
+    /// plausible-looking delta.
+    fn from_window(window: &[&Sample]) -> Self {
+        let db_samples: Vec<(i64, &Value)> = window
+            .iter()
+            .filter_map(|sample| sample.db.as_ref().map(|db| (sample.ts, db)))
+            .collect();
+        let (Some(&(first_at, first)), Some(&(last_at, last))) =
+            (db_samples.first(), db_samples.last())
+        else {
+            return Self::default();
+        };
+        if last_at <= first_at {
+            return Self::default();
+        }
+        let unchanged = |reset_key| {
+            first
+                .get(reset_key)
+                .is_some_and(|v| Some(v) == last.get(reset_key))
+        };
+        let delta = |reset_key, key| {
+            unchanged(reset_key)
+                .then(|| counter_delta(first, last, key))
+                .flatten()
+        };
+        let slru = last["slru"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, after)| {
+                let before = first["slru"].get(name)?;
+                if before.get("stats_reset")? != after.get("stats_reset")? {
+                    return None;
+                }
+                Some((
+                    name.clone(),
+                    SlruStageCounters {
+                        blks_hit: counter_delta(before, after, "blks_hit")?,
+                        blks_read: counter_delta(before, after, "blks_read")?,
+                        flushes: counter_delta(before, after, "flushes")?,
+                    },
+                ))
+            })
+            .collect();
+        let mut hot_update_pct = BTreeMap::new();
+        if unchanged("database_stats_reset") {
+            for (name, after) in last["table_updates"].as_object().into_iter().flatten() {
+                if !db_samples.windows(2).all(|pair| {
+                    let before = &pair[0].1["table_updates"][name];
+                    let after = &pair[1].1["table_updates"][name];
+                    before
+                        .get("relid")
+                        .is_some_and(|id| Some(id) == after.get("relid"))
+                        && counter_delta(before, after, "updates").is_some()
+                        && counter_delta(before, after, "hot_updates").is_some()
+                }) {
+                    continue;
+                }
+                let before = &first["table_updates"][name];
+                let (Some(updates), Some(hot)) = (
+                    counter_delta(before, after, "updates"),
+                    counter_delta(before, after, "hot_updates"),
+                ) else {
+                    continue;
+                };
+                if updates > 0 && hot <= updates {
+                    hot_update_pct.insert(name.clone(), 100.0 * hot as f64 / updates as f64);
+                }
+            }
+        }
+        Self {
+            sample_window_ms: Some([first_at * 1_000, last_at * 1_000]),
+            wal_fpi: delta("wal_stats_reset", "wal_fpi"),
+            wal_buffers_full: delta("wal_stats_reset", "wal_buffers_full"),
+            checkpoints_timed: delta("checkpointer_stats_reset", "checkpoints_timed"),
+            checkpoints_requested: delta("checkpointer_stats_reset", "checkpoints_requested"),
+            slru,
+            hot_update_pct,
+        }
+    }
+}
+
+fn counter_delta(first: &Value, last: &Value, key: &str) -> Option<u64> {
+    last.get(key)?
+        .as_u64()?
+        .checked_sub(first.get(key)?.as_u64()?)
 }
 
 impl StageResource {
@@ -191,6 +303,7 @@ impl StageResource {
             .filter(|sample| sample.ts >= stage.started_at && sample.ts <= stage.finished_at)
             .collect();
         result.samples = window.len();
+        result.postgres_counters = PostgresStageCounters::from_window(&window);
         if window.len() < 2 {
             return result;
         }
@@ -1087,12 +1200,19 @@ fn stages_csv(stages: &[StageResult]) -> String {
 
 fn resources_csv(resources: &[StageResource]) -> String {
     let mut text = String::from(
-        "target_rate,achieved_rate,samples,cpu_busy_pct_avg,cpu_busy_pct_max,iowait_pct_avg,load_per_core_avg,mem_used_pct_max,db_backends_max,db_connections_pct_max,active_backends_max,locks_waiting_avg,locks_waiting_max,commits_per_s,wal_mb_per_s,net_rx_mb_per_s,net_tx_mb_per_s,core_cpu_pct,edges_cpu_pct,postgresql_cpu_pct,fake_rails_cpu_pct,redis_cpu_pct,server_p50_estimate_ms,server_p95_estimate_ms,server_p99_estimate_ms\n",
+        "target_rate,achieved_rate,samples,cpu_busy_pct_avg,cpu_busy_pct_max,iowait_pct_avg,load_per_core_avg,mem_used_pct_max,db_backends_max,db_connections_pct_max,active_backends_max,locks_waiting_avg,locks_waiting_max,commits_per_s,wal_mb_per_s,net_rx_mb_per_s,net_tx_mb_per_s,core_cpu_pct,edges_cpu_pct,postgresql_cpu_pct,fake_rails_cpu_pct,redis_cpu_pct,pgbouncer_cpu_pct,object_storage_cpu_pct,backup_cpu_pct,server_p50_estimate_ms,server_p95_estimate_ms,server_p99_estimate_ms,wal_fpi,wal_buffers_full,checkpoints_timed,checkpoints_requested,slru_blks_read,slru_flushes,xact_per_success,attempts_hot_pct,outbox_hot_pct\n",
     );
     for resource in resources {
-        let tier = |name: &str| resource.tier_cpu_pct.get(name).copied().unwrap_or(0.0);
+        // A tier with no matched process is missing evidence, never a 0% CPU reading.
+        let tier = |name: &str| {
+            resource
+                .tier_cpu_pct
+                .get(name)
+                .map(|value| format!("{value:.3}"))
+                .unwrap_or_default()
+        };
         text.push_str(&format!(
-            "{:.3},{:.3},{},{:.3},{:.3},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}\n",
+            "{:.3},{:.3},{},{:.3},{:.3},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.3},{},{},{},{},{},{},{:.4},{:.2},{:.2}\n",
             resource.target_rate,
             resource.achieved_rate,
             resource.samples,
@@ -1115,9 +1235,21 @@ fn resources_csv(resources: &[StageResource]) -> String {
             tier("postgresql"),
             tier("fake-rails"),
             tier("redis"),
+            tier("pgbouncer"),
+            tier("object-storage"),
+            tier("backup"),
             resource.server_p50_estimate_ms,
             resource.server_p95_estimate_ms,
-            resource.server_p99_estimate_ms
+            resource.server_p99_estimate_ms,
+            resource.postgres_counters.wal_fpi.map_or(String::new(), |value| value.to_string()),
+            resource.postgres_counters.wal_buffers_full.map_or(String::new(), |value| value.to_string()),
+            resource.postgres_counters.checkpoints_timed.map_or(String::new(), |value| value.to_string()),
+            resource.postgres_counters.checkpoints_requested.map_or(String::new(), |value| value.to_string()),
+            resource.postgres_counters.slru.values().map(|value| value.blks_read).sum::<u64>(),
+            resource.postgres_counters.slru.values().map(|value| value.flushes).sum::<u64>(),
+            if resource.achieved_rate > 0.0 { resource.commits_per_s / resource.achieved_rate } else { 0.0 },
+            resource.postgres_counters.hot_update_pct.get("payment_attempts").copied().unwrap_or(0.0),
+            resource.postgres_counters.hot_update_pct.get("outbox_events").copied().unwrap_or(0.0)
         ));
     }
     text
@@ -1146,6 +1278,10 @@ fn tier_for(service: &str) -> &'static str {
         "postgresql"
     } else if service.starts_with("pgbouncer") {
         "pgbouncer"
+    } else if service.starts_with("pg-object-storage") || service.starts_with("object-storage") {
+        "object-storage"
+    } else if service.starts_with("pg-backup-daemon") || service.starts_with("backup-daemon") {
+        "backup"
     } else if service.starts_with("redis") || service.starts_with("valkey") {
         "redis"
     } else if service.starts_with("pg-") {
@@ -1235,6 +1371,55 @@ mod tests {
         assert_eq!(resource.network_floor_ms, 300.0);
         assert!((resource.server_p50_estimate_ms - 800.0).abs() < 0.001);
         assert_eq!(resource.tier_cpu_pct.get("core"), Some(&100.0));
+    }
+
+    #[test]
+    fn postgres_stage_counters_use_window_deltas_and_skip_resets() {
+        let mut first = sample(10, 0, 0);
+        first.db = Some(serde_json::json!({
+            "observed_at_ms": 10_200,
+            "wal_stats_reset": null,
+            "wal_fpi": 100,
+            "wal_buffers_full": 5,
+            "checkpointer_stats_reset": null,
+            "checkpoints_requested": 1,
+            "database_stats_reset": null,
+            "slru": {"multixact_member": {
+                "stats_reset": null, "blks_hit": 50, "blks_read": 10, "flushes": 2,
+            }},
+            "table_updates": {
+                "payment_attempts": {"relid": 1, "updates": 100, "hot_updates": 10},
+                "payment_links": {"relid": 2, "updates": 5, "hot_updates": 0},
+                "outbox_events": {"relid": 3, "updates": 5, "hot_updates": 1},
+            },
+        }));
+        let mut last = sample(12, 300, 170);
+        last.db = Some(serde_json::json!({
+            "observed_at_ms": 12_900,
+            "wal_stats_reset": null,
+            "wal_fpi": 140,
+            "wal_buffers_full": 5,
+            "checkpointer_stats_reset": "reset-during-stage",
+            "checkpoints_requested": 3,
+            "database_stats_reset": null,
+            "slru": {"multixact_member": {
+                "stats_reset": null, "blks_hit": 55, "blks_read": 13, "flushes": 2,
+            }},
+            "table_updates": {
+                "payment_attempts": {"relid": 1, "updates": 120, "hot_updates": 15},
+                "payment_links": {"relid": 2, "updates": 5, "hot_updates": 0},
+                "outbox_events": {"relid": 4, "updates": 10, "hot_updates": 3},
+            },
+        }));
+        let counters = PostgresStageCounters::from_window(&[&first, &last]);
+        assert_eq!(counters.sample_window_ms, Some([10_000, 12_000]));
+        assert_eq!(counters.wal_fpi, Some(40));
+        assert_eq!(counters.wal_buffers_full, Some(0));
+        assert_eq!(counters.checkpoints_requested, None);
+        assert_eq!(counters.slru["multixact_member"].blks_read, 3);
+        assert_eq!(counters.hot_update_pct["payment_attempts"], 25.0);
+        assert!(!counters.hot_update_pct.contains_key("payment_links"));
+        assert!(!counters.hot_update_pct.contains_key("outbox_events"));
     }
 
     #[test]

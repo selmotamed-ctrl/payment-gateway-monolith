@@ -108,6 +108,7 @@ use super::{
     require_merchant_session,
 };
 use crate::http::{error_response, is_json_content_type, is_urlencoded_content_type};
+use crate::routes::merchant::tenant::begin_merchant_tx;
 use crate::state::AppState;
 use pg_http::limits::{json_limit_for, MAX_JSON_BODY_BYTES_DEFAULT, URLENCODED_LIMIT};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, ScopeRule};
@@ -1396,7 +1397,7 @@ pub fn create_token<'a>(
         let token_id = pg_types::new_v7();
         let now_naive = now.naive_utc();
 
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -1743,7 +1744,7 @@ pub fn revoke_token<'a>(
         let revoked_before: Option<NaiveDateTime> = row.try_get("revoked_at").unwrap_or(None);
 
         let now = Utc::now();
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -2036,7 +2037,7 @@ pub fn create_credential_set<'a>(
         };
         let credential_set_id = pg_types::new_v7();
         let now = Utc::now().naive_utc();
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -2167,7 +2168,7 @@ pub fn update_credential_set<'a>(
             Err(error) => return error_response(request, error),
         };
         let now = Utc::now().naive_utc();
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -2265,7 +2266,7 @@ pub fn verify_credential_set_route<'a>(
             Err(error) => return error_response(request, error),
         };
         let actor = merchant_actor(principal, "MERCHANT_ADMIN", credential_set_id);
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -3093,7 +3094,7 @@ pub fn create_user<'a>(
         let now = Utc::now().naive_utc();
         let creator_user = principal_user(principal);
         let actor_id = creator_user.unwrap_or(merchant_id);
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -3366,7 +3367,7 @@ async fn apply_user_patch(
         None => user_scope.clone(),
     };
 
-    let mut tx = match state.pools.main.begin().await {
+    let mut tx = match begin_merchant_tx(state, merchant_id).await {
         Ok(tx) => tx,
         Err(error) => return error_response(request, database_error(error)),
     };
@@ -3642,7 +3643,7 @@ pub fn update_pos_terminal<'a>(
             }
             let now = Utc::now();
             let expires = now + chrono::Duration::days(7);
-            let mut tx = match state.pools.main.begin().await {
+            let mut tx = match begin_merchant_tx(state, merchant_id).await {
                 Ok(tx) => tx,
                 Err(error) => return error_response(request, database_error(error)),
             };
@@ -4192,7 +4193,7 @@ fn create_webhook_endpoint_impl<'a>(
         let now = Utc::now();
         let event_types_json =
             Value::Array(event_types.iter().cloned().map(Value::String).collect());
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -4378,7 +4379,7 @@ fn update_webhook_endpoint_impl<'a>(
             _ => {}
         }
 
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -4497,7 +4498,7 @@ pub fn rotate_webhook_secret<'a>(
         .clamp(1, 720);
         let now = Utc::now();
         let previous_expires = now + chrono::Duration::hours(overlap_hours);
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -4596,7 +4597,7 @@ pub fn send_webhook_test<'a>(
         let event_id = format!("evt_test_{}", Uuid::new_v4());
         let body = webhook_test_body(&event_id, &iso_now(now));
         let delivery_id = pg_types::new_v7();
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };
@@ -4755,7 +4756,7 @@ fn redeliver_webhook_impl<'a>(
             );
         }
         let now = Utc::now().naive_utc();
-        let mut tx = match state.pools.main.begin().await {
+        let mut tx = match begin_merchant_tx(state, merchant_id).await {
             Ok(tx) => tx,
             Err(error) => return error_response(request, database_error(error)),
         };

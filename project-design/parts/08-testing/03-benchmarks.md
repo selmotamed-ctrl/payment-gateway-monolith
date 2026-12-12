@@ -3,13 +3,16 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-08
-verified_against: live-checkout-benchmark-2026-12-06
+last_verified: 2026-12-12
+verified_against: optimization-campaign-v3-r1b
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
   - backend-rs/bins/pg-bench/**
   - backend-rs/tools/allocator-bench
+  - backend-rs/tools/benchmark-snapshot.sh
+  - backend-rs/tools/benchmark-pairs.py
+  - backend-rs/reports/optimization-campaign-v3
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
   - backend-rs/bins/core-rs/tests
@@ -21,13 +24,16 @@ design_sources:
 tests:
   - backend-rs/bins/pg-bench
   - backend-rs/tools/allocator-bench
+  - backend-rs/tools/benchmark-snapshot.sh
+  - backend-rs/tools/benchmark-pairs.py
+  - backend-rs/reports/optimization-campaign-v3
   - backend-rs/crates/pg-db/tests
   - backend-rs/crates/pg-ledger/tests
   - backend-rs/bins/core-rs/tests
   - backend-rs/bins/backup-daemon-rs/tests
 gaps:
-  - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
-  - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
+  - The R0 campaign measured the Rust ledger (7,789.6 postings/s @ C=16, 0.0926 CPU-ms/posting); S1/S2 are now measured on the 2.5 GHz fixed-frequency host, but not yet at the 25k-45k P9 target.
+  - The campaign v3 gate is single-host/single-source; a distributed generator fleet, a 30-minute R9 soak and multi-host topologies remain unmeasured.
   - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.
   - `pg-bench` measures closed-loop stages from one source IP against one co-located host; a distributed agent fleet, a sustained (30-60 min) soak and a multi-host topology are not measured.
   - The `stress`/`capacity` profiles require explicit, reversible fixture overrides (velocity rules disabled, edge limiter raised); the measured saturation point therefore describes server capacity, not the shipped per-IP rate policy.
@@ -166,7 +172,11 @@ The report contains:
 - **Latency (secondary)**: the 2,500 ms payer SLO view, clearly separated from capacity.
 - `stages.csv`, `resources.csv`, `samples.jsonl` and `fixtures.json` beside the Markdown/JSON report.
 
-The sampler reads cumulative `/proc/stat` counters, `/proc/net/dev`, memory, cgroup v2 `cpu.stat`/`memory.current` per service, and PostgreSQL counters (`pg_stat_activity`, `pg_locks`, `pg_stat_database`, `pg_stat_wal`, `max_connections`). It derives CPU busy/iowait between samples and per-service CPU shares; no Prometheus endpoint is required.
+The sampler reads host `/proc/stat`, `/proc/net/dev` and memory data, and PostgreSQL statistics. It attributes service CPU by matching `/proc/<pid>/stat` process names (falling back to the command basename) even when several tiers share one systemd unit. CPU deltas track PID and process start time, so a recycled PID or a process exit cannot subtract earlier CPU time. CPU used by processes between observations can be missed, and summed per-process RSS can count shared pages more than once. Host-wide CPU busy/iowait remain independent readings.
+
+The v3 campaign's W5 instrumentation adds PostgreSQL 18 checks for WAL full-page images and buffer exhaustion, timed and requested checkpoints, per-cache SLRU hits/reads/flushes, and per-table update/HOT update counts. `summary.json` records stage deltas, HOT percentages and their first-to-last database sample interval; `server.jsonl` retains raw counters. Remote measurements require synchronized database and generator clocks. Missing or detectably reset counters do not report zero deltas, and tables with no updates in a stage have no HOT percentage. For W1 low-concurrency latency, run closed-loop stages `1,4` alongside the saturation stages.
+
+`bash backend-rs/tools/benchmark-snapshot.sh <new-archive.tar>` saves current backend build inputs and their SHA-256 to scratch storage outside the checkout. Extract each benchmark arm into a separate build directory; snapshot creation does not use Git staging, commits, or tags.
 
 Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB). The final run used a 256-link pool, direct core→PostgreSQL, the Live plane only (Sandbox/backup/object vault stopped), `--profile stress --closed-loop`, 15 s stages and a 3 s warm-up; the generator's RTT was ≈114 ms.
 
@@ -365,3 +375,81 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
   W3 mixed 2,136.93; W4 ledger 11,404.3 @16 / 11,842.1 @32 (D1-D5); W6 idle 48.45/51.52 SQL/s,
   transactions 12.61 ms, search 90.45 ms, merchant payments 2.60 ms; W8 0x500, 0 panics; W9
   393.13 j/s with 73 migrations. See `backend-rs/reports/optimization-campaign-v2/round-10/`.
+
+## Active backend optimization workflow — V5 (2026-12-12)
+
+`backend-rs/ITERATIVE_AUDIT_AND_OPTIMIZATION_PLAN_V5.md` supersedes the v3.3 and v4 procedures below for new work. Start from the current working tree, screen small changes with focused tests and cost counters, then compare affected release workloads against the last passing build and cumulatively against the start. Every guarded median must be at least as good; missing or inconclusive evidence blocks acceptance. Maintenance fixes need a reproducer and the same guards. Raw runs stay outside Git. This is an execution policy, not a new performance result or an automated CI gate.
+
+## Historical campaign v3 measurement doctrine (2026-12-11)
+
+`ITERATIVE_AUDIT_AND_OPTIMIZATION_PLAN_V3.md` (v3.3) makes the performance gate non-waivable.
+R0 freezes the harness and measures the noise floor; every later round is compared with its
+immediate accepted predecessor using **3 interleaved paired trials** (counterbalanced `A/B`,
+`B/A`, `A/B`, one discarded warm-up pair) and escalates to 5 only when a guarded metric dips below
+`ε` or the primary improvement is not sign-consistent (hard cap 5, no rerolls).
+
+- Build each side Fat LTO from its own scratch source snapshot (`backend-rs/tools/benchmark-snapshot.sh`
+  captures the build inputs and SHA-256 outside the checkout). Each side runs its own binaries,
+  migrations and PostgreSQL config on a fresh clone of the same deterministic seed template.
+- Lock the CPU governor to `performance`, record temperatures/frequencies, and let only the
+  disposable scratch stack run. `perf record -F 999 -g --call-graph dwarf` captures `core-rs` and
+  `postgres` at W1 `C=32`; `perf_event_paranoid=2` limits it to user-space frames.
+- W1 includes `C=1,4` beside `8,16,32` so per-request RTT savings are separated from closed-loop
+  saturation. `resources.csv` carries `wal_fpi`, `wal_buffers_full`, checkpoint `timed/requested`,
+  SLRU reads/flushes, `xact_per_success`, `attempts_hot_pct` and `outbox_hot_pct`, alongside the
+  per-tier CPU percentages.
+- The gate is `Q` (paired-trial median ratio, `>1` better) with the A/A-measured `ε`. A round is
+  accepted only with zero guarded-metric regression beyond `ε`, a sign-consistent primary
+  improvement of at least `max(ε, 1%)`, at least one headline improvement beyond `ε`, and the
+  cumulative-vs-R0 check. A rejected round leaves its changes in the tree and blocks the next round.
+- Fixture overrides used by every benchmark arm (never by W9 dev-parity): active-gateway `LIVE`
+  endpoint redirected to Fake Rails with the original flow, deterministic funded
+  `091%06d0` Fake Rails accounts, `FAKE_RAILS_FAST_TEST=true`, raised edge limits and
+  `--velocity relaxed`. No core money, ledger, guard, outbox or schema code is changed.
+
+R0 raw evidence and verdicts live in `backend-rs/reports/optimization-campaign-v3/round-00/`.
+
+
+## Campaign v3.3 R0 sealed baseline (2026-12-11)
+
+The v3.3 rig qualified after A/A attempt 14: W1 ε **0.907%**, W3 ε **0.500%**, W4 ε **1.169%**
+(limit 2%); frozen per-metric floor in `backend-rs/reports/optimization-campaign-v3/round-00/epsilon.json`.
+The baseline is 5 B-arm trials of the sealed Fat-LTO snapshot
+`c1b42b44…` at fixed 2.5 GHz P / 1.8 GHz E (turbo off), services on CPUs 4–15, generator 2–3,
+desktop 0–1, `RUST_LOG=warn`, post-clone `sync`, 10 s cool-down and pre-stage checkpoint phase-lock.
+W1 **670.1 j/s @ C=32** (p50 C1/C4/C32 8.44/10.85/46.00 ms; xact/j 11.54), W2 **647.8**, W3
+**17,808 req/s**, W4 **7,789.6 post/s**, W6 idle **12.18 SQL/s** and 500k reads
+17.78/491.64/1.73 ms, W8 PASS, W9 fresh install 76 migrations/schema 49 with SQLite Fake Rails,
+W10 PASS. Ceiling A (23 non-core indexes dropped) **825.1 j/s, HOT 61.8%, +23.1%**; Ceiling B
+(8 FKs dropped) **657.7 j/s, −1.8%**, so P6 has no positive throughput case from R0.
+
+The gate is non-waivable: R1–R9 must show `Q ≥ 1−ε` on every guarded metric and a sign-consistent
+primary improvement `≥ max(ε, 1%)` against the immediate predecessor, plus the R0 cumulative check;
+R10 is verification-only and must show no regression vs R9 and improvement vs R0 on every
+pre-registered primary metric. The raw trial CSVs and six round artifacts are under
+`backend-rs/reports/optimization-campaign-v3/round-00/`.
+
+## Campaign v4 adaptive doctrine (2026-12-11 amendment)
+
+The v3.3 **execution strategy** (rigid R0–R10 ordering, mandatory P1–P14, fixed 3–5 trial caps,
+stop-after-three-failures) is superseded by
+`backend-rs/reports/optimization-campaign-v3/AMENDMENT_V4.md`. The measurement discipline and the
+safety invariants are retained and strengthened:
+
+- **Loop.** PROFILE → RESEARCH → PRIORITIZE → EXPERIMENT (one high-risk architectural hypothesis per
+  experiment) → CHALLENGE (independent read-only review) → VALIDATE → ACCEPT/REJECT → REPROFILE.
+  P1–P14 are hypotheses, not obligations; architectural refactoring is permitted.
+- **Acceptance.** Improvement must be demonstrated against **both** the last accepted state and R0,
+  with no material regression in any guarded metric. Sampling is pre-registered and statistically
+  bounded (3 counterbalanced pairs, escalation to 5, or a declared CI rule) instead of an
+  arbitrary cap; inconclusive results remain unaccepted. W1–W10 remain, extended with mixed,
+  open-loop, burst, saturation and sustained-load scenarios where the harness can express them.
+- **Durability.** `EXPERIMENTS.md` (append-only hypothesis/verdict ledger), `ACCEPTED_STATE.json`
+  (accepted snapshot, ε, harness) and `CHECKPOINT.md` (resumable state) live beside the round
+  reports. Existing reports are preserved; every failed hypothesis stays as research evidence.
+- **Ceiling.** Completion may only be reported as VERIFIED CEILING, BLOCKED or IN PROGRESS, and a
+  ceiling claim needs saturation/service-demand models, bounds, quantified headroom with
+  uncertainty, competing-architecture ablations, independent adversarial review and cumulative
+  performance/reliability verification. Otherwise it is UNPROVEN.
+
+The original R1 acceptance was revoked; R1b was accepted on 2026-12-12 (see the E-001b tracker entry).

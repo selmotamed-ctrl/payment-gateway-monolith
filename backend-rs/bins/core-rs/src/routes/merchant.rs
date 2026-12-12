@@ -103,6 +103,7 @@ pub mod pos_stream;
 pub mod report_catalog;
 pub mod report_engine;
 pub mod report_writes;
+pub mod tenant;
 pub mod wallets;
 
 #[cfg(test)]
@@ -1528,21 +1529,80 @@ mod db_tests {
 
     /// A merchant with at least two attempts, one wallet, one link and one application.
     async fn populated_merchant(state: &AppState) -> Option<(Uuid, Uuid, Uuid, Uuid, Uuid)> {
+        // The list is ordered newest-first, so choose the newest attempt's group; picking an
+        // arbitrary group from a large seeded database makes this assertion data-dependent.
         let row: Option<(Uuid, Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
             "SELECT pa.merchant_id, pa.application_id, pa.link_id, w.id, l.id \
                FROM payment_attempts pa \
                JOIN payment_links l ON l.id = pa.link_id \
                JOIN applications ap ON ap.id = pa.application_id \
                JOIN wallets w ON w.id = l.wallet_id \
-              GROUP BY pa.merchant_id, pa.application_id, pa.link_id, w.id, l.id \
-             HAVING (SELECT count(*) FROM payment_attempts x WHERE x.merchant_id = pa.merchant_id) >= 2 \
-              ORDER BY (SELECT count(*) FROM payment_attempts x WHERE x.merchant_id = pa.merchant_id) DESC \
+              WHERE (SELECT count(*) FROM payment_attempts x WHERE x.merchant_id = pa.merchant_id) >= 2 \
+              ORDER BY pa.created_at DESC, pa.id DESC \
               LIMIT 1",
         )
         .fetch_optional(&state.pools.main)
         .await
         .expect("populated merchant lookup");
         row
+    }
+
+    #[tokio::test]
+    async fn a_merchant_transaction_is_pinned_to_its_tenant_by_rls() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        // Two merchants that both own attempts.
+        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT merchant_id, count(*) FROM payment_attempts GROUP BY merchant_id \
+              ORDER BY count(*) DESC LIMIT 2",
+        )
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("merchant lookup");
+        if rows.len() < 2 {
+            eprintln!("SKIP: the test database has fewer than two merchants with attempts");
+            return;
+        }
+        let (merchant_id, own_count) = rows[0];
+        let (other_merchant, other_count) = rows[1];
+        assert_ne!(merchant_id, other_merchant);
+        assert!(other_count > 0, "the second merchant must own attempts");
+
+        let mut tx = super::tenant::begin_merchant_tx(&state, merchant_id)
+            .await
+            .expect("scoped transaction");
+        let current_user: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("current_user");
+        assert_eq!(current_user, "pgw_merchant_rt");
+        let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM payment_attempts")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("scoped count");
+        assert_eq!(
+            visible, own_count,
+            "RLS must expose only the session merchant"
+        );
+        let other: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM payment_attempts WHERE merchant_id = $1")
+                .bind(other_merchant)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("cross-tenant count");
+        assert_eq!(
+            other, 0,
+            "RLS must hide merchant {other_merchant}'s {other_count} attempts from the scoped session"
+        );
+        tx.rollback().await.expect("rollback");
+
+        // The scope is transaction-local: the pooled connection returns to the trusted role.
+        let after: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("current_user after rollback");
+        assert_ne!(after, "pgw_merchant_rt");
     }
 
     #[tokio::test]

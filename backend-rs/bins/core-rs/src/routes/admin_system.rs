@@ -429,8 +429,21 @@ mod tests {
     #[test]
     fn every_route_has_an_exact_origin_and_a_staff_session_guard() {
         let routes = routes();
-        assert_eq!(routes.len(), 35);
+        assert_eq!(routes.len(), 36);
         for route in &routes {
+            // The edge-facing auth-limit policy is deliberately session-less: the admin edge
+            // calls it over mTLS and it is not in the public edge route table.
+            if route.policy.path == "/internal/admin/runtime/auth-limit" {
+                assert_eq!(route.policy.channel, pg_http::Channel::Admin);
+                assert_eq!(route.policy.authn, Authn::None);
+                assert_eq!(route.guard, PrincipalGuard::None);
+                assert_eq!(
+                    route.policy.ts_origin,
+                    "feature:security.login_attempt_limit"
+                );
+                assert!(route.policy.authorities.is_empty());
+                continue;
+            }
             assert_eq!(route.policy.channel, pg_http::Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
             assert_eq!(route.guard, PrincipalGuard::Staff);
@@ -661,6 +674,60 @@ mod tests {
         assert_eq!(detail["capabilities"]["viewSecurity"], true);
         assert_eq!(detail["user"]["passwordSet"], true);
         assert_eq!(detail["user"]["invitationAccepted"], true);
+
+        // The batch enrichment used by the list must match the single-user enrichment used by the
+        // detail. Assign a real role so assignedRoles/provenance are not trivially empty.
+        if let Ok(Some(role_id)) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM access_roles WHERE status = 'ACTIVE' ORDER BY is_system DESC, lower(name) LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        {
+            sqlx::query(
+                "INSERT INTO user_access_roles (user_id, role_id, assigned_at)
+                 VALUES ($1, $2, now()) ON CONFLICT DO NOTHING",
+            )
+            .bind(user_id)
+            .bind(role_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("assign role");
+        }
+        let list = users::list_users(
+            &state,
+            &request(&format!(
+                "/internal/admin/users?search={email}&pageSize=200"
+            )),
+        )
+        .await
+        .expect("list users after role assignment");
+        let row = list["users"]
+            .as_array()
+            .expect("users array")
+            .iter()
+            .find(|row| row["id"] == user_id.to_string())
+            .expect("inserted user");
+        let detail = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&detail_principal),
+        )
+        .await
+        .expect("detail after role assignment");
+        for key in [
+            "assignedRoles",
+            "directAuthorities",
+            "deniedAuthorities",
+            "effectiveAuthorities",
+            "authorityProvenance",
+            "sodWarnings",
+            "version",
+        ] {
+            assert_eq!(
+                row[key], detail["user"][key],
+                "list and detail enrichment must agree on {key}"
+            );
+        }
 
         // Invitation acceptance persists the password and clears the token while the status
         // remains INVITED until a different security administrator approves activation.

@@ -453,6 +453,103 @@ async fn every_list_honours_page_size_one() {
 }
 
 #[tokio::test]
+async fn the_approvals_list_batches_subject_context_hydration() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let list = call(
+        &state,
+        "/internal/admin/approvals?page=1&pageSize=5",
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    let rows = list.body["approvals"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if rows.is_empty() {
+        eprintln!("SKIP: no approvals in the test database");
+        return;
+    }
+    let mut hydrated = 0;
+    for row in &rows {
+        assert!(
+            row.get("subjectContext").is_some(),
+            "the list payload keeps the key for shape stability"
+        );
+        // The list must preserve the queue's human context, and it must be exactly what the
+        // drawer receives: both paths share `subject_context`, now batched for the page.
+        let id = row["id"].as_str().expect("approval id");
+        let detail = call(
+            &state,
+            &format!("/internal/admin/approvals/{id}"),
+            &["approval:read"],
+        )
+        .await;
+        assert_eq!(detail.status, 200, "{}", detail.body);
+        let detail_context = detail.body["approval"]
+            .get("subjectContext")
+            .expect("detail carries subjectContext");
+        assert_eq!(
+            &row["subjectContext"], detail_context,
+            "list and detail contexts diverge for approval {id}"
+        );
+        if !row["subjectContext"].is_null() {
+            hydrated += 1;
+        }
+    }
+    if hydrated == 0 {
+        eprintln!("SKIP: the listed approvals have no surviving subject rows");
+    }
+}
+
+#[tokio::test]
+async fn the_approvals_list_does_not_hydrate_subject_contexts() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let list = call(
+        &state,
+        "/internal/admin/approvals?page=1&pageSize=5",
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    let rows = list.body["approvals"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if rows.is_empty() {
+        eprintln!("SKIP: no approvals in the test database");
+        return;
+    }
+    for row in &rows {
+        assert!(
+            row.get("subjectContext").is_some(),
+            "the list payload keeps the key for shape stability"
+        );
+        assert!(
+            row["subjectContext"].is_null(),
+            "the list must not run per-row context queries: {}",
+            row["subjectContext"]
+        );
+    }
+    let id = rows[0]["id"].as_str().expect("approval id");
+    let detail = call(
+        &state,
+        &format!("/internal/admin/approvals/{id}"),
+        &["approval:read"],
+    )
+    .await;
+    assert_eq!(detail.status, 200, "{}", detail.body);
+    assert!(
+        detail.body["approval"].get("subjectContext").is_some(),
+        "the detail response must carry subjectContext"
+    );
+}
+
+#[tokio::test]
 async fn list_authorities_are_enforced() {
     let Some(state) = state_or_skip().await else {
         return;

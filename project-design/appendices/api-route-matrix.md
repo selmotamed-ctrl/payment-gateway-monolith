@@ -276,6 +276,7 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/roles/:id/archive` |
 | `core-rs` | `admin` | `DELETE` | `/internal/admin/roles/:id` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/authorities/:key/holders` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/runtime/auth-limit` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/stats/recent-activity` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/stats/overview` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/options/:kind` |

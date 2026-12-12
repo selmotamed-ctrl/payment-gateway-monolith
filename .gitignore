@@ -1,5 +1,7 @@
 **/*.ignore.*
 
+backend-rs/reports/
+backend-rs/reports2/
 deploy/*/
 **/test-results
 **/node_modules

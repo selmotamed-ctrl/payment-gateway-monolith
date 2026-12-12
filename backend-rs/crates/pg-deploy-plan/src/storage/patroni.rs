@@ -1100,8 +1100,20 @@ fn patroni_parameters(settings: &StorageSettings) -> Vec<(&'static str, String)>
             "max_slot_wal_keep_size",
             yaml_string(&postgres.max_slot_wal_keep_size),
         ),
-        ("max_wal_size", yaml_string("16GB")),
-        ("min_wal_size", yaml_string("2GB")),
+        ("max_wal_size", yaml_string(&postgres.max_wal_size())),
+        ("min_wal_size", yaml_string(&postgres.min_wal_size())),
+        (
+            "checkpoint_timeout",
+            yaml_string(postgres.checkpoint_timeout()),
+        ),
+        (
+            "multixact_offset_buffers",
+            postgres.multixact_offset_buffers().to_string(),
+        ),
+        (
+            "multixact_member_buffers",
+            postgres.multixact_member_buffers().to_string(),
+        ),
         ("checkpoint_completion_target", "0.9".to_owned()),
         ("random_page_cost", "1.1".to_owned()),
         ("track_io_timing", yaml_string("on")),
@@ -1861,6 +1873,9 @@ postgresql:
     max_slot_wal_keep_size: "64GB"
     max_wal_size: "16GB"
     min_wal_size: "2GB"
+    checkpoint_timeout: "15min"
+    multixact_offset_buffers: 128
+    multixact_member_buffers: 512
     checkpoint_completion_target: 0.9
     random_page_cost: 1.1
     track_io_timing: "on"

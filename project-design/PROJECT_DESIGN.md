@@ -770,7 +770,7 @@ MFA is enforced after login by the central authoriser (`security::mfa`), not onl
 - **Merchant.** The catalogue is closed: 17 authorities (`merchant:read`, `merchant:write`, `link:write`, `payment:read`, `link:read`, `wallet:create`, `application:manage`, `pos:manage`, `onboarding:write`, `dispute:respond`, `cashout:read`, `cashout:request`, `user:manage`, `token:manage`, `credential:manage`, `report_engine:run`, `report_engine:author`). Unknown strings and `*` are rejected. Implication rules expand `merchant:write`/`merchant:read`/`link:write` to the documented sets.
 - **API token scopes.** v1 tokens carry the three-scope catalogue; v2 tokens carry the seven-scope catalogue (`link:write`, `link:read`, `payment:read`, `payment:write`, `event:read`, `webhook:manage`, `report:read`). The dispatcher enforces `ScopeRule::Required` on every external route; a missing scope is `403`.
 - **Application scope.** `withAppScope`/`assertApplicationInScope` narrow an app-scoped merchant user to its application; cross-application access is refused with `403 APP_SCOPE_VIOLATION`/`APP_SCOPE_RESTRICTED`.
-- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). `pg_db::rls::apply_merchant_tenant_context` switches the transaction to `pgw_merchant_rt` and binds `app.tenant_id`; `UowOptions::with_tenant` is the opt-in helper. The production `pgw_app_login` is `BYPASSRLS` because the pooled HTTP handlers do not set a per-request role/tenant yet; merchant routes bind the authenticated `merchant_id` in SQL instead (GAP-092). RLS remains enabled for any future scoped merchant login and for opted-in units of work.
+- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). Since R1 (P2), every merchant-channel write transaction is opened through `routes::merchant::tenant::begin_merchant_tx`, which in one round trip sets `SET LOCAL ROLE pgw_merchant_rt` and `set_config('app.tenant_id'|'app.current_merchant_id', <merchant>, true)`; `SET LOCAL` ends with the transaction so the pooled connection returns to the trusted cross-tenant login. `pg_db::rls::apply_merchant_tenant_context` is the shared helper and still binds both keys. `pgw_app_login` remains `BYPASSRLS` for core/checkout/admin work, and handler `merchant_id` filters stay as defence in depth. A live test requires two merchants: the scoped transaction sees only its own attempts (`current_user = pgw_merchant_rt`) and zero of the second merchant's, and the scope disappears on rollback. Migration `20261211140000_merchant_runtime_default_privileges` adds `ALTER DEFAULT PRIVILEGES` so tables created after schema 48 are granted to `pgw_merchant_rt` automatically (77 migrations).
 
 ### 3.5 Maker-checker enforcement
 
@@ -945,7 +945,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 
 ### Partial
 
-- **Tenant RLS.** Policies and the `with_tenant` unit-of-work helper exist for 15 tables, but the pooled HTTP handlers do not set a per-request role/tenant; the production app login is `BYPASSRLS` and merchant routes rely on explicit `merchant_id` SQL filters (GAP-092). A missing merchant filter in the wallet list was found and fixed; the remaining merchant list modules were audited and carry `__merchant` or explicit binds.
+- **Tenant RLS.** Policies exist for 15 tables and merchant-channel write transactions now run under `pgw_merchant_rt` with a request-scoped tenant (R1 P2). Merchant *read* handlers still query through the pooled `BYPASSRLS` login and rely on explicit `merchant_id` binds; a dedicated scoped merchant read login remains the next step for GAP-092. A missing merchant filter in the wallet list was found and fixed; the remaining merchant list modules were audited and carry `__merchant` or explicit binds.
 - **PII blind indexes.** The schema columns and helpers exist; the runtime write paths do not fill them yet.
 - **Storage mTLS.** Client certificates are issued; runtime PostgreSQL/Redis connections do not require a verified client certificate.
 - **WORM retention.** Object-lock retention is advisory metadata plus a no-overwrite rule; the daemon cannot enforce S3 Object Lock.
@@ -2554,7 +2554,7 @@ The admin surface is grouped by URL prefix. Counts are route rows, including lis
 | Family | Routes | Representative routes | Authorities |
 | :--- | ---: | :--- | :--- |
 | Auth | 10 | `POST /auth/login`, `/auth/mfa`, `/auth/mfa/resend`, `/auth/password/forgot`, `/auth/password/reset`, `/auth/logout`, `/auth/change-password`, `/auth/accept-invitation`, `POST /auth/refresh`, `GET /auth/me` | public entry points; `me` session |
-| Users | 9 | `GET/POST /users`, `PATCH /users` (bulk by id), `GET/PATCH /users/:id`, summaries/exports; detail returns authority-scoped `capabilities`, audit events by/about the user and recent MFA challenges | `user:*` / `security:*` (`security:write` for MFA and maker/checker fields) |
+| Users | 9 | `GET/POST /users`, `PATCH /users` (bulk by id), `GET/PATCH /users/:id`, summaries/exports; detail returns authority-scoped `capabilities`, audit events by/about the user and recent MFA challenges. The list enriches roles, direct/denied authorities, provenance, SoD warnings and the state version with three set-based queries for the whole page (`pg_gov_exec::access_roles::enrich_users`), not per row; the detail uses the same enrichment for one user | `user:*` / `security:*` (`security:write` for MFA and maker/checker fields) |
 | Join requests / KYB | 28 | list/export/summary, `admin-assisted`, profile, beneficial owners, documents, `submit`, `withdraw`, `checklist`, `screening/retry`, `assign`, `request-info`, `decide`; `/kyb-documents/:id/{review,request-replacement,request-revalidation}` | `kyb:*` / `compliance:*` |
 | Merchants / 360 | 28 | list/export/summary, detail, transactions, applications, wallets, cash-outs, disputes, adjustments, notifications, audit events, stats, pending/detail changes, owners, `propose-edit`, `suspend`, `reinstate`, `close`, `revalidations` | `merchant:*` |
 | Approvals | 9 | list/export/summary/detail, `approve`, `reject`, `extend-emergency`, `withdraw` | `approval:read`, `approval:check` + domain checker |
@@ -2654,7 +2654,7 @@ Exports reuse the list filters, fetch at most 5,000 rows without OFFSET, include
 
 ### 3.7 Maker-checker subjects and execution
 
-The approval read model explains the request in human terms. `GET /internal/admin/approvals` hydrates a `subjectContext` for every list row (bounded by `pageSize`, max 200, resolved concurrently), and `GET /internal/admin/approvals/:id` returns the same context in full. The context is a subject-specific projection: `USER` includes e-mail, role, status, maker/checker flags, MFA, `passwordSet`, `invitationAccepted`, invitation expiry, authority map, invited-by and timestamps; cash-out includes the merchant, amount, currency and wallet; AML, reporting, credential-set, legal-hold, shard-repair and the other modelled subjects carry their own human fields. No password hash, MFA secret, credential ciphertext or token hash is ever selected. AML case context keeps the confidential AML gate. `GET /internal/admin/users/:id` also returns `pendingApproval` (the open `USER` approval for that account, when one exists) so the console can link to the existing request instead of offering another one.
+The approval read model explains the request in human terms. `GET /internal/admin/approvals` returns `subjectContext: null` on every row (the key is kept for shape stability) and does **not** run per-row context queries; the drawer calls `GET /internal/admin/approvals/:id`, which hydrates the context on demand (one query for the selected subject). This removed the previous N+1 hydration (up to one query per row for a field the list never rendered). The context is a subject-specific projection: `USER` includes e-mail, role, status, maker/checker flags, MFA, `passwordSet`, `invitationAccepted`, invitation expiry, authority map, invited-by and timestamps; cash-out includes the merchant, amount, currency and wallet; AML, reporting, credential-set, legal-hold, shard-repair and the other modelled subjects carry their own human fields. No password hash, MFA secret, credential ciphertext or token hash is ever selected. AML case context keeps the confidential AML gate. `GET /internal/admin/users/:id` also returns `pendingApproval` (the open `USER` approval for that account, when one exists) so the console can link to the existing request instead of offering another one.
 
 Approval concurrency is enforced by the partial unique index `approval_requests_one_open_subject_idx` on `(upper(subject_type), subject_id)` for `state IN ('DRAFT','PENDING_REVIEW','APPROVED')`. `write_support::create_approval_on` checks first and maps a concurrent unique violation to `409 APPROVAL_ALREADY_PENDING` with the existing `approvalRequestId` when available; the other producers that insert directly use the same helper. Executing a `USER` approval expires every other open request for that account, and a no-op `PATCH /users/:id` (the proposed values already match the row) answers `409 USER_NO_CHANGES` instead of creating an empty request.
 
@@ -4506,7 +4506,7 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 As-built:
 
 - **schema version 49** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **76 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **77 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
 - **160 tables** (156 metadata-modelled domain tables plus 4 migration/schema/queue support tables that are intentionally SQL-only);
 - **131 enums**;
 - **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
@@ -4790,7 +4790,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 
 <a id="coresearch"></a>
 
-> **Part ID:** `core.search` · **Status:** `partial` · **Last verified:** 2026-12-08 · **Verified against:** `final-audit-2026-12-02`
+> **Part ID:** `core.search` · **Status:** `partial` · **Last verified:** 2026-12-12 · **Verified against:** `v5-search-short-term-2026-12-12`
 
 # Global Search
 
@@ -4918,12 +4918,12 @@ It is a defensive allow-list plus deny-list; it does not redact text inside allo
 
 ### 3.6 Provider query pattern
 
-Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`.
+Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`. Every enum column in a provider projection is cast with `::text` before sqlx decodes it; a missing cast makes `fetch_all` fail on the first returned row and marks the whole search `partial` (the `adjustments.type` cast was missing until 2026-12-12, so any term matching an adjustment hid that group and set `partial`).
 
 Examples:
 
 - `merchant` searches id, legal/trade/display name, contact email/phone and conditionally tax/registration, plus phone variants.
-- `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name.
+- `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name. Its SQL is tiered by term length: terms of three or more characters first try the newest 20,000 attempts through the covering `(created_at DESC, id DESC)` index and fall back to the unbounded GIN-driven branches when the window holds fewer than `take` matches; terms shorter than three characters cannot use the trigram GIN, so the covering index is walked with early stop (`LIMIT take` inside a materialised CTE, response joins after it). The short-term path returns the same newest-`take` set as the unbounded OR and replaced a 1.16 s filtered scan of 520,000 attempts with ~92 ms on the 2026-12-12 scale fixture.
 - `operator_case` searches the case reference/title/summary/subject and nested attempt/merchant references.
 - `join_request`, `kyb_document`, `dispute`, `adjustment` and `cashout` search the relevant references and nested merchant names.
 - `reconciliation_run` searches run references and file names.
@@ -6619,6 +6619,8 @@ frame = uint32be(plaintextLength) | AES-256-GCM ciphertext | 16-byte tag
 - `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact. A deploy delivers it to every core service as a `LoadCredential` file and hydrates `OBJECT_STORAGE_KEK_KEYRING` from `OBJECT_STORAGE_KEK_KEYRING_PATH` at startup, so KYB content, statement downloads and report asset reads work without the value ever appearing in `config.env`. Before that wiring, the core could reach the daemon but every read returned `STORAGE_OBJECT_UNAVAILABLE`.
 
 The daemon filesystem store (`FsBlobStore`, `pg-objstore::blob_store`) is byte-compatible with the historical TypeScript store: HOT/COLD/QUARANTINE directories, a `tmp/<uuid>.part` write with fsync then rename, mode 0640 and the same `.trash/YYYY-MM-DD/` layout. The core and backup daemon use `RemoteMtlsBlobStore` over the daemon's mTLS API.
+
+**Bounded memory (R1 P2).** `seal_pgos1_stream` / `decrypt_pgos1_stream` read and write the same frame format one chunk at a time, and `FsBlobStore::put_file_with_sha256` hashes while copying a source file through a 64 KiB buffer. The daemon spools a PUT body to a random `create_new` file in the vault's disk-backed `tmp/` (8 GiB cap; never the system temp dir) and streams a GET from disk with `ReaderStream` (64 KiB chunks), removing the spool on any error; neither direction materialises the object. A measured 1 GiB mTLS PUT + GET left the release daemon's `VmHWM` at 30.5 MiB (ceiling < 64 MiB).
 
 ## 4. Lifecycle and policies
 
@@ -13157,7 +13159,7 @@ Each step is one of `WriteFile`, `RunScript`, `Sql`, `Packages`, `Verify` or `Sy
 
 **Install and cluster layout.** Packages: `postgresql-18`, `postgresql-client-18`, `postgresql-contrib-18` (Arch: `postgresql`, `liburing`). `database.pg_version` must be 18. Cluster naming follows the old rule: 5432 is `main`; a replica gets `replica_<host>`; the audit and log tiers get `audit`/`log`; any other port gets its own named cluster with its own data directory, config directory, HBA and `postgresql@18-<cluster>` unit.
 
-**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression`, `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, `max_wal_size = 16GB`, `min_wal_size = 2GB`, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`. `PG_RAM_GB` is propagated into the provisioner's `ram_gb` even when the plan also derives a co-location share: `PG_RAM_GB=4` renders the 1 GiB/3 GiB profile (25%/75%), while omitting it keeps the telemetry-derived share. The 2026-12-08 fix closed the previous fall-through to the 32 GB reference profile on small hosts.
+**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression` (`lz4` by default), `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, and the **topology-derived** WAL/SLRU block: `max_wal_size` 16 GB at ≥32 GiB / 8 GB at 16 GiB / 4 GB at 8 GiB / 2 GB at ≤4 GiB, `min_wal_size` 2 GB / 2 GB / 1 GB / 512 MB, `checkpoint_timeout` 15 min (10 min at ≤4 GiB), `multixact_offset_buffers` 128 at ≥16 GiB else 64, `multixact_member_buffers` 512 at ≥16 GiB else 256, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`. `PG_RAM_GB` is propagated into the provisioner's `ram_gb` even when the plan also derives a co-location share: `PG_RAM_GB=4` renders the 1 GiB/3 GiB profile (25%/75%), while omitting it keeps the telemetry-derived share. The 2026-12-08 fix closed the previous fall-through to the 32 GB reference profile on small hosts; the 2026-12-11 R1 change removed the hard-coded 16 GB/2 GB WAL sizes.
 
 **TLS and HBA.** `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster>/tls/{server.crt,server.key}`, `ssl_ca_file = ca.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`, `password_encryption = 'scram-sha-256'`. `pg_hba.conf` is `hostssl`-only (loopback and every allowed source) with `clientcert=verify-full` for the owner/app rules on direct deployments (default; `verify-ca`/`off` explicit) and `scram-sha-256`; when PgBouncer fronts PostgreSQL its single server certificate cannot match every pooled role (the owner included, because migrations use the session alias), so both rules degrade to `verify-ca` and the planner warns. Plain `host` lines do not exist. The leaf/key/CA/CRL must exist under the cluster TLS directory before the cluster starts; a missing file is a blocking finding.
 
@@ -13482,7 +13484,9 @@ Ingest is idempotent (same bytes acknowledged), refuses different bytes for an e
 
 Three tiers behind one interface, addressed by relative keys (`backups/<target>/<id>.tar.zst.enc`, `wal/<target>/<segment>.zst.enc`, `logical/<db>/<id>.dump.enc`, `catalog/catalog.json.enc`): a local repository, S3/MinIO/R2 (SigV4) and an off-site vault (`rsync` + remote `sha256sum`, or `rclone`). The vault is append-only unless `backup.secondary_mirror_delete = true`. The local repository, and S3 when configured, are required for a write to succeed; the vault is best effort. S3 is optional for pg-native.
 
-`crypto.rs` uses `PGBKv2 | version | salt(16) | iv(12) | AES-256-GCM ciphertext | tag(16)`, a per-object key `HKDF-SHA256(master, salt, "pg-backup-v2:payload:<target>:<id>")` and the header plus `<target>:<id>` as additional data. Compression precedes encryption. A modified blob fails closed and leaves no partial plaintext. Manifest times come from the primary's `clock_timestamp()` (falling back to the local clock); manifests record LSNs, WAL range, parent, sizes, plaintext/ciphertext SHA-256, encryption metadata, the `pg_verifybackup` result and tiers, and are HMAC-SHA256 signed. A manifest that does not verify is ignored.
+`crypto.rs` writes `PGBKv3 | version | salt(16) | noncePrefix(7)` followed by frames `final(1) | len(uint32be) | AES-256-GCM ciphertext | tag(16)` (R1 P2), with the per-object key `HKDF-SHA256(master, salt, "pg-backup-v2:payload:<target>:<id>")` and the header plus `<target>:<id>`, chunk index and final flag as additional data. Every frame is authenticated, so a modified or reordered blob fails closed and leaves no partial plaintext. Sealing streams the plaintext through a 1 MiB buffer (compression via the `zstd` CLI runs file-to-file) and opening decrypts frame by frame; the whole artifact is never buffered. `seal_buffer` keeps the historical `PGBKv2 | version | salt(16) | iv(12) | ciphertext | tag(16)` single-tag layout for the small catalog payload. `open_to_buffer` dispatches on the envelope magic and stream-decrypts either format, so `wal-fetch` (WAL PITR) and the WAL duplicate check work on v3 artifacts; `open_to_file` also reads pre-change `PGBKv2` artifacts. A live drill replayed WAL past the backup end LSN through `wal-fetch`, proving the restore path. Compression precedes encryption. Manifest times come from the primary's `clock_timestamp()` (falling back to the local clock); manifests record LSNs, WAL range, parent, sizes, plaintext/ciphertext SHA-256, encryption metadata, the `pg_verifybackup` result and tiers, and are HMAC-SHA256 signed. A manifest that does not verify is ignored.
+
+**Startup and duplicate handling (R1 P2).** `startup::sweep_stale_staging` removes staging files and per-run working directories older than 24 h (bounded walk, files only unless a directory is empty), so a crashed multi-GB run cannot fill the disk. A bounded, 5-minute TTL cache of verified `(WAL key → plaintext SHA-256)` pairs keeps `archive_command` retries from downloading and decrypting the stored segment again; a cache hit is only trusted while the primary artifact still exists, so a retention delete is not acked as a duplicate. When the local catalog is corrupt, `CatalogStore::load` tries the signed encrypted mirror before falling back to an empty history (torn-catalog recovery); the recovered flag is exposed, and the daemon then merges the repository manifests by id so a recent run the mirror missed is not lost.
 
 ### 3.4 HTTP API, roles and job queue
 
@@ -15147,7 +15151,7 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 
 <a id="testingbenchmarks"></a>
 
-> **Part ID:** `testing.benchmarks` · **Status:** `partial` · **Last verified:** 2026-12-08 · **Verified against:** `live-checkout-benchmark-2026-12-06`
+> **Part ID:** `testing.benchmarks` · **Status:** `partial` · **Last verified:** 2026-12-12 · **Verified against:** `optimization-campaign-v3-r1b`
 
 # Benchmarks and Performance Gates
 
@@ -15279,7 +15283,11 @@ The report contains:
 - **Latency (secondary)**: the 2,500 ms payer SLO view, clearly separated from capacity.
 - `stages.csv`, `resources.csv`, `samples.jsonl` and `fixtures.json` beside the Markdown/JSON report.
 
-The sampler reads cumulative `/proc/stat` counters, `/proc/net/dev`, memory, cgroup v2 `cpu.stat`/`memory.current` per service, and PostgreSQL counters (`pg_stat_activity`, `pg_locks`, `pg_stat_database`, `pg_stat_wal`, `max_connections`). It derives CPU busy/iowait between samples and per-service CPU shares; no Prometheus endpoint is required.
+The sampler reads host `/proc/stat`, `/proc/net/dev` and memory data, and PostgreSQL statistics. It attributes service CPU by matching `/proc/<pid>/stat` process names (falling back to the command basename) even when several tiers share one systemd unit. CPU deltas track PID and process start time, so a recycled PID or a process exit cannot subtract earlier CPU time. CPU used by processes between observations can be missed, and summed per-process RSS can count shared pages more than once. Host-wide CPU busy/iowait remain independent readings.
+
+The v3 campaign's W5 instrumentation adds PostgreSQL 18 checks for WAL full-page images and buffer exhaustion, timed and requested checkpoints, per-cache SLRU hits/reads/flushes, and per-table update/HOT update counts. `summary.json` records stage deltas, HOT percentages and their first-to-last database sample interval; `server.jsonl` retains raw counters. Remote measurements require synchronized database and generator clocks. Missing or detectably reset counters do not report zero deltas, and tables with no updates in a stage have no HOT percentage. For W1 low-concurrency latency, run closed-loop stages `1,4` alongside the saturation stages.
+
+`bash backend-rs/tools/benchmark-snapshot.sh <new-archive.tar>` saves current backend build inputs and their SHA-256 to scratch storage outside the checkout. Extract each benchmark arm into a separate build directory; snapshot creation does not use Git staging, commits, or tags.
 
 Measured **2026-12-06** on the single-host test deployment (`102.203.203.96`, 2 vCPU, 3.9 GB). The final run used a 256-link pool, direct core→PostgreSQL, the Live plane only (Sandbox/backup/object vault stopped), `--profile stress --closed-loop`, 15 s stages and a 3 s warm-up; the generator's RTT was ≈114 ms.
 
@@ -15478,6 +15486,84 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
   W3 mixed 2,136.93; W4 ledger 11,404.3 @16 / 11,842.1 @32 (D1-D5); W6 idle 48.45/51.52 SQL/s,
   transactions 12.61 ms, search 90.45 ms, merchant payments 2.60 ms; W8 0x500, 0 panics; W9
   393.13 j/s with 73 migrations. See `backend-rs/reports/optimization-campaign-v2/round-10/`.
+
+## Active backend optimization workflow — V5 (2026-12-12)
+
+`backend-rs/ITERATIVE_AUDIT_AND_OPTIMIZATION_PLAN_V5.md` supersedes the v3.3 and v4 procedures below for new work. Start from the current working tree, screen small changes with focused tests and cost counters, then compare affected release workloads against the last passing build and cumulatively against the start. Every guarded median must be at least as good; missing or inconclusive evidence blocks acceptance. Maintenance fixes need a reproducer and the same guards. Raw runs stay outside Git. This is an execution policy, not a new performance result or an automated CI gate.
+
+## Historical campaign v3 measurement doctrine (2026-12-11)
+
+`ITERATIVE_AUDIT_AND_OPTIMIZATION_PLAN_V3.md` (v3.3) makes the performance gate non-waivable.
+R0 freezes the harness and measures the noise floor; every later round is compared with its
+immediate accepted predecessor using **3 interleaved paired trials** (counterbalanced `A/B`,
+`B/A`, `A/B`, one discarded warm-up pair) and escalates to 5 only when a guarded metric dips below
+`ε` or the primary improvement is not sign-consistent (hard cap 5, no rerolls).
+
+- Build each side Fat LTO from its own scratch source snapshot (`backend-rs/tools/benchmark-snapshot.sh`
+  captures the build inputs and SHA-256 outside the checkout). Each side runs its own binaries,
+  migrations and PostgreSQL config on a fresh clone of the same deterministic seed template.
+- Lock the CPU governor to `performance`, record temperatures/frequencies, and let only the
+  disposable scratch stack run. `perf record -F 999 -g --call-graph dwarf` captures `core-rs` and
+  `postgres` at W1 `C=32`; `perf_event_paranoid=2` limits it to user-space frames.
+- W1 includes `C=1,4` beside `8,16,32` so per-request RTT savings are separated from closed-loop
+  saturation. `resources.csv` carries `wal_fpi`, `wal_buffers_full`, checkpoint `timed/requested`,
+  SLRU reads/flushes, `xact_per_success`, `attempts_hot_pct` and `outbox_hot_pct`, alongside the
+  per-tier CPU percentages.
+- The gate is `Q` (paired-trial median ratio, `>1` better) with the A/A-measured `ε`. A round is
+  accepted only with zero guarded-metric regression beyond `ε`, a sign-consistent primary
+  improvement of at least `max(ε, 1%)`, at least one headline improvement beyond `ε`, and the
+  cumulative-vs-R0 check. A rejected round leaves its changes in the tree and blocks the next round.
+- Fixture overrides used by every benchmark arm (never by W9 dev-parity): active-gateway `LIVE`
+  endpoint redirected to Fake Rails with the original flow, deterministic funded
+  `091%06d0` Fake Rails accounts, `FAKE_RAILS_FAST_TEST=true`, raised edge limits and
+  `--velocity relaxed`. No core money, ledger, guard, outbox or schema code is changed.
+
+R0 raw evidence and verdicts live in `backend-rs/reports/optimization-campaign-v3/round-00/`.
+
+
+## Campaign v3.3 R0 sealed baseline (2026-12-11)
+
+The v3.3 rig qualified after A/A attempt 14: W1 ε **0.907%**, W3 ε **0.500%**, W4 ε **1.169%**
+(limit 2%); frozen per-metric floor in `backend-rs/reports/optimization-campaign-v3/round-00/epsilon.json`.
+The baseline is 5 B-arm trials of the sealed Fat-LTO snapshot
+`c1b42b44…` at fixed 2.5 GHz P / 1.8 GHz E (turbo off), services on CPUs 4–15, generator 2–3,
+desktop 0–1, `RUST_LOG=warn`, post-clone `sync`, 10 s cool-down and pre-stage checkpoint phase-lock.
+W1 **670.1 j/s @ C=32** (p50 C1/C4/C32 8.44/10.85/46.00 ms; xact/j 11.54), W2 **647.8**, W3
+**17,808 req/s**, W4 **7,789.6 post/s**, W6 idle **12.18 SQL/s** and 500k reads
+17.78/491.64/1.73 ms, W8 PASS, W9 fresh install 76 migrations/schema 49 with SQLite Fake Rails,
+W10 PASS. Ceiling A (23 non-core indexes dropped) **825.1 j/s, HOT 61.8%, +23.1%**; Ceiling B
+(8 FKs dropped) **657.7 j/s, −1.8%**, so P6 has no positive throughput case from R0.
+
+The gate is non-waivable: R1–R9 must show `Q ≥ 1−ε` on every guarded metric and a sign-consistent
+primary improvement `≥ max(ε, 1%)` against the immediate predecessor, plus the R0 cumulative check;
+R10 is verification-only and must show no regression vs R9 and improvement vs R0 on every
+pre-registered primary metric. The raw trial CSVs and six round artifacts are under
+`backend-rs/reports/optimization-campaign-v3/round-00/`.
+
+## Campaign v4 adaptive doctrine (2026-12-11 amendment)
+
+The v3.3 **execution strategy** (rigid R0–R10 ordering, mandatory P1–P14, fixed 3–5 trial caps,
+stop-after-three-failures) is superseded by
+`backend-rs/reports/optimization-campaign-v3/AMENDMENT_V4.md`. The measurement discipline and the
+safety invariants are retained and strengthened:
+
+- **Loop.** PROFILE → RESEARCH → PRIORITIZE → EXPERIMENT (one high-risk architectural hypothesis per
+  experiment) → CHALLENGE (independent read-only review) → VALIDATE → ACCEPT/REJECT → REPROFILE.
+  P1–P14 are hypotheses, not obligations; architectural refactoring is permitted.
+- **Acceptance.** Improvement must be demonstrated against **both** the last accepted state and R0,
+  with no material regression in any guarded metric. Sampling is pre-registered and statistically
+  bounded (3 counterbalanced pairs, escalation to 5, or a declared CI rule) instead of an
+  arbitrary cap; inconclusive results remain unaccepted. W1–W10 remain, extended with mixed,
+  open-loop, burst, saturation and sustained-load scenarios where the harness can express them.
+- **Durability.** `EXPERIMENTS.md` (append-only hypothesis/verdict ledger), `ACCEPTED_STATE.json`
+  (accepted snapshot, ε, harness) and `CHECKPOINT.md` (resumable state) live beside the round
+  reports. Existing reports are preserved; every failed hypothesis stays as research evidence.
+- **Ceiling.** Completion may only be reported as VERIFIED CEILING, BLOCKED or IN PROGRESS, and a
+  ceiling claim needs saturation/service-demand models, bounds, quantified headroom with
+  uncertainty, competing-architecture ablations, independent adversarial review and cumulative
+  performance/reliability verification. Otherwise it is UNPROVEN.
+
+The original R1 acceptance was revoked; R1b was accepted on 2026-12-12 (see the E-001b tracker entry).
 
 ---
 

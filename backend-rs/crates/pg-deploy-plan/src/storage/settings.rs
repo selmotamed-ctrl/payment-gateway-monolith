@@ -129,6 +129,59 @@ impl Default for PostgresSettings {
 }
 
 impl PostgresSettings {
+    /// Topology-derived `max_wal_size` (16 GiB reference; 8 GiB on 16 GiB, 4 GiB on 8 GiB,
+    /// 2 GiB on 4 GiB and below).
+    #[must_use]
+    pub fn max_wal_size(&self) -> String {
+        match self.ram_gb.unwrap_or(32) {
+            0..=4 => "2GB".to_owned(),
+            5..=8 => "4GB".to_owned(),
+            9..=16 => "8GB".to_owned(),
+            _ => "16GB".to_owned(),
+        }
+    }
+
+    /// `min_wal_size`: one quarter of `max_wal_size`, floored at 512 MB.
+    #[must_use]
+    pub fn min_wal_size(&self) -> String {
+        match self.ram_gb.unwrap_or(32) {
+            0..=4 => "512MB".to_owned(),
+            5..=8 => "1GB".to_owned(),
+            9..=16 => "2GB".to_owned(),
+            _ => "2GB".to_owned(),
+        }
+    }
+
+    /// `checkpoint_timeout`: 10 min on the smallest hosts, 15 min otherwise.
+    #[must_use]
+    pub fn checkpoint_timeout(&self) -> &'static str {
+        if self.ram_gb.is_some_and(|ram| ram <= 4) {
+            "10min"
+        } else {
+            "15min"
+        }
+    }
+
+    /// PG 18 `multixact_offset_buffers`, scaled from RAM (the FK/MultiXact hot path).
+    #[must_use]
+    pub fn multixact_offset_buffers(&self) -> u32 {
+        if self.ram_gb.unwrap_or(32) >= 16 {
+            128
+        } else {
+            64
+        }
+    }
+
+    /// PG 18 `multixact_member_buffers`, scaled from RAM.
+    #[must_use]
+    pub fn multixact_member_buffers(&self) -> u32 {
+        if self.ram_gb.unwrap_or(32) >= 16 {
+            512
+        } else {
+            256
+        }
+    }
+
     /// Derived memory settings: `(shared_buffers GB, effective_cache_size GB, maintenance_work_mem)`.
     ///
     /// Exact port of `postgresConfigSnippet` in `deploy/provisioners/postgres18Provisioner.ts`:
@@ -1481,6 +1534,29 @@ pub fn parse_address(address: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wal_and_slru_sizing_is_topology_derived() {
+        let mut settings = PostgresSettings::default();
+        assert_eq!(settings.max_wal_size(), "16GB");
+        assert_eq!(settings.min_wal_size(), "2GB");
+        assert_eq!(settings.checkpoint_timeout(), "15min");
+        assert_eq!(settings.multixact_offset_buffers(), 128);
+        assert_eq!(settings.multixact_member_buffers(), 512);
+        for (ram, wal, min, timeout, offset, member) in [
+            (4, "2GB", "512MB", "10min", 64, 256),
+            (8, "4GB", "1GB", "15min", 64, 256),
+            (16, "8GB", "2GB", "15min", 128, 512),
+            (31, "16GB", "2GB", "15min", 128, 512),
+        ] {
+            settings.ram_gb = Some(ram);
+            assert_eq!(settings.max_wal_size(), wal, "ram {ram}");
+            assert_eq!(settings.min_wal_size(), min, "ram {ram}");
+            assert_eq!(settings.checkpoint_timeout(), timeout, "ram {ram}");
+            assert_eq!(settings.multixact_offset_buffers(), offset, "ram {ram}");
+            assert_eq!(settings.multixact_member_buffers(), member, "ram {ram}");
+        }
+    }
 
     #[test]
     fn memory_sizing_matches_the_ts_reference_profile() {

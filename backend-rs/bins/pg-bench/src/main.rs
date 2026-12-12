@@ -554,6 +554,17 @@ async fn run_benchmark(
             )
         })
         .collect::<Vec<_>>();
+    if !args.no_sampler
+        && stage_resources.iter().any(|stage| {
+            stage.samples >= 2
+                && (stage.postgres_counters.sample_window_ms.is_none()
+                    || stage.service_cpu_pct.is_empty())
+        })
+    {
+        bail!(
+            "benchmark telemetry is incomplete: a measured stage has no two usable database samples or no matched service CPU; the trial is invalid (rerun it, never treat missing telemetry as zero)"
+        );
+    }
     let stress =
         StressSummary::from_resources(&stages, &stage_resources, preflight_report.checkout_rtt_ms);
     let report = Report {

@@ -109,6 +109,7 @@ pub struct StageResult {
     pub started_at: i64,
     #[serde(default)]
     pub finished_at: i64,
+    pub measurement_started_at_ms: i64,
     pub p50_ms: f64,
     pub p90_ms: f64,
     pub p95_ms: f64,
@@ -195,6 +196,7 @@ impl Stats {
             target_concurrency: 0,
             started_at: 0,
             finished_at: 0,
+            measurement_started_at_ms: 0,
             p50_ms: pct(0.50),
             p90_ms: pct(0.90),
             p95_ms: pct(0.95),
@@ -323,7 +325,8 @@ async fn run_stage(
     let stats = Arc::new(Stats::default());
     let semaphore = Arc::new(Semaphore::new(settings.max_concurrency.max(1)));
     let deadline = Instant::now() + duration;
-    let stage_started = epoch_seconds();
+    let deadline_timer = tokio::time::Instant::from_std(deadline);
+    let stage_started = epoch_millis();
     let mut tasks = Vec::new();
 
     if settings.closed_loop || rate <= 0.0 {
@@ -340,10 +343,21 @@ async fn run_stage(
             tasks.push(tokio::spawn(async move {
                 while Instant::now() < deadline {
                     let started = Instant::now();
-                    let outcome = execute_one(&context, scenario, timeout).await;
-                    let elapsed = started.elapsed();
-                    if record {
-                        stats.record(&outcome, elapsed);
+                    match tokio::time::timeout_at(
+                        deadline_timer,
+                        execute_one(&context, scenario, timeout),
+                    )
+                    .await
+                    {
+                        Ok(outcome) if Instant::now() < deadline => {
+                            if record {
+                                stats.record(&outcome, started.elapsed());
+                            }
+                        }
+                        _ => {
+                            stats.cutoff.fetch_add(1, Ordering::Relaxed);
+                            break;
+                        }
                     }
                 }
             }));
@@ -351,15 +365,16 @@ async fn run_stage(
         // The open-loop branch spends the stage window spawning at the target rate; the
         // closed-loop branch must let its workers run until the same deadline before aborting the
         // one request each worker still has in flight.
-        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+        tokio::time::sleep_until(deadline_timer).await;
     } else {
         let interval = Duration::from_secs_f64(1.0 / rate);
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticker.tick().await;
-            if Instant::now() >= deadline {
-                break;
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(deadline_timer) => break,
+                _ = ticker.tick() => {}
             }
             let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
                 stats.dropped.fetch_add(1, Ordering::Relaxed);
@@ -374,10 +389,20 @@ async fn run_stage(
             stats.max_inflight.fetch_max(current, Ordering::Relaxed);
             tasks.push(tokio::spawn(async move {
                 let started = Instant::now();
-                let outcome = execute_one(&context, scenario, timeout).await;
-                let elapsed = started.elapsed();
-                if record {
-                    stats.record(&outcome, elapsed);
+                match tokio::time::timeout_at(
+                    deadline_timer,
+                    execute_one(&context, scenario, timeout),
+                )
+                .await
+                {
+                    Ok(outcome) if Instant::now() < deadline => {
+                        if record {
+                            stats.record(&outcome, started.elapsed());
+                        }
+                    }
+                    _ => {
+                        stats.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 stats.inflight.fetch_sub(1, Ordering::Relaxed);
                 drop(permit);
@@ -385,24 +410,8 @@ async fn run_stage(
         }
     }
 
-    // The stage window is exactly `duration`. A request still running at the deadline was not
-    // completed inside the window; abort it and count it as dropped. Waiting for stragglers would
-    // inflate `achieved` with work completed outside the measured interval, which makes an
-    // overloaded stage look faster than the host can actually sustain.
-    let mut aborted = 0_u64;
-    for task in &tasks {
-        if !task.is_finished() {
-            task.abort();
-            aborted += 1;
-        }
-    }
-    if settings.closed_loop {
-        // Closed-loop workers always have one request in flight at the deadline; this is the
-        // measurement cutoff, not an admission drop.
-        stats.cutoff.fetch_add(aborted, Ordering::Relaxed);
-    } else {
-        stats.dropped.fetch_add(aborted, Ordering::Relaxed);
-    }
+    // Each task owns its deadline accounting, so a completion cannot also be
+    // counted as a cutoff. Await only the completion/cancellation bookkeeping.
     for task in tasks {
         let _ = task.await;
     }
@@ -413,15 +422,16 @@ async fn run_stage(
     } else {
         0
     };
-    result.started_at = stage_started;
-    result.finished_at = epoch_seconds();
+    result.started_at = stage_started / 1_000;
+    result.finished_at = epoch_millis() / 1_000;
+    result.measurement_started_at_ms = stage_started;
     Ok(result)
 }
 
-fn epoch_seconds() -> i64 {
+fn epoch_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |value| value.as_secs() as i64)
+        .map_or(0, |value| value.as_millis() as i64)
 }
 
 async fn execute_one(context: &BenchContext, scenario: Scenario, timeout: Duration) -> Outcome {

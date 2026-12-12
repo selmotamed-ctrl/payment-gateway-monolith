@@ -500,6 +500,40 @@ impl CatalogStore {
                 }
             }
         }
+        // Torn-catalog recovery: a truncated or half-written local catalog never becomes the
+        // empty history while a signed mirror is reachable. This is distinct from the
+        // `NotFound` path above (a fresh host) and from trusting corrupt local JSON.
+        if parsed.is_none() && raw.is_some() {
+            if let Some(mirror) = &options.mirror {
+                match mirror.download().await {
+                    Ok(Some(remote)) => match serde_json::from_str::<BackupCatalog>(&remote) {
+                        Ok(catalog)
+                            if catalog.runs.iter().all(BackupRun::is_valid)
+                                && catalog.policy.is_valid() =>
+                        {
+                            parsed = Some(catalog);
+                            recovered_from_mirror = true;
+                            warning = Some(
+                                "local catalog was corrupt and recovered from the encrypted mirror"
+                                    .to_owned(),
+                            );
+                        }
+                        _ => {
+                            warning = Some(
+                                "local catalog is corrupt and the mirror copy is unusable"
+                                    .to_owned(),
+                            );
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(error) => {
+                        warning = Some(format!(
+                            "local catalog is corrupt and the mirror could not be read: {error}"
+                        ));
+                    }
+                }
+            }
+        }
 
         let mut initial = parsed.clone().unwrap_or_else(|| BackupCatalog {
             runs: Vec::new(),
@@ -568,6 +602,13 @@ impl CatalogStore {
             drills: catalog.drills.clone(),
             policy: catalog.policy.clone(),
         }
+    }
+
+    /// True when this store was rebuilt from the encrypted mirror because the local catalog was
+    /// absent or corrupt.
+    #[must_use]
+    pub fn was_recovered(&self) -> bool {
+        self.recovered
     }
 
     pub fn get_policy(&self) -> BackupPolicy {
@@ -893,5 +934,86 @@ impl RunPatch {
             run.error_message = Some(value.clone());
         }
         run
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct StaticMirror {
+        payload: Mutex<Option<String>>,
+    }
+
+    impl CatalogMirror for StaticMirror {
+        fn upload<'a>(&'a self, _catalog_json: &'a str) -> CatalogFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn download<'a>(&'a self) -> CatalogFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async move {
+                Ok(self
+                    .payload
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone())
+            })
+        }
+    }
+
+    fn valid_catalog_json(run_id: &str) -> String {
+        let catalog = BackupCatalog {
+            runs: vec![BackupRun {
+                id: run_id.to_owned(),
+                target: "postgres_core".to_owned(),
+                kind: "full".to_owned(),
+                engine: crate::config::ENGINE_MODES[0].to_owned(),
+                status: "PASSED".to_owned(),
+                started_at: "2026-12-11T00:00:00.000Z".to_owned(),
+                completed_at: Some("2026-12-11T00:01:00.000Z".to_owned()),
+                duration_ms: Some(60_000),
+                size_bytes: Some(1024),
+                start_lsn: None,
+                end_lsn: None,
+                storage_targets: vec!["local-repo".to_owned()],
+                error_message: None,
+            }],
+            drills: Vec::new(),
+            policy: create_default_policy(),
+        };
+        serde_json::to_string(&catalog).expect("catalog json")
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_local_catalog_recovers_from_the_signed_mirror() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("catalog.json");
+        fs::write(&path, "{\"runs\": [")
+            .await
+            .expect("write corrupt catalog");
+        let mirror = std::sync::Arc::new(StaticMirror {
+            payload: Mutex::new(Some(valid_catalog_json("bkp_recovered"))),
+        });
+        let mut options = CatalogStoreOptions::new(path, create_default_policy());
+        options.mirror = Some(mirror);
+        let store = CatalogStore::load(options).await;
+        let runs = store.snapshot().runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "bkp_recovered");
+        assert!(store.was_recovered());
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_local_catalog_without_a_mirror_reports_and_starts_empty() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("catalog.json");
+        fs::write(&path, "not json")
+            .await
+            .expect("write corrupt catalog");
+        let options = CatalogStoreOptions::new(path, create_default_policy());
+        let store = CatalogStore::load(options).await;
+        assert!(store.snapshot().runs.is_empty());
+        assert!(!store.was_recovered());
     }
 }

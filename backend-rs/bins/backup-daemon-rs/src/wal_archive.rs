@@ -76,6 +76,74 @@ pub struct IngestResult {
     pub bytes: u64,
 }
 
+/// Verified `(key -> plaintext sha)` pairs. `archive_command` retries the same segment after a
+/// restart or a transient error; remembering the verified hash for a few minutes avoids
+/// downloading and decrypting the stored artifact again on every retry. Bounded and TTL'd so a
+/// reused key after retention can never be mistaken for the old artifact.
+const DUP_CACHE_CAPACITY: usize = 4_096;
+const DUP_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Bounded, TTL'd `key -> verified plaintext sha` cache (P2).
+pub struct DuplicateHashCache {
+    entries: Vec<(String, String, tokio::time::Instant)>,
+    capacity: usize,
+    ttl: std::time::Duration,
+}
+
+impl DuplicateHashCache {
+    #[must_use]
+    pub fn new(capacity: usize, ttl: std::time::Duration) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity,
+            ttl,
+        }
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<String> {
+        let now = tokio::time::Instant::now();
+        self.entries
+            .retain(|(_, _, stored)| now.duration_since(*stored) < self.ttl);
+        let position = self
+            .entries
+            .iter()
+            .position(|(cached, _, _)| cached == key)?;
+        let (_, sha, _) = self.entries.remove(position);
+        self.entries.push((key.to_owned(), sha.clone(), now));
+        Some(sha)
+    }
+
+    pub fn remember(&mut self, key: &str, sha: &str) {
+        let now = tokio::time::Instant::now();
+        self.entries.retain(|(cached, _, _)| cached != key);
+        self.entries.push((key.to_owned(), sha.to_owned(), now));
+        if self.entries.len() > self.capacity {
+            let overflow = self.entries.len() - self.capacity;
+            self.entries.drain(0..overflow);
+        }
+    }
+
+    pub fn forget(&mut self, key: &str) {
+        self.entries.retain(|(cached, _, _)| cached != key);
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Default for DuplicateHashCache {
+    fn default() -> Self {
+        Self::new(DUP_CACHE_CAPACITY, DUP_CACHE_TTL)
+    }
+}
+
 pub struct WalArchive {
     repository: Arc<ArtifactRepository>,
     master: Vec<u8>,
@@ -84,6 +152,7 @@ pub struct WalArchive {
     clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     tracker: Mutex<WalTrackerState>,
     in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    duplicate_hashes: Mutex<DuplicateHashCache>,
     pub mirror: Arc<WalMirror>,
 }
 
@@ -105,6 +174,7 @@ impl WalArchive {
             clock,
             tracker: Mutex::new(WalTrackerState::default()),
             in_flight: Mutex::new(HashMap::new()),
+            duplicate_hashes: Mutex::new(DuplicateHashCache::default()),
             mirror,
         }
     }
@@ -246,8 +316,15 @@ impl WalArchive {
             .await
             .map_err(|error| internal(error.to_string()))?
             .len();
-        if let Some(existing) = self.existing_plaintext_sha(target, file, key).await? {
+        let existing = match self.cached_plaintext_sha(key) {
+            // A cache hit only saves the download: it must still be backed by a stored artifact,
+            // otherwise retention (or an operator delete) would be acked as a duplicate.
+            Some(cached) if self.primary_artifact_exists(key).await => Some(cached),
+            _ => self.existing_plaintext_sha(target, file, key).await?,
+        };
+        if let Some(existing) = existing {
             if existing == plain_sha {
+                self.remember_plaintext_sha(key, &plain_sha);
                 if let Ok(mut tracker) = self.tracker.lock() {
                     tracker.duplicates += 1;
                 }
@@ -265,6 +342,10 @@ impl WalArchive {
                 key,
                 "WAL conflict: already archived with different content; refusing to overwrite"
             );
+            // The stored artifact is authoritative; drop any stale cache entry.
+            if let Ok(mut cache) = self.duplicate_hashes.lock() {
+                cache.forget(key);
+            }
             return Err(WalIngestError::new(
                 409,
                 "wal_conflict",
@@ -291,6 +372,7 @@ impl WalArchive {
             }
             internal(error.message)
         })?;
+        self.remember_plaintext_sha(key, &plain_sha);
         if let Ok(mut tracker) = self.tracker.lock() {
             tracker.received += 1;
         }
@@ -328,6 +410,27 @@ impl WalArchive {
     }
 
     /// SHA-256 of the stored plaintext, or None when the file has not been archived yet.
+    fn cached_plaintext_sha(&self, key: &str) -> Option<String> {
+        self.duplicate_hashes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(key)
+    }
+
+    fn remember_plaintext_sha(&self, key: &str, sha: &str) {
+        self.duplicate_hashes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remember(key, sha);
+    }
+
+    async fn primary_artifact_exists(&self, key: &str) -> bool {
+        match self.repository.stores().first() {
+            Some(primary) => matches!(primary.exists(key).await, Ok(true)),
+            None => false,
+        }
+    }
+
     async fn existing_plaintext_sha(
         &self,
         target: WalTarget,
@@ -533,5 +636,35 @@ impl WalMirror {
                 let _ = mirror.drain_once().await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::DuplicateHashCache;
+    use std::time::Duration;
+
+    #[test]
+    fn the_duplicate_cache_is_bounded_and_forgets_on_demand() {
+        let mut cache = DuplicateHashCache::new(2, Duration::from_secs(60));
+        cache.remember("a", "1");
+        cache.remember("b", "2");
+        assert_eq!(cache.get("a").as_deref(), Some("1"));
+        cache.remember("c", "3");
+        assert_eq!(cache.len(), 2);
+        // "b" was least recently used and was evicted by the bound.
+        assert_eq!(cache.get("b"), None);
+        assert_eq!(cache.get("a").as_deref(), Some("1"));
+        assert_eq!(cache.get("c").as_deref(), Some("3"));
+        cache.forget("a");
+        assert_eq!(cache.get("a"), None);
+    }
+
+    #[test]
+    fn an_expired_entry_is_never_returned() {
+        let mut cache = DuplicateHashCache::new(8, Duration::ZERO);
+        cache.remember("a", "1");
+        assert_eq!(cache.get("a"), None);
+        assert_eq!(cache.len(), 0);
     }
 }

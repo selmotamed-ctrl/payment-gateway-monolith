@@ -5,7 +5,7 @@
 - Models: **156**
 - Enums: **131**
 - Schema version: **49**
-- Migrations: **76**
+- Migrations: **77**
 
 ## Models
 
@@ -378,3 +378,4 @@
 - `20261209120000_approval_single_open_subject`
 - `20261210000000_access_roles_and_direct_authorities`
 - `20261210010000_schema_version_49`
+- `20261211140000_merchant_runtime_default_privileges`

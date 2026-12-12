@@ -101,8 +101,15 @@ pub fn postgres_conf(
         settings.synchronous_commit.as_str()
     ));
     text.push_str(&format!(
-        "max_wal_senders = {}\nmax_replication_slots = {}\nmax_slot_wal_keep_size = '{}'\nmax_wal_size = 16GB\nmin_wal_size = 2GB\ncheckpoint_completion_target = 0.9\nrandom_page_cost = 1.1\n",
-        settings.max_wal_senders, settings.max_replication_slots, settings.max_slot_wal_keep_size
+        "max_wal_senders = {}\nmax_replication_slots = {}\nmax_slot_wal_keep_size = '{}'\nmax_wal_size = {}\nmin_wal_size = {}\ncheckpoint_timeout = '{}'\ncheckpoint_completion_target = 0.9\nrandom_page_cost = 1.1\nmultixact_offset_buffers = {}\nmultixact_member_buffers = {}\n",
+        settings.max_wal_senders,
+        settings.max_replication_slots,
+        settings.max_slot_wal_keep_size,
+        settings.max_wal_size(),
+        settings.min_wal_size(),
+        settings.checkpoint_timeout(),
+        settings.multixact_offset_buffers(),
+        settings.multixact_member_buffers()
     ));
     if settings.pg_stat_statements {
         text.push_str("shared_preload_libraries = 'pg_stat_statements'\n");

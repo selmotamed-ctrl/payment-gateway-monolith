@@ -8,7 +8,8 @@ use backup_daemon::crypto::{
     derive_manifest_key, derive_payload_key, master_key_from_hex, open_to_buffer, open_to_file,
     seal_buffer, seal_file, sign_manifest, sign_text, verify_manifest_signature,
     verify_text_signature, ArtifactRecord, BackupManifest, ManifestEncryption, SealOptions,
-    ENVELOPE_MAGIC, ENVELOPE_VERSION, HEADER_BYTES, IV_BYTES, SALT_BYTES, TAG_BYTES,
+    ENVELOPE_MAGIC, ENVELOPE_V3_MAGIC, ENVELOPE_V3_VERSION, ENVELOPE_VERSION, HEADER_BYTES,
+    SALT_BYTES, TAG_BYTES, V3_PREFIX_BYTES,
 };
 use common::master;
 
@@ -72,10 +73,14 @@ async fn a_multi_megabyte_partly_compressible_payload_survives_seal_and_open() {
         result.compressed_bytes,
         tokio::fs::metadata(&sealed).await.expect("stat").len()
     );
-    assert_eq!(result.iv_hex.len(), IV_BYTES * 2);
-    assert_eq!(result.auth_tag_hex.len(), TAG_BYTES * 2);
+    // `seal_file` streams a chunked PGBKv3 envelope: the nonce prefix is 7 bytes and each frame
+    // carries its own tag, so there is no single envelope-wide tag.
+    assert_eq!(result.iv_hex.len(), V3_PREFIX_BYTES * 2);
+    assert!(result.auth_tag_hex.is_empty());
     assert_eq!(result.sha256_plaintext.len(), 64);
     let ciphertext = tokio::fs::read(&sealed).await.expect("read");
+    assert_eq!(&ciphertext[..6], ENVELOPE_V3_MAGIC);
+    assert_eq!(ciphertext[6], ENVELOPE_V3_VERSION);
     assert!(!ciphertext
         .windows(b"TAIL-MARKER".len())
         .any(|window| window == b"TAIL-MARKER"));
