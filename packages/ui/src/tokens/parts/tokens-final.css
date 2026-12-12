@@ -8,11 +8,11 @@
  * all inputs use black in light mode and white in dark mode.
  */
 :root {
-  --pg-border-focus: #111827;
+  --pg-border-focus: #0f172a;
   --pg-on-danger: #ffffff;
 }
 
 [data-theme="dark"],
 .v-theme--dark {
-  --pg-border-focus: #ffffff;
+  --pg-border-focus: #e4e4e7;
 }

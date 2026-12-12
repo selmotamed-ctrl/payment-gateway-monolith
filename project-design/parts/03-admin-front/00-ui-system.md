@@ -3,7 +3,7 @@ id: admin-ui.system
 title: Admin UI System
 status: implemented
 confidence: high
-last_verified: 2026-12-10
+last_verified: 2026-12-12
 verified_against: access-roles-direct-authorities-2026-12-10
 code:
   - packages/ui/src/**
@@ -105,8 +105,8 @@ It does not own page business logic, route authority decisions, table data contr
 
 ### 2.2 Tokens and layout policy
 
-- `tokens/fintech-2026.css` carries the "Calm Precision" palette: neutral canvas/surface, obsidian focus ring, 40 px controls, 2026 radii, status tokens, dark theme, and the `--ui-*` bridge.
-- `tokens/layout-policy.css` carries page padding (28/36 px desktop, 20/16 px mobile), a 1480 px max width, 28 px section rhythm, 24 px card body, 20/24 header, 16/24 footer, 48 px table rows and a 42 px sticky header.
+- `tokens/fintech-2026.css` carries the restored pre-2026-12-12 slate/zinc palette: neutral canvas/surface (`#f8fafc`/`#ffffff` and `#09090b`/`#121215`), obsidian focus ring, 40 px controls, 2026 radii, status tokens, dark theme, and the `--ui-*` bridge. The dark-first periwinkle palette in the D-21 comfort brief remains a design proposal, not the runtime palette.
+- `tokens/layout-policy.css` carries page padding (32/36 px desktop, 16/16 px mobile), a 1480 px max width, 24 px section rhythm, 24 px card body, 18/24 header, 14/24 footer, comfortable 56 px table rows/44 px header and the explicit 48 px/40 px compact override. The page header has no bottom divider; page and section gaps carry the rhythm.
 - `tokens/components.css` renders the primitives and the inherited layout classes.
 - The four apps import `@pg/ui/tokens/index.css` once in `main.ts`. There is no per-portal token stylesheet, no runtime `<style>` injection and no second palette.
 

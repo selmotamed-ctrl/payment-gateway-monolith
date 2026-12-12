@@ -128,7 +128,7 @@ describe("component source contracts", () => {
         const tokens = read("tokens/fintech-2026.css");
         expect(tokens).toContain("--pg-border-focus: #0f172a");
         expect(tokens).toContain("--pg-focus-ring: 0 0 0 3px rgba(15, 23, 42, 0.08)");
-        expect(tokens).toContain("--pg-space-page-desktop: 28px 36px 56px 36px");
+        expect(tokens).toContain("--pg-space-page-desktop: 32px 36px 56px 36px");
         expect(tokens).toContain("--pg-control-h-md: 40px");
     });
 });

@@ -316,6 +316,7 @@
   align-items: flex-start;
   flex-wrap: wrap;
   padding-bottom: 0;
+  border-bottom: 0;
 }
 
 .pg-page-header__title-row {
