@@ -1,4 +1,0 @@
-unbalanced_entries=0
-empty_entries=0
-attempts=333475
-journal_lines=1667145
