@@ -7,6 +7,7 @@
 //! | `PUT /internal/admin/settings/notification-templates/:id` | `adminSystem.ts:511` | row lock, active-only, placeholder allow-list, tipping-off guard, new immutable version |
 //! | `POST /internal/admin/system/jobs/:id/requeue` | `adminSystem.ts:194` | conditional `FAILED -> QUEUED`, audited |
 //! | `POST /internal/admin/system/notifications/:id/retry` | `adminSystem.ts:395` | conditional `FAILED -> QUEUED`, audited |
+//! | `POST /internal/admin/system/notifications/retry-failed` | Rust-only (2026-12-13) | bounded mass retry of the oldest failed notifications, audited per notification |
 //!
 //! All three are `Channel::Admin`, `Authn::Session`, `PrincipalGuard::Staff` and require
 //! `security:write` (the template route uses `settings:write`). The body limit is the inventory's
@@ -99,6 +100,21 @@ pub fn routes() -> Vec<MountedRoute> {
                 limit: MAX_JSON_BODY_BYTES_DEFAULT,
             }),
             handler: Handler::Custom(retry_notification),
+            guard: PrincipalGuard::Staff,
+        },
+        MountedRoute {
+            policy: Policy::new(
+                "POST",
+                "/internal/admin/system/notifications/retry-failed",
+                Channel::Admin,
+                Authn::Session,
+                "Rust-only: mass retry of failed notifications (2026-12-13)",
+            )
+            .authorities(&["security:write"])
+            .body(BodyRule::Json {
+                limit: MAX_JSON_BODY_BYTES_DEFAULT,
+            }),
+            handler: Handler::Custom(retry_failed_notifications),
             guard: PrincipalGuard::Staff,
         },
     ]
@@ -236,6 +252,33 @@ fn parse_reason_body(body: &Value, entity: &str) -> Result<ReasonBody, ApiError>
         reason: reason.ok_or_else(ApiError::server_error)?,
         checklist,
     })
+}
+
+/// The batch size bound of the mass retry: `limit` defaults to 100 and never exceeds 200.
+const BULK_RETRY_DEFAULT: i64 = 100;
+const BULK_RETRY_MAX: i64 = 200;
+
+/// The optional `limit` of the mass retry body. Mirrors `z.number().int().min(1).max(200)`
+/// (the admin edge enforces the same bound before forwarding).
+fn parse_bulk_limit(body: &Value) -> Result<i64, ApiError> {
+    let map = body_object(body);
+    let mut issues = Issues::default();
+    let limit = match map.get("limit") {
+        None | Some(Value::Null) => Some(BULK_RETRY_DEFAULT),
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .filter(|number| (1..=BULK_RETRY_MAX).contains(number)),
+        Some(_) => None,
+    };
+    if limit.is_none() {
+        issues.at(
+            &["limit"],
+            "invalid_value",
+            format!("Invalid input: expected an integer between 1 and {BULK_RETRY_MAX}"),
+        );
+    }
+    issues.finish()?;
+    Ok(limit.ok_or_else(ApiError::server_error)?)
 }
 
 /* ------------------------------------------------------------------------------ item builders */
@@ -930,9 +973,139 @@ pub fn retry_notification<'a>(
     })
 }
 
+/* ------------------------------------ POST /system/notifications/retry-failed */
+
+/// `POST /internal/admin/system/notifications/retry-failed` (Rust-only, 2026-12-13).
+///
+/// Queues the oldest failed notifications again in one transaction (`FAILED -> QUEUED`,
+/// `attempts = 0`, `next_attempt_at = now`). The batch is bounded by `limit` (default 100,
+/// maximum 200); the operator repeats the call while `remaining` is above zero. Every retried
+/// notification keeps its own `NOTIFICATION_RETRY_REQUESTED` audit row with `bulk: true`, so the
+/// per-notification trail is identical to the single retry.
+pub fn retry_failed_notifications<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    respond(request, async move {
+        let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
+        let parsed = parse_reason_body(&body, "NOTIFICATION")?;
+        let limit = parse_bulk_limit(&body)?;
+        let actor = audit_actor(principal, request)?;
+        let now = Utc::now().naive_utc();
+        let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+        let rows = sqlx::query(
+            "SELECT id, attempts, template_code, channel::text AS channel, recipient_merchant_id
+               FROM notifications
+              WHERE status = 'FAILED'::\"NotificationStatus\"
+              ORDER BY created_at ASC, id ASC
+              LIMIT $1
+              FOR UPDATE SKIP LOCKED",
+        )
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        let mut ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            ids.push(row.try_get("id").map_err(database_error)?);
+        }
+        let retried: u64 = if ids.is_empty() {
+            0
+        } else {
+            sqlx::query(
+                "UPDATE notifications
+                    SET status = 'QUEUED'::\"NotificationStatus\", attempts = 0,
+                        next_attempt_at = $2, updated_at = $2
+                  WHERE id = ANY($1::uuid[]) AND status = 'FAILED'::\"NotificationStatus\"",
+            )
+            .bind(&ids)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?
+            .rows_affected()
+        };
+        for row in &rows {
+            let id: Uuid = row.try_get("id").map_err(database_error)?;
+            let attempts: i32 = row.try_get("attempts").map_err(database_error)?;
+            let template: String = row.try_get("template_code").map_err(database_error)?;
+            let channel: String = row.try_get("channel").map_err(database_error)?;
+            let merchant: Option<Uuid> = row
+                .try_get("recipient_merchant_id")
+                .map_err(database_error)?;
+            write_audit_on(
+                &mut tx,
+                state,
+                &actor,
+                "NOTIFICATION_RETRY_REQUESTED",
+                "NOTIFICATION",
+                &id.to_string(),
+                json!({ "status": "FAILED", "attempts": attempts }),
+                json!({
+                    "status": "QUEUED",
+                    "attempts": 0,
+                    "templateCode": template,
+                    "channel": channel,
+                    "recipientMerchantId": merchant,
+                    "reason": &parsed.reason,
+                    "checklist": &parsed.checklist,
+                    "bulk": true,
+                }),
+            )
+            .await?;
+        }
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM notifications
+              WHERE status = 'FAILED'::\"NotificationStatus\"",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        tx.commit().await.map_err(database_error)?;
+        Ok(json_ok(&json!({
+            "retried": retried,
+            "remaining": remaining,
+            "limit": limit,
+        })))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_retry_limit_defaults_and_bounds_the_batch() {
+        assert_eq!(parse_bulk_limit(&json!({})).expect("default"), 100);
+        assert_eq!(
+            parse_bulk_limit(&json!({ "limit": null })).expect("null"),
+            100
+        );
+        assert_eq!(
+            parse_bulk_limit(&json!({ "limit": 25 })).expect("limit"),
+            25
+        );
+        assert_eq!(
+            parse_bulk_limit(&json!({ "limit": 200 })).expect("max"),
+            200
+        );
+        for body in [
+            json!({ "limit": 0 }),
+            json!({ "limit": 201 }),
+            json!({ "limit": -5 }),
+            json!({ "limit": 1.5 }),
+            json!({ "limit": "50" }),
+        ] {
+            let error = parse_bulk_limit(&body).expect_err("invalid limit");
+            assert_eq!(error.status, 400);
+            assert_eq!(
+                error.details.unwrap_or(Value::Null)[0]["path"],
+                json!(["limit"])
+            );
+        }
+    }
 
     #[test]
     fn action_routes_take_the_id_before_the_action_segment() {

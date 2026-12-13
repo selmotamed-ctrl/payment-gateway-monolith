@@ -90,6 +90,8 @@ interface AppState {
   expandedActs: Set<string>;
   activeLearningTab: LearningTab;
   activeCheckKind: CheckKind | "ALL";
+  /** `${stepId}:${checkId}` keys whose plain-English help panel is expanded. */
+  expandedCheckHelp: Set<string>;
   notesDirty: boolean;
 
   // Dashboard state
@@ -153,6 +155,7 @@ const state: AppState = {
   expandedActs: new Set<string>(),
   activeLearningTab: "why",
   activeCheckKind: "ALL",
+  expandedCheckHelp: new Set<string>(),
   notesDirty: false,
 
   probeReport: null,
@@ -832,6 +835,7 @@ function render(): void {
         expandedActs: state.expandedActs,
         activeLearningTab: state.activeLearningTab,
         activeCheckKind: state.activeCheckKind,
+        expandedCheckHelp: state.expandedCheckHelp,
         notesDirty: state.notesDirty,
         locale: state.locale,
       });
@@ -1164,6 +1168,23 @@ document.addEventListener("click", async (event) => {
     case "check-kind-filter": {
       state.activeCheckKind = (target.getAttribute("data-kind") as CheckKind | "ALL") || "ALL";
       render();
+      break;
+    }
+
+    case "toggle-check-help": {
+      const stepId = target.getAttribute("data-step-id") ?? "";
+      const checkId = target.getAttribute("data-check-id") ?? "";
+      if (!stepId || !checkId) break;
+      const key = `${stepId}:${checkId}`;
+      if (state.expandedCheckHelp.has(key)) state.expandedCheckHelp.delete(key);
+      else state.expandedCheckHelp.add(key);
+      render();
+      // The help button is recreated by render(); return focus to it for keyboard users.
+      document
+        .querySelector<HTMLButtonElement>(
+          `[data-action="toggle-check-help"][data-step-id="${stepId}"][data-check-id="${checkId}"]`,
+        )
+        ?.focus();
       break;
     }
 

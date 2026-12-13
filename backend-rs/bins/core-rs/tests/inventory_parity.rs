@@ -116,6 +116,8 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
             "POST",
             "/internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch",
         ),
+        // Mass retry of failed notifications (2026-12-13): Rust-only batch route.
+        ("POST", "/internal/admin/system/notifications/retry-failed"),
     ];
 
     let mut unknown = Vec::new();

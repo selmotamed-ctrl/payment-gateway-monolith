@@ -97,7 +97,10 @@ type NotificationRow = {
     createdAt: string;
 };
 
-type PendingAction = { kind: "job" | "notification"; id: string } | null;
+type PendingAction =
+    | { kind: "job" | "notification"; id: string }
+    | { kind: "notifications-bulk" }
+    | null;
 
 const JobsOutboxPage = dc(() => {
     const { t } = useLocale();
@@ -124,6 +127,15 @@ const JobsOutboxPage = dc(() => {
         }
     };
     void loadSummary();
+
+    /** Failed notifications currently known to the summary; the bulk retry is bounded server-side. */
+    const failedCount = computed(() => Number(summary.value?.failedNotifications ?? 0));
+
+    const openBulkRetry = () => {
+        actionError.value = "";
+        actionChecklist.value = {};
+        pending.value = { kind: "notifications-bulk" };
+    };
 
     const refreshAll = () => {
         refreshSignal.value += 1;
@@ -155,18 +167,27 @@ const JobsOutboxPage = dc(() => {
         actionLoading.value = true;
         actionError.value = "";
         try {
+            const checklist = ACTION_CHECKS.filter((check) => actionChecklist.value[check.key]).map((check) => check.key);
             if (action.kind === "job") {
-                await api.post(urlsMap.systemJobRequeue(action.id), {
-                    reason,
-                    checklist: ACTION_CHECKS.filter((check) => actionChecklist.value[check.key]).map((check) => check.key),
-                });
+                await api.post(urlsMap.systemJobRequeue(action.id), { reason, checklist });
                 showSnackBar({ type: "success", message: t("Background job re-queued") });
-            } else {
-                await api.post(urlsMap.systemNotificationRetry(action.id), {
-                    reason,
-                    checklist: ACTION_CHECKS.filter((check) => actionChecklist.value[check.key]).map((check) => check.key),
-                });
+            } else if (action.kind === "notification") {
+                await api.post(urlsMap.systemNotificationRetry(action.id), { reason, checklist });
                 showSnackBar({ type: "success", message: t("Notification re-queued for delivery") });
+            } else {
+                const response = await api.post(urlsMap.systemNotificationsRetryFailed, { reason, checklist });
+                const result = (response.data?.data ?? response.data ?? {}) as { retried?: number; remaining?: number };
+                const retried = Number(result.retried ?? 0);
+                const remaining = Number(result.remaining ?? 0);
+                showSnackBar({
+                    type: retried > 0 ? "success" : "primary",
+                    message:
+                        retried === 0
+                            ? t("No failed notifications to retry")
+                            : remaining > 0
+                              ? t("Re-queued {count} failed notifications; {remaining} remain", { count: retried, remaining })
+                              : t("Re-queued {count} failed notifications", { count: retried }),
+                });
             }
             pending.value = null;
             refreshAll();
@@ -428,15 +449,26 @@ const JobsOutboxPage = dc(() => {
                 );
             case "notifications":
                 return (
-                    <MonitorTable
-                        key="notifications"
-                        title={t("Failed notifications")}
-                        url={urlsMap.systemNotificationsList}
-                        listKey="notifications"
-                        headers={notificationHeaders.value}
-                        filters={notificationFilters}
-                        refreshSignal={refreshSignal.value}
-                    />
+                    <PgStack key="notifications" gap="sm">
+                        <PgStack direction="row" justify="end" align="center">
+                            <PgButton
+                                variant="tonal"
+                                prependIcon="mdi-restart"
+                                disabled={!canWrite.value || failedCount.value === 0}
+                                onClick={openBulkRetry}
+                            >
+                                {failedCount.value > 0 ? `${t("Retry all failed")} (${failedCount.value})` : t("Retry all failed")}
+                            </PgButton>
+                        </PgStack>
+                        <MonitorTable
+                            title={t("Failed notifications")}
+                            url={urlsMap.systemNotificationsList}
+                            listKey="notifications"
+                            headers={notificationHeaders.value}
+                            filters={notificationFilters}
+                            refreshSignal={refreshSignal.value}
+                        />
+                    </PgStack>
                 );
             default:
                 return (
@@ -453,6 +485,32 @@ const JobsOutboxPage = dc(() => {
                 );
         }
     };
+
+    const pendingCopy = computed(() => {
+        const action = pending.value;
+        if (!action) return { title: "", description: "", submit: "" };
+        if (action.kind === "job") {
+            return {
+                title: t("Re-queue background job"),
+                description: t("The failed job is moved back to the queue with its attempts reset."),
+                submit: t("Re-queue"),
+            };
+        }
+        if (action.kind === "notifications-bulk") {
+            return {
+                title: t("Retry all failed notifications"),
+                description: t("{count} failed notifications will be queued again for delivery, oldest first.", {
+                    count: failedCount.value,
+                }),
+                submit: t("Retry all"),
+            };
+        }
+        return {
+            title: t("Retry failed notification"),
+            description: t("The failed notification is queued again for delivery."),
+            submit: t("Retry"),
+        };
+    });
 
     return () => (
         <ScreenContainer>
@@ -492,13 +550,9 @@ const JobsOutboxPage = dc(() => {
                 onUpdate:modelValue={(open: boolean) => {
                     if (!open) pending.value = null;
                 }}
-                title={pending.value?.kind === "job" ? t("Re-queue background job") : t("Retry failed notification")}
-                description={
-                    pending.value?.kind === "job"
-                        ? t("The failed job is moved back to the queue with its attempts reset.")
-                        : t("The failed notification is queued again for delivery.")
-                }
-                submitLabel={pending.value?.kind === "job" ? t("Re-queue") : t("Retry")}
+                title={pendingCopy.value.title}
+                description={pendingCopy.value.description}
+                submitLabel={pendingCopy.value.submit}
                 loading={actionLoading.value}
                 errorMessage={actionError.value}
                 onSubmit={(reason: string) => void submitAction(reason)}

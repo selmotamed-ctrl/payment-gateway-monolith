@@ -32,6 +32,7 @@ export interface StoryViewParams {
   expandedActs: Set<string>;
   activeLearningTab: LearningTab;
   activeCheckKind: CheckKind | "ALL";
+  expandedCheckHelp: Set<string>;
   notesDirty: boolean;
   locale: Locale;
 }
@@ -89,6 +90,7 @@ export function renderStoryView(params: StoryViewParams): string {
     expandedActs,
     activeLearningTab,
     activeCheckKind,
+    expandedCheckHelp,
     notesDirty,
     locale,
   } = params;
@@ -469,6 +471,9 @@ export function renderStoryView(params: StoryViewParams): string {
                 const isChecked = Boolean(stepState.checks[chk.id]);
                 const inputId = `chk-${step.id}-${chk.id}`;
                 const resolvedCommand = chk.command ? resolveRunText(chk.command, urls) : "";
+                const helpKey = `${step.id}:${chk.id}`;
+                const helpOpen = expandedCheckHelp.has(helpKey);
+                const helpPanelId = `chk-help-${step.id}-${chk.id}`;
                 return `
                   <div class="check-row ${isChecked ? "checked" : ""}">
                     <input
@@ -481,11 +486,90 @@ export function renderStoryView(params: StoryViewParams): string {
                       data-check-id="${esc(chk.id)}"
                     />
                     <div class="check-body">
-                      <label class="check-head" for="${esc(inputId)}" style="cursor: pointer;">
-                        <span class="pill ${checkKindPillClass(chk.kind)} mono">${esc(chk.kind)}</span>
-                        <span class="check-label">${rt(chk.label)}</span>
-                      </label>
+                      <div class="check-title-row">
+                        <label class="check-head" for="${esc(inputId)}" style="cursor: pointer;">
+                          <span class="pill ${checkKindPillClass(chk.kind)} mono">${esc(chk.kind)}</span>
+                          <span class="check-label">${rt(chk.label)}</span>
+                        </label>
+                        ${
+                          chk.help
+                            ? `
+                          <button
+                            type="button"
+                            class="check-help-btn ${helpOpen ? "open" : ""}"
+                            data-action="toggle-check-help"
+                            data-step-id="${esc(step.id)}"
+                            data-check-id="${esc(chk.id)}"
+                            aria-expanded="${helpOpen}"
+                            aria-controls="${esc(helpPanelId)}"
+                            aria-label="${esc(t(locale, "checkHelpAria"))}"
+                            title="${esc(t(locale, "checkHelpButton"))}"
+                          >
+                            <span class="check-help-glyph" aria-hidden="true">?</span>
+                            <span class="check-help-label">${esc(t(locale, "checkHelpButton"))}</span>
+                          </button>
+                        `
+                            : ""
+                        }
+                      </div>
                       <div class="check-detail">${rt(chk.detail)}</div>
+                      ${
+                        chk.help
+                          ? `
+                        <div class="check-help-panel" id="${esc(helpPanelId)}" role="region" aria-labelledby="${esc(helpPanelId)}-title" ${helpOpen ? "" : "hidden"}>
+                          <div class="check-help-title" id="${esc(helpPanelId)}-title">${esc(t(locale, "checkHelpTitle"))}</div>
+                          <p class="check-help-lead">${rt(chk.help.overview)}</p>
+                          <div class="check-help-section">
+                            <div class="check-help-subtitle">${esc(t(locale, "checkHelpWhy"))}</div>
+                            <p>${rt(chk.help.whyItMatters)}</p>
+                          </div>
+                          ${
+                            chk.help.keyTerms && chk.help.keyTerms.length > 0
+                              ? `
+                            <div class="check-help-section">
+                              <div class="check-help-subtitle">${esc(t(locale, "checkHelpTerms"))}</div>
+                              <dl class="check-help-terms">
+                                ${chk.help.keyTerms
+                                  .map(
+                                    (term) => `
+                                  <dt>${rt(term.term)}</dt>
+                                  <dd>${rt(term.meaning)}</dd>
+                                `,
+                                  )
+                                  .join("")}
+                              </dl>
+                            </div>
+                          `
+                              : ""
+                          }
+                          ${
+                            chk.help.readingTheOutput && chk.help.readingTheOutput.length > 0
+                              ? `
+                            <div class="check-help-section">
+                              <div class="check-help-subtitle">${esc(t(locale, "checkHelpReading"))}</div>
+                              <ul class="check-help-list">
+                                ${chk.help.readingTheOutput.map((line) => `<li>${rt(line)}</li>`).join("")}
+                              </ul>
+                            </div>
+                          `
+                              : ""
+                          }
+                          ${
+                            chk.help.ifItFails && chk.help.ifItFails.length > 0
+                              ? `
+                            <div class="check-help-section">
+                              <div class="check-help-subtitle">${esc(t(locale, "checkHelpIfFails"))}</div>
+                              <ul class="check-help-list">
+                                ${chk.help.ifItFails.map((line) => `<li>${rt(line)}</li>`).join("")}
+                              </ul>
+                            </div>
+                          `
+                              : ""
+                          }
+                        </div>
+                      `
+                          : ""
+                      }
                       ${
                         chk.howTo && chk.howTo.length > 0
                           ? `

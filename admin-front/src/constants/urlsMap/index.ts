@@ -309,6 +309,7 @@ export const urlsMap = {
     systemAuditOutboxList: "v1/admin/system/audit-outbox",
     systemNotificationsList: "v1/admin/system/notifications",
     systemNotificationRetry: (id: string) => `v1/admin/system/notifications/${id}/retry`,
+    systemNotificationsRetryFailed: "v1/admin/system/notifications/retry-failed",
 
     gatewaysList: "v1/admin/gateways",
     gatewaysExport: "v1/admin/gateways/export",

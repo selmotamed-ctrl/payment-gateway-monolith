@@ -5621,6 +5621,25 @@
     "tsOrigin": "core-back/api/internal/adminSystem.ts:395"
   },
   {
+    "method": "POST",
+    "path": "/internal/admin/system/notifications/retry-failed",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "Rust-only: mass retry of failed notifications (2026-12-13)"
+  },
+  {
     "method": "GET",
     "path": "/internal/admin/aml/screenings",
     "channel": "admin",

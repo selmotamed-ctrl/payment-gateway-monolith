@@ -29,12 +29,9 @@
 //!   write (`merchantReportPolicy`, `routeHealthPolicy`, `communicationSettings`); the Rust read
 //!   routes load the current row on every request, so a write is immediately visible and there is
 //!   nothing to invalidate. Same observable behaviour, one fewer stale window.
-//! - **SMTP transport.** `pg-workers` carries the full lettre transport in
-//!   `lifecycle_workers/notification.rs`, but that module is not mounted yet and `lettre` is not a
-//!   dependency of `core-rs` (no `Cargo.toml` edit allowed). The test endpoint therefore speaks
-//!   SMTP itself for `SMTP_SECURITY=NONE` (the local Maildev bootstrap) and refuses
-//!   `TLS`/`STARTTLS` with `SMTP_TLS_TRANSPORT_UNAVAILABLE`, recorded as a failed test and returned
-//!   as the TS `422 COMMUNICATION_TEST_FAILED`. Wiring the worker transport closes this.
+//! - **SMTP transport.** Test email and real delivery share the `pg-workers` `SmtpEmailSender`
+//!   (lettre), so `TLS`, `STARTTLS` and `NONE` behave identically for Gmail/corporate SMTP and the
+//!   local Maildev bootstrap. There is no separate hand-written SMTP path.
 //! - **JSON comparison in the restore preview** uses `serde_json::Value` equality, which ignores
 //!   object key order; TS compares the serialised strings, so a backup with re-ordered keys would be
 //!   `CHANGED` there and `UNCHANGED` here. Exports are produced from the database order, so the two
@@ -56,6 +53,10 @@ use pg_domain_auth::Principal;
 use pg_domain_comms::sms::SmsPayload;
 use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
+use pg_workers::lifecycle_workers::{
+    notification::{format_from_address, SmtpSecurity},
+    EmailConfiguration, EmailMessage, EmailSender, SmtpEmailSender,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -1541,6 +1542,29 @@ fn env_number(key: &str, fallback: u64) -> u64 {
         .map_or(fallback, |value| value as u64)
 }
 
+fn field_number(object: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+    for key in keys {
+        match object.get(*key) {
+            Some(Value::Number(value)) => {
+                if let Some(number) = value.as_u64() {
+                    if number > 0 {
+                        return Some(number);
+                    }
+                }
+            }
+            Some(Value::String(value)) => {
+                if let Ok(number) = value.trim().parse::<u64>() {
+                    if number > 0 {
+                        return Some(number);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn field_text(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     for key in keys {
         if let Some(Value::String(value)) = object.get(*key) {
@@ -1701,12 +1725,22 @@ pub(crate) fn merged_email(rows: &CommunicationRows) -> EmailConfig {
         ]),
         reply_to: first_text([field_text(object, &["replyTo"]), env_text("SMTP_REPLY_TO")]),
         host,
-        port: u16::try_from(env_number("SMTP_PORT", 587)).unwrap_or(587),
+        // The saved setting is the source of truth; the deployment environment is only a
+        // fallback for keys an older admin screen did not store. The test-email path used to take
+        // the env port (Maildev 1025) while the host came from the setting (Gmail), so every
+        // Gmail test dialled smtp.gmail.com:1025.
+        port: field_number(object, &["smtpPort", "port"])
+            .and_then(|value| u16::try_from(value).ok())
+            .unwrap_or_else(|| u16::try_from(env_number("SMTP_PORT", 587)).unwrap_or(587)),
         security,
         username,
         password,
-        timeout_ms: env_number("SMTP_TIMEOUT_MS", 10_000),
-        allow_insecure: env_bool("SMTP_ALLOW_INSECURE", false),
+        timeout_ms: field_number(object, &["timeoutMs", "timeout"])
+            .unwrap_or_else(|| env_number("SMTP_TIMEOUT_MS", 10_000)),
+        allow_insecure: object
+            .get("allowInsecure")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| env_bool("SMTP_ALLOW_INSECURE", false)),
         configured: !admin_disabled && missing.is_empty() && enabled,
     }
 }
@@ -1813,69 +1847,6 @@ async fn record_communication_test(state: &AppState, channel: &str, result: &Tes
     .await;
 }
 
-/// One SMTP reply: the status code and the text after it.
-struct SmtpReply {
-    code: u16,
-    text: String,
-}
-
-/// Read one (possibly multi-line) SMTP reply.
-async fn read_smtp_reply(
-    stream: &mut tokio::net::TcpStream,
-    buffer: &mut Vec<u8>,
-) -> Result<SmtpReply, String> {
-    use tokio::io::AsyncReadExt;
-    loop {
-        // A complete reply ends with a line whose fourth byte is a space ("NNN <text>") or that is
-        // exactly the three-digit code. A continuation line uses a hyphen ("NNN-...").
-        let mut start = 0;
-        while let Some(offset) = buffer[start..]
-            .windows(2)
-            .position(|window| window == b"\r\n")
-        {
-            let end = start + offset;
-            let line = &buffer[start..end];
-            let final_line = line.len() >= 4 && line[3] == b' '
-                || (line.len() == 3 && line.iter().all(|byte| byte.is_ascii_digit()));
-            if final_line {
-                let raw = String::from_utf8_lossy(&buffer[start..end]).to_string();
-                let code = raw
-                    .get(0..3)
-                    .and_then(|value| value.parse::<u16>().ok())
-                    .ok_or_else(|| "SMTP reply is not understood".to_owned())?;
-                let text = raw.get(4..).unwrap_or_default().trim().to_owned();
-                buffer.drain(..end + 2);
-                return Ok(SmtpReply { code, text });
-            }
-            start = end + 2;
-        }
-        if buffer.len() > 65_536 {
-            return Err("SMTP reply is too long".to_owned());
-        }
-        let mut chunk = [0_u8; 1024];
-        let read = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|error| format!("SMTP connection failed: {error}"))?;
-        if read == 0 {
-            return Err("SMTP connection closed".to_owned());
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-    }
-}
-
-async fn write_smtp(stream: &mut tokio::net::TcpStream, line: &str) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
-    stream
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|error| format!("SMTP connection failed: {error}"))?;
-    stream
-        .flush()
-        .await
-        .map_err(|error| format!("SMTP connection failed: {error}"))
-}
-
 pub fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -1901,10 +1872,25 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     output
 }
 
-const SMTP_CRLF: &str = "\r\n";
+/// The `EmailConfig` -> worker transport mapping used by the test endpoint.
+fn test_email_configuration(config: &EmailConfig) -> EmailConfiguration {
+    EmailConfiguration {
+        smtp_host: config.host.clone(),
+        smtp_port: config.port,
+        smtp_username: config.username.clone(),
+        smtp_password: config.password.clone(),
+        smtp_security: SmtpSecurity::parse(&config.security),
+        from_email: config.from_email.clone(),
+        from_name: config.from_name.clone(),
+        reply_to: config.reply_to.clone(),
+        timeout_ms: config.timeout_ms,
+        allow_insecure: config.allow_insecure,
+        configured: config.configured,
+    }
+}
 
-/// The plain-SMTP delivery of one test message (`SmtpEmailTransport.deliver` with
-/// `SMTP_SECURITY=NONE`).
+/// Deliver one test message through the same `SmtpEmailSender` the notification worker uses, so
+/// `TLS` and `STARTTLS` (Gmail, corporate SMTP) behave exactly like real delivery.
 async fn deliver_test_email(config: &EmailConfig, to: &str) -> TestDelivery {
     if !config.configured {
         return TestDelivery::failed("CHANNEL_NOT_CONFIGURED: e-mail");
@@ -1912,179 +1898,24 @@ async fn deliver_test_email(config: &EmailConfig, to: &str) -> TestDelivery {
     if !has_real_email(to) {
         return TestDelivery::failed("RECIPIENT_ADDRESS_MISSING");
     }
-    if config.security != "NONE" {
-        return TestDelivery::failed("SMTP_TLS_TRANSPORT_UNAVAILABLE");
-    }
-    let timeout = std::time::Duration::from_millis(config.timeout_ms.max(1_000));
-    let connect = tokio::time::timeout(
-        timeout,
-        tokio::net::TcpStream::connect((config.host.as_str(), config.port)),
-    )
-    .await;
-    let mut stream = match connect {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => {
-            return TestDelivery::failed(format!("SMTP delivery failed: {error}"));
-        }
-        Err(_) => {
-            return TestDelivery::failed(format!(
-                "SMTP delivery failed: timed out after {}ms",
-                config.timeout_ms
-            ))
-        }
+    let smtp = test_email_configuration(config);
+    let message = EmailMessage {
+        from: format_from_address(&smtp),
+        to: to.to_owned(),
+        reply_to: (!smtp.reply_to.is_empty()).then(|| smtp.reply_to.clone()),
+        subject: "Payment Gateway communication test".to_owned(),
+        text: "This is a test message from the Payment Gateway. If you received it, email delivery is configured correctly.".to_owned(),
+        html: "<p>This is a test message from the Payment Gateway. If you received it, email delivery is configured correctly.</p>".to_owned(),
+        notification_id: Uuid::nil(),
+        template_code: "COMMUNICATION_TEST".to_owned(),
     };
-    let result = tokio::time::timeout(timeout, smtp_conversation(&mut stream, config, to)).await;
-    match result {
-        Err(_) => TestDelivery::failed(format!(
-            "SMTP delivery failed: timed out after {}ms",
-            config.timeout_ms
-        )),
-        Ok(Ok(message_id)) => TestDelivery {
+    match SmtpEmailSender.send(&message, &smtp).await {
+        Ok(_) => TestDelivery {
             ok: true,
-            provider_message_id: Some(message_id),
+            provider_message_id: None,
             error: None,
         },
-        Ok(Err(error)) => {
-            let mut message = error.replace(['\r', '\n'], " ");
-            if !config.password.is_empty() {
-                message = message.replace(&config.password, "***");
-            }
-            TestDelivery::failed(message.chars().take(300).collect::<String>())
-        }
-    }
-}
-
-async fn smtp_conversation(
-    stream: &mut tokio::net::TcpStream,
-    config: &EmailConfig,
-    to: &str,
-) -> Result<String, String> {
-    let mut buffer = Vec::new();
-    let greeting = read_smtp_reply(stream, &mut buffer).await?;
-    if greeting.code != 220 {
-        return Err(format!("SMTP greeting refused: {}", greeting.text));
-    }
-    let hostname = "payment-gateway.local";
-    write_smtp(stream, &format!("EHLO {hostname}{SMTP_CRLF}")).await?;
-    let ehlo = read_smtp_reply(stream, &mut buffer).await?;
-    if ehlo.code != 250 {
-        return Err(format!(
-            "SMTP delivery failed: EHLO refused ({})",
-            ehlo.text
-        ));
-    }
-    if !config.username.is_empty() {
-        write_smtp(stream, &format!("AUTH LOGIN{SMTP_CRLF}")).await?;
-        let auth = read_smtp_reply(stream, &mut buffer).await?;
-        if auth.code != 334 {
-            return Err(format!(
-                "SMTP delivery failed: AUTH refused ({})",
-                auth.text
-            ));
-        }
-        write_smtp(
-            stream,
-            &format!("{}{SMTP_CRLF}", base64_encode(config.username.as_bytes())),
-        )
-        .await?;
-        let user = read_smtp_reply(stream, &mut buffer).await?;
-        if user.code != 334 {
-            return Err(format!(
-                "SMTP delivery failed: authentication refused ({})",
-                user.text
-            ));
-        }
-        write_smtp(
-            stream,
-            &format!("{}{SMTP_CRLF}", base64_encode(config.password.as_bytes())),
-        )
-        .await?;
-        let pass = read_smtp_reply(stream, &mut buffer).await?;
-        if pass.code != 235 {
-            return Err(format!(
-                "SMTP delivery failed: authentication refused ({})",
-                pass.text
-            ));
-        }
-    }
-    let from = format_from_address(config);
-    write_smtp(
-        stream,
-        &format!("MAIL FROM:<{}>{SMTP_CRLF}", config.from_email),
-    )
-    .await?;
-    let mail = read_smtp_reply(stream, &mut buffer).await?;
-    if mail.code != 250 {
-        return Err(format!(
-            "SMTP delivery failed: sender refused ({})",
-            mail.text
-        ));
-    }
-    write_smtp(stream, &format!("RCPT TO:<{to}>{SMTP_CRLF}")).await?;
-    let rcpt = read_smtp_reply(stream, &mut buffer).await?;
-    if rcpt.code != 250 && rcpt.code != 251 {
-        return Err(format!(
-            "SMTP delivery failed: recipient refused ({})",
-            rcpt.text
-        ));
-    }
-    write_smtp(stream, &format!("DATA{SMTP_CRLF}")).await?;
-    let data = read_smtp_reply(stream, &mut buffer).await?;
-    if data.code != 354 {
-        return Err(format!(
-            "SMTP delivery failed: DATA refused ({})",
-            data.text
-        ));
-    }
-    let message_id = format!("<{}@payment-gateway.local>", Uuid::new_v4());
-    let subject = "Payment Gateway communication test";
-    let body = "This is a test message from the Payment Gateway. If you received it, email delivery is configured correctly.";
-    let mut message = String::new();
-    message.push_str(&format!("From: {from}{SMTP_CRLF}"));
-    message.push_str(&format!("To: <{to}>{SMTP_CRLF}"));
-    if !config.reply_to.is_empty() {
-        message.push_str(&format!("Reply-To: <{}>{SMTP_CRLF}", config.reply_to));
-    }
-    message.push_str(&format!("Subject: {subject}{SMTP_CRLF}"));
-    message.push_str(&format!("Message-ID: {message_id}{SMTP_CRLF}"));
-    message.push_str("MIME-Version: 1.0\r\n");
-    message.push_str("Content-Type: text/plain; charset=utf-8\r\n");
-    message.push_str("Content-Transfer-Encoding: 8bit\r\n");
-    message.push_str(SMTP_CRLF);
-    for line in body.lines() {
-        // SMTP dot-stuffing: a line starting with '.' is escaped.
-        if line.starts_with('.') {
-            message.push('.');
-        }
-        message.push_str(line);
-        message.push_str(SMTP_CRLF);
-    }
-    message.push_str(&format!(".{SMTP_CRLF}"));
-    write_smtp(stream, &message).await?;
-    let accepted = read_smtp_reply(stream, &mut buffer).await?;
-    if accepted.code != 250 {
-        return Err(format!(
-            "SMTP delivery failed: message refused ({})",
-            accepted.text
-        ));
-    }
-    let _ = write_smtp(stream, &format!("QUIT{SMTP_CRLF}")).await;
-    Ok(message_id)
-}
-
-/// `formatFromAddress`: `"Name" <addr>` unless the name is empty.
-#[must_use]
-pub fn format_from_address(config: &EmailConfig) -> String {
-    let name: String = config
-        .from_name
-        .chars()
-        .filter(|character| *character != '\r' && *character != '\n' && *character != '"')
-        .collect();
-    let name = name.trim();
-    if name.is_empty() {
-        config.from_email.clone()
-    } else {
-        format!("\"{name}\" <{}>", config.from_email)
+        Err(failure) => TestDelivery::failed(failure.message),
     }
 }
 
@@ -3122,14 +2953,51 @@ mod tests {
     }
 
     #[test]
+    fn test_email_uses_the_worker_smtp_transport_for_tls_and_starttls() {
+        let mut config = EmailConfig {
+            host: "smtp.gmail.com".to_owned(),
+            port: 587,
+            username: "sender@gmail.com".to_owned(),
+            password: "app-password".to_owned(),
+            from_email: "sender@gmail.com".to_owned(),
+            from_name: "Payment Gateway Test".to_owned(),
+            timeout_ms: 10_000,
+            allow_insecure: true,
+            configured: true,
+            ..EmailConfig::default()
+        };
+        config.security = "STARTTLS".to_owned();
+        let starttls = test_email_configuration(&config);
+        assert_eq!(starttls.smtp_security, SmtpSecurity::StartTls);
+        assert_eq!(starttls.smtp_host, "smtp.gmail.com");
+        assert_eq!(starttls.smtp_port, 587);
+        assert_eq!(starttls.smtp_username, "sender@gmail.com");
+        assert_eq!(starttls.smtp_password, "app-password");
+        assert!(starttls.allow_insecure);
+
+        config.security = "TLS".to_owned();
+        assert_eq!(
+            test_email_configuration(&config).smtp_security,
+            SmtpSecurity::Tls
+        );
+        config.security = "NONE".to_owned();
+        assert_eq!(
+            test_email_configuration(&config).smtp_security,
+            SmtpSecurity::None
+        );
+    }
+
+    #[test]
     fn merged_communication_config_matches_the_setting_and_environment_rules() {
         let rows = CommunicationRows {
             email: object(json!({
                 "enabled": true,
                 "smtpHost": "smtp.setting",
+                "smtpPort": 2525,
                 "fromEmail": "ops@example.com",
                 "fromName": "Ops",
-                "smtpSecurity": "none"
+                "smtpSecurity": "none",
+                "timeoutMs": 12345
             })),
             sms: object(json!({
                 "enabled": true,
@@ -3142,6 +3010,8 @@ mod tests {
         let email = merged_email(&rows);
         assert_eq!(email.host, "smtp.setting");
         assert_eq!(email.security, "NONE");
+        assert_eq!(email.port, 2525);
+        assert_eq!(email.timeout_ms, 12_345);
         assert_eq!(email.password, "sealed");
         assert_eq!(email.from_name, "Ops");
         // The channel is enabled only by the environment gate (`COMMUNICATION_EMAIL_ENABLED`),

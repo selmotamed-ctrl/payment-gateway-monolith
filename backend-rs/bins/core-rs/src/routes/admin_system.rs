@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn every_route_has_an_exact_origin_and_a_staff_session_guard() {
         let routes = routes();
-        assert_eq!(routes.len(), 36);
+        assert_eq!(routes.len(), 37);
         for route in &routes {
             // The edge-facing auth-limit policy is deliberately session-less: the admin edge
             // calls it over mTLS and it is not in the public edge route table.
@@ -452,7 +452,8 @@ mod tests {
                     || route
                         .policy
                         .ts_origin
-                        .contains("role_and_authority_management_redesign_plan.md"),
+                        .contains("role_and_authority_management_redesign_plan.md")
+                    || route.policy.ts_origin.starts_with("Rust-only:"),
                 "{}: unexpected origin {}",
                 route.key(),
                 route.policy.ts_origin,

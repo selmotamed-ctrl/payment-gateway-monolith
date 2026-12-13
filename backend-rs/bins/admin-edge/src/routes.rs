@@ -1871,12 +1871,29 @@ fn system(routes: &mut Vec<Route>) {
             .body(job_action())
             .relay(),
     );
+    // Mass retry of the oldest failed notifications (Rust-only, 2026-12-13). Registered beside
+    // the single retry; the two paths differ in segment count, so neither shadows the other.
+    routes.push(
+        post("/system/notifications/retry-failed", G_SYSTEM)
+            .body(notification_bulk_retry())
+            .relay(),
+    );
 }
 
 fn job_action() -> Schema {
     crate::schema::object()
         .req("reason", crate::schema::trimmed(10, 500))
         .opt("checklist", schemas::checklist_any(10))
+        .strict()
+        .build()
+}
+
+/// The mass retry body: the single-retry reason/checklist plus an optional batch size.
+fn notification_bulk_retry() -> Schema {
+    crate::schema::object()
+        .req("reason", crate::schema::trimmed(10, 500))
+        .opt("checklist", schemas::checklist_any(10))
+        .opt("limit", crate::schema::integer(1, 200))
         .strict()
         .build()
 }
@@ -2581,6 +2598,8 @@ mod tests {
             ("POST", "/approvals/:id/withdraw"),
             ("POST", "/adjustments/:id/reverse"),
             ("GET", "/gateways/:id/wire-logs"),
+            // Mass retry of failed notifications (2026-12-13).
+            ("POST", "/system/notifications/retry-failed"),
             // Access-role and authority governance (2026-12-10).
             ("GET", "/roles"),
             ("GET", "/roles/summary"),

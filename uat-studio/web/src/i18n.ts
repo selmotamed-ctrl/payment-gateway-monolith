@@ -60,6 +60,13 @@ const EN: Record<string, string> = {
   prevStep: "← Previous Scene",
   nextStep: "Next Scene →",
   expectedOutcome: "What you should see",
+  checkHelpButton: "Explain",
+  checkHelpAria: "Explain this check",
+  checkHelpTitle: "This check, explained",
+  checkHelpWhy: "Why it matters",
+  checkHelpTerms: "Terms you need",
+  checkHelpReading: "How to read the output",
+  checkHelpIfFails: "If it fails, check first",
 
   // Data Lab
   dataLabTitle: "Data Setup & Scoped Reset Lab",
@@ -146,6 +153,13 @@ const AR: Record<string, string> = {
   prevStep: "← المشهد السابق",
   nextStep: "المشهد التالي →",
   expectedOutcome: "ما يجب أن تراه",
+  checkHelpButton: "اشرح",
+  checkHelpAria: "اشرح هذا الفحص",
+  checkHelpTitle: "شرح هذا الفحص",
+  checkHelpWhy: "لماذا يهم",
+  checkHelpTerms: "المصطلحات التي تحتاجها",
+  checkHelpReading: "كيف تقرأ الناتج",
+  checkHelpIfFails: "إذا فشل، تحقق أولًا من",
 
   dataLabTitle: "مختبر إعداد البيانات وإعادة التعيين",
   appendOnlyBannerTitle: "حماية جداول الإضافة فقط في PostgreSQL 18",

@@ -80,12 +80,26 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
         expect(chk.label.length).toBeGreaterThan(3);
         expect(chk.howTo?.length ?? 0).toBeGreaterThanOrEqual(2);
         expect(chk.expectedOutcome.length).toBeGreaterThan(5);
+        if (chk.help) {
+          expect(chk.help.overview.length).toBeGreaterThan(60);
+          expect(chk.help.whyItMatters.length).toBeGreaterThan(40);
+        }
+        const helpProse = chk.help
+          ? [
+              chk.help.overview,
+              chk.help.whyItMatters,
+              ...(chk.help.keyTerms ?? []).flatMap((term) => [term.term, term.meaning]),
+              ...(chk.help.readingTheOutput ?? []),
+              ...(chk.help.ifItFails ?? []),
+            ].join("\n")
+          : "";
         const chkProse = [
           chk.label,
           chk.detail,
           ...(chk.howTo ?? []),
           chk.command ?? "",
           chk.expectedOutcome,
+          helpProse,
         ].join("\n");
         expect(chkProse).not.toMatch(/\b(both stacks|ts stack|typescript backend|ts vs rust)\b/i);
         expect(chkProse).not.toMatch(devLeakRe);
@@ -102,6 +116,23 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
         expect(DATA_ACTION_BY_ID.has(actionId)).toBe(true);
       }
     }
+  });
+
+  test("infrastructure checks ship plain-English help for engineers without context", () => {
+    const step = STEP_BY_ID.get("act02-s04");
+    expect(step).toBeDefined();
+    const check = step!.checks.find((candidate) => candidate.id === "act02-s04-c6");
+    expect(check).toBeDefined();
+    expect(check!.kind).toBe("WORKER");
+    expect(check!.label).not.toMatch(/\bsingleton Audit Shipper\b/i);
+    expect(check!.help).toBeDefined();
+    expect(check!.help!.overview).toMatch(/advisory lock/i);
+    expect(check!.help!.whyItMatters).toMatch(/audit/i);
+    expect(check!.help!.keyTerms?.some((term) => /singleton/i.test(term.term))).toBe(true);
+    expect(check!.help!.readingTheOutput?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(check!.help!.ifItFails?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(check!.howTo?.join(" ")).toMatch(/worker/i);
+    expect(check!.command).toContain("/health");
   });
 
   test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 10 bugs, 10 deviation/501 entries, 27 Data Lab actions, 138 portal routes, and 9 Evolution features", () => {

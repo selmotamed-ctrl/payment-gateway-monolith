@@ -49,6 +49,28 @@ export interface UatSubCheck {
   /** Optional copy-pasteable shell or curl command to execute this check. */
   command?: string;
   expectedOutcome: string;
+  /**
+   * Optional plain-English explanation rendered behind the check's help button.
+   * Use it when the label contains infrastructure jargon a newcomer may not know.
+   */
+  help?: CheckHelp;
+}
+
+/**
+ * Extra context for a checklist item, shown on demand behind its "Explain" button.
+ * Keep the prose newcomer-friendly: define every term the check's label assumes.
+ */
+export interface CheckHelp {
+  /** One short paragraph: what this check is really proving, in plain English. */
+  overview: string;
+  /** Why the check exists and what failure it is designed to catch. */
+  whyItMatters: string;
+  /** Definitions of the jargon used by the label or command. */
+  keyTerms?: GlossaryTerm[];
+  /** How to interpret each interesting line or field in the output. */
+  readingTheOutput?: string[];
+  /** First triage steps when the check fails, before logging a defect. */
+  ifItFails?: string[];
 }
 
 export interface GlossaryTerm {

@@ -1326,6 +1326,7 @@ export const ACTS_01_04: StoryAct[] = [
           "Sign into the Admin Portal (`{{adminFront}}`) with your environment's Admin (Maker) account.",
           "Open **System -> Jobs & Outbox** (`{{adminFront}}/system/jobs-outbox`) from the sidebar.",
           "Have a second Admin Portal tab open on `/settings/platform` so you can make a small setting edit and watch fresh outbox/audit rows appear and drain.",
+          "For the final infrastructure check, have SSH access to `{{serverHost}}` with permission to run `systemctl`, `journalctl` and `curl` through `sudo`.",
         ],
         glossary: [
           {
@@ -1342,6 +1343,16 @@ export const ACTS_01_04: StoryAct[] = [
             term: "Ledger Shard Checkpoint Lag",
             meaning:
               "How far behind the background checkpoint worker is in summarizing high-throughput ledger shards. Zero or near-zero lag means accounting rollups are keeping up cleanly.",
+          },
+          {
+            term: "Singleton worker",
+            meaning:
+              "A background job that is allowed to run in only one `core-rs` process at a time, even when several core nodes are running. It is enforced with a PostgreSQL advisory lock, so a second node waits instead of doing the same work twice.",
+          },
+          {
+            term: "Core /health worker snapshot",
+            meaning:
+              "The `workers` array returned by `core-rs` at `/health`. It lists every background worker registered in that process with `running`, `leader`, `singleton`, `ticks`, `failures` and the last error — the most direct way to see the worker fleet without reading logs.",
           },
         ],
         learning: {
@@ -1433,18 +1444,66 @@ export const ACTS_01_04: StoryAct[] = [
           },
           {
             id: "act02-s04-c6",
-            kind: "PARITY",
-            label: "Verify singleton Audit Shipper & worker health in Core logs",
+            kind: "WORKER",
+            label: "Confirm the Audit Shipper runs once per cluster and the worker fleet is healthy",
             detail:
-              "Confirm `core-rs` serves all `/system/jobs-outbox/*` tabs cleanly and that `AuditShipperWorker` acquired its cluster singleton lease.",
+              "This is a server-side infrastructure check, not a browser screen. It proves that the running `core-rs` service answered every Jobs & Outbox tab, that the worker which copies audit records into the tamper-evident audit database is alive with no failed ticks, and that only one core process owns that job across the cluster.",
             howTo: [
-              "Via SSH on `{{serverHost}}`, run the `journalctl` command below to verify `AuditShipperWorker` and outbox worker activity in the running `pg-core-back*` service journal.",
-              "Confirm in browser DevTools -> **Network** that all 5 read endpoints (`/summary`, `/outbox`, `/audit-outbox`, `/jobs`, `/notifications`) returned HTTP 200.",
+              "Two words in this check need context. A **worker** is a background loop inside `core-rs` that does work the browser never waits for. A **singleton** worker may run in only one core process at a time, enforced by a PostgreSQL advisory lock, so a second node waits instead of doing the same job twice.",
+              "SSH into the deployed server: `ssh <user>@{{serverHost}}`.",
+              "Run the copy-paste command below. It discovers the Admin Edge mTLS client certificate and the Core Live URL from `systemd`, prints the four relevant workers from Core `/health`, then prints recent worker activity and errors from the Core service journal.",
+              "In block 1, find `AuditShipperWorker` and confirm `running=true`, `leader=true`, `singleton=true`, `failures=0` and `last_error=null`.",
+              "Read blocks 2 and 3. `AuditShipperWorker: shipped audit rows` only appears when there was something to ship, so an empty activity block on an idle stack is normal. Block 3 must be empty of failures.",
+              "Back in the browser, open DevTools -> **Network**, reload `{{adminFront}}/system/jobs-outbox` and confirm `/summary`, `/outbox`, `/audit-outbox`, `/jobs` and `/notifications` returned HTTP 200.",
             ],
             command:
-              "UNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\nsudo journalctl -u \"$UNIT\" -b --no-pager | grep -Ei 'AuditShipper|OutboxRelay|OutboxNotification|LedgerCheckpoint' | tail -n 20",
+              "# Run after: ssh <user>@{{serverHost}}\nADMIN_UNIT=$(systemctl list-units --type=service --state=running 'pg-admin-back*' --no-legend | awk '{print $1; exit}')\nCA=$(systemctl cat \"$ADMIN_UNIT\" | sed -n 's/^LoadCredential=tls-ca://p' | tail -n1)\nCERT=$(systemctl cat \"$ADMIN_UNIT\" | sed -n 's/^LoadCredential=tls-client-cert://p' | tail -n1)\nKEY=$(systemctl cat \"$ADMIN_UNIT\" | sed -n 's/^LoadCredential=tls-client-key://p' | tail -n1)\nENV_FILE=$(systemctl cat \"$ADMIN_UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\nLIVE_URL=$(sudo grep -h '^CORE_BACK_URL=' \"$ENV_FILE\" 2>/dev/null | cut -d= -f2- | head -n1)\nCORE_UNIT=$(systemctl list-units --type=service --state=running 'pg-core-back*' --no-legend | awk '{print $1; exit}')\necho \"=== 1. Live worker snapshot from Core /health ===\"\nsudo curl -sf --cacert \"$CA\" --cert \"$CERT\" --key \"$KEY\" \"${LIVE_URL:-{{coreLive}}}/health\" | sed 's/},{/}\\n{/g' | grep -E '\"name\":\"(AuditShipperWorker|OutboxRelayWorker|OutboxNotificationWorker|LedgerCheckpointWorker)\"' || true\necho \"=== 2. Recent worker activity in the Core journal (empty is normal when idle) ===\"\nsudo journalctl -u \"$CORE_UNIT\" -b --no-pager | grep -Ei 'AuditShipper|OutboxRelay|OutboxNotification|LedgerCheckpoint' | tail -n 20 || true\necho \"=== 3. Recent worker failures (this block must be empty) ===\"\nsudo journalctl -u \"$CORE_UNIT\" -b --no-pager | grep -Ei 'worker tick failed|leader election failed' | tail -n 10 || true",
             expectedOutcome:
-              "All jobs-outbox endpoints return HTTP 200 and logs confirm healthy worker scheduling with singleton lease ownership for `AuditShipperWorker`.",
+              "`AuditShipperWorker` reports `running=true`, `leader=true`, `singleton=true`, `failures=0` and no last error; the other three workers report `running=true` with zero failures; the journal contains no `worker tick failed` or `leader election failed` lines; and all five Jobs & Outbox read requests return HTTP 200.",
+            help: {
+              overview:
+                "Background workers are small loops inside `core-rs` that do work the browser never waits for: draining the outbox, sending notifications, writing ledger checkpoints and shipping audit rows to the separate audit database. Some of them are **singletons**: only one process in the whole cluster may run that job. `core-rs` enforces this with a PostgreSQL advisory lock, so a second core node waits instead of shipping the same audit rows twice. Core exposes a live snapshot of every registered worker at `/health`, and that snapshot — not a lucky log line — is what this check reads.",
+              whyItMatters:
+                "If the Audit Shipper stops, audit evidence stops reaching the immutable audit database. If it runs twice, rows can be written twice or out of order. Both weaken the audit chain that regulators and incident reviews depend on. A worker whose `failures` counter grows is an early warning that its database or transport is unhealthy, even while the UI still looks fine.",
+              keyTerms: [
+                {
+                  term: "Worker",
+                  meaning:
+                    "A loop inside `core-rs` that wakes on an interval, claims work from PostgreSQL or an in-memory queue, and records the result. It is not a cron job and it is not a separate service.",
+                },
+                {
+                  term: "Singleton worker",
+                  meaning:
+                    "A worker that may tick in only one core process at a time across the cluster. The winner holds a PostgreSQL advisory lock; every other node skips the tick and retries later.",
+                },
+                {
+                  term: "Audit Shipper",
+                  meaning:
+                    "`AuditShipperWorker`: it claims rows from `audit_outbox`, appends them in order to the dedicated audit database (where the hash chain is computed), then marks them shipped. It is registered only when a dedicated audit database is configured.",
+                },
+                {
+                  term: "`/health.workers`",
+                  meaning:
+                    "The array returned by `core-rs` at `GET /health` describing every worker in that process: `running`, `leader` (owns the singleton lock), `singleton`, `ticks`, `failures`, `last_error`, `last_success_at` and more. It is refreshed about once per second.",
+                },
+              ],
+              readingTheOutput: [
+                "`AuditShipperWorker: running=true` — the worker loop is registered and ticking.",
+                "`leader=true` on `AuditShipperWorker` — this core process owns the cluster-wide advisory lock and is the node shipping audit rows.",
+                "`singleton=true` on `AuditShipperWorker` — one-per-cluster is the intended design, not an error. For non-singleton workers such as `OutboxRelayWorker`, the `leader` field is informational and does not mean they hold an advisory lock.",
+                "`failures=0` and `last_error=null` — no tick has failed since this process started.",
+                "A journal line `AuditShipperWorker: shipped audit rows` means a batch was just delivered. No such line on an idle stack is normal: the worker polls and finds nothing to ship.",
+                "Any line matching `worker tick failed` or `leader election failed` is a real problem, even if the process is still running.",
+              ],
+              ifItFails: [
+                "`AuditShipperWorker` missing while `AUDIT_DATABASE_URL` is configured — read the boot log; the worker is registered only when a dedicated audit database is present and `WORKER_DISABLED` does not exclude it.",
+                "`AuditShipperWorker` missing and no dedicated audit database is intended in this environment — that is by design; record the finding and skip the worker assertion rather than logging a defect.",
+                "`running=false` — the worker was disabled (`WORKER_DISABLED`), paused through worker controls, or crashed at startup; check the core unit and its boot log.",
+                "`leader=false` on every core node — no node holds the advisory lock: check PostgreSQL connectivity and the leader-election endpoint.",
+                "`failures` increasing or `last_error` set — read the error, then check the audit database pool, TLS material and disk space.",
+                "Copy the exact worker line and the failure log lines into the step notes before logging a defect.",
+              ],
+            },
           },
         ],
         apis: [

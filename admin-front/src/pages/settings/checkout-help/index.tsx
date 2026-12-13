@@ -19,6 +19,7 @@ import {SummaryExportCard} from "@pg/ui";
 import type { MetricItem } from "@pg/ui";
 import {DescriptionList} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
+import {JsonDiffViewer} from "@pg/ui";
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {MetaPill} from "@pg/ui";
 type FaqItem = {
@@ -94,8 +95,6 @@ const trimmed = (value: string | null | undefined): string =>
 
 const digitsOnly = (value: string): string => value.replace(/[^\d]/g, "");
 
-type DiffRow = { path: string; before: string; after: string; kind: "ADDED" | "REMOVED" | "CHANGED" };
-
 type CheckoutSupportSummary = {
     enabled: boolean;
     showPlatformContact: boolean;
@@ -108,22 +107,6 @@ type CheckoutSupportSummary = {
     updatedAt: string | null;
     effectiveFrom: string | null;
     futureEffective: boolean;
-};
-
-const flattenJson = (value: unknown, prefix = "", out: Record<string, string> = {}): Record<string, string> => {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
-        out[prefix || "(root)"] = typeof value === "string" ? value : JSON.stringify(value);
-        return out;
-    }
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-        const path = prefix ? `${prefix}.${key}` : key;
-        if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
-            flattenJson(entry, path, out);
-        } else {
-            out[path] = typeof entry === "string" ? entry : JSON.stringify(entry);
-        }
-    }
-    return out;
 };
 
 const AdminCheckoutHelpPage = dc(() => {
@@ -313,28 +296,6 @@ const AdminCheckoutHelpPage = dc(() => {
     void load();
     void loadHistory();
     void loadSummary();
-
-    const diffRows = computed<DiffRow[]>(() => {
-        const oldRow = compareVersion.value;
-        const current = history.value[0];
-        if (!oldRow || !current) return [];
-        const before = flattenJson(oldRow.valueJson ?? {});
-        const after = flattenJson(current.valueJson ?? {});
-        const paths = Array.from(new Set([...Object.keys(before), ...Object.keys(after)])).sort();
-        const rows: DiffRow[] = [];
-        for (const path of paths) {
-            const oldValue = before[path];
-            const newValue = after[path];
-            if (oldValue === newValue) continue;
-            rows.push({
-                path,
-                before: oldValue ?? "—",
-                after: newValue ?? "—",
-                kind: oldValue === undefined ? "ADDED" : newValue === undefined ? "REMOVED" : "CHANGED",
-            });
-        }
-        return rows;
-    });
 
     const addFaq = () => {
         form.value.faq_items.push({ q_ar: "", a_ar: "", q_en: "", a_en: "" });
@@ -978,20 +939,10 @@ const AdminCheckoutHelpPage = dc(() => {
                                             {tr("مسح المقارنة", "Clear comparison")}
                                         </PgButton>
                                     </ThemedView>
-                                    {diffRows.value.length === 0 && (
-                                        <ThemedText style={{ fontSize: "12px", opacity: 0.65 }}>
-                                            {tr("لا توجد فروقات بين الإصدارين.", "No differences in this version pair.")}
-                                        </ThemedText>
-                                    )}
-                                    {diffRows.value.map((row) => (
-                                        <ThemedView key={row.path} style={{ display: "flex", flexDirection: "column", gap: "3px", padding: "6px 8px", borderRadius: "var(--pg-radius-sm)", background: "var(--pg-bg-surface-subtle)" }}>
-                                            <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "center" }}>
-                                                <ThemedText style={{ fontSize: "11px", fontWeight: 600, direction: "ltr" }}>{row.path}</ThemedText>
-                                                <StatusBadge status={row.kind} toneOverride={row.kind === "ADDED" ? "success" : row.kind === "REMOVED" ? "danger" : "warning"} showDot={false} />
-                                            </ThemedView>
-                                            <ThemedText style={{ fontSize: "11px", direction: "ltr", opacity: 0.75 }}>{row.before} → {row.after}</ThemedText>
-                                        </ThemedView>
-                                    ))}
+                                    <JsonDiffViewer
+                                        before={compareVersion.value.valueJson ?? {}}
+                                        after={history.value[0]?.valueJson ?? {}}
+                                    />
                                 </SurfaceCardText>
                             </SurfaceCard>
                         )}
