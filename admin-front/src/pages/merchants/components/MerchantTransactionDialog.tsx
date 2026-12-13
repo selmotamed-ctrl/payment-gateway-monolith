@@ -600,6 +600,10 @@ const MerchantTransactionDialog = dc(
     },
     {
         props: ["open", "transaction", "attemptId", "canInquire", "onUpdate", "onInquire", "onOpenCase", "onChanged"],
+        // The render returns an empty fragment while no attempt is selected, so Vapor must
+        // re-evaluate it when `open`/`attemptId` change; otherwise Inspect loads the detail
+        // (the setup watch fires) but the drawer block was never created.
+        rerender: true,
     },
 );
 
