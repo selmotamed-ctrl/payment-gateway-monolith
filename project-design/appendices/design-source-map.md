@@ -68,6 +68,8 @@ Every historical design file must map to a canonical part or be explicitly marke
 | `design/12-reporting/dynamic_ai_transcript_report_engine_sdk_plan.md` | Implemented 2026-11-09: decoupled backend/frontend report engine SDK, five-layer verification, schema v27 hardening, admin report-engine APIs and Catalog/Studio/Chrome pages, and the merchant report runner with forced merchant scope | `parts/01-core-back/12-report-engine-sdk.md`, `parts/03-admin-front/07-report-studio.md`, `parts/01-core-back/07-data-schema-and-migrations.md` |
 | `design/12-reporting/report_engine_remediation_plan.md` | Implemented 2026-11-10: report-engine remediation (sanitizer, renderer, diagnostics, compiler, PII/authority and merchant-runner hardening) with the four-audit findings | `parts/01-core-back/12-report-engine-sdk.md`, `parts/03-admin-front/07-report-studio.md`, `parts/04-merchant-front/02-reports.md` |
 | `design/90-archive/delivery-logs/session-ses_e8c2.md` | Raw session transcript; not authoritative | `TRACKER.md` historical note only |
+| `design/v3opt-review.md` | APPROVED (2026-12-12): content review of the v3opt candidate changes (KEEP/ADAPT/REJECT verdicts and rationale); not a source for rejected changes | `TRACKER.md`, affected parts |
+| `design/v3opt-plan.md` | APPROVED (2026-12-12): implementation plan for the 19 accepted v3opt changes (ordered patches and verification), implemented 2026-12-13 | `TRACKER.md`, affected parts |
 
 ## Unmapped headings
 

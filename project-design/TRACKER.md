@@ -316,6 +316,8 @@ The generated status matrix is in `project-design/STATUS.md`. Part-level status 
 
 | 2026-12-12 | admin-ui.system | Restored the pre-`74a58442` slate/zinc color palette while keeping the Admin Users, checkout method, table geometry and metric-strip UI fixes. Replaced the periwinkle dark-first token values in `fintech-2026.css` with the old effective palette (canvas `#f8fafc`/`#09090b`, surfaces, ink, borders, accents, statuses and Vuetify triplets), restored `tokens-final.css` focus colors, and removed the bottom divider on `.pg-page-header`. Updated the token governance test and regenerated the icon registry. | `packages/ui/src/tokens/fintech-2026.css`, `packages/ui/src/tokens/parts/tokens-final.css`, `packages/ui/src/tokens/parts/layout.css`, `packages/ui/src/actions/icons.generated.ts`, `packages/ui/test/governanceAudit.test.ts`, `project-design/parts/03-admin-front/00-ui-system.md` | `ui:audit` 0 violations (458 sources, 302 icons); `ui:icons:check`; `ui:typecheck`; `ui:test` 447 pass; `admin-front` and `checkout-front` `build:fast` pass. |
 
+| 2026-12-13 | core.data | v3opt 01 (KEEP): fixed the migration contract tail assertion. `tests/unit/migrations-contracts.test.ts` now expects `20261211140000_merchant_runtime_default_privileges` as the last migration directory, matching the manifest and Rust history; all other checks unchanged. | `tests/unit/migrations-contracts.test.ts` | `project-design/parts/01-core-back/07-data-schema-and-migrations.md`, `project-design/appendices/design-source-map.md`, `project-design/TRACKER.md` | `cd tests && bunx vitest run unit/migrations-contracts.test.ts` (5 pass). |
+
 ## 3. Open gaps
 
 Track gaps by severity. A part's frontmatter `gaps` list is the short form; this table is the operational backlog.

@@ -302,6 +302,7 @@
 | `core-rs` | `admin` | `PUT` | `/internal/admin/settings/notification-templates/:id` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/system/jobs/:id/requeue` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/system/notifications/:id/retry` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/system/notifications/retry-failed` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/aml/screenings` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/aml/screenings/export` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/aml/screenings/summary` |

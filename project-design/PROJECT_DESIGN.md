@@ -4495,7 +4495,7 @@ PostgreSQL 18 primary + optional replicas, PgBouncer (session alias for leader e
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-12 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
+> **Part ID:** `core.data` · **Status:** `implemented` · **Last verified:** 2026-12-13 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
 
 # Data Schema and Migrations
 
@@ -4778,6 +4778,7 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 
 ## 10. Change history
 
+- 2026-12-13 — migration contract test tail (v3opt 01): `tests/unit/migrations-contracts.test.ts` now asserts the current last migration directory `20261211140000_merchant_runtime_default_privileges` (the manifest, Rust history and directory already agreed); every other contract check is unchanged.
 - 2026-11-03: Initial canonical data part.
 - 2026-12-02: Rewritten for the Rust migrator/schema: 59 migrations, schema 48, 157 tables/153 metadata/131 enums, 525 SQL-only fingerprints, 155 lint baseline findings, runtime roles/RLS, balanced trigger, `gateway_wire_logs` and forward-only workflow. Retired Prisma/`schema.prisma`/`migrate dev` paths.
 
