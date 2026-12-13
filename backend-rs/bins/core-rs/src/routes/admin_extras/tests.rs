@@ -541,6 +541,55 @@ async fn asset_content_decrypts_the_shared_vault() {
     .unwrap_or(0);
     assert_eq!(access_logged, 1);
 
+    // Deleting the asset releases its lock and writes the audit row in the same transaction.
+    let Some(writer) = insert_user(&state, &["gateway:write"]).await else {
+        eprintln!("SKIP: could not create the writer");
+        return;
+    };
+    let writer_token = session_token(writer);
+    let delete_request = test::TestRequest::default()
+        .method(Method::from_bytes(b"DELETE").expect("method"))
+        .uri(&format!("/internal/admin/assets/{asset_id}"))
+        .header("authorization", format!("Bearer {writer_token}"))
+        .to_http_request();
+    let delete_response = crate::app::dispatch(
+        state.clone(),
+        delete_request,
+        ntex::web::types::Payload(ntex::http::Payload::None),
+    )
+    .await;
+    let delete_status = delete_response.status().as_u16();
+    let delete_body = test::read_body(delete_response).await;
+    assert_eq!(delete_status, 200, "{delete_body:?}");
+    let asset_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM assets WHERE id = $1")
+        .bind(asset_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("asset rows");
+    assert_eq!(asset_rows, 0, "the asset row is deleted");
+    let lock_released: bool = sqlx::query_scalar(
+        "SELECT released_at IS NOT NULL FROM storage_object_locks
+          WHERE object_id = $1 AND holder_type = 'CATALOG_ASSET'",
+    )
+    .bind(object_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("lock released");
+    assert!(lock_released, "the delete releases the catalog lock");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'ASSET_DELETED' AND entity_id = $1",
+    )
+    .bind(asset_id.to_string())
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("audit rows");
+    assert_eq!(audited, 1, "the delete is audited exactly once");
+    let _ = sqlx::query("DELETE FROM audit_log WHERE action = 'ASSET_DELETED' AND entity_id = $1")
+        .bind(asset_id.to_string())
+        .execute(&state.pools.main)
+        .await;
+    delete_user(&state, writer).await;
+
     let _ = sqlx::query("DELETE FROM storage_object_access_logs WHERE object_id = $1")
         .bind(object_id)
         .execute(&state.pools.main)
@@ -842,6 +891,22 @@ async fn users_export_forwards_filters_and_writes_the_audit_row() {
     assert_eq!(response.body["users"][0]["email"], email);
     assert_eq!(response.body["users"][0]["role"], "COMPLIANCE");
     assert_eq!(audit_count(&state, actor, "ADMIN_USERS_EXPORTED").await, 1);
+
+    // The window total must equal the direct count for a wide, unfiltered staff export.
+    let wide = call_as(&state, "/internal/admin/users/export?scope=admin", actor).await;
+    assert_eq!(wide.status, 200, "{:?}", wide.body);
+    let direct_admins: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM users WHERE merchant_id IS NULL")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("direct staff users");
+    assert!(direct_admins >= 1, "the scratch database seeds staff users");
+    assert_eq!(wide.body["total"], serde_json::json!(direct_admins));
+    assert_eq!(
+        wide.body["exported"],
+        wide.body["users"].as_array().map(Vec::len).unwrap_or(0)
+    );
+    assert_eq!(wide.body["truncated"], serde_json::json!(false));
 
     let denied = call(
         &state,

@@ -500,6 +500,17 @@ pub const AV_CLEAN_SQL: &str = "UPDATE storage_objects
    SET av_scan_status = 'CLEAN', av_scanned_at = now(), av_signature = NULL
  WHERE id = $1::uuid AND gc_claim_token IS NULL";
 
+/// [`AV_CLEAN_SQL`] with the verdict guards in the same statement: an object the GC claimed, a
+/// rejected/purged object, or one no domain record holds is left untouched (zero rows), so the
+/// caller no longer reads the state first.
+pub const AV_CLEAN_ELIGIBLE_SQL: &str = "UPDATE storage_objects o
+   SET av_scan_status = 'CLEAN', av_scanned_at = now(), av_signature = NULL
+ WHERE o.id = $1::uuid AND o.gc_claim_token IS NULL
+   AND o.status NOT IN ('QUARANTINE_REJECTED'::\"StorageObjectStatus\",
+                        'PURGED'::\"StorageObjectStatus\")
+   AND EXISTS (SELECT 1 FROM storage_object_locks l
+                WHERE l.object_id = o.id AND l.released_at IS NULL)";
+
 pub const AV_RELEASE_LOCKS_SQL: &str = "UPDATE storage_object_locks
    SET released_at = now(), released_by_actor_id = 'av-scan-worker', release_reason = $2
  WHERE object_id = $1::uuid AND released_at IS NULL";
@@ -765,33 +776,12 @@ impl ObjectStorageMaintenanceWorker {
         verdict: ScanVerdict,
     ) -> Result<(), WorkerError> {
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
-        let current: Option<(String, Option<String>, i64)> = sqlx::query_as(
-            "SELECT o.status::text, o.gc_claim_token::text,
-                    (SELECT count(*)::bigint FROM storage_object_locks l
-                      WHERE l.object_id = o.id AND l.released_at IS NULL)
-               FROM storage_objects o WHERE o.id = $1::uuid",
-        )
-        .bind(object.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage_error)?;
-        let Some((status, claim, active_locks)) = current else {
-            return Ok(()); // deleted meanwhile
-        };
-        if claim.is_some() {
-            return Ok(()); // the GC owns it; the AV worker must not interfere
-        }
         match verdict {
             ScanVerdict::Clean => {
-                if status == "QUARANTINE_REJECTED" || status == "PURGED" {
-                    return Ok(());
-                }
-                if active_locks == 0 {
-                    // `promoteInTx` refuses an object no domain record owns; the TypeScript transaction
-                    // then rolls the CLEAN verdict back, so the object stays PENDING and is retried.
-                    return Ok(());
-                }
-                let updated = sqlx::query(AV_CLEAN_SQL)
+                // The state guards (claim, rejected/purged, no active lock) live in the update, so a
+                // clean verdict costs one statement instead of a read plus the update; zero rows
+                // means every guard fell through and the object stays PENDING for a later retry.
+                let updated = sqlx::query(AV_CLEAN_ELIGIBLE_SQL)
                     .bind(object.id)
                     .execute(&mut *tx)
                     .await
@@ -803,6 +793,20 @@ impl ObjectStorageMaintenanceWorker {
                 self.promote(&mut tx, object.id).await?;
             }
             ScanVerdict::Infected { .. } => {
+                let current: Option<(String, Option<String>)> = sqlx::query_as(
+                    "SELECT status::text, gc_claim_token::text
+                       FROM storage_objects WHERE id = $1::uuid",
+                )
+                .bind(object.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+                let Some((status, claim)) = current else {
+                    return Ok(()); // deleted meanwhile
+                };
+                if claim.is_some() {
+                    return Ok(()); // the GC owns it; the AV worker must not interfere
+                }
                 if status == "QUARANTINE_REJECTED" {
                     return Ok(());
                 }
@@ -1422,6 +1426,68 @@ fn storage_error(error: sqlx::Error) -> WorkerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn clean_verdict_guards_live_in_the_single_update() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        // Everything happens inside one transaction that is rolled back, so no object changes.
+        let mut tx = pool.begin().await.expect("object tx");
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT o.id FROM storage_objects o
+              WHERE o.status = 'ACTIVE' AND o.gc_claim_token IS NULL
+                AND EXISTS (SELECT 1 FROM storage_object_locks l
+                             WHERE l.object_id = o.id AND l.released_at IS NULL)
+              ORDER BY o.created_at LIMIT 2",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .expect("eligible objects");
+        let Some(first) = ids.first().copied() else {
+            tx.rollback().await.ok();
+            return;
+        };
+        // A live object with a domain lock is cleaned by the one statement.
+        let updated = sqlx::query(AV_CLEAN_ELIGIBLE_SQL)
+            .bind(first)
+            .execute(&mut *tx)
+            .await
+            .expect("clean verdict")
+            .rows_affected();
+        assert_eq!(updated, 1, "a locked, unclaimed object is cleaned");
+        // Releasing its locks makes the same statement a no-op (no holder -> stays PENDING).
+        sqlx::query(
+            "UPDATE storage_object_locks SET released_at = now(), release_reason = 'TEST_CLEAN'
+              WHERE object_id = $1 AND released_at IS NULL",
+        )
+        .bind(first)
+        .execute(&mut *tx)
+        .await
+        .expect("release locks");
+        sqlx::query("UPDATE storage_objects SET av_scan_status = 'PENDING' WHERE id = $1")
+            .bind(first)
+            .execute(&mut *tx)
+            .await
+            .expect("reset av status");
+        let updated = sqlx::query(AV_CLEAN_ELIGIBLE_SQL)
+            .bind(first)
+            .execute(&mut *tx)
+            .await
+            .expect("clean verdict without locks")
+            .rows_affected();
+        assert_eq!(updated, 0, "an object without a holder is left PENDING");
+        // The claim, rejected/purged and holder guards are predicates of the same statement, so a
+        // zero-row result is the single "leave it PENDING" path (the GC owns claimed objects; the
+        // object invariant refuses to manufacture a claim while retention is active here).
+        tx.rollback().await.expect("rollback");
+    }
 
     #[test]
     fn scrub_classifies_a_backend_outage_as_transient_and_a_missing_blob_as_corrupt() {

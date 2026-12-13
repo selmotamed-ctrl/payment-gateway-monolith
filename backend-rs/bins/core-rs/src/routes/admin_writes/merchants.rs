@@ -4419,30 +4419,37 @@ async fn insert_notification(
     Ok(())
 }
 
-async fn ensure_template(
+async fn ensure_templates(
     connection: &mut PgConnection,
-    code: &str,
-    channel: &str,
-    lang: &str,
-    subject: Option<&str>,
-    body: &str,
+    rows: &[(&str, &str, &str, Option<&str>, &str)],
 ) -> Result<(), ApiError> {
-    let id = pg_types::new_v7();
+    // One statement for every row (an insert per row before): the rows travel as JSON through
+    // `jsonb_to_recordset` and the conflict clause is unchanged.
     let now = now_ms().naive_utc();
+    let payload: Vec<Value> = rows
+        .iter()
+        .map(|(code, channel, lang, subject, body)| {
+            json!({
+                "id": pg_types::new_v7().to_string(),
+                "code": code,
+                "channel": channel,
+                "lang": lang,
+                "subject": subject,
+                "body": body,
+            })
+        })
+        .collect();
     sqlx::query(
         "INSERT INTO notification_templates (id, created_at, updated_at, code, channel, lang, \
           subject_template, body_template, confidentiality_class, version, active) \
-         VALUES ($1::uuid, $2, $2, $3, $4::\"NotificationChannel\", $5::\"NotificationLang\", $6, \
-                 $7, 'MERCHANT', 1, TRUE) \
+         SELECT r.id, $2, $2, r.code, r.channel::\"NotificationChannel\", \
+                r.lang::\"NotificationLang\", r.subject, r.body, 'MERCHANT', 1, TRUE \
+           FROM jsonb_to_recordset($1::jsonb) AS r( \
+                id uuid, code text, channel text, lang text, subject text, body text) \
          ON CONFLICT (code, channel, lang, version) DO NOTHING",
     )
-    .bind(id)
+    .bind(Value::Array(payload))
     .bind(now)
-    .bind(code)
-    .bind(channel)
-    .bind(lang)
-    .bind(subject)
-    .bind(body)
     .execute(&mut *connection)
     .await
     .map_err(crate::routes::common::database_error)?;
@@ -4481,23 +4488,20 @@ async fn queue_merchant_lifecycle_notification(
     let Ok(mut connection) = pool.acquire().await else {
         return;
     };
-    for (template, subject, body) in TEMPLATES {
-        if ensure_template(&mut connection, template, "IN_APP", "EN", None, body)
-            .await
-            .is_err()
-            || ensure_template(
-                &mut connection,
-                template,
-                "EMAIL",
-                "EN",
-                Some(subject),
-                body,
-            )
-            .await
-            .is_err()
-        {
-            return;
-        }
+    let lifecycle_rows: Vec<(&str, &str, &str, Option<&str>, &str)> = TEMPLATES
+        .iter()
+        .flat_map(|(template, subject, body)| {
+            [
+                (*template, "IN_APP", "EN", None, *body),
+                (*template, "EMAIL", "EN", Some(*subject), *body),
+            ]
+        })
+        .collect();
+    if ensure_templates(&mut connection, &lifecycle_rows)
+        .await
+        .is_err()
+    {
+        return;
     }
     for channel in ["IN_APP", "EMAIL"] {
         let ciphertext = if channel == "EMAIL" {
@@ -4692,13 +4696,11 @@ async fn queue_kyb_notification(
     let Ok(mut connection) = pool.acquire().await else {
         return;
     };
-    for (template_code, channel, lang, subject, body) in KYB_TEMPLATES {
-        if ensure_template(&mut connection, template_code, channel, lang, subject, body)
-            .await
-            .is_err()
-        {
-            return;
-        }
+    if ensure_templates(&mut connection, &KYB_TEMPLATES)
+        .await
+        .is_err()
+    {
+        return;
     }
     for channel in ["IN_APP", "EMAIL"] {
         let ciphertext = if channel == "EMAIL" {
@@ -4752,6 +4754,67 @@ write_handler!(handle_wallet_status, wallet_status);
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    async fn pool_or_skip() -> Option<sqlx::PgPool> {
+        let url = std::env::var("DATABASE_URL").ok()?;
+        sqlx::PgPool::connect(&url).await.ok()
+    }
+
+    #[tokio::test]
+    async fn kyb_templates_are_seeded_in_one_statement() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        // A rolled-back transaction proves the insert path without touching the shared rows.
+        let mut tx = pool.begin().await.expect("template tx");
+        let codes: Vec<String> = KYB_TEMPLATES
+            .iter()
+            .map(|row| (*row.0).to_owned())
+            .collect();
+        sqlx::query("DELETE FROM notification_templates WHERE code = ANY($1)")
+            .bind(&codes)
+            .execute(&mut *tx)
+            .await
+            .expect("clear kyb templates");
+        ensure_templates(&mut tx, &KYB_TEMPLATES)
+            .await
+            .expect("seed kyb templates");
+        // A second call must insert nothing (the conflict clause is unchanged).
+        ensure_templates(&mut tx, &KYB_TEMPLATES)
+            .await
+            .expect("reseed kyb templates");
+        for (code, channel, lang, subject, body) in KYB_TEMPLATES {
+            let row: Option<(String, Option<String>, String, String, bool)> = sqlx::query_as(
+                "SELECT lang::text, subject_template, body_template, confidentiality_class::text,
+                        active
+                   FROM notification_templates
+                  WHERE code = $1 AND channel = $2::\"NotificationChannel\"
+                    AND lang = $3::\"NotificationLang\" AND version = 1",
+            )
+            .bind(code)
+            .bind(channel)
+            .bind(lang)
+            .fetch_optional(&mut *tx)
+            .await
+            .expect("template row");
+            let (db_lang, db_subject, db_body, db_class, active) =
+                row.unwrap_or_else(|| panic!("missing {code}/{channel}/{lang}"));
+            assert_eq!(db_lang, lang, "{code}/{channel} lang");
+            assert_eq!(db_subject.as_deref(), subject, "{code}/{channel} subject");
+            assert_eq!(db_body, body, "{code}/{channel} body");
+            assert_eq!(db_class, "MERCHANT", "{code}/{channel} class");
+            assert!(active, "{code}/{channel} active");
+        }
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM notification_templates WHERE code = ANY($1)",
+        )
+        .bind(&codes)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("kyb template count");
+        assert_eq!(seeded, 20, "five codes x two channels x two languages");
+        tx.rollback().await.expect("template rollback");
+    }
 
     #[test]
     fn every_route_is_an_admin_staff_session_with_a_json_body() {

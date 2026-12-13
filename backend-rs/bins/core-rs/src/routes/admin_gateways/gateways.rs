@@ -396,32 +396,52 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     .ok_or_else(|| not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
 
     // The snapshot ciphertext and the credential ciphertext are secrets; the explicit select
-    // keeps them out of this response (admin.ts:13227).
-    let versions = sqlx::query(
-        "SELECT id, created_at, updated_at, gateway_id, version_number, content_hash,
-                state::text AS state, created_by, approval_request_id, change_note,
-                rollback_version_id
-           FROM gateway_versions
-          WHERE gateway_id = $1
-          ORDER BY version_number ASC, id ASC",
+    // keeps them out of this response (admin.ts:13227). One statement returns the versions and
+    // the credential sets with their typed columns aligned (unused columns are NULL).
+    let children = sqlx::query(
+        "SELECT 'version' AS kind, id, created_at, updated_at, gateway_id, version_number,
+                content_hash, state, created_by, approval_request_id, change_note,
+                rollback_version_id,
+                NULL::text AS env, NULL::text AS owner_type, NULL::uuid AS owner_merchant_id,
+                NULL::text AS external_merchant_id, NULL::text AS settlement_target,
+                NULL::text AS status, NULL::timestamptz AS last_verified_at,
+                NULL::timestamptz AS expires_at, NULL::text AS gateway_code
+           FROM (
+             SELECT id, created_at, updated_at, gateway_id, version_number, content_hash,
+                    state::text AS state, created_by, approval_request_id, change_note,
+                    rollback_version_id
+               FROM gateway_versions
+              WHERE gateway_id = $1
+              ORDER BY version_number ASC, id ASC
+           ) versions
+         UNION ALL
+         SELECT 'credential', c.id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                c.env::text, c.owner_type::text, c.owner_merchant_id, c.external_merchant_id,
+                c.settlement_target::text, c.status::text, c.last_verified_at, c.expires_at,
+                g.code
+           FROM (
+             SELECT c.id, c.env, c.owner_type, c.owner_merchant_id, c.external_merchant_id,
+                    c.settlement_target, c.status, c.last_verified_at, c.expires_at,
+                    c.gateway_id, c.created_at
+               FROM credential_sets c
+              WHERE c.gateway_id = $1
+              ORDER BY c.created_at ASC, c.id ASC
+           ) c
+           JOIN gateways g ON g.id = c.gateway_id",
     )
     .bind(id)
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
-    let credential_rows = sqlx::query(
-        "SELECT c.id, c.env::text AS env, c.owner_type::text AS owner_type,
-                c.owner_merchant_id, c.external_merchant_id, c.settlement_target::text AS settlement_target,
-                c.status::text AS status, c.last_verified_at, c.expires_at, g.code AS gateway_code
-           FROM credential_sets c
-           JOIN gateways g ON g.id = c.gateway_id
-          WHERE c.gateway_id = $1
-          ORDER BY c.created_at ASC, c.id ASC",
-    )
-    .bind(id)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(common::database_error)?;
+    let mut versions = Vec::new();
+    let mut credential_rows = Vec::new();
+    for row in &children {
+        if col_text(row, "kind")? == "version" {
+            versions.push(row);
+        } else {
+            credential_rows.push(row);
+        }
+    }
 
     let mut version_items = Vec::with_capacity(versions.len());
     for version in &versions {

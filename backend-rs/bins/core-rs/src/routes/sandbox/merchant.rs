@@ -477,7 +477,10 @@ async fn load_overview(
               WHERE merchant_id = $1 AND state IN ('PENDING','PROCESSING')) AS pending_cashouts,
             (SELECT count(*)::bigint FROM rails) AS rails,
             (SELECT count(*)::bigint FROM gateways) AS gateways,
-            (SELECT count(*)::bigint FROM rail_routes) AS routes",
+            (SELECT count(*)::bigint FROM rail_routes) AS routes,
+            (SELECT count(*)::bigint FROM commission_profiles
+              WHERE merchant_id IS NULL AND application_id IS NULL)
+                AS commission_profiles",
     )
     .bind(merchant_id)
     .fetch_one(pool)
@@ -497,6 +500,7 @@ async fn load_overview(
     let rails = count("rails")?;
     let gateways = count("gateways")?;
     let routes = count("routes")?;
+    let commission_profiles = count("commission_profiles")?;
     let plane = sqlx::query(
         "SELECT live_sync_revision, last_synced_from_live
            FROM system_execution_plane WHERE id = 1",
@@ -513,13 +517,6 @@ async fn load_overview(
     .await
     .map_err(support::sqlx_error)?;
     let audits = ordered_rows(&audits, AUDIT_FIELDS)?;
-    let commission_profiles: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM commission_profiles
-          WHERE merchant_id IS NULL AND application_id IS NULL",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
 
     let (fake_rails, fake_accounts) = match ControlClient::from_env()
         .accounts(&[("merchantId", merchant_id.to_string())])
@@ -614,9 +611,22 @@ async fn load_wallet_detail(
     wallet_id: Uuid,
 ) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
+    // The wallet row and its four counters in one statement (the counters are scalar
+    // subqueries, so they are only evaluated for a matching wallet).
     let wallet = sqlx::query(
-        "SELECT id, name, merchant_id, currency, status::text AS status, gl_account_id, created_at
-           FROM wallets WHERE id = $1 AND merchant_id = $2",
+        "SELECT w.id, w.name, w.merchant_id, w.currency, w.status::text AS status,
+                w.gl_account_id, w.created_at,
+                (SELECT count(*)::bigint FROM cashout_requests
+                  WHERE wallet_id = w.id AND state IN ('PENDING','PROCESSING'))
+                    AS pending_cashouts,
+                (SELECT count(*)::bigint FROM applications
+                  WHERE assigned_wallet_id = w.id) AS applications,
+                (SELECT count(*)::bigint FROM payment_links
+                  WHERE wallet_id = w.id) AS links,
+                (SELECT count(*)::bigint FROM payment_attempts pa
+                   JOIN payment_links l ON l.id = pa.link_id
+                  WHERE l.wallet_id = w.id) AS attempts
+           FROM wallets w WHERE w.id = $1 AND w.merchant_id = $2",
     )
     .bind(wallet_id)
     .bind(merchant_id)
@@ -638,33 +648,14 @@ async fn load_wallet_detail(
         }],
     )
     .await?;
-    let pending_cashouts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM cashout_requests
-          WHERE wallet_id = $1 AND state IN ('PENDING','PROCESSING')",
-    )
-    .bind(wallet_id)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let applications: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM applications WHERE assigned_wallet_id = $1")
-            .bind(wallet_id)
-            .fetch_one(pool)
-            .await
-            .map_err(support::sqlx_error)?;
-    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM payment_links WHERE wallet_id = $1")
-        .bind(wallet_id)
-        .fetch_one(pool)
-        .await
+    let pending_cashouts: i64 = wallet
+        .try_get("pending_cashouts")
         .map_err(support::sqlx_error)?;
-    let attempts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM payment_attempts pa JOIN payment_links l ON l.id = pa.link_id
-          WHERE l.wallet_id = $1",
-    )
-    .bind(wallet_id)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
+    let applications: i64 = wallet
+        .try_get("applications")
+        .map_err(support::sqlx_error)?;
+    let links: i64 = wallet.try_get("links").map_err(support::sqlx_error)?;
+    let attempts: i64 = wallet.try_get("attempts").map_err(support::sqlx_error)?;
     Ok(json!({
         "wallet": {
             "id": wallet.get::<Uuid, _>("id"),
@@ -830,7 +821,7 @@ async fn list_account_lines(
     }
 
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "journal_lines jl INNER JOIN journal_entries je ON je.id = jl.entry_id",
         &[
             "jl.id",
@@ -848,13 +839,20 @@ async fn list_account_lines(
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(
-        &built,
-        "journal_lines jl INNER JOIN journal_entries je ON je.id = jl.entry_id",
-        pool,
-    )
-    .await
-    .map_err(support::filter_error)?;
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(
+            &built,
+            "journal_lines jl INNER JOIN journal_entries je ON je.id = jl.entry_id",
+            pool,
+        )
+        .await
+        .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let mut lines = Vec::with_capacity(rows.len());
     for row in &rows {
         lines.push(json!({
@@ -1338,8 +1336,18 @@ async fn load_studio_overview(
         .filter(|wallet| wallet.2 == currency)
         .cloned()
         .collect();
-    let selected_amounts = wallet_amounts(pool, &wallet_refs(&selected_wallets)).await?;
+    // One balance read over every wallet; the selected-currency slice is derived from it (the
+    // reader returns one entry per wallet, including zero-balance wallets).
     let all_amounts = wallet_amounts(pool, &wallet_refs(&all_wallets)).await?;
+    let selected_amounts: Vec<WalletAmount> = selected_wallets
+        .iter()
+        .filter_map(|wallet| {
+            all_amounts
+                .iter()
+                .find(|amount| amount.wallet_id == wallet.0)
+                .cloned()
+        })
+        .collect();
 
     let aggregates = sqlx::query(
         "SELECT currency,
@@ -1355,23 +1363,44 @@ async fn load_studio_overview(
     .await
     .map_err(support::sqlx_error)?;
 
-    let applications: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM applications WHERE merchant_id = $1")
-            .bind(merchant_id)
-            .fetch_one(pool)
-            .await
-            .map_err(support::sqlx_error)?;
-    let links: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM payment_links l
-           JOIN applications a ON a.id = l.application_id
-           JOIN wallets w ON w.id = l.wallet_id
-          WHERE a.merchant_id = $1 AND w.currency = $2",
+    // One statement for the nine Studio overview counters (merchant scope, selected currency
+    // and the global reference counts).
+    let counters = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM applications
+              WHERE merchant_id = $1) AS applications,
+            (SELECT count(*)::bigint FROM payment_links l
+               JOIN applications a ON a.id = l.application_id
+               JOIN wallets w ON w.id = l.wallet_id
+              WHERE a.merchant_id = $1 AND w.currency = $2) AS links,
+            (SELECT count(*)::bigint FROM access_tokens
+              WHERE merchant_id = $1 AND env = 'SANDBOX'
+                AND revoked_at IS NULL) AS tokens,
+            (SELECT count(*)::bigint FROM cashout_requests cr
+               JOIN wallets w ON w.id = cr.wallet_id
+              WHERE cr.merchant_id = $1 AND w.currency = $2
+                AND cr.state IN ('PENDING','PROCESSING')) AS pending_cashouts,
+            (SELECT count(*)::bigint FROM disputes d
+               JOIN payment_attempts pa ON pa.id = d.attempt_id
+              WHERE pa.merchant_id = $1 AND pa.currency = $2
+                AND d.status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED'))
+                AS disputes,
+            (SELECT count(*)::bigint FROM rails) AS rails,
+            (SELECT count(*)::bigint FROM gateways) AS gateways,
+            (SELECT count(*)::bigint FROM rail_routes) AS routes,
+            (SELECT count(*)::bigint FROM commission_profiles
+              WHERE merchant_id IS NULL AND application_id IS NULL)
+                AS commission_profiles",
     )
     .bind(merchant_id)
     .bind(&currency)
     .fetch_one(pool)
     .await
     .map_err(support::sqlx_error)?;
+    let applications: i64 = counters
+        .try_get("applications")
+        .map_err(support::sqlx_error)?;
+    let links: i64 = counters.try_get("links").map_err(support::sqlx_error)?;
     let since = Utc::now().naive_utc() - Duration::hours(24);
     // One grouped statement for the payment counters and money totals; the overview used to
     // stream every attempt row for the selected currency and sum it in Rust.
@@ -1419,58 +1448,21 @@ async fn load_studio_overview(
         charged_24h += decimal(row.try_get("charged_24h").map_err(support::sqlx_error)?);
         settled_24h += decimal(row.try_get("settled_24h").map_err(support::sqlx_error)?);
     }
-    let tokens: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM access_tokens
-          WHERE merchant_id = $1 AND env = 'SANDBOX' AND revoked_at IS NULL",
-    )
-    .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let pending_cashouts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM cashout_requests cr JOIN wallets w ON w.id = cr.wallet_id
-          WHERE cr.merchant_id = $1 AND w.currency = $2
-            AND cr.state IN ('PENDING','PROCESSING')",
-    )
-    .bind(merchant_id)
-    .bind(&currency)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let disputes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM disputes d
-           JOIN payment_attempts pa ON pa.id = d.attempt_id
-          WHERE pa.merchant_id = $1 AND pa.currency = $2
-            AND d.status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED')",
-    )
-    .bind(merchant_id)
-    .bind(&currency)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
+    let tokens: i64 = counters.try_get("tokens").map_err(support::sqlx_error)?;
+    let pending_cashouts: i64 = counters
+        .try_get("pending_cashouts")
+        .map_err(support::sqlx_error)?;
+    let disputes: i64 = counters.try_get("disputes").map_err(support::sqlx_error)?;
     let accounts = ControlClient::from_env()
         .accounts(&[("merchantId", merchant_id.to_string())])
         .await
         .unwrap_or_default();
-    let rails: i64 = sqlx::query_scalar("SELECT count(*) FROM rails")
-        .fetch_one(pool)
-        .await
+    let rails: i64 = counters.try_get("rails").map_err(support::sqlx_error)?;
+    let gateways: i64 = counters.try_get("gateways").map_err(support::sqlx_error)?;
+    let routes: i64 = counters.try_get("routes").map_err(support::sqlx_error)?;
+    let commission_profiles: i64 = counters
+        .try_get("commission_profiles")
         .map_err(support::sqlx_error)?;
-    let gateways: i64 = sqlx::query_scalar("SELECT count(*) FROM gateways")
-        .fetch_one(pool)
-        .await
-        .map_err(support::sqlx_error)?;
-    let routes: i64 = sqlx::query_scalar("SELECT count(*) FROM rail_routes")
-        .fetch_one(pool)
-        .await
-        .map_err(support::sqlx_error)?;
-    let commission_profiles: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM commission_profiles
-          WHERE merchant_id IS NULL AND application_id IS NULL",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
     let recent = sqlx::query(
         "SELECT pa.id, pa.reference, pa.status::text AS status, pa.currency,
                 pa.total_charged_amount, pa.net_merchant_amount, pa.created_at,
@@ -1749,7 +1741,7 @@ async fn load_studio_wallets(
     let merchant = bind_uuid(&mut built, merchant_id);
     push_condition(&mut built, format!("w.merchant_id = {merchant}"));
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "wallets w",
         &[
             "w.id",
@@ -1766,9 +1758,16 @@ async fn load_studio_wallets(
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(&built, "wallets w", pool)
-        .await
-        .map_err(support::filter_error)?;
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, "wallets w", pool)
+            .await
+            .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let wallets: Vec<WalletRow> = rows
         .iter()
         .map(|row| {
@@ -1845,11 +1844,20 @@ async fn load_studio_wallet_detail(
     wallet_id: Uuid,
 ) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
+    // The wallet row, its GL summary and its payment/dispute counters in one statement; the
+    // counters are scalar subqueries, so they only run for a matching wallet.
     let wallet = sqlx::query(
         "SELECT w.id, w.name, w.merchant_id, w.currency, w.status::text AS status,
                 w.gl_account_id, w.created_at, w.updated_at,
                 g.id AS gl_id, g.account_type::text AS gl_account_type,
-                g.currency AS gl_currency, g.shard_count::int AS gl_shard_count
+                g.currency AS gl_currency, g.shard_count::int AS gl_shard_count,
+                (SELECT count(*)::bigint FROM payment_attempts pa
+                   JOIN payment_links l ON l.id = pa.link_id
+                  WHERE pa.merchant_id = $2 AND l.wallet_id = w.id) AS attempts,
+                (SELECT count(*)::bigint FROM disputes d
+                   JOIN payment_attempts pa ON pa.id = d.attempt_id
+                   JOIN payment_links l ON l.id = pa.link_id
+                  WHERE l.wallet_id = w.id) AS disputes
            FROM wallets w JOIN gl_accounts g ON g.id = w.gl_account_id
           WHERE w.id = $1 AND w.merchant_id = $2",
     )
@@ -1904,25 +1912,8 @@ async fn load_studio_wallet_detail(
     .await
     .map_err(support::sqlx_error)?;
     let cashouts = ordered_rows(&cashouts, CASHOUT_FIELDS)?;
-    let attempts: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM payment_attempts pa JOIN payment_links l ON l.id = pa.link_id
-          WHERE pa.merchant_id = $1 AND l.wallet_id = $2",
-    )
-    .bind(merchant_id)
-    .bind(wallet_id)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let disputes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM disputes d
-           JOIN payment_attempts pa ON pa.id = d.attempt_id
-           JOIN payment_links l ON l.id = pa.link_id
-          WHERE l.wallet_id = $1",
-    )
-    .bind(wallet_id)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
+    let attempts: i64 = wallet.try_get("attempts").map_err(support::sqlx_error)?;
+    let disputes: i64 = wallet.try_get("disputes").map_err(support::sqlx_error)?;
     let pending_cashouts = cashouts
         .iter()
         .filter(|cashout| {
@@ -1994,38 +1985,45 @@ pub fn studio_applications_summary<'a>(
 
 async fn load_applications_summary(state: &AppState, merchant_id: Uuid) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
-    let groups = sqlx::query(
-        "SELECT status::text AS status, count(*)::bigint AS count
-           FROM applications WHERE merchant_id = $1 GROUP BY status",
+    // One statement for the status distribution and both catalogue counters; the `kind`
+    // discriminant keeps the counters present when the merchant has no applications.
+    let rows = sqlx::query(
+        "SELECT 'status' AS kind, status::text AS label, count(*)::bigint AS count
+           FROM applications WHERE merchant_id = $1 GROUP BY status
+         UNION ALL
+         SELECT 'links', NULL,
+                (SELECT count(*)::bigint FROM payment_links l
+                   JOIN applications a ON a.id = l.application_id
+                  WHERE a.merchant_id = $1)
+         UNION ALL
+         SELECT 'payments', NULL,
+                (SELECT count(*)::bigint FROM payment_attempts
+                  WHERE merchant_id = $1)",
     )
     .bind(merchant_id)
     .fetch_all(pool)
     .await
     .map_err(support::sqlx_error)?;
-    let mut status = Vec::with_capacity(groups.len());
-    for row in &groups {
-        status.push((
-            row.try_get::<String, _>("status")
-                .map_err(support::sqlx_error)?,
-            row.try_get::<i64, _>("count")
-                .map_err(support::sqlx_error)?,
-        ));
+    let mut status = Vec::new();
+    let mut links = 0_i64;
+    let mut payments = 0_i64;
+    for row in &rows {
+        let count: i64 = row.try_get("count").map_err(support::sqlx_error)?;
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(support::sqlx_error)?
+            .as_str()
+        {
+            "links" => links = count,
+            "payments" => payments = count,
+            _ => status.push((
+                row.try_get::<String, _>("label")
+                    .map_err(support::sqlx_error)?,
+                count,
+            )),
+        }
     }
-    // One statement for both catalogue counters.
-    let counters = sqlx::query(
-        "SELECT
-            (SELECT count(*)::bigint FROM payment_links l
-               JOIN applications a ON a.id = l.application_id
-              WHERE a.merchant_id = $1) AS links,
-            (SELECT count(*)::bigint FROM payment_attempts
-              WHERE merchant_id = $1) AS payments",
-    )
-    .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let links: i64 = counters.try_get("links").map_err(support::sqlx_error)?;
-    let payments: i64 = counters.try_get("payments").map_err(support::sqlx_error)?;
+    status.sort_by(|left, right| left.0.cmp(&right.0));
     let total: i64 = status.iter().map(|(_, count)| count).sum();
     Ok(json!({
         "summary": {
@@ -2085,7 +2083,7 @@ async fn load_studio_applications(
     let merchant = bind_uuid(&mut built, merchant_id);
     push_condition(&mut built, format!("a.merchant_id = {merchant}"));
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "applications a JOIN wallets w ON w.id = a.assigned_wallet_id",
         &[
             "a.id",
@@ -2108,13 +2106,20 @@ async fn load_studio_applications(
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(
-        &built,
-        "applications a JOIN wallets w ON w.id = a.assigned_wallet_id",
-        pool,
-    )
-    .await
-    .map_err(support::filter_error)?;
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(
+            &built,
+            "applications a JOIN wallets w ON w.id = a.assigned_wallet_id",
+            pool,
+        )
+        .await
+        .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let ids: Vec<Uuid> = rows
         .iter()
         .map(|row| row.try_get("id").map_err(support::sqlx_error))
@@ -2376,9 +2381,10 @@ async fn load_links_summary(
     currency: String,
 ) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
-    // One statement for the link-state distribution and the totals: the `totals` CTE is
-    // cross-joined into the grouped rows (all-zero when the merchant has no links).
-    let groups = sqlx::query(
+    // One statement for the link-state distribution, the totals and the per-currency roll-up;
+    // the `totals` CTE is cross-joined into the grouped rows (all-zero when there are no links),
+    // and the `kind` discriminant separates the two distributions.
+    let rows = sqlx::query(
         "WITH totals AS (
             SELECT COALESCE(SUM(l.amount), 0)::text AS amount,
                    COALESCE(SUM(l.use_count), 0)::bigint AS uses,
@@ -2388,54 +2394,67 @@ async fn load_links_summary(
               JOIN wallets w ON w.id = l.wallet_id
              WHERE a.merchant_id = $1 AND w.currency = $2
         )
-        SELECT l.state::text AS state, count(*)::bigint AS count,
+        SELECT 'state' AS kind, l.state::text AS label, count(*)::bigint AS count,
                totals.amount, totals.uses, totals.confirmed
           FROM payment_links l
           JOIN applications a ON a.id = l.application_id
           JOIN wallets w ON w.id = l.wallet_id
           CROSS JOIN totals
          WHERE a.merchant_id = $1 AND w.currency = $2
-         GROUP BY l.state, totals.amount, totals.uses, totals.confirmed",
+         GROUP BY l.state, totals.amount, totals.uses, totals.confirmed
+        UNION ALL
+        SELECT 'currency', l.currency, count(*)::bigint,
+               COALESCE(SUM(l.amount), 0)::text, NULL::bigint, NULL::bigint
+          FROM payment_links l
+          JOIN applications a ON a.id = l.application_id
+         WHERE a.merchant_id = $1
+         GROUP BY l.currency",
     )
     .bind(merchant_id)
     .bind(&currency)
     .fetch_all(pool)
     .await
     .map_err(support::sqlx_error)?;
-    let mut states = Vec::with_capacity(groups.len());
+    let mut states = Vec::new();
+    let mut by_currency: Vec<Value> = Vec::new();
     let mut total_amount = "0".to_owned();
     let mut total_uses = 0_i64;
     let mut total_confirmed = 0_i64;
-    for row in &groups {
-        states.push((
-            row.try_get::<String, _>("state")
-                .map_err(support::sqlx_error)?,
-            row.try_get::<i64, _>("count")
-                .map_err(support::sqlx_error)?,
-        ));
-        total_amount = row.try_get("amount").map_err(support::sqlx_error)?;
-        total_uses = row.try_get("uses").map_err(support::sqlx_error)?;
-        total_confirmed = row.try_get("confirmed").map_err(support::sqlx_error)?;
+    for row in &rows {
+        let count: i64 = row.try_get("count").map_err(support::sqlx_error)?;
+        let label: String = row.try_get("label").map_err(support::sqlx_error)?;
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(support::sqlx_error)?
+            .as_str()
+        {
+            "currency" => by_currency.push(json!({
+                "currency": label,
+                "count": count,
+                "amount": money(Some(parse_decimal(
+                    &row.try_get::<String, _>("amount").map_err(support::sqlx_error)?
+                ))),
+            })),
+            _ => {
+                states.push((label, count));
+                total_amount = row.try_get("amount").map_err(support::sqlx_error)?;
+                total_uses = row.try_get("uses").map_err(support::sqlx_error)?;
+                total_confirmed = row.try_get("confirmed").map_err(support::sqlx_error)?;
+            }
+        }
     }
-    let by_currency_rows = sqlx::query(
-        "SELECT l.currency, count(*)::bigint AS count, COALESCE(SUM(l.amount), 0)::text AS amount
-           FROM payment_links l JOIN applications a ON a.id = l.application_id
-          WHERE a.merchant_id = $1 GROUP BY l.currency",
-    )
-    .bind(merchant_id)
-    .fetch_all(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let by_currency: Vec<Value> = by_currency_rows
-        .iter()
-        .map(|row| {
-            Ok(json!({
-                "currency": row.try_get::<String, _>("currency").map_err(support::sqlx_error)?,
-                "count": row.try_get::<i64, _>("count").map_err(support::sqlx_error)?,
-                "amount": money(Some(parse_decimal(&row.try_get::<String, _>("amount").map_err(support::sqlx_error)?))),
-            }))
-        })
-        .collect::<Result<_, ApiError>>()?;
+    states.sort_by(|left, right| left.0.cmp(&right.0));
+    by_currency.sort_by(|left, right| {
+        left.get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .cmp(
+                right
+                    .get("currency")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )
+    });
     let total: i64 = states.iter().map(|(_, count)| count).sum();
     Ok(json!({
         "currency": currency,
@@ -2507,7 +2526,7 @@ async fn load_studio_links(
         format!("l.application_id IN (SELECT id FROM applications WHERE merchant_id = {merchant})"),
     );
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "payment_links l
          JOIN applications a ON a.id = l.application_id
          JOIN wallets w ON w.id = l.wallet_id",
@@ -2540,15 +2559,22 @@ async fn load_studio_links(
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(
-        &built,
-        "payment_links l
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(
+            &built,
+            "payment_links l
          JOIN applications a ON a.id = l.application_id
          JOIN wallets w ON w.id = l.wallet_id",
-        pool,
-    )
-    .await
-    .map_err(support::filter_error)?;
+            pool,
+        )
+        .await
+        .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let ids: Vec<Uuid> = rows
         .iter()
         .map(|row| row.try_get("id").map_err(support::sqlx_error))
@@ -2918,7 +2944,7 @@ async fn load_studio_payments(
     let merchant = bind_uuid(&mut built, merchant_id);
     push_condition(&mut built, format!("pa.merchant_id = {merchant}"));
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "payment_attempts pa
          JOIN payment_links l ON l.id = pa.link_id
          JOIN applications a ON a.id = pa.application_id
@@ -2967,18 +2993,25 @@ async fn load_studio_payments(
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(
-        &built,
-        "payment_attempts pa
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(
+            &built,
+            "payment_attempts pa
          JOIN payment_links l ON l.id = pa.link_id
          JOIN applications a ON a.id = pa.application_id
          JOIN rails r ON r.id = pa.rail_id
          JOIN gateway_versions gv ON gv.id = pa.gateway_version_id
          JOIN gateways g ON g.id = gv.gateway_id",
-        pool,
-    )
-    .await
-    .map_err(support::filter_error)?;
+            pool,
+        )
+        .await
+        .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let ids: Vec<Uuid> = rows
         .iter()
         .map(|row| row.try_get("id").map_err(support::sqlx_error))
@@ -3184,7 +3217,7 @@ async fn load_studio_tokens(
         _ => {}
     }
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "access_tokens t JOIN applications a ON a.id = t.application_id",
         &[
             "t.id",
@@ -3205,13 +3238,20 @@ async fn load_studio_tokens(
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(
-        &built,
-        "access_tokens t JOIN applications a ON a.id = t.application_id",
-        pool,
-    )
-    .await
-    .map_err(support::filter_error)?;
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(
+            &built,
+            "access_tokens t JOIN applications a ON a.id = t.application_id",
+            pool,
+        )
+        .await
+        .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let ids: Vec<Uuid> = rows
         .iter()
         .map(|row| row.try_get("id").map_err(support::sqlx_error))

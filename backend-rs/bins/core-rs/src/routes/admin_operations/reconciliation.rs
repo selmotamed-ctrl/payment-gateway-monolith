@@ -171,15 +171,20 @@ async fn sources(
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &source_spec(), &source_columns())?;
-    let rows = fetch_list(
-        &state.pools.main,
-        &built,
-        SOURCE_PROJECTION,
-        SOURCE_FROM,
-        None,
-    )
-    .await?;
-    let total = count_always(&state.pools.main, &built, SOURCE_FROM, None).await?;
+    // The page carries its filtered total; the count statement is kept for an empty page.
+    let projection = format!("{SOURCE_PROJECTION}, count(*) OVER () AS page_total");
+    let rows = fetch_list(&state.pools.main, &built, &projection, SOURCE_FROM, None).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => count_always(&state.pools.main, &built, SOURCE_FROM, None).await?,
+    };
     let items: Vec<Value> = rows.iter().map(source_row).collect();
     let response = list_envelope("sources", Value::Array(items), Some(total), &built);
     Ok(super::support::with_cursor(
@@ -350,8 +355,10 @@ async fn runs(
             format!("{where_sql} AND {extra_sql}")
         };
     }
+    // The page carries its filtered total; the existing count logic is kept for an empty page.
     let sql = format!(
-        "SELECT {RUN_PROJECTION} FROM {RUN_FROM} {where_sql} ORDER BY {} LIMIT ${} OFFSET ${}",
+        "SELECT {RUN_PROJECTION}, count(*) OVER () AS page_total \
+           FROM {RUN_FROM} {where_sql} ORDER BY {} LIMIT ${} OFFSET ${}",
         built.order_by_sql,
         built.binds.len() + 1,
         built.binds.len() + 2
@@ -369,23 +376,34 @@ async fn runs(
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
-    let total = match extra_sql.as_str() {
-        "" => super::support::count_always(&state.pools.main, &built, RUN_FROM, None).await?,
-        _ => {
-            let count_sql = format!("SELECT count(*) FROM {RUN_FROM} {where_sql}");
-            let mut count_query = sqlx::query(sqlx::AssertSqlSafe(count_sql));
-            for bind in &built.binds {
-                count_query = match bind {
-                    pg_db::SqlBind::Text(value) => count_query.bind(value.as_str()),
-                    pg_db::SqlBind::Bool(value) => count_query.bind(*value),
-                };
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None if built.skip == 0 => 0,
+        None => match extra_sql.as_str() {
+            "" => super::support::count_always(&state.pools.main, &built, RUN_FROM, None).await?,
+            _ => {
+                let count_sql = format!("SELECT count(*) FROM {RUN_FROM} {where_sql}");
+                let mut count_query = sqlx::query(sqlx::AssertSqlSafe(count_sql));
+                for bind in &built.binds {
+                    count_query = match bind {
+                        pg_db::SqlBind::Text(value) => count_query.bind(value.as_str()),
+                        pg_db::SqlBind::Bool(value) => count_query.bind(*value),
+                    };
+                }
+                count_query
+                    .fetch_one(&state.pools.main)
+                    .await
+                    .map_err(super::support::database_error)?
+                    .get::<i64, _>(0)
             }
-            count_query
-                .fetch_one(&state.pools.main)
-                .await
-                .map_err(super::support::database_error)?
-                .get::<i64, _>(0)
-        }
+        },
     };
     let items: Vec<Value> = rows.iter().map(run_row).collect();
     let mut response = list_envelope("runs", Value::Array(items), Some(total), &built);
@@ -419,7 +437,7 @@ pub(super) async fn run_detail(
     };
     let result_filter = query_string(request, "result").unwrap_or_default();
     let items = items_for(state, &id, &result_filter, 200).await?;
-    let items_total = items_total(state, &id, &result_filter).await?;
+    let items_total = items_page_total(&items)?;
     let result_counts = result_counts(state, &id).await?;
     let mut run = run_row(&row);
     if let Some(object) = run.as_object_mut() {
@@ -471,7 +489,7 @@ pub(super) async fn run_export(
     };
     let result_filter = query_string(request, "result").unwrap_or_default();
     let items = items_for(state, &id, &result_filter, 20000).await?;
-    let total = items_total(state, &id, &result_filter).await?;
+    let total = items_page_total(&items)?;
     Ok(json!({
         "run": run_row(&row),
         "items": items.iter().map(item_row).collect::<Vec<_>>(),
@@ -487,17 +505,21 @@ async fn items_for(
     result_filter: &str,
     take: i64,
 ) -> Result<Vec<sqlx::postgres::PgRow>, ApiError> {
+    // The page carries the filtered total (`count(*) OVER ()` runs before `LIMIT`), so the
+    // detail and export no longer issue a separate count; an empty page means zero matching rows.
     let sql = if result_filter.is_empty() {
         "SELECT ri.id, ri.our_reference, ri.provider_reference, ri.batch_reference,
                 ri.statement_amount, ri.statement_fee, ri.result::text AS result, ri.attempt_id,
-                ri.operator_case_id, oc.state::text AS case_state, oc.priority::text AS case_priority
+                ri.operator_case_id, oc.state::text AS case_state, oc.priority::text AS case_priority,
+                count(*) OVER () AS page_total
          FROM reconciliation_items ri
          LEFT JOIN operator_cases oc ON oc.id = NULLIF(ri.operator_case_id, '')::uuid
          WHERE ri.run_id = $1 ORDER BY ri.created_at ASC LIMIT $2"
     } else {
         "SELECT ri.id, ri.our_reference, ri.provider_reference, ri.batch_reference,
                 ri.statement_amount, ri.statement_fee, ri.result::text AS result, ri.attempt_id,
-                ri.operator_case_id, oc.state::text AS case_state, oc.priority::text AS case_priority
+                ri.operator_case_id, oc.state::text AS case_state, oc.priority::text AS case_priority,
+                count(*) OVER () AS page_total
          FROM reconciliation_items ri
          LEFT JOIN operator_cases oc ON oc.id = NULLIF(ri.operator_case_id, '')::uuid
          WHERE ri.run_id = $1 AND ri.result::text = $2 ORDER BY ri.created_at ASC LIMIT $3"
@@ -513,21 +535,15 @@ async fn items_for(
         .map_err(super::support::database_error)
 }
 
-async fn items_total(state: &AppState, run_id: &str, result_filter: &str) -> Result<i64, ApiError> {
-    let sql = if result_filter.is_empty() {
-        "SELECT count(*) FROM reconciliation_items WHERE run_id = $1"
-    } else {
-        "SELECT count(*) FROM reconciliation_items WHERE run_id = $1 AND result::text = $2"
-    };
-    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-        .bind(super::support::uuid_bind(run_id));
-    if !result_filter.is_empty() {
-        query = query.bind(result_filter);
-    }
-    query
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(super::support::database_error)
+/// The filtered item total carried by the page (zero when no row matches).
+fn items_page_total(rows: &[sqlx::postgres::PgRow]) -> Result<i64, ApiError> {
+    rows.first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()
+        .map(|total| total.unwrap_or(0))
 }
 
 async fn result_counts(state: &AppState, run_id: &str) -> Result<Value, ApiError> {
@@ -576,36 +592,27 @@ fn item_row(row: &sqlx::postgres::PgRow) -> Value {
 
 async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
     let since = chrono::Utc::now().naive_utc() - Duration::days(30);
-    // One round trip for the source count and every run's aggregate stats; the result
-    // distribution follows in its own grouped query (three queries before).
+    // One round trip for the source count, every run's aggregate stats and the item result
+    // distribution (they were three queries, then two).
     let run_rows = sqlx::query(
-        "SELECT kind, stats_json, ingested_at, sources FROM (
+        "SELECT kind, stats_json, ingested_at, sources, result, count FROM (
             SELECT 'source' AS kind, NULL::jsonb AS stats_json, NULL::timestamp AS ingested_at,
-                   (SELECT count(*)::bigint FROM statement_sources) AS sources
+                   (SELECT count(*)::bigint FROM statement_sources) AS sources,
+                   NULL::text AS result, NULL::bigint AS count
             UNION ALL
-            SELECT 'run', stats_json, ingested_at, NULL::bigint
+            SELECT 'run', stats_json, ingested_at, NULL::bigint, NULL::text, NULL::bigint
               FROM reconciliation_runs WHERE created_at >= $1
+            UNION ALL
+            SELECT 'result', NULL::jsonb, NULL::timestamp, NULL::bigint, result::text,
+                   count(*)::bigint
+              FROM reconciliation_items WHERE created_at >= $1 GROUP BY result
         ) parts",
     )
     .bind(since)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let result_rows = sqlx::query(
-        "SELECT result::text AS result, count(*) AS count FROM reconciliation_items
-         WHERE created_at >= $1 GROUP BY result",
-    )
-    .bind(since)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
     let mut result_counts = Map::new();
-    for row in &result_rows {
-        result_counts.insert(
-            text(row, "result"),
-            Value::from(row.try_get::<i64, _>("count").unwrap_or_default()),
-        );
-    }
     let mut source_count = 0i64;
     let mut run_count = 0i64;
     let mut total_rows = 0i64;
@@ -613,9 +620,19 @@ async fn summary_value(state: &AppState) -> Result<Value, ApiError> {
     let mut mismatched_rows = 0i64;
     let mut completed = 0i64;
     for row in &run_rows {
-        if text(row, "kind") == "source" {
-            source_count = row.try_get("sources").unwrap_or_default();
-            continue;
+        match text(row, "kind").as_str() {
+            "source" => {
+                source_count = row.try_get("sources").unwrap_or_default();
+                continue;
+            }
+            "result" => {
+                result_counts.insert(
+                    text(row, "result"),
+                    Value::from(row.try_get::<i64, _>("count").unwrap_or_default()),
+                );
+                continue;
+            }
+            _ => {}
         }
         run_count += 1;
         let stats = jsonb_or_empty_object(row, "stats_json");

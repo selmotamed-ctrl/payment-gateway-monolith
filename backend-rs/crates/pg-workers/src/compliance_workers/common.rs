@@ -15,7 +15,7 @@ use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
 use parking_lot::Mutex;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool};
 
 use crate::runtime::WorkerError;
 
@@ -344,40 +344,6 @@ impl WorkerCursorStore for InMemoryCursorStore {
             .insert(name.to_owned(), value.map(str::to_owned));
         Ok(())
     }
-}
-
-/// `staffByRole` (`deadlines/common.ts:66-84`): active staff of the roles, at most `limit` per role.
-pub async fn staff_by_role(
-    conn: &mut PgConnection,
-    roles: &[&str],
-    exclude: &[uuid::Uuid],
-    limit: i64,
-) -> Result<Vec<uuid::Uuid>, WorkerError> {
-    let roles: Vec<String> = roles.iter().map(|role| (*role).to_owned()).collect();
-    let exclude: Vec<String> = exclude.iter().map(uuid::Uuid::to_string).collect();
-    let rows = sqlx::query(
-        "SELECT id FROM (
-           SELECT id, created_at,
-                  ROW_NUMBER() OVER (PARTITION BY role ORDER BY created_at ASC, id ASC) AS position
-             FROM users
-            WHERE status = 'ACTIVE' AND role::text = ANY($1::text[])
-              AND NOT (id::text = ANY($2::text[]))
-         ) ranked
-         WHERE position <= $3 ORDER BY created_at ASC, id ASC",
-    )
-    .bind(&roles)
-    .bind(&exclude)
-    .bind(limit.max(1))
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(|error| WorkerError::Failed(format!("staff queue: {error}")))?;
-    let mut staff = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let id: uuid::Uuid = Row::try_get(row, "id")
-            .map_err(|error| WorkerError::Failed(format!("staff queue: {error}")))?;
-        staff.push(id);
-    }
-    Ok(staff)
 }
 
 /// One line, bounded: `sanitizeWorkerError` (`workerRuntime.ts:90-94`).

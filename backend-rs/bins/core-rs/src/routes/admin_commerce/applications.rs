@@ -22,7 +22,7 @@ use pg_domain_auth::Principal;
 use pg_http::ApiError;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::common::{self, Flags, MerchantRef};
@@ -346,16 +346,30 @@ pub async fn list_with(
     common::assert_uuid_filter(&query, "walletId")?;
     let built = build_list_query(&query, &spec(), &columns()).map_err(common::list_error)?;
 
-    let sql = built.select_sql(FROM, COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `includeTotal=false` callers.
+    let mut columns: Vec<&str> = COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(FROM, &columns);
     let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
         .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, FROM, read)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, FROM, read)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let applications: Vec<ApplicationRow> = rows
         .iter()
@@ -452,9 +466,15 @@ pub async fn detail(
 }
 
 async fn load_tokens(pool: &PgPool, application_id: Uuid) -> Result<Vec<TokenRow>, ApiError> {
+    // The token rows and their IP allow-list entries are one statement; the allow-list used to
+    // be a second query for the same token ids.
     let sql = format!(
-        "SELECT {}, {} FROM access_tokens t \
-         WHERE t.application_id = $1 ORDER BY t.created_at DESC LIMIT 100",
+        "SELECT {}, {}, \
+                COALESCE((SELECT array_agg(i.cidr ORDER BY i.cidr) \
+                            FROM access_token_ips i WHERE i.token_id = t.id), '{{}}'::text[]) \
+                    AS cidrs \
+           FROM access_tokens t \
+          WHERE t.application_id = $1 ORDER BY t.created_at DESC LIMIT 100",
         ACCESS_TOKEN_BASE_COLUMNS.join(", "),
         ACCESS_TOKEN_NULL_RELATIONS.join(", ")
     );
@@ -467,12 +487,8 @@ async fn load_tokens(pool: &PgPool, application_id: Uuid) -> Result<Vec<TokenRow
         .iter()
         .map(TokenRow::from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let ids: Vec<String> = tokens.iter().map(|token| token.id.clone()).collect();
-    let cidrs = load_token_ips(pool, &ids).await?;
-    for token in &mut tokens {
-        if let Some(values) = cidrs.get(&token.id) {
-            token.cidrs = values.clone();
-        }
+    for (token, row) in tokens.iter_mut().zip(rows.iter()) {
+        token.cidrs = row.try_get("cidrs").map_err(common::database_error)?;
     }
     Ok(tokens)
 }

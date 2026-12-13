@@ -273,18 +273,27 @@ pub(super) fn rail_scalars(row: &sqlx::postgres::PgRow) -> Result<Map<String, Va
 get_json!(list, rail_list);
 async fn rail_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &spec(), &columns())?;
-    let sql = built.select_sql(RAIL_FROM, RAIL_COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`), which sees the same WHERE as the
+    // page, so a non-empty page skips the separate count; only an empty offset page falls back.
+    let sql = built.select_sql_with_total(RAIL_FROM, RAIL_COLUMNS);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(&state.pools.main)
         .await
         .map_err(common::database_error)?;
-    let total: i64 = built
-        .bind_count(&built.count_sql(RAIL_FROM))
-        .fetch_one(&state.pools.main)
-        .await
-        .map(|row| row.get::<i64, _>(0))
-        .map_err(common::database_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(common::database_error))
+        .transpose()?;
+    let total: i64 = match page_total {
+        Some(total) => total,
+        None => built
+            .bind_count(&built.count_sql(RAIL_FROM))
+            .fetch_one(&state.pools.main)
+            .await
+            .map(|row| row.get::<i64, _>(0))
+            .map_err(common::database_error)?,
+    };
     let ids: Vec<Uuid> = rows
         .iter()
         .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
@@ -335,18 +344,39 @@ async fn rail_list(state: &AppState, request: &HttpRequest) -> Result<Value, Api
 
 get_json!(summary, rail_summary);
 async fn rail_summary(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
-    let (total, blocked, mode_rows, health_rows) = tokio::try_join!(
-        scalar_count(state, "SELECT count(*) FROM rails"),
-        scalar_count(state, "SELECT count(*) FROM rails WHERE blocked = true"),
-        string_count_rows(
-            state,
-            "SELECT collection_mode::text AS key, count(*) AS count FROM rails GROUP BY collection_mode"
-        ),
-        string_count_rows(
-            state,
-            "SELECT health_state::text AS key, count(*) AS count FROM rail_routes GROUP BY health_state"
-        ),
-    )?;
+    // One `UNION ALL` statement carries every arm (totals, blocked, collection mode, route
+    // health) keyed by a `kind` discriminant, instead of four round trips.
+    let rows = sqlx::query(
+        "SELECT 'total'::text AS kind, ''::text AS key, count(*) AS count FROM rails
+         UNION ALL
+         SELECT 'blocked', '', count(*) FROM rails WHERE blocked = true
+         UNION ALL
+         SELECT 'mode', collection_mode::text, count(*) FROM rails GROUP BY collection_mode
+         UNION ALL
+         SELECT 'health', health_state::text, count(*)
+           FROM rail_routes GROUP BY health_state",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(common::database_error)?;
+    let mut total = 0i64;
+    let mut blocked = 0i64;
+    let mut mode_rows = std::collections::BTreeMap::new();
+    let mut health_rows = std::collections::BTreeMap::new();
+    for row in &rows {
+        let count = col_i64(row, "count")?;
+        match col_text(row, "kind")?.as_str() {
+            "total" => total = count,
+            "blocked" => blocked = count,
+            "mode" => {
+                mode_rows.insert(col_text(row, "key")?, count);
+            }
+            "health" => {
+                health_rows.insert(col_text(row, "key")?, count);
+            }
+            _ => {}
+        }
+    }
     let mut by_mode = Map::new();
     for (key, value) in &mode_rows {
         by_mode.insert(key.clone(), Value::from(*value));
@@ -374,29 +404,6 @@ async fn rail_summary(state: &AppState, _request: &HttpRequest) -> Result<Value,
             ]),
         ),
     ]))
-}
-
-async fn scalar_count(state: &AppState, sql: &'static str) -> Result<i64, ApiError> {
-    sqlx::query(sql)
-        .fetch_one(&state.pools.main)
-        .await
-        .map(|row| row.get::<i64, _>(0))
-        .map_err(common::database_error)
-}
-
-async fn string_count_rows(
-    state: &AppState,
-    sql: &'static str,
-) -> Result<std::collections::BTreeMap<String, i64>, ApiError> {
-    let rows = sqlx::query(sql)
-        .fetch_all(&state.pools.main)
-        .await
-        .map_err(common::database_error)?;
-    let mut counts = std::collections::BTreeMap::new();
-    for row in rows {
-        counts.insert(col_text(&row, "key")?, col_i64(&row, "count")?);
-    }
-    Ok(counts)
 }
 
 get_json!(detail, rail_detail);

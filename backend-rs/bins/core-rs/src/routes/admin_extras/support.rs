@@ -170,20 +170,6 @@ pub(crate) fn bind_where<'q>(
     query
 }
 
-/// `count()` regardless of `includeTotal` (the TS exports call `.count()` unconditionally).
-pub(crate) async fn count_always(
-    pool: &sqlx::PgPool,
-    built: &BuiltListQuery,
-    table: &str,
-) -> Result<i64, ApiError> {
-    let sql = built.count_sql(table);
-    let row = bind_where(&sql, built)
-        .fetch_one(pool)
-        .await
-        .map_err(database_error)?;
-    Ok(row.get::<i64, _>(0))
-}
-
 /// `checklist` query value, trimmed and filtered against the route's allow-list.
 #[must_use]
 pub(crate) fn checklist(request: &HttpRequest, allowed: &[&str]) -> Vec<String> {

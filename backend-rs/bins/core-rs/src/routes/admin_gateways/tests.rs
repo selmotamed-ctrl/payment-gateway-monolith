@@ -905,15 +905,23 @@ async fn gateways_list_detail_versions_and_summary() {
     )
     .await;
 
+    // Search the fixture's own suffix: the shared `gw-` prefix matches rows left by earlier runs
+    // and the fixture can fall outside the first page on an accumulated scratch database.
     let (status, body) = call(super::gateways::list(
         &state,
-        &request("/internal/admin/gateways?pageSize=50&search=gw-"),
+        &request(&format!(
+            "/internal/admin/gateways?pageSize=50&search={suffix}"
+        )),
         None,
         Payload(ntex::http::Payload::None),
     ))
     .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body["total"].as_i64().unwrap_or(0) >= 2);
+    assert_eq!(
+        body["total"].as_i64().unwrap_or(0),
+        2,
+        "both fixture gateways"
+    );
     let row = body["gateways"]
         .as_array()
         .expect("gateways array")
@@ -1005,6 +1013,53 @@ async fn gateways_list_detail_versions_and_summary() {
     assert!(summary["total"].as_i64().unwrap_or(0) >= 2);
     assert!(summary["pendingVersions"].as_i64().unwrap_or(0) >= 1);
     assert!(summary["byStatus"].is_object());
+    // The merged distributions must equal the direct grouped counts.
+    let direct_status: Vec<(String, i64)> =
+        sqlx::query_as("SELECT status::text, count(*)::bigint FROM gateways GROUP BY status")
+            .fetch_all(&state.pools.main)
+            .await
+            .expect("direct gateway status");
+    for (label, count) in &direct_status {
+        assert_eq!(
+            summary["byStatus"][label.as_str()],
+            serde_json::json!(count)
+        );
+    }
+    let status_total: i64 = summary["byStatus"]
+        .as_object()
+        .map(|rows| rows.values().filter_map(Value::as_i64).sum())
+        .unwrap_or(-1);
+    assert_eq!(summary["total"].as_i64(), Some(status_total));
+    let direct_pending: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM gateway_versions WHERE state = 'PENDING_APPROVAL'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct pending versions");
+    assert_eq!(
+        summary["pendingVersions"],
+        serde_json::json!(direct_pending)
+    );
+    let direct_kind: Vec<(String, i64)> =
+        sqlx::query_as("SELECT kind::text, count(*)::bigint FROM gateways GROUP BY kind")
+            .fetch_all(&state.pools.main)
+            .await
+            .expect("direct gateway kind");
+    for (label, count) in &direct_kind {
+        assert_eq!(summary["byKind"][label.as_str()], serde_json::json!(count));
+    }
+    let direct_health: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT health_state::text, count(*)::bigint FROM rail_routes GROUP BY health_state",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct route health states");
+    let healthy = direct_health
+        .iter()
+        .find(|(state, _)| state == "HEALTHY")
+        .map(|(_, count)| *count)
+        .unwrap_or(0);
+    assert_eq!(summary["routes"]["healthy"], serde_json::json!(healthy));
 
     let (status, missing) = call(super::gateways::detail(
         &state,
@@ -1381,6 +1436,33 @@ async fn rails_list_detail_and_summary() {
     assert_eq!(paged["page"], 2);
     assert_eq!(paged["rails"].as_array().unwrap().len(), 1);
 
+    // The list carries its filtered total on the page; an out-of-range page falls back to the
+    // count statement and still reports the same total.
+    let direct_rails: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM rails")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("direct rails count");
+    assert!(direct_rails >= 2, "the fixture creates two rails");
+    let (status, wide) = call(super::rails::list(
+        &state,
+        &request("/internal/admin/rails?page=1&pageSize=25"),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{wide}");
+    assert_eq!(wide["total"], json!(direct_rails));
+    let (status, beyond) = call(super::rails::list(
+        &state,
+        &request("/internal/admin/rails?page=100000&pageSize=25"),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{beyond}");
+    assert_eq!(beyond["total"], json!(direct_rails));
+    assert_eq!(beyond["rails"].as_array().map(Vec::len), Some(0));
+
     let (status, detail) = call(super::rails::detail(
         &state,
         &request(&format!("/internal/admin/rails/{first}")),
@@ -1408,6 +1490,28 @@ async fn rails_list_detail_and_summary() {
     assert!(summary["blocked"].as_i64().unwrap_or(0) >= 1);
     assert!(summary["byMode"].is_object());
     assert!(summary["routes"].is_object());
+    // The merged rail summary must equal the direct grouped counts.
+    let (direct_total, direct_blocked): (i64, i64) = sqlx::query_as(
+        "SELECT count(*)::bigint, count(*) FILTER (WHERE blocked)::bigint FROM rails",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct rail totals");
+    assert_eq!(summary["total"], serde_json::json!(direct_total));
+    assert_eq!(summary["blocked"], serde_json::json!(direct_blocked));
+    assert_eq!(
+        summary["active"],
+        serde_json::json!(direct_total - direct_blocked)
+    );
+    let direct_modes: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT collection_mode::text, count(*)::bigint FROM rails GROUP BY collection_mode",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct rail modes");
+    for (label, count) in &direct_modes {
+        assert_eq!(summary["byMode"][label.as_str()], serde_json::json!(count));
+    }
 
     let (status, missing) = call(super::rails::detail(
         &state,
@@ -2167,4 +2271,485 @@ async fn gateway_inquiries_list_summary_and_detail() {
     assert_eq!(missing["code"], "GATEWAY_INQUIRY_NOT_FOUND");
 
     fx.cleanup().await;
+}
+
+#[tokio::test]
+async fn resolve_check_version_prefers_active_then_latest_live() {
+    async fn resolve(
+        pool: &sqlx::PgPool,
+        gateway: Uuid,
+        pinned: Option<&str>,
+    ) -> Result<Option<Uuid>, pg_http::ApiError> {
+        crate::routes::admin_writes::catalog::resolve_check_version(pool, gateway, pinned).await
+    }
+
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let live_old = fx.version(gateway, user, 1, "LIVE").await;
+    let live_new = fx.version(gateway, user, 2, "LIVE").await;
+
+    // Without an active version the newest LIVE version wins.
+    let resolved = resolve(&fx.pool, gateway, None).await.expect("latest live");
+    assert_eq!(resolved, Some(live_new));
+    let direct_live: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM gateway_versions WHERE gateway_id = $1 AND state = 'LIVE'
+              ORDER BY version_number DESC LIMIT 1",
+    )
+    .bind(gateway)
+    .fetch_optional(&fx.pool)
+    .await
+    .expect("direct live version");
+    assert_eq!(resolved, direct_live);
+
+    // An active version wins over a newer LIVE one.
+    fx.activate(gateway, live_old).await;
+    let resolved = resolve(&fx.pool, gateway, None)
+        .await
+        .expect("active version");
+    assert_eq!(resolved, Some(live_old));
+    let direct_active: Option<Uuid> =
+        sqlx::query_scalar("SELECT active_version_id FROM gateways WHERE id = $1")
+            .bind(gateway)
+            .fetch_optional(&fx.pool)
+            .await
+            .expect("direct active version");
+    assert_eq!(resolved, direct_active);
+
+    // A pinned version is returned as-is; unknown and malformed pins follow the route rules.
+    assert_eq!(
+        resolve(&fx.pool, gateway, Some(&live_new.to_string()))
+            .await
+            .expect("pinned"),
+        Some(live_new)
+    );
+    assert_eq!(
+        resolve(&fx.pool, gateway, Some(&Uuid::new_v4().to_string()))
+            .await
+            .expect("unknown pin"),
+        None
+    );
+    let malformed = resolve(&fx.pool, gateway, Some("not-a-uuid"))
+        .await
+        .expect_err("malformed pin");
+    assert_eq!(malformed.status, 404);
+    assert_eq!(malformed.code, "GATEWAY_VERSION_NOT_FOUND");
+
+    fx.cleanup().await;
+}
+
+#[tokio::test]
+async fn probe_context_reads_the_credential_and_active_version() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let version = fx.version(gateway, user, 1, "LIVE").await;
+    fx.activate(gateway, version).await;
+    let credential = fx
+        .credential_set(gateway, "LIVE", "ext-probe", "VERIFIED", json!([]), "MTLS")
+        .await;
+
+    let context = crate::routes::admin_writes::catalog::probe_context(&fx.pool, gateway, "LIVE")
+        .await
+        .expect("probe context");
+    assert_eq!(context, (Some(credential), Some(version)));
+
+    // Both values must match direct SQL.
+    let direct_credential: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM credential_sets
+          WHERE gateway_id = $1 AND env::text = 'LIVE' AND status = 'VERIFIED'
+            AND owner_type = 'PLATFORM'
+            AND (expires_at IS NULL OR expires_at > now())
+          ORDER BY last_verified_at DESC, updated_at DESC LIMIT 1",
+    )
+    .bind(gateway)
+    .fetch_optional(&fx.pool)
+    .await
+    .expect("direct credential");
+    assert_eq!(context.0, direct_credential);
+    let direct_active: Option<Uuid> =
+        sqlx::query_scalar("SELECT active_version_id FROM gateways WHERE id = $1")
+            .bind(gateway)
+            .fetch_optional(&fx.pool)
+            .await
+            .expect("direct active version");
+    assert_eq!(context.1, direct_active);
+
+    // No verified credential: the active version is still resolved.
+    let other = fx.gateway(&format!("x{suffix}"), "DRAFT", "DIRECT").await;
+    let other_version = fx.version(other, user, 1, "LIVE").await;
+    fx.activate(other, other_version).await;
+    let context = crate::routes::admin_writes::catalog::probe_context(&fx.pool, other, "LIVE")
+        .await
+        .expect("probe context without credential");
+    assert_eq!(context, (None, Some(other_version)));
+
+    // A SANDBOX-env credential does not satisfy the LIVE lookup.
+    let _sandbox = fx
+        .credential_set(other, "SANDBOX", "ext-sbx", "VERIFIED", json!([]), "MTLS")
+        .await;
+    let context = crate::routes::admin_writes::catalog::probe_context(&fx.pool, other, "LIVE")
+        .await
+        .expect("probe context with sandbox credential");
+    assert_eq!(context, (None, Some(other_version)));
+
+    fx.cleanup().await;
+}
+
+#[tokio::test]
+async fn dry_run_context_resolves_the_version_and_rail() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let version = fx.version(gateway, user, 3, "DRAFT").await;
+    let rail = fx
+        .rail(&suffix, "REDIRECT", false, 1, Decimal::new(1, 0))
+        .await;
+    let rail_code: String = sqlx::query_scalar("SELECT code FROM rails WHERE id = $1")
+        .bind(rail)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("rail code");
+
+    let context =
+        crate::routes::admin_writes::catalog::dry_run_context(&fx.pool, version, Some(&rail_code))
+            .await
+            .expect("dry-run context");
+    assert_eq!(context, Some((3, gateway, Some(rail))));
+
+    // Both values must match direct SQL.
+    let direct_version: Option<(i32, Uuid)> =
+        sqlx::query_as("SELECT version_number, gateway_id FROM gateway_versions WHERE id = $1")
+            .bind(version)
+            .fetch_optional(&fx.pool)
+            .await
+            .expect("direct version");
+    assert_eq!(direct_version, Some((3, gateway)));
+    let direct_rail: Option<Uuid> = sqlx::query_scalar("SELECT id FROM rails WHERE code = $1")
+        .bind(&rail_code)
+        .fetch_optional(&fx.pool)
+        .await
+        .expect("direct rail");
+    assert_eq!(direct_rail, Some(rail));
+
+    // An unknown rail code resolves the version without a rail (generic-flow fallback).
+    let context = crate::routes::admin_writes::catalog::dry_run_context(
+        &fx.pool,
+        version,
+        Some("no-such-rail-code"),
+    )
+    .await
+    .expect("unknown rail context");
+    assert_eq!(context, Some((3, gateway, None)));
+    // No rail code, and a missing version.
+    let context = crate::routes::admin_writes::catalog::dry_run_context(&fx.pool, version, None)
+        .await
+        .expect("no rail context");
+    assert_eq!(context, Some((3, gateway, None)));
+    let missing = crate::routes::admin_writes::catalog::dry_run_context(
+        &fx.pool,
+        Uuid::new_v4(),
+        Some(&rail_code),
+    )
+    .await
+    .expect("missing version context");
+    assert_eq!(missing, None);
+
+    fx.cleanup().await;
+}
+
+#[tokio::test]
+async fn routes_summary_export_shares_the_health_summary() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+
+    let (status, summary) = call(super::route_health::summary(
+        &state,
+        &request("/internal/admin/routes/summary"),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{summary}");
+
+    let checklist =
+        "ROUTE_SCOPE_VERIFIED,STATUS_HEALTH_REVIEWED,PAIR_SCOPE_REVIEWED,EXPORT_APPROVAL_CONFIRMED";
+    let actor = fx.user().await;
+    let principal = Principal {
+        kind: PrincipalKind::Session,
+        user_id: Some(actor.to_string()),
+        role: Some("COMPLIANCE".to_owned()),
+        merchant_id: None,
+        application_id: None,
+        authorities: vec!["gateway:read".to_owned()],
+        scopes: vec!["gateway:read".to_owned()],
+        token_id: None,
+        token_plane: None,
+        session_jti: None,
+        session_exp: None,
+        session_channel: None,
+        app_scope_ids: Vec::new(),
+    };
+    let exported = crate::routes::admin_extras::gateways::routes_summary_export(
+        &state,
+        &request(&format!(
+            "/internal/admin/routes/summary/export?checklist={checklist}"
+        )),
+        Some(&principal),
+    )
+    .await
+    .expect("routes summary export");
+    // The export path delegates to the grouped summary, so every aggregate must match it.
+    for key in [
+        "total",
+        "railGatewayPairs",
+        "active",
+        "paused",
+        "draining",
+        "openBreaker",
+    ] {
+        assert_eq!(exported[key], summary[key], "{key}");
+    }
+    for key in ["byStatus", "byHealth"] {
+        assert_eq!(exported[key], summary[key], "{key}");
+    }
+    // And the shared aggregation still equals direct SQL.
+    let direct_total: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM rail_routes")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("route total");
+    assert_eq!(exported["total"], serde_json::json!(direct_total));
+}
+
+#[tokio::test]
+async fn gateway_detail_versions_and_credentials_match_direct_sql() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let first = fx.version(gateway, user, 1, "LIVE").await;
+    let second = fx.version(gateway, user, 2, "DRAFT").await;
+    let credential = fx
+        .credential_set(gateway, "LIVE", "ext-detail", "VERIFIED", json!([]), "MTLS")
+        .await;
+
+    let (status, body) = call(super::gateways::detail(
+        &state_for(&fx.pool),
+        &request(&format!("/internal/admin/gateways/{gateway}")),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let reported_versions: Vec<String> = body["gateway"]["versions"]
+        .as_array()
+        .expect("versions array")
+        .iter()
+        .map(|version| version["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let direct_versions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM gateway_versions WHERE gateway_id = $1
+          ORDER BY version_number ASC, id ASC",
+    )
+    .bind(gateway)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("direct versions");
+    assert_eq!(
+        reported_versions,
+        direct_versions
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        body["gateway"]["versions"][0]["id"].as_str(),
+        Some(first.to_string().as_str())
+    );
+    assert_eq!(
+        body["gateway"]["versions"][1]["id"].as_str(),
+        Some(second.to_string().as_str())
+    );
+    let reported_credentials = body["gateway"]["credentialSets"]
+        .as_array()
+        .expect("credential sets array");
+    assert_eq!(reported_credentials.len(), 1);
+    assert_eq!(
+        reported_credentials[0]["id"].as_str(),
+        Some(credential.to_string().as_str())
+    );
+    assert_eq!(reported_credentials[0]["env"].as_str(), Some("LIVE"));
+    assert_eq!(reported_credentials[0]["status"].as_str(), Some("VERIFIED"));
+    let direct_code: String = sqlx::query_scalar("SELECT code FROM gateways WHERE id = $1")
+        .bind(gateway)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("direct gateway code");
+    assert_eq!(
+        reported_credentials[0]["gatewayCode"].as_str(),
+        Some(direct_code.as_str())
+    );
+    // The explicit select still keeps the ciphertext columns out of the response.
+    assert!(reported_credentials[0].get("entriesCiphertext").is_none());
+    assert!(body["gateway"].get("contentCiphertext").is_none());
+
+    fx.cleanup().await;
+}
+
+#[tokio::test]
+async fn gateway_and_rail_exports_read_total_with_the_rows() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let actor = fx.user().await;
+    let principal = Principal {
+        kind: PrincipalKind::Session,
+        user_id: Some(actor.to_string()),
+        role: Some("COMPLIANCE".to_owned()),
+        merchant_id: None,
+        application_id: None,
+        authorities: vec!["gateway:read".to_owned()],
+        scopes: vec!["gateway:read".to_owned()],
+        token_id: None,
+        token_plane: None,
+        session_jti: None,
+        session_exp: None,
+        session_channel: None,
+        app_scope_ids: Vec::new(),
+    };
+    let gateways = crate::routes::admin_extras::gateways::gateways_export(
+        &state,
+        &request(
+            "/internal/admin/gateways/export?checklist=GATEWAY_SCOPE_VERIFIED,VERIFICATION_STATUS_REVIEWED,EXPORT_APPROVAL_CONFIRMED",
+        ),
+        Some(&principal),
+    )
+    .await
+    .expect("gateway export");
+    let rails = crate::routes::admin_extras::gateways::rails_export(
+        &state,
+        &request(
+            "/internal/admin/rails/export?checklist=RAIL_SCOPE_VERIFIED,COLLECTION_MODE_REVIEWED,EXPORT_APPROVAL_CONFIRMED",
+        ),
+        Some(&principal),
+    )
+    .await
+    .expect("rail export");
+    let direct_gateways: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM gateways")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("direct gateway count");
+    let direct_rails: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM rails")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("direct rail count");
+    fx.cleanup().await;
+
+    assert!(direct_gateways >= 1, "the scratch database seeds gateways");
+    assert_eq!(gateways["total"], serde_json::json!(direct_gateways));
+    assert_eq!(
+        gateways["exported"],
+        gateways["gateways"].as_array().map(Vec::len).unwrap_or(0)
+    );
+    assert_eq!(gateways["truncated"], serde_json::json!(false));
+
+    assert_eq!(rails["total"], serde_json::json!(direct_rails));
+    assert_eq!(
+        rails["exported"],
+        rails["rails"].as_array().map(Vec::len).unwrap_or(0)
+    );
+    if direct_rails == 0 {
+        // An empty export carries no rows and must still report a zero total.
+        assert_eq!(rails["total"], serde_json::json!(0));
+        assert_eq!(rails["exported"], serde_json::json!(0));
+    }
+}
+
+fn put_request(path: &str, body: &serde_json::Value) -> (ntex::web::HttpRequest, Payload) {
+    let (request, payload, ()) = ntex::web::test::TestRequest::put()
+        .uri(path)
+        .header("content-type", "application/json")
+        .payload(serde_json::to_vec(body).expect("json body"))
+        .to_http_parts();
+    (request, Payload(payload))
+}
+
+#[tokio::test]
+async fn rollback_version_patch_reads_both_versions_in_one_statement() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let user = fx.user().await;
+    let older = fx.version(gateway, user, 1, "DRAFT").await;
+    let newer = fx.version(gateway, user, 2, "DRAFT").await;
+    let other_gateway = fx.gateway(&format!("o{suffix}"), "DRAFT", "DIRECT").await;
+    let foreign = fx.version(other_gateway, user, 1, "DRAFT").await;
+
+    let (request, payload) = put_request(
+        &format!("/internal/admin/gateway-versions/{newer}/rollback-version"),
+        &serde_json::json!({ "versionId": older.to_string() }),
+    );
+    let response = super::super::admin_writes::catalog::put_rollback_version_inner(
+        &state, &request, None, payload,
+    )
+    .await
+    .expect("rollback patch");
+    assert_eq!(response.status().as_u16(), 200);
+    let stored: Option<Uuid> =
+        sqlx::query_scalar("SELECT rollback_version_id FROM gateway_versions WHERE id = $1")
+            .bind(newer)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("rollback column");
+    assert_eq!(stored, Some(older), "the rollback target is stored");
+
+    // A target that is not older is refused.
+    let (request, payload) = put_request(
+        &format!("/internal/admin/gateway-versions/{newer}/rollback-version"),
+        &serde_json::json!({ "versionId": newer.to_string() }),
+    );
+    let error = super::super::admin_writes::catalog::put_rollback_version_inner(
+        &state, &request, None, payload,
+    )
+    .await
+    .expect_err("the same version cannot be its own rollback");
+    assert_eq!(error.status, 400);
+    assert_eq!(error.code, "ROLLBACK_VERSION_INVALID");
+
+    // A target from another gateway takes the not-found path of the absent target row.
+    let (request, payload) = put_request(
+        &format!("/internal/admin/gateway-versions/{newer}/rollback-version"),
+        &serde_json::json!({ "versionId": foreign.to_string() }),
+    );
+    let error = super::super::admin_writes::catalog::put_rollback_version_inner(
+        &state, &request, None, payload,
+    )
+    .await
+    .expect_err("a foreign gateway version is not a rollback target");
+    assert_eq!(error.status, 404);
+    assert_eq!(error.code, "GATEWAY_VERSION_NOT_FOUND");
+    let unchanged: Option<Uuid> =
+        sqlx::query_scalar("SELECT rollback_version_id FROM gateway_versions WHERE id = $1")
+            .bind(newer)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("rollback column");
+    assert_eq!(unchanged, Some(older), "a refused patch writes nothing");
 }

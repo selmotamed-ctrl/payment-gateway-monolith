@@ -648,6 +648,18 @@ impl BuiltListQuery {
         )
     }
 
+    /// `select_sql` with the filtered total carried on every row (`count(*) OVER ()`).
+    ///
+    /// The window is evaluated before `LIMIT`/`OFFSET`, so for a non-empty page it returns the
+    /// same filtered count `count_sql` would (including the keyset predicate when a cursor is
+    /// applied). An empty page carries no value; callers keep the count statement for that case.
+    #[must_use]
+    pub fn select_sql_with_total(&self, table: &str, columns: &[&str]) -> String {
+        let mut with_total: Vec<&str> = columns.to_vec();
+        with_total.push("count(*) OVER () AS page_total");
+        self.select_sql(table, &with_total)
+    }
+
     /// `SELECT count(*) FROM <table> <where>` (same bind set, no ORDER BY/LIMIT).
     ///
     /// This reuses the full filter, including the keyset predicate when a cursor is applied

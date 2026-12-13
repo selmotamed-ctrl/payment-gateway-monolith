@@ -162,170 +162,134 @@ async fn profitability_snapshot(
     let currency = resolve_reporting_currency(parsed.currency.as_deref());
     let pool = &state.pools.main;
 
-    let attempts = if let Some(until) = until {
-        sqlx::query(
-            "SELECT status::text AS status, total_charged_amount::text AS volume,
-                    platform_commission_amount::text AS commission,
-                    net_merchant_amount::text AS net_merchant,
-                    gateway_fee_amount::text AS gateway_fee, created_at,
-                    rail_id::text AS rail_id, route_id::text AS route_id
-             FROM payment_attempts
-             WHERE currency = $1::char(3) AND created_at >= $2 AND created_at <= $3",
-        )
-        .bind(&currency)
-        .bind(since.naive_utc())
-        .bind(until.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    } else {
-        sqlx::query(
-            "SELECT status::text AS status, total_charged_amount::text AS volume,
-                    platform_commission_amount::text AS commission,
-                    net_merchant_amount::text AS net_merchant,
-                    gateway_fee_amount::text AS gateway_fee, created_at,
-                    rail_id::text AS rail_id, route_id::text AS route_id
-             FROM payment_attempts
-             WHERE currency = $1::char(3) AND created_at >= $2",
-        )
-        .bind(&currency)
-        .bind(since.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    };
+    // Four grouped aggregates replace the previous full window row stream plus the rails,
+    // routes and gateways reference maps: the per-rail, per-day and per-gateway buckets and the
+    // totals all come from SQL, with the same `unknown` fallbacks.
+    let totals = sqlx::query(
+        "SELECT count(*)::bigint AS succeeded,
+                COALESCE(SUM(total_charged_amount), 0)::text AS volume,
+                COALESCE(SUM(platform_commission_amount), 0)::text AS commission,
+                COALESCE(SUM(gateway_fee_amount), 0)::text AS gateway_fee,
+                COALESCE(SUM(net_merchant_amount), 0)::text AS net_merchant
+           FROM payment_attempts
+          WHERE status = 'SUCCEEDED' AND currency = $1::char(3) AND created_at >= $2
+            AND ($3::timestamp IS NULL OR created_at <= $3)",
+    )
+    .bind(&currency)
+    .bind(since.naive_utc())
+    .bind(until.map(|value| value.naive_utc()))
+    .fetch_one(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let succeeded_attempts: i64 = totals.try_get("succeeded").map_err(sqlx_error)?;
+    let gross_volume = money_dec(&totals.try_get::<String, _>("volume").map_err(sqlx_error)?);
+    let gross_commission = money_dec(
+        &totals
+            .try_get::<String, _>("commission")
+            .map_err(sqlx_error)?,
+    );
+    let gateway_cost_period = money_dec(
+        &totals
+            .try_get::<String, _>("gateway_fee")
+            .map_err(sqlx_error)?,
+    );
+    let net_merchant = money_dec(
+        &totals
+            .try_get::<String, _>("net_merchant")
+            .map_err(sqlx_error)?,
+    );
 
-    let currency_rows = if let Some(until) = until {
-        sqlx::query(
-            "SELECT currency::text AS currency,
-                    SUM(total_charged_amount)::text AS volume,
-                    SUM(platform_commission_amount)::text AS commission,
-                    SUM(gateway_fee_amount)::text AS gateway_fee,
-                    SUM(net_merchant_amount)::text AS net_merchant
-             FROM payment_attempts WHERE created_at >= $1 AND created_at <= $2
-             GROUP BY currency ORDER BY currency",
-        )
-        .bind(since.naive_utc())
-        .bind(until.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    } else {
-        sqlx::query(
-            "SELECT currency::text AS currency,
-                    SUM(total_charged_amount)::text AS volume,
-                    SUM(platform_commission_amount)::text AS commission,
-                    SUM(gateway_fee_amount)::text AS gateway_fee,
-                    SUM(net_merchant_amount)::text AS net_merchant
-             FROM payment_attempts WHERE created_at >= $1
-             GROUP BY currency ORDER BY currency",
-        )
-        .bind(since.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    };
-
-    let rail_rows = sqlx::query("SELECT id::text AS id, code FROM rails")
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let mut rail_codes = HashMap::with_capacity(rail_rows.len());
-    for row in &rail_rows {
-        rail_codes.insert(
-            row.try_get::<String, _>("id").map_err(sqlx_error)?,
-            row.try_get::<String, _>("code").map_err(sqlx_error)?,
-        );
-    }
-    let route_rows =
-        sqlx::query("SELECT id::text AS id, gateway_id::text AS gateway_id FROM rail_routes")
-            .fetch_all(pool)
-            .await
-            .map_err(sqlx_error)?;
-    let mut route_gateways = HashMap::with_capacity(route_rows.len());
-    for row in &route_rows {
-        route_gateways.insert(
-            row.try_get::<String, _>("id").map_err(sqlx_error)?,
-            row.try_get::<String, _>("gateway_id").map_err(sqlx_error)?,
-        );
-    }
-    let gateway_rows = sqlx::query("SELECT id::text AS id, code FROM gateways")
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let mut gateway_codes = HashMap::with_capacity(gateway_rows.len());
-    for row in &gateway_rows {
-        gateway_codes.insert(
-            row.try_get::<String, _>("id").map_err(sqlx_error)?,
-            row.try_get::<String, _>("code").map_err(sqlx_error)?,
-        );
-    }
-
-    let mut gross_volume = Decimal::ZERO;
-    let mut gross_commission = Decimal::ZERO;
-    let mut net_merchant = Decimal::ZERO;
-    let mut gateway_cost_period = Decimal::ZERO;
-    let mut by_rail: HashMap<String, ProfitBucket> = HashMap::new();
-    let mut by_day: HashMap<String, ProfitBucket> = HashMap::new();
-    let mut by_gateway: HashMap<String, ProfitBucket> = HashMap::new();
-    let mut succeeded_attempts = 0_usize;
-    for attempt in &attempts {
-        if attempt.try_get::<String, _>("status").map_err(sqlx_error)? != "SUCCEEDED" {
-            continue;
+    fn collect_buckets(
+        rows: &[sqlx::postgres::PgRow],
+    ) -> Result<HashMap<String, ProfitBucket>, ApiError> {
+        let mut into: HashMap<String, ProfitBucket> = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let bucket = into
+                .entry(row.try_get::<String, _>("bucket").map_err(sqlx_error)?)
+                .or_default();
+            bucket.volume += money_dec(&row.try_get::<String, _>("volume").map_err(sqlx_error)?);
+            bucket.gross += money_dec(&row.try_get::<String, _>("gross").map_err(sqlx_error)?);
+            bucket.cost += money_dec(&row.try_get::<String, _>("cost").map_err(sqlx_error)?);
         }
-        succeeded_attempts += 1;
-        let volume = money_dec(&attempt.try_get::<String, _>("volume").map_err(sqlx_error)?);
-        let commission = money_dec(
-            &attempt
-                .try_get::<String, _>("commission")
-                .map_err(sqlx_error)?,
-        );
-        let cost = attempt
-            .try_get::<Option<String>, _>("gateway_fee")
-            .map_err(sqlx_error)?
-            .map_or(Decimal::ZERO, |value| money_dec(&value));
-        let net = money_dec(
-            &attempt
-                .try_get::<String, _>("net_merchant")
-                .map_err(sqlx_error)?,
-        );
-        gross_volume += volume;
-        gross_commission += commission;
-        net_merchant += net;
-        gateway_cost_period += cost;
-
-        let rail_id: String = attempt.try_get("rail_id").map_err(sqlx_error)?;
-        let rail_code = rail_codes
-            .get(&rail_id)
-            .cloned()
-            .unwrap_or_else(|| "unknown".to_owned());
-        let rail = by_rail.entry(rail_code).or_default();
-        rail.volume += volume;
-        rail.gross += commission;
-        rail.cost += cost;
-
-        let created_at: chrono::NaiveDateTime =
-            attempt.try_get("created_at").map_err(sqlx_error)?;
-        let day = created_at.format("%Y-%m-%d").to_string();
-        let day_bucket = by_day.entry(day).or_default();
-        day_bucket.volume += volume;
-        day_bucket.gross += commission;
-        day_bucket.cost += cost;
-
-        let route_id: String = attempt.try_get("route_id").map_err(sqlx_error)?;
-        let gateway_id = route_gateways
-            .get(&route_id)
-            .cloned()
-            .unwrap_or_else(|| "unknown".to_owned());
-        let gateway_code = gateway_codes
-            .get(&gateway_id)
-            .cloned()
-            .unwrap_or(gateway_id);
-        let gateway = by_gateway.entry(gateway_code).or_default();
-        gateway.volume += volume;
-        gateway.gross += commission;
-        gateway.cost += cost;
+        Ok(into)
     }
+
+    let rail_rows = sqlx::query(
+        "SELECT COALESCE(r.code, 'unknown') AS bucket,
+                COALESCE(SUM(pa.total_charged_amount), 0)::text AS volume,
+                COALESCE(SUM(pa.platform_commission_amount), 0)::text AS gross,
+                COALESCE(SUM(pa.gateway_fee_amount), 0)::text AS cost
+           FROM payment_attempts pa
+           LEFT JOIN rails r ON r.id = pa.rail_id
+          WHERE pa.status = 'SUCCEEDED' AND pa.currency = $1::char(3)
+            AND pa.created_at >= $2
+            AND ($3::timestamp IS NULL OR pa.created_at <= $3)
+          GROUP BY bucket",
+    )
+    .bind(&currency)
+    .bind(since.naive_utc())
+    .bind(until.map(|value| value.naive_utc()))
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let by_rail = collect_buckets(&rail_rows)?;
+
+    let day_rows = sqlx::query(
+        "SELECT to_char(pa.created_at, 'YYYY-MM-DD') AS bucket,
+                COALESCE(SUM(pa.total_charged_amount), 0)::text AS volume,
+                COALESCE(SUM(pa.platform_commission_amount), 0)::text AS gross,
+                COALESCE(SUM(pa.gateway_fee_amount), 0)::text AS cost
+           FROM payment_attempts pa
+          WHERE pa.status = 'SUCCEEDED' AND pa.currency = $1::char(3)
+            AND pa.created_at >= $2
+            AND ($3::timestamp IS NULL OR pa.created_at <= $3)
+          GROUP BY bucket",
+    )
+    .bind(&currency)
+    .bind(since.naive_utc())
+    .bind(until.map(|value| value.naive_utc()))
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let by_day = collect_buckets(&day_rows)?;
+
+    let gateway_rows = sqlx::query(
+        "SELECT COALESCE(g.code, rr.gateway_id::text, 'unknown') AS bucket,
+                COALESCE(SUM(pa.total_charged_amount), 0)::text AS volume,
+                COALESCE(SUM(pa.platform_commission_amount), 0)::text AS gross,
+                COALESCE(SUM(pa.gateway_fee_amount), 0)::text AS cost
+           FROM payment_attempts pa
+           LEFT JOIN rail_routes rr ON rr.id = pa.route_id
+           LEFT JOIN gateways g ON g.id = rr.gateway_id
+          WHERE pa.status = 'SUCCEEDED' AND pa.currency = $1::char(3)
+            AND pa.created_at >= $2
+            AND ($3::timestamp IS NULL OR pa.created_at <= $3)
+          GROUP BY bucket",
+    )
+    .bind(&currency)
+    .bind(since.naive_utc())
+    .bind(until.map(|value| value.naive_utc()))
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
+    let by_gateway = collect_buckets(&gateway_rows)?;
+
+    // Per-currency roll-up for the same window.
+    let currency_rows = sqlx::query(
+        "SELECT currency::text AS currency,
+                SUM(total_charged_amount)::text AS volume,
+                SUM(platform_commission_amount)::text AS commission,
+                SUM(gateway_fee_amount)::text AS gateway_fee,
+                SUM(net_merchant_amount)::text AS net_merchant
+           FROM payment_attempts
+          WHERE created_at >= $1 AND ($2::timestamp IS NULL OR created_at <= $2)
+          GROUP BY currency ORDER BY currency",
+    )
+    .bind(since.naive_utc())
+    .bind(until.map(|value| value.naive_utc()))
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
 
     // `loadLedgerBalances(currency)` followed by `naturalBalance` on the grouped value.
     let live = load_live_balances(pool, None).await?;
@@ -427,8 +391,8 @@ async fn profitability_snapshot(
         "commissionMargin": percent(period_net_revenue, gross_commission),
         "gatewayCostRatio": percent(gateway_cost_period, gross_commission),
         "netMargin": percent(period_net_contribution, gross_commission),
-        "averageTicket": average(gross_volume, succeeded_attempts),
-        "averageCommission": average(gross_commission, succeeded_attempts),
+        "averageTicket": average(gross_volume, usize::try_from(succeeded_attempts).unwrap_or_default()),
+        "averageCommission": average(gross_commission, usize::try_from(succeeded_attempts).unwrap_or_default()),
         "byRail": profit_rows(&by_rail, "railCode"),
         "byDay": profit_rows(&by_day, "day"),
         "byGateway": profit_rows(&by_gateway, "gatewayCode"),
@@ -544,25 +508,37 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
     };
 
     let tomorrow = now + chrono::Duration::hours(24);
-    // One grouped statement for the queue per currency instead of streaming every cash-out row.
+    // One statement for the queue per currency and the oldest open operator case; the queue
+    // used to stream every cash-out row and the case age was a second scalar lookup.
     let cashout_rows = sqlx::query(
-        "SELECT w.currency::text AS currency,
+        "SELECT 'currency' AS kind, w.currency::text AS currency,
                 count(*) FILTER (WHERE c.state::text = 'PENDING')::bigint AS pending,
                 count(*) FILTER (WHERE c.state::text = 'PROCESSING')::bigint AS processing,
                 count(*) FILTER (WHERE c.state::text IN ('COMPLETE', 'SUBTRACTED'))::bigint
                     AS completed,
                 COALESCE(SUM(c.amount) FILTER (
                     WHERE c.created_at <= $1 AND c.state::text IN ('PENDING', 'PROCESSING')
-                ), 0)::text AS next_day_demand
+                ), 0)::text AS next_day_demand,
+                NULL::timestamp AS oldest_case
            FROM cashout_requests c INNER JOIN wallets w ON w.id = c.wallet_id
-          GROUP BY w.currency",
+          GROUP BY w.currency
+         UNION ALL
+         SELECT 'oldest_case', NULL::text, NULL::bigint, NULL::bigint, NULL::bigint,
+                NULL::text,
+                (SELECT min(created_at) FROM operator_cases
+                  WHERE state::text <> 'RESOLVED')",
     )
     .bind(tomorrow.naive_utc())
     .fetch_all(pool)
     .await
     .map_err(sqlx_error)?;
     let mut cashout_by_currency: HashMap<String, CurrencyCashouts> = HashMap::new();
+    let mut oldest_case: Option<chrono::NaiveDateTime> = None;
     for row in &cashout_rows {
+        if row.try_get::<String, _>("kind").map_err(sqlx_error)? == "oldest_case" {
+            oldest_case = row.try_get("oldest_case").map_err(sqlx_error)?;
+            continue;
+        }
         cashout_by_currency.insert(
             row.try_get("currency").map_err(sqlx_error)?,
             CurrencyCashouts {
@@ -584,14 +560,6 @@ async fn liquidity_snapshot(state: &AppState, currency: &str) -> Result<Value, A
     let processing = selected_queue.processing;
     let completed = selected_queue.completed;
     let next_day_demand = selected_queue.next_day_demand;
-
-    let oldest_case: Option<chrono::NaiveDateTime> = sqlx::query_scalar(
-        "SELECT created_at FROM operator_cases WHERE state::text <> 'RESOLVED'
-         ORDER BY created_at ASC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(sqlx_error)?;
     let oldest_item_age_days = oldest_case.map_or(0, |created| {
         ((now.naive_utc() - created).num_milliseconds() / 86_400_000).max(0)
     });

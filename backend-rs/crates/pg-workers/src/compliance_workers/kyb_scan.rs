@@ -628,6 +628,9 @@ pub struct KybScanWorker {
     scanner: Option<std::sync::Arc<dyn KybScanner>>,
     content: Option<std::sync::Arc<dyn KybContentSource>>,
     notice_cipher: Option<std::sync::Arc<dyn NoticeAddressCipher>>,
+    /// Merchant/admin contacts for the notices of one tick (a merchant usually uploads several
+    /// documents in the same batch).
+    merchant_cache: crate::notices::MerchantContactCache,
 }
 
 impl KybScanWorker {
@@ -644,6 +647,7 @@ impl KybScanWorker {
             scanner,
             content,
             notice_cipher,
+            merchant_cache: crate::notices::MerchantContactCache::new(),
         }
     }
 
@@ -661,6 +665,7 @@ impl KybScanWorker {
                 "KybScanWorker: batchSize must be positive".to_owned(),
             ));
         }
+        self.merchant_cache.clear();
         let now = crate::db::now_utc();
         let mut summary = KybScanSummary::default();
         for kind in ["PENDING", "CLEAN"] {
@@ -1030,6 +1035,7 @@ impl KybScanWorker {
                         channels: None,
                         lang: NotificationLang::En,
                         cipher: self.notice_cipher.as_deref(),
+                        merchant_cache: Some(&self.merchant_cache),
                     },
                 )
                 .await?;

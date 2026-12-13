@@ -3575,6 +3575,32 @@ async fn dry_run_base_urls(
         .unwrap_or_default())
 }
 
+/// The gateway version the dry run targets and, when a rail code is supplied, its rail id — in
+/// one statement.
+pub(crate) async fn dry_run_context(
+    pool: &PgPool,
+    version_id: Uuid,
+    rail_code: Option<&str>,
+) -> Result<Option<(i32, Uuid, Option<Uuid>)>, ApiError> {
+    let row = sqlx::query(
+        "SELECT v.version_number, v.gateway_id,
+                (SELECT r.id FROM rails r WHERE r.code = $2) AS rail_id
+           FROM gateway_versions v WHERE v.id = $1",
+    )
+    .bind(version_id)
+    .bind(rail_code)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let version_number: i32 = row.try_get("version_number").map_err(db)?;
+    let gateway_id: Uuid = row.try_get("gateway_id").map_err(db)?;
+    let rail_id: Option<Uuid> = row.try_get("rail_id").map_err(db)?;
+    Ok(Some((version_number, gateway_id, rail_id)))
+}
+
 async fn dry_run_inner(
     state: &AppState,
     request: &HttpRequest,
@@ -3617,34 +3643,18 @@ async fn dry_run_inner(
             "RESULT_INTERPRETATION_REVIEWED",
         ],
     )?;
-    let version =
-        sqlx::query("SELECT id, version_number, gateway_id FROM gateway_versions WHERE id = $1")
-            .bind(vid)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(db)?
+    // One statement for the target version and (when a code is given) its rail; an unknown rail
+    // code is not an error: the run falls back to the version's generic flows, exactly as
+    // `selectFlow` prefers a rail-bound flow and otherwise takes the generic one.
+    let (version_number, gateway_id, rail_id) =
+        dry_run_context(&state.pools.main, vid, rail_code.as_deref())
+            .await?
             .ok_or_else(|| {
                 not_found(
                     "GATEWAY_VERSION_NOT_FOUND",
                     "The gateway version does not exist",
                 )
             })?;
-    let version_number: i32 = version
-        .try_get("version_number")
-        .map_err(|_| ApiError::server_error())?;
-    let gateway_id: Uuid = version
-        .try_get("gateway_id")
-        .map_err(|_| ApiError::server_error())?;
-    // An unknown rail code is not an error: the run falls back to the version's generic flows,
-    // exactly as `selectFlow` prefers a rail-bound flow and otherwise takes the generic one.
-    let rail_id: Option<Uuid> = match rail_code.as_deref() {
-        Some(code) => sqlx::query_scalar("SELECT id FROM rails WHERE code = $1")
-            .bind(code)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(db)?,
-        None => None,
-    };
     let effective_amount = amount
         .clone()
         .unwrap_or_else(|| CANONICAL_SANDBOX_AMOUNT.to_owned());
@@ -4917,7 +4927,7 @@ async fn submit_approval_inner(
 
 json_handler!(submit_approval, submit_approval_inner);
 
-async fn put_rollback_version_inner(
+pub(crate) async fn put_rollback_version_inner(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
@@ -4934,11 +4944,18 @@ async fn put_rollback_version_inner(
             "The rollback version does not belong to the gateway of this version",
         )
     })?;
+    // The version and its rollback target are read in one statement (the target through a
+    // self `LEFT JOIN`); a missing target row leaves `target_gateway` NULL and takes the same
+    // not-found path a successful-but-absent second read did.
     let version = sqlx::query(
-        "SELECT gateway_id, version_number, state::text AS state
-           FROM gateway_versions WHERE id = $1",
+        "SELECT v.gateway_id, v.version_number, v.state::text AS state,
+                t.gateway_id AS target_gateway, t.version_number AS target_version_number
+           FROM gateway_versions v
+           LEFT JOIN gateway_versions t ON t.id = $2
+          WHERE v.id = $1",
     )
     .bind(vid)
+    .bind(target_id)
     .fetch_optional(&state.pools.main)
     .await
     .map_err(db)?
@@ -4958,24 +4975,19 @@ async fn put_rollback_version_inner(
     let version_number: i32 = version
         .try_get("version_number")
         .map_err(|_| ApiError::server_error())?;
-    let target =
-        sqlx::query("SELECT gateway_id, version_number FROM gateway_versions WHERE id = $1")
-            .bind(target_id)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(db)?;
-    let Some(target) = target else {
+    let target_gateway: Option<Uuid> = version
+        .try_get("target_gateway")
+        .map_err(|_| ApiError::server_error())?;
+    let Some(target_gateway) = target_gateway else {
         return Err(not_found(
             "GATEWAY_VERSION_NOT_FOUND",
             "The rollback version does not belong to the gateway of this version",
         ));
     };
-    let target_gateway: Uuid = target
-        .try_get("gateway_id")
+    let target_number: Option<i32> = version
+        .try_get("target_version_number")
         .map_err(|_| ApiError::server_error())?;
-    let target_number: i32 = target
-        .try_get("version_number")
-        .map_err(|_| ApiError::server_error())?;
+    let target_number = target_number.unwrap_or_default();
     if target_gateway != gateway_id {
         return Err(not_found(
             "GATEWAY_VERSION_NOT_FOUND",
@@ -6835,7 +6847,7 @@ fn credential_base_url(base_urls: &Value) -> Option<String> {
 
 /// `CredentialCheckService.resolveGatewayVersion`: the pinned version, else the gateway's active
 /// version, else its newest `LIVE` version.
-async fn resolve_check_version(
+pub(crate) async fn resolve_check_version(
     pool: &PgPool,
     gateway_id: Uuid,
     pinned: Option<&str>,
@@ -6855,35 +6867,29 @@ async fn resolve_check_version(
                 .map_err(db)?;
         return Ok(exists);
     }
-    let gateway = sqlx::query("SELECT active_version_id FROM gateways WHERE id = $1")
-        .bind(gateway_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db)?;
-    if let Some(active) = gateway
-        .as_ref()
-        .and_then(|row| row.try_get::<Option<Uuid>, _>("active_version_id").ok())
-        .flatten()
-    {
-        let exists: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM gateway_versions WHERE id = $1")
-                .bind(active)
-                .fetch_optional(pool)
-                .await
-                .map_err(db)?;
-        if exists.is_some() {
-            return Ok(exists);
-        }
-    }
-    let live: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM gateway_versions WHERE gateway_id = $1 AND state = 'LIVE'
-          ORDER BY version_number DESC LIMIT 1",
+    // One statement for the gateway's active version (if it still exists) and its newest LIVE
+    // version; the active version was a second lookup before the fallback.
+    let row = sqlx::query(
+        "SELECT
+            (SELECT gv.id FROM gateway_versions gv WHERE gv.id = g.active_version_id)
+                AS active_existing,
+            (SELECT gv.id FROM gateway_versions gv
+              WHERE gv.gateway_id = g.id AND gv.state = 'LIVE'
+              ORDER BY gv.version_number DESC LIMIT 1) AS live
+           FROM gateways g WHERE g.id = $1",
     )
     .bind(gateway_id)
     .fetch_optional(pool)
     .await
     .map_err(db)?;
-    Ok(live)
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let active: Option<Uuid> = row.try_get("active_existing").map_err(db)?;
+    if active.is_some() {
+        return Ok(active);
+    }
+    row.try_get("live").map_err(db)
 }
 
 /// `CredentialCheckService.verify` without the persistence step.
@@ -7205,6 +7211,36 @@ impl RouteProbeResult {
 }
 
 /// `RouteHealthProbeService.probe`: read-only, never records a credential verdict.
+/// The verified platform credential set and the active gateway version the probe needs, in one
+/// statement (they were two lookups on the same gateway).
+pub(crate) async fn probe_context(
+    pool: &PgPool,
+    gateway_id: Uuid,
+    env: &str,
+) -> Result<(Option<Uuid>, Option<Uuid>), ApiError> {
+    let row = sqlx::query(
+        "SELECT
+            (SELECT id FROM credential_sets
+              WHERE gateway_id = $1 AND env::text = $2 AND status = 'VERIFIED'
+                AND owner_type = 'PLATFORM'
+                AND (expires_at IS NULL OR expires_at > now())
+              ORDER BY last_verified_at DESC, updated_at DESC
+              LIMIT 1) AS credential_set,
+            (SELECT active_version_id FROM gateways WHERE id = $1) AS active_version",
+    )
+    .bind(gateway_id)
+    .bind(env)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        return Ok((None, None));
+    };
+    let credential_set: Option<Uuid> = row.try_get("credential_set").map_err(db)?;
+    let active_version: Option<Uuid> = row.try_get("active_version").map_err(db)?;
+    Ok((credential_set, active_version))
+}
+
 async fn route_health_probe(
     state: &AppState,
     route_id: Uuid,
@@ -7222,31 +7258,13 @@ async fn route_health_probe(
         return Ok(result);
     }
     let env = state.config.execution_plane.as_str();
-    let credential_set: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM credential_sets
-          WHERE gateway_id = $1 AND env::text = $2 AND status = 'VERIFIED'
-            AND owner_type = 'PLATFORM'
-            AND (expires_at IS NULL OR expires_at > now())
-          ORDER BY last_verified_at DESC, updated_at DESC
-          LIMIT 1",
-    )
-    .bind(gateway_id)
-    .bind(env)
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(db)?;
+    let (credential_set, active_version) =
+        probe_context(&state.pools.main, gateway_id, env).await?;
     let Some(credential_set) = credential_set else {
         let mut result = RouteProbeResult::skipped(&route_id.to_string(), "NO_VERIFIED_CREDENTIAL");
         result.latency_ms = elapsed(started);
         return Ok(result);
     };
-    let active_version: Option<Uuid> =
-        sqlx::query_scalar("SELECT active_version_id FROM gateways WHERE id = $1")
-            .bind(gateway_id)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(db)?
-            .flatten();
     let verdict = credential_verdict(
         state,
         credential_set,

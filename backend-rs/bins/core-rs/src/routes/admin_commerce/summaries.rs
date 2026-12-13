@@ -44,6 +44,7 @@ use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::common;
@@ -230,7 +231,11 @@ pub async fn wallets_summary_value(
                 count(*) FILTER (WHERE status = 'ACTIVE')::bigint AS active,
                 count(*) FILTER (WHERE status = 'FROZEN')::bigint AS frozen,
                 (SELECT count(DISTINCT wallet_id)::bigint FROM cashout_requests
-                  WHERE state::text IN ('PENDING', 'PROCESSING')) AS pending_cashout_wallets
+                  WHERE state::text IN ('PENDING', 'PROCESSING')) AS pending_cashout_wallets,
+                COALESCE((
+                    SELECT jsonb_agg(currency ORDER BY currency)
+                      FROM (SELECT DISTINCT currency::text AS currency FROM wallets) c
+                ), '[]'::jsonb) AS currencies
          FROM wallets",
     )
     .fetch_one(pool)
@@ -267,18 +272,20 @@ pub async fn wallets_summary_value(
             Value::Array(Vec::new()),
         )
     } else {
-        let rows =
-            sqlx::query("SELECT DISTINCT currency::text AS currency FROM wallets ORDER BY 1")
-                .fetch_all(pool)
-                .await
-                .map_err(common::database_error)?;
-        let mut currencies = Vec::with_capacity(rows.len());
-        for row in &rows {
-            currencies.push(json!({
-                "currency": common::text(row, "currency")?,
-                "total": Value::Null,
-            }));
-        }
+        // The distinct currencies ride the counts statement for the redacted view.
+        let currencies = counts
+            .try_get::<Option<Value>, _>("currencies")
+            .map_err(common::database_error)?
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|currency| {
+                json!({
+                    "currency": currency,
+                    "total": Value::Null,
+                })
+            })
+            .collect::<Vec<_>>();
         (Value::Array(currencies), json!(["totalBalanceByCurrency"]))
     };
 
@@ -362,17 +369,15 @@ pub async fn access_tokens_summary_value(pool: &PgPool) -> Result<Value, ApiErro
                 count(*) FILTER (
                     WHERE revoked_at IS NULL AND expires_at <= $1
                 )::bigint AS expired,
-                count(*) FILTER (WHERE ip_whitelist_enabled)::bigint AS ip_restricted
+                count(*) FILTER (WHERE ip_whitelist_enabled)::bigint AS ip_restricted,
+                (SELECT count(*)::bigint FROM access_token_ips) AS ip_cidrs
          FROM access_tokens",
     )
     .bind(now)
     .fetch_one(pool)
     .await
     .map_err(common::database_error)?;
-    let ip_cidrs: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM access_token_ips")
-        .fetch_one(pool)
-        .await
-        .map_err(common::database_error)?;
+    let ip_cidrs: i64 = common::i64_of(&row, "ip_cidrs")?;
     Ok(json!({
         "total": common::i64_of(&row, "total")?,
         "active": common::i64_of(&row, "active")?,
@@ -689,15 +694,28 @@ pub async fn wallet_audit_events_value(
         format!("a.entity_type = 'WALLET' AND a.entity_id = {wallet}"),
     );
 
-    let sql = built.select_sql(AUDIT_FROM, AUDIT_COLUMNS);
+    // The page carries its filtered total; the count statement is kept for an empty page.
+    let mut columns: Vec<&str> = AUDIT_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(AUDIT_FROM, &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, AUDIT_FROM, pool)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, AUDIT_FROM, pool)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut events = Vec::with_capacity(rows.len());
     let mut source_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();

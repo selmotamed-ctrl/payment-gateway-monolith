@@ -551,6 +551,57 @@ mod tests {
             })
             .unwrap_or(-1);
         assert_eq!(ageing_total, pending, "queue ageing counts sum to pending");
+        // The grouped route-health statement must reproduce the direct effective-health CASE.
+        let direct_health: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT effective, count(*)::bigint FROM (
+                SELECT CASE
+                    WHEN health_override_state IS NOT NULL
+                         AND (health_override_expires_at IS NULL
+                              OR health_override_expires_at > now()::timestamp)
+                      THEN health_override_state::text
+                    ELSE health_computed_state::text
+                  END AS effective
+                  FROM rail_routes
+              ) rows GROUP BY effective",
+        )
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct route health");
+        let health_sum: i64 = body["routeHealth"]["healthy"].as_i64().unwrap_or(-1)
+            + body["routeHealth"]["degraded"].as_i64().unwrap_or(-1)
+            + body["routeHealth"]["openBreaker"].as_i64().unwrap_or(-1);
+        let health_total: i64 = body["routeHealth"]["healthy"].as_i64().unwrap_or(0)
+            + body["routeHealth"]["degraded"].as_i64().unwrap_or(0)
+            + body["routeHealth"]["openBreaker"].as_i64().unwrap_or(0);
+        assert_eq!(health_sum, health_total);
+        let direct_healthy = direct_health
+            .iter()
+            .find(|(state, _)| state == "HEALTHY")
+            .map(|(_, count)| *count)
+            .unwrap_or(0);
+        assert_eq!(body["routeHealth"]["healthy"], json!(direct_healthy));
+        let direct_open = direct_health
+            .iter()
+            .find(|(state, _)| state == "OPEN_BREAKER")
+            .map(|(_, count)| *count)
+            .unwrap_or(0);
+        assert_eq!(body["openCircuitBreakers"], json!(direct_open));
+        let (direct_forced, direct_conflicts): (i64, i64) = sqlx::query_as(
+            "SELECT
+                count(*) FILTER (WHERE health_override_state IS NOT NULL
+                    AND (health_override_expires_at IS NULL
+                         OR health_override_expires_at > now()::timestamp))::bigint,
+                count(*) FILTER (WHERE health_override_state IS NOT NULL
+                    AND (health_override_expires_at IS NULL
+                         OR health_override_expires_at > now()::timestamp)
+                    AND health_state IS DISTINCT FROM health_computed_state)::bigint
+               FROM rail_routes",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct forced/conflicts");
+        assert_eq!(body["routeHealth"]["forced"], json!(direct_forced));
+        assert_eq!(body["routeHealth"]["conflicts"], json!(direct_conflicts));
         let join_open: i64 = sqlx::query_scalar(
             "SELECT count(*)::bigint FROM join_requests
               WHERE status IN ('DRAFT','SUBMITTED','IN_REVIEW','INFO_REQUESTED','PENDING_CHECKER')",
@@ -583,6 +634,44 @@ mod tests {
         .await
         .expect("operator p1");
         assert_eq!(body["operatorP1"], json!(operator_p1));
+
+        // The merged distribution statement must reproduce each former group-by arm.
+        let direct_attempts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT status::text, count(*)::bigint FROM payment_attempts
+              WHERE created_at >= now()::timestamp - interval '90 days'
+              GROUP BY status",
+        )
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct attempt states");
+        let reported_states = body["attemptsByState"]
+            .as_object()
+            .expect("attemptsByState map");
+        assert_eq!(reported_states.len(), direct_attempts.len());
+        for (status, count) in &direct_attempts {
+            assert_eq!(
+                reported_states.get(status),
+                Some(&json!(count)),
+                "attempt state {status}"
+            );
+        }
+        let direct_total: i64 = direct_attempts.iter().map(|(_, count)| *count).sum();
+        assert_eq!(body["attemptsTotal"], json!(direct_total));
+        assert_eq!(
+            body["volumeByState"].as_object().map(serde_json::Map::len),
+            Some(reported_states.len()),
+            "volumeByState carries one entry per state"
+        );
+        let direct_recon: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT result::text, count(*)::bigint FROM reconciliation_items
+              WHERE created_at >= now()::timestamp - interval '90 days'
+              GROUP BY result",
+        )
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct reconciliation results");
+        let recon_total: i64 = direct_recon.iter().map(|(_, count)| *count).sum();
+        assert_eq!(body["reconciliationItems"], json!(recon_total));
 
         assert_eq!(body["period"], "90d");
         assert_eq!(body["currency"], "LYD");
@@ -656,6 +745,28 @@ mod tests {
             .expect("inserted setting");
         assert_eq!(row["valueJson"]["smtpPassword"], SECRET_MASK);
         assert_eq!(row["valueJson"]["smtpHost"], "smtp.test");
+        // The merged settings statement must mask exactly the sealed fields of this version.
+        let direct_fields: Vec<String> = sqlx::query_scalar(
+            "SELECT field FROM platform_setting_secrets
+              WHERE key = 'communication.email' AND scope = 'PLATFORM' AND version = $1
+              ORDER BY field",
+        )
+        .bind(version)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct secret fields");
+        let reported_fields: Vec<String> = row["valueJson"]
+            .as_object()
+            .map(|object| {
+                object
+                    .iter()
+                    .filter(|(_, value)| value.as_str() == Some(SECRET_MASK))
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(reported_fields, direct_fields);
+        assert_eq!(direct_fields, vec!["smtpPassword".to_owned()]);
         assert!(result["settings"]
             .as_array()
             .is_some_and(|rows| !rows.is_empty()));
@@ -739,6 +850,27 @@ mod tests {
         assert_eq!(row["invitationAccepted"], true);
         assert_eq!(list["page"], 1);
         assert_eq!(list["pageSize"], 200);
+
+        // The page carries the filtered total; an out-of-range page has no rows and falls back
+        // to the count statement.
+        let wide = users::list_users(&state, &request("/internal/admin/users?page=1&pageSize=25"))
+            .await
+            .expect("wide user list");
+        let direct_users: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM users")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("direct users");
+        assert!(direct_users >= 1, "the scratch database seeds staff users");
+        assert_eq!(wide["total"], json!(direct_users));
+        assert_eq!(wide["users"].as_array().map(Vec::len), Some(25));
+        let beyond = users::list_users(
+            &state,
+            &request("/internal/admin/users?page=100000&pageSize=25"),
+        )
+        .await
+        .expect("user list beyond the end");
+        assert_eq!(beyond["total"], json!(direct_users));
+        assert_eq!(beyond["users"].as_array().map(Vec::len), Some(0));
 
         let detail_principal = staff_principal(&["user:read", "security:read"]);
         let detail = users::user_detail(
@@ -907,6 +1039,36 @@ mod tests {
         assert_eq!(objects["pageSize"], 1);
         assert!(objects["objects"].is_array());
         assert!(objects["total"].as_i64().is_some());
+        // A normal page takes the total from the page window (`count(*) OVER ()`); an
+        // out-of-range page has no rows and falls back to the count statement.
+        let direct_objects: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM storage_objects")
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct object count");
+        assert_eq!(objects["total"], json!(direct_objects));
+        let beyond = storage::objects(
+            &state,
+            &request("/internal/admin/object-storage/objects?page=100000&pageSize=1"),
+        )
+        .await
+        .expect("objects beyond the end");
+        assert_eq!(beyond["objects"].as_array().map(Vec::len), Some(0));
+        assert_eq!(beyond["total"], json!(direct_objects));
+        // A keyset page counts the remaining rows in its window, so it keeps the count statement
+        // and still reports the filtered total.
+        if let Some(cursor) = objects["nextCursor"].as_str() {
+            let next = storage::objects(
+                &state,
+                &request(&format!(
+                    "/internal/admin/object-storage/objects?pageSize=1&cursor={cursor}"
+                )),
+            )
+            .await
+            .expect("objects with cursor");
+            assert_eq!(next["page"], 1);
+            assert_eq!(next["total"], json!(direct_objects));
+        }
 
         // A bad sort key is refused by the strict query schema.
         let invalid = storage::objects(
@@ -938,6 +1100,101 @@ mod tests {
         .expect("access logs");
         assert!(logs["accessLogs"].is_array());
         assert_eq!(logs["pageSize"], 5);
+        // A normal page takes the total from the page window; an out-of-range page and a
+        // keyset page keep the count statement and report the same filtered total.
+        let direct_logs: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM storage_object_access_logs")
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct access-log count");
+        assert!(direct_logs >= 1, "the scratch database seeds access logs");
+        assert_eq!(logs["total"], json!(direct_logs));
+        let beyond = storage::access_logs(
+            &state,
+            &request("/internal/admin/object-storage/access-logs?page=100000&pageSize=5"),
+        )
+        .await
+        .expect("access logs beyond the end");
+        assert_eq!(beyond["accessLogs"].as_array().map(Vec::len), Some(0));
+        assert_eq!(beyond["total"], json!(direct_logs));
+        if let Some(cursor) = logs["nextCursor"].as_str() {
+            let next = storage::access_logs(
+                &state,
+                &request(&format!(
+                    "/internal/admin/object-storage/access-logs?pageSize=5&cursor={cursor}"
+                )),
+            )
+            .await
+            .expect("access logs with cursor");
+            assert_eq!(next["total"], json!(direct_logs));
+        }
+    }
+
+    #[tokio::test]
+    async fn object_detail_locks_and_logs_match_direct_sql() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some(id): Option<Uuid> = sqlx::query_scalar(
+            "SELECT object_id FROM storage_object_locks
+             INTERSECT SELECT object_id FROM storage_object_access_logs LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("shared storage object") else {
+            return;
+        };
+        let body = storage::object_detail(
+            &state,
+            &request(&format!("/internal/admin/object-storage/objects/{id}")),
+        )
+        .await
+        .expect("object detail");
+        assert_eq!(body["object"]["id"].as_str(), Some(id.to_string().as_str()));
+        let direct_locks: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM storage_object_locks WHERE object_id = $1
+              ORDER BY acquired_at DESC, id DESC",
+        )
+        .bind(id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct locks");
+        let direct_logs: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM storage_object_access_logs WHERE object_id = $1
+              ORDER BY occurred_at DESC, id DESC LIMIT 50",
+        )
+        .bind(id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct logs");
+        let reported_locks: Vec<String> = body["locks"]
+            .as_array()
+            .expect("locks array")
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        let reported_logs: Vec<String> = body["accessLogs"]
+            .as_array()
+            .expect("access logs array")
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert!(!reported_locks.is_empty(), "the object carries locks");
+        assert!(!reported_logs.is_empty(), "the object carries access logs");
+        assert_eq!(
+            reported_locks,
+            direct_locks
+                .iter()
+                .map(uuid::Uuid::to_string)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            reported_logs,
+            direct_logs
+                .iter()
+                .map(uuid::Uuid::to_string)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -1005,6 +1262,22 @@ mod tests {
         .await
         .expect("failed notifications");
         assert_eq!(summary_module["failedNotifications"], direct_failed);
+        // The ledger block reads the shard aggregates and the last scaling in one statement.
+        let (direct_shards, direct_failed_shards): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*)::bigint,
+                    COUNT(*) FILTER (WHERE c.status <> 'OK')::bigint
+               FROM gl_account_shards s
+               LEFT JOIN gl_shard_checkpoints c
+                 ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id",
+        )
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct shard aggregates");
+        assert_eq!(summary_module["ledger"]["shards"], json!(direct_shards));
+        assert_eq!(
+            summary_module["ledger"]["failedShards"],
+            json!(direct_failed_shards)
+        );
         for (key, state_name) in [
             ("queued", "QUEUED"),
             ("running", "RUNNING"),
@@ -1259,6 +1532,31 @@ mod tests {
             .filter_map(|entry| entry["objects"].as_i64())
             .sum();
         assert_eq!(namespace_total, total_objects);
+        // Each merged namespace bucket must match its direct object count and byte sum, and each
+        // status bucket its direct group count.
+        let direct_namespaces: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT namespace::text, count(*)::bigint, COALESCE(sum(byte_size), 0)::bigint
+               FROM storage_objects GROUP BY namespace",
+        )
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct namespaces");
+        for (namespace, objects, bytes) in &direct_namespaces {
+            let entry = namespaces
+                .get(namespace.as_str())
+                .expect("namespace bucket");
+            assert_eq!(entry["objects"], json!(objects));
+            assert_eq!(entry["bytes"].as_str(), Some(bytes.to_string().as_str()));
+        }
+        let direct_statuses: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT status::text, count(*)::bigint FROM storage_objects GROUP BY status",
+        )
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct storage statuses");
+        for (status, count) in &direct_statuses {
+            assert_eq!(statuses[status.as_str()], json!(count));
+        }
     }
     #[tokio::test]
     async fn checkout_support_summary_reads_the_latest_version_only() {
@@ -1341,5 +1639,453 @@ mod tests {
             .expect("delete support setting");
         }
         delete_user(&state, user).await;
+    }
+
+    #[tokio::test]
+    async fn user_detail_audit_trails_match_direct_sql() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some(user_id): Option<Uuid> = sqlx::query_scalar(
+            "SELECT al.actor_id FROM audit_log al
+              WHERE al.actor_id IS NOT NULL
+                AND EXISTS(SELECT 1 FROM audit_log x
+                            WHERE x.entity_type = 'USER' AND x.entity_id = al.actor_id::text)
+              LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("audited user") else {
+            return;
+        };
+        let principal = staff_principal(&["user:read", "security:read"]);
+        let detail = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&principal),
+        )
+        .await
+        .expect("user detail");
+        let direct_actor: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM audit_log WHERE actor_id = $1
+              ORDER BY created_at DESC, id DESC LIMIT 50",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct actor audit");
+        let direct_subject: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM audit_log WHERE entity_type = 'USER' AND entity_id = $1
+              ORDER BY created_at DESC, id DESC LIMIT 50",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct subject audit");
+        let ids = |key: &str| -> Vec<String> {
+            detail[key]
+                .as_array()
+                .expect("audit trail array")
+                .iter()
+                .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        assert!(!direct_actor.is_empty() && !direct_subject.is_empty());
+        assert_eq!(
+            ids("auditTrail"),
+            direct_actor.iter().map(Uuid::to_string).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            ids("auditSubjectTrail"),
+            direct_subject
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn user_detail_approval_history_and_pending_match_direct_sql() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some(user_id): Option<Uuid> = sqlx::query_scalar(
+            "SELECT maker_user_id FROM approval_requests
+              WHERE maker_user_id IS NOT NULL LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("approval maker") else {
+            return;
+        };
+        let principal = staff_principal(&["user:read", "approval:read"]);
+        let detail = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&principal),
+        )
+        .await
+        .expect("user detail");
+        let direct_history: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM approval_requests
+              WHERE maker_user_id = $1 OR checker_user_id = $1
+              ORDER BY created_at DESC, id DESC LIMIT 25",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct approval history");
+        let reported_history: Vec<String> = detail["approvalHistory"]
+            .as_array()
+            .expect("approval history array")
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(
+            reported_history,
+            direct_history
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+        );
+        let direct_pending: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM approval_requests
+              WHERE subject_type = 'USER' AND subject_id = $1
+                AND state IN ('PENDING_REVIEW', 'DRAFT')
+              ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("direct pending approval");
+        assert_eq!(
+            detail["pendingApproval"]["id"].as_str(),
+            direct_pending.map(|id| id.to_string()).as_deref()
+        );
+
+        // Without approval access both approval sections stay empty for the same user.
+        let reader = staff_principal(&["user:read"]);
+        let restricted = users::user_detail(
+            &state,
+            &request(&format!("/internal/admin/users/{user_id}")),
+            Some(&reader),
+        )
+        .await
+        .expect("restricted user detail");
+        assert_eq!(
+            restricted["approvalHistory"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or(1),
+            0
+        );
+        assert_eq!(restricted["pendingApproval"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn dashboard_attempt_buckets_match_direct_sql_for_a_fixture_attempt() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let outcome = crate::routes::admin_commerce::test_support::with_fixture(
+            "dashboard-buckets",
+            |pool, fixture| async move {
+                let body = dashboard::overview(
+                    &state,
+                    &request("/internal/admin/stats/overview?period=90d&currency=LYD"),
+                )
+                .await
+                .map_err(|error| format!("overview: {} {}", error.status, error.code))?;
+                let fixture_status: String =
+                    sqlx::query_scalar("SELECT status::text FROM payment_attempts WHERE id = $1")
+                        .bind(fixture.attempt)
+                        .fetch_one(&pool)
+                        .await
+                        .map_err(|error| format!("fixture status: {error}"))?;
+                let (direct_count, direct_charged): (i64, String) = sqlx::query_as(
+                    "SELECT count(*)::bigint, COALESCE(sum(total_charged_amount), 0)::text
+                       FROM payment_attempts
+                      WHERE created_at >= now()::timestamp - interval '90 days'
+                        AND status::text = $1",
+                )
+                .bind(&fixture_status)
+                .fetch_one(&pool)
+                .await
+                .map_err(|error| format!("direct bucket: {error}"))?;
+                let reported = body["attemptsByState"]
+                    .get(&fixture_status)
+                    .and_then(Value::as_i64);
+                if reported != Some(direct_count) {
+                    return Err(format!(
+                        "state {fixture_status}: reported {reported:?}, direct {direct_count}"
+                    ));
+                }
+                let volume = body["volumeByState"]
+                    .get(&fixture_status)
+                    .and_then(Value::as_str)
+                    .ok_or("volumeByState entry")?;
+                let expected: Vec<&str> = direct_charged.split('.').collect();
+                let expected =
+                    format!("{}.{}", expected[0], expected.get(1).copied().unwrap_or(""));
+                if volume != expected {
+                    return Err(format!("volume {volume} vs direct {direct_charged}"));
+                }
+                let total = body["attemptsTotal"].as_i64().unwrap_or(-1);
+                if total < direct_count {
+                    return Err(format!("attemptsTotal {total} < bucket {direct_count}"));
+                }
+                Ok(())
+            },
+        )
+        .await;
+        if let Err(error) = outcome {
+            panic!("{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn communication_status_reads_the_sealed_password_with_the_settings() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let version = max_communication_version(&state).await + 1;
+        sqlx::query(
+            "INSERT INTO platform_settings
+                (id, updated_at, key, scope, value_json, version, source, effective_from)
+             VALUES ($1, now(), 'communication.email', 'PLATFORM',
+                     '{\"enabled\": true, \"smtpHost\": \"smtp.test\",
+                       \"fromEmail\": \"ops@example.test\",
+                       \"smtpUsername\": \"ops\"}'::jsonb, $2, 'ADMIN', now())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(version)
+        .execute(&state.pools.main)
+        .await
+        .expect("insert communication setting");
+        sqlx::query(
+            "INSERT INTO platform_setting_secrets
+                (id, updated_at, key, scope, version, field, ciphertext)
+             VALUES ($1, now(), 'communication.email', 'PLATFORM', $2, 'smtpPassword', 'sealed')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(version)
+        .execute(&state.pools.main)
+        .await
+        .expect("insert communication secret");
+
+        let body = settings::communication_status(
+            &state,
+            &request("/internal/admin/settings/communication/status"),
+        )
+        .await
+        .expect("communication status");
+        let configuration = &body["configuration"]["email"];
+        assert_eq!(configuration["smtpPassword"], SECRET_MASK);
+        assert_eq!(configuration["smtpHost"], "smtp.test");
+        assert_eq!(configuration["source"], "ADMIN");
+        let missing = body["status"]["email"]["missingFields"]
+            .as_array()
+            .expect("missing fields");
+        assert!(
+            !missing.iter().any(|field| field == "smtpPassword"),
+            "a sealed password satisfies the field"
+        );
+        // The merged rows statement must report exactly the sealed fields of this version.
+        let direct_fields: Vec<String> = sqlx::query_scalar(
+            "SELECT field FROM platform_setting_secrets
+              WHERE key = 'communication.email' AND scope = 'PLATFORM' AND version = $1
+              ORDER BY field",
+        )
+        .bind(version)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("direct communication secret fields");
+        assert_eq!(direct_fields, vec!["smtpPassword".to_owned()]);
+        assert_eq!(configuration["smtpPassword"].as_str(), Some(SECRET_MASK));
+
+        sqlx::query("DELETE FROM platform_setting_secrets WHERE key = 'communication.email' AND scope = 'PLATFORM' AND version = $1")
+            .bind(version)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete communication secret");
+        sqlx::query("DELETE FROM platform_settings WHERE key = 'communication.email' AND scope = 'PLATFORM' AND version = $1")
+            .bind(version)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete communication setting");
+    }
+
+    #[tokio::test]
+    async fn ledger_automation_stats_read_the_last_scaling_with_the_shards() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some((account_id, shard_count)): Option<(Uuid, i16)> = sqlx::query_as(
+            "SELECT id, shard_count FROM gl_accounts
+              WHERE shard_scaled_at IS NULL
+              ORDER BY id LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("unscaled account") else {
+            return;
+        };
+        sqlx::query("UPDATE gl_accounts SET shard_scaled_at = now() WHERE id = $1")
+            .bind(account_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("stamp shard_scaled_at");
+        let summary = system::jobs_outbox_summary(
+            &state,
+            &request("/internal/admin/system/jobs-outbox/summary"),
+        )
+        .await;
+        sqlx::query("UPDATE gl_accounts SET shard_scaled_at = NULL WHERE id = $1")
+            .bind(account_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("restore shard_scaled_at");
+        let summary = summary.expect("summary");
+        let scaling = &summary["ledger"]["lastScaling"];
+        assert_eq!(scaling["glAccountId"], json!(account_id));
+        assert_eq!(scaling["shardCount"], json!(shard_count));
+        assert!(scaling["at"]
+            .as_str()
+            .is_some_and(|value| value.ends_with('Z')));
+        let direct: Option<(Uuid, i16)> = sqlx::query_as(
+            "SELECT id, shard_count FROM gl_accounts
+              WHERE shard_scaled_at IS NOT NULL
+              ORDER BY shard_scaled_at DESC LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("direct last scaling");
+        assert_eq!(direct, None, "the stamped account was restored");
+        let (shards,): (i64,) = sqlx::query_as("SELECT COUNT(*)::bigint FROM gl_account_shards")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("direct shards");
+        assert_eq!(summary["ledger"]["shards"], json!(shards));
+        // After the restore the last scaling is absent again.
+        let after = system::jobs_outbox_summary(
+            &state,
+            &request("/internal/admin/system/jobs-outbox/summary"),
+        )
+        .await
+        .expect("summary after restore");
+        assert_eq!(after["ledger"]["lastScaling"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn audit_outbox_list_reads_total_with_the_page() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let wide = system::audit_outbox(
+            &state,
+            &request("/internal/admin/system/audit-outbox?page=1&pageSize=5"),
+        )
+        .await
+        .expect("audit outbox page");
+        let direct: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM audit_outbox")
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("direct audit outbox count");
+        assert_eq!(wide["total"], json!(direct));
+        assert_eq!(
+            wide["auditOutbox"].as_array().map(Vec::len),
+            Some(usize::try_from(direct.min(5)).unwrap_or(0))
+        );
+        // An out-of-range page has no rows, so the list falls back to the count statement.
+        let beyond = system::audit_outbox(
+            &state,
+            &request("/internal/admin/system/audit-outbox?page=100000&pageSize=5"),
+        )
+        .await
+        .expect("audit outbox beyond the end");
+        assert_eq!(beyond["total"], json!(direct));
+        assert_eq!(beyond["auditOutbox"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[tokio::test]
+    async fn jobs_outbox_and_notification_lists_carry_their_totals() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        async fn check(state: &AppState, page: Value, beyond: Value, key: &str, table: &str) {
+            // The notifications list defaults to `status = FAILED` (the monitor's view), so the
+            // comparison uses the same filter instead of the raw row count.
+            let sql = if table == "notifications" {
+                "SELECT count(*)::bigint FROM notifications WHERE status = 'FAILED'".to_owned()
+            } else {
+                format!("SELECT count(*)::bigint FROM {table}")
+            };
+            let direct: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct count");
+            assert_eq!(page["total"], json!(direct), "{table} total");
+            assert!(
+                page[key].as_array().is_some_and(|rows| rows.len() <= 5),
+                "{table} rows"
+            );
+            // An out-of-range page has no rows, so the list falls back to the count statement.
+            assert_eq!(beyond["total"], json!(direct), "{table} total beyond");
+            assert_eq!(
+                beyond[key].as_array().map(Vec::len),
+                Some(0),
+                "{table} beyond rows"
+            );
+        }
+
+        let page = system::jobs(&state, &request("/internal/admin/system/jobs?pageSize=5"))
+            .await
+            .expect("jobs page");
+        let beyond = system::jobs(
+            &state,
+            &request("/internal/admin/system/jobs?page=100000&pageSize=5"),
+        )
+        .await
+        .expect("jobs beyond");
+        check(&state, page, beyond, "jobs", "background_jobs").await;
+
+        let page = system::outbox(&state, &request("/internal/admin/system/outbox?pageSize=5"))
+            .await
+            .expect("outbox page");
+        let beyond = system::outbox(
+            &state,
+            &request("/internal/admin/system/outbox?page=100000&pageSize=5"),
+        )
+        .await
+        .expect("outbox beyond");
+        check(&state, page, beyond, "outbox", "outbox_events").await;
+
+        let page = system::notifications(
+            &state,
+            &request("/internal/admin/system/notifications?pageSize=5"),
+        )
+        .await
+        .expect("notifications page");
+        let beyond = system::notifications(
+            &state,
+            &request("/internal/admin/system/notifications?page=100000&pageSize=5"),
+        )
+        .await
+        .expect("notifications beyond");
+        check(&state, page, beyond, "notifications", "notifications").await;
+
+        let page = system::notification_templates(
+            &state,
+            &request("/internal/admin/settings/notification-templates?pageSize=5"),
+        )
+        .await
+        .expect("templates page");
+        let beyond = system::notification_templates(
+            &state,
+            &request("/internal/admin/settings/notification-templates?page=100000&pageSize=5"),
+        )
+        .await
+        .expect("templates beyond");
+        check(&state, page, beyond, "templates", "notification_templates").await;
     }
 }

@@ -459,28 +459,6 @@ pub fn normalize_approval_subject_type(value: &str) -> String {
     .to_owned()
 }
 
-/// `effectiveRouteHealth`: an unexpired override wins over the computed state.
-#[must_use]
-pub fn effective_health(
-    computed: &str,
-    health_state: &str,
-    override_state: Option<&str>,
-    override_expires_at: Option<NaiveDateTime>,
-    now: NaiveDateTime,
-) -> String {
-    if let Some(override_state) = override_state {
-        let active = override_expires_at.is_none_or(|expires| expires > now);
-        if active {
-            return override_state.to_owned();
-        }
-    }
-    if computed.is_empty() {
-        health_state.to_owned()
-    } else {
-        computed.to_owned()
-    }
-}
-
 /// `approvalAgeHours`: whole hours, never negative.
 #[must_use]
 pub fn approval_age_hours(created_at: NaiveDateTime, now: NaiveDateTime) -> i64 {
@@ -636,28 +614,6 @@ mod tests {
         assert_eq!(approval_domain("cashout-request"), "FINANCE");
         assert_eq!(approval_domain("AccessRole"), "SECURITY");
         assert_eq!(approval_domain("UNKNOWN_THING"), "OTHER");
-    }
-
-    #[test]
-    fn effective_health_prefers_an_unexpired_override() {
-        let now = NaiveDateTime::parse_from_str("2026-11-28T12:00:00", "%Y-%m-%dT%H:%M:%S")
-            .expect("date");
-        let later = NaiveDateTime::parse_from_str("2026-11-28T13:00:00", "%Y-%m-%dT%H:%M:%S")
-            .expect("date");
-        let earlier = NaiveDateTime::parse_from_str("2026-11-28T11:00:00", "%Y-%m-%dT%H:%M:%S")
-            .expect("date");
-        assert_eq!(
-            effective_health("HEALTHY", "HEALTHY", Some("DEGRADED"), Some(later), now),
-            "DEGRADED"
-        );
-        assert_eq!(
-            effective_health("HEALTHY", "HEALTHY", Some("DEGRADED"), Some(earlier), now),
-            "HEALTHY"
-        );
-        assert_eq!(
-            effective_health("HEALTHY", "HEALTHY", Some("DEGRADED"), None, now),
-            "DEGRADED"
-        );
     }
 
     #[test]

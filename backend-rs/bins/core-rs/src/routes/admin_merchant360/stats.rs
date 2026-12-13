@@ -19,6 +19,7 @@ use pg_http::ApiError;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use sqlx::Row;
 
 use crate::routes::admin_commerce::{common, wallets};
 
@@ -91,28 +92,44 @@ pub async fn stats(
     let since = support::stats_since(days, now);
     let requested_currency = support::reporting_currency(&query);
 
+    // One statement for the merchant row and its attempt status/currency distribution; money
+    // sums are aggregated as text inside the jsonb payload so no precision is lost.
     let merchant = sqlx::query(
-        "SELECT next_kyb_review_at, negative_balance_ceiling FROM merchants WHERE id = $1",
+        "SELECT m.next_kyb_review_at, m.negative_balance_ceiling,
+                COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                               'status', g.status,
+                               'currency', g.currency,
+                               'count', g.count,
+                               'charged', g.charged,
+                               'net', g.net,
+                               'commission', g.commission)
+                           ORDER BY g.status, g.currency)
+                      FROM (
+                        SELECT status::text AS status, currency::text AS currency,
+                               count(*) AS count,
+                               COALESCE(sum(total_charged_amount), 0)::text AS charged,
+                               COALESCE(sum(net_merchant_amount), 0)::text AS net,
+                               COALESCE(sum(platform_commission_amount), 0)::text AS commission
+                          FROM payment_attempts
+                         WHERE merchant_id = m.id AND created_at >= $2
+                         GROUP BY status, currency
+                      ) g
+                ), '[]'::jsonb) AS status_rows
+           FROM merchants m WHERE m.id = $1",
     )
     .bind(merchant_id)
+    .bind(since)
     .fetch_optional(pool)
     .await
     .map_err(common::database_error)?
     .ok_or_else(support::merchant_not_found)?;
 
-    let status_rows = sqlx::query(
-        "SELECT status::text AS status, currency::text AS currency, count(*) AS count, \
-         COALESCE(sum(total_charged_amount), 0) AS charged, \
-         COALESCE(sum(net_merchant_amount), 0) AS net, \
-         COALESCE(sum(platform_commission_amount), 0) AS commission \
-         FROM payment_attempts WHERE merchant_id = $1 AND created_at >= $2 \
-         GROUP BY status, currency ORDER BY status, currency",
-    )
-    .bind(merchant_id)
-    .bind(since)
-    .fetch_all(pool)
-    .await
-    .map_err(common::database_error)?;
+    let status_rows: Vec<Value> = merchant
+        .try_get::<Option<Value>, _>("status_rows")
+        .map_err(common::database_error)?
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
 
     let mut per_currency: Vec<CurrencyTotals> = Vec::new();
     let mut attempt_count = 0_i64;
@@ -126,18 +143,32 @@ pub async fn stats(
     let mut unknown_count = 0_i64;
     let mut statuses: Vec<Value> = Vec::new();
 
+    let decimal_of = |row: &Value, key: &str| -> Decimal {
+        row.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .parse::<Decimal>()
+            .unwrap_or_default()
+    };
     for row in &status_rows {
-        let status = common::text(row, "status")?;
-        let currency = common::text(row, "currency")?;
-        let currency = if currency.trim().is_empty() {
+        let status = row
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let raw_currency = row
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let currency = if raw_currency.trim().is_empty() {
             "UNKNOWN".to_owned()
         } else {
-            currency.trim().to_owned()
+            raw_currency.trim().to_owned()
         };
-        let count = common::i64_of(row, "count")?;
-        let charged = common::decimal(row, "charged")?;
-        let net = common::decimal(row, "net")?;
-        let fee = common::decimal(row, "commission")?;
+        let count = row.get("count").and_then(Value::as_i64).unwrap_or_default();
+        let charged = decimal_of(row, "charged");
+        let net = decimal_of(row, "net");
+        let fee = decimal_of(row, "commission");
         let success = support::MERCHANT_SUCCESS_STATUSES.contains(&status.as_str());
 
         let index = match per_currency
@@ -200,27 +231,16 @@ pub async fn stats(
                 .collect()
         })
         .unwrap_or_default();
-    let (pending_cashout_count, pending_cashout_amount) = if wallet_ids.is_empty() {
-        (0_i64, Decimal::ZERO)
-    } else {
-        let row = sqlx::query(
-            "SELECT count(*) AS count, COALESCE(sum(amount), 0) AS amount \
-             FROM cashout_requests WHERE merchant_id = $1 \
-             AND state::text IN ('PENDING', 'PROCESSING') AND wallet_id = ANY($2::uuid[])",
-        )
-        .bind(merchant_id)
-        .bind(&wallet_ids)
-        .fetch_one(pool)
-        .await
-        .map_err(common::database_error)?;
-        (
-            common::i64_of(&row, "count")?,
-            common::decimal(&row, "amount")?,
-        )
-    };
-
+    // One statement for the requested-currency cash-out pair and the two companion counters; an
+    // empty wallet list matches no cash-out, which reproduces the previous zero branch.
     let companion = sqlx::query(
         "SELECT
+            (SELECT count(*)::bigint FROM cashout_requests
+              WHERE merchant_id = $1 AND state::text IN ('PENDING', 'PROCESSING')
+                AND wallet_id = ANY($3::uuid[])) AS pending_cashout_count,
+            (SELECT COALESCE(sum(amount), 0) FROM cashout_requests
+              WHERE merchant_id = $1 AND state::text IN ('PENDING', 'PROCESSING')
+                AND wallet_id = ANY($3::uuid[])) AS pending_cashout_amount,
             (SELECT count(*)::bigint FROM disputes d JOIN payment_attempts pa ON pa.id = d.attempt_id
               WHERE pa.merchant_id = $1 AND d.status::text IN
                     ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')) AS open_disputes,
@@ -230,9 +250,12 @@ pub async fn stats(
     )
     .bind(merchant_id)
     .bind(merchant_id.to_string())
+    .bind(&wallet_ids)
     .fetch_one(pool)
     .await
     .map_err(common::database_error)?;
+    let pending_cashout_count: i64 = common::i64_of(&companion, "pending_cashout_count")?;
+    let pending_cashout_amount: Decimal = common::decimal(&companion, "pending_cashout_amount")?;
     let open_disputes: i64 = common::i64_of(&companion, "open_disputes")?;
     let pending_approvals: i64 = common::i64_of(&companion, "pending_approvals")?;
     let wallet_balance = wallet_balance_for(&all_balances, &requested_currency);

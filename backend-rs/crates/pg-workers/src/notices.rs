@@ -204,6 +204,64 @@ pub trait NoticeAddressCipher: Send + Sync {
     fn seal(&self, address: &str, associated_data: &str) -> Result<String, WorkerError>;
 }
 
+/// One cached merchant read: the merchant row and its active admin, either may be absent.
+type CachedMerchantContacts = (Option<MerchantContact>, Option<UserContact>);
+
+/// A tick-scoped cache of the merchant/admin contacts [`queue_notice`] needs for the merchant
+/// path. Keyed by merchant id; the owning worker clears it at the start of a tick, so one lookup
+/// serves every merchant notice of that tick.
+#[derive(Default)]
+pub struct MerchantContactCache {
+    entries: std::sync::Mutex<std::collections::HashMap<Uuid, CachedMerchantContacts>>,
+    loads: std::sync::atomic::AtomicU64,
+}
+
+impl MerchantContactCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The merchant and its active `MERCHANT_ADMIN`, from the cache when this tick already asked.
+    pub(crate) async fn contacts(
+        &self,
+        conn: &mut PgConnection,
+        merchant_id: Uuid,
+    ) -> Result<CachedMerchantContacts, WorkerError> {
+        if let Some(found) = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&merchant_id)
+            .cloned()
+        {
+            return Ok(found);
+        }
+        let loaded = load_merchant_with_admin(conn, merchant_id).await?;
+        self.loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(merchant_id, loaded.clone());
+        Ok(loaded)
+    }
+
+    /// How many contact reads this cache has issued (the tick's statement count for its callers).
+    #[cfg(test)]
+    fn loads(&self) -> u64 {
+        self.loads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Drops every entry; call at the start of a tick.
+    pub fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
 /// The input of [`queue_notice`] (`QueueNoticeInput`).
 pub struct QueueNoticeInput<'a> {
     pub definition: &'a NoticeDefinition,
@@ -217,18 +275,20 @@ pub struct QueueNoticeInput<'a> {
     pub channels: Option<&'a [NotificationChannel]>,
     pub lang: NotificationLang,
     pub cipher: Option<&'a dyn NoticeAddressCipher>,
+    /// The tick-scoped merchant contact cache (the merchant path only).
+    pub merchant_cache: Option<&'a MerchantContactCache>,
 }
 
-#[derive(Debug, Clone)]
-struct UserContact {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserContact {
     id: Uuid,
     email: Option<String>,
     phone: Option<String>,
     merchant_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone)]
-struct MerchantContact {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MerchantContact {
     id: Uuid,
     contact_email: Option<String>,
     contact_phone: Option<String>,
@@ -239,29 +299,96 @@ pub async fn ensure_notice_templates(
     conn: &mut PgConnection,
     definitions: &[&NoticeDefinition],
 ) -> Result<(), WorkerError> {
-    for definition in definitions {
-        for template in &definition.templates {
-            sqlx::query(
-                "INSERT INTO notification_templates (
-                    id, created_at, updated_at, code, channel, lang, subject_template, body_template,
-                    confidentiality_class, version, active
-                 ) VALUES ($1, now(), now(), $2, $3::\"NotificationChannel\",
-                           $4::\"NotificationLang\", $5, $6, $7::\"ConfidentialityClass\", 1, true)
-                 ON CONFLICT (code, channel, lang, version) DO NOTHING",
-            )
-            .bind(Uuid::now_v7())
-            .bind(definition.code)
-            .bind(template.channel.as_str())
-            .bind(template.lang.as_str())
-            .bind(template.subject)
-            .bind(template.body)
-            .bind(confidentiality_str(definition.audience))
-            .execute(&mut *conn)
-            .await
-            .map_err(notice_error)?;
-        }
+    // One statement for every template of every definition (an insert per row before); the rows
+    // travel as JSON through `jsonb_to_recordset` and the conflict clause is unchanged.
+    let rows: Vec<Value> = definitions
+        .iter()
+        .flat_map(|definition| {
+            definition.templates.iter().map(|template| {
+                (
+                    definition.code,
+                    template,
+                    confidentiality_str(definition.audience),
+                )
+            })
+        })
+        .map(|(code, template, class)| {
+            serde_json::json!({
+                "id": Uuid::now_v7().to_string(),
+                "code": code,
+                "channel": template.channel.as_str(),
+                "lang": template.lang.as_str(),
+                "subject": template.subject,
+                "body": template.body,
+                "class": class,
+            })
+        })
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
     }
+    sqlx::query(
+        "INSERT INTO notification_templates (
+            id, created_at, updated_at, code, channel, lang, subject_template, body_template,
+            confidentiality_class, version, active
+         )
+         SELECT r.id, now(), now(), r.code, r.channel::\"NotificationChannel\",
+                r.lang::\"NotificationLang\", r.subject, r.body,
+                r.class::\"ConfidentialityClass\", 1, true
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, code text, channel text, lang text, subject text, body text, class text)
+         ON CONFLICT (code, channel, lang, version) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *conn)
+    .await
+    .map_err(notice_error)?;
     Ok(())
+}
+
+/// How long a successful template seed is trusted before it is repeated.
+pub const TEMPLATE_SEED_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn template_seed_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<&'static str, std::time::Instant>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// [`ensure_notice_templates`] with a short-lived memo: a code-owned definition's rows are seeded
+/// once and the answer reused for [`TEMPLATE_SEED_TTL`], so a notice burst does not re-issue the
+/// same idempotent insert for every subject. Returns whether this call actually seeded.
+pub async fn ensure_notice_templates_cached(
+    conn: &mut PgConnection,
+    definition: &NoticeDefinition,
+) -> Result<bool, WorkerError> {
+    let fresh = {
+        let cache = template_seed_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .get(definition.code)
+            .is_some_and(|seeded| seeded.elapsed() < TEMPLATE_SEED_TTL)
+    };
+    if fresh {
+        return Ok(false);
+    }
+    ensure_notice_templates(conn, &[definition]).await?;
+    template_seed_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(definition.code, std::time::Instant::now());
+    Ok(true)
+}
+
+/// Drops the template seed memo (tests, and an operator template edit).
+pub fn reset_notice_template_seed_cache() {
+    template_seed_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 fn confidentiality_str(class: ConfidentialityClass) -> &'static str {
@@ -286,41 +413,46 @@ async fn load_user(conn: &mut PgConnection, id: Uuid) -> Result<Option<UserConta
     }))
 }
 
-async fn load_merchant(
+/// The merchant and its active `MERCHANT_ADMIN` in one statement (a read each before).
+async fn load_merchant_with_admin(
     conn: &mut PgConnection,
     id: Uuid,
-) -> Result<Option<MerchantContact>, WorkerError> {
-    let row = sqlx::query("SELECT id, contact_email, contact_phone FROM merchants WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(notice_error)?;
-    Ok(row.map(|row| MerchantContact {
-        id: row.get("id"),
-        contact_email: row.get("contact_email"),
-        contact_phone: row.get("contact_phone"),
-    }))
-}
-
-async fn load_merchant_admin(
-    conn: &mut PgConnection,
-    merchant_id: Uuid,
-) -> Result<Option<UserContact>, WorkerError> {
+) -> Result<(Option<MerchantContact>, Option<UserContact>), WorkerError> {
     let row = sqlx::query(
-        "SELECT id, email, phone, merchant_id FROM users
-          WHERE merchant_id = $1 AND role = 'MERCHANT_ADMIN' AND status = 'ACTIVE'
-          ORDER BY created_at ASC LIMIT 1",
+        "SELECT m.id AS merchant_id, m.contact_email, m.contact_phone,
+                u.id AS user_id, u.email AS user_email, u.phone AS user_phone,
+                u.merchant_id AS user_merchant_id
+           FROM merchants m
+           LEFT JOIN LATERAL (
+                SELECT id, email, phone, merchant_id FROM users
+                 WHERE merchant_id = m.id AND role = 'MERCHANT_ADMIN' AND status = 'ACTIVE'
+                 ORDER BY created_at ASC LIMIT 1
+           ) u ON TRUE
+          WHERE m.id = $1",
     )
-    .bind(merchant_id)
+    .bind(id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(notice_error)?;
-    Ok(row.map(|row| UserContact {
-        id: row.get("id"),
-        email: row.get("email"),
-        phone: row.get("phone"),
-        merchant_id: row.get("merchant_id"),
-    }))
+    let Some(row) = row else {
+        return Ok((None, None));
+    };
+    let merchant = MerchantContact {
+        id: row.try_get("merchant_id").map_err(notice_error)?,
+        contact_email: row.try_get("contact_email").map_err(notice_error)?,
+        contact_phone: row.try_get("contact_phone").map_err(notice_error)?,
+    };
+    let user_id: Option<Uuid> = row.try_get("user_id").map_err(notice_error)?;
+    let admin = match user_id {
+        Some(id) => Some(UserContact {
+            id,
+            email: row.try_get("user_email").map_err(notice_error)?,
+            phone: row.try_get("user_phone").map_err(notice_error)?,
+            merchant_id: row.try_get("user_merchant_id").map_err(notice_error)?,
+        }),
+        None => None,
+    };
+    Ok((Some(merchant), admin))
 }
 
 /// The event id of one notice row (`notice:<event_key>:<channel>`, capped at
@@ -335,7 +467,7 @@ pub async fn queue_notice(
     conn: &mut PgConnection,
     input: &QueueNoticeInput<'_>,
 ) -> Result<u32, WorkerError> {
-    ensure_notice_templates(conn, &[input.definition]).await?;
+    ensure_notice_templates_cached(conn, input.definition).await?;
     let mut user = match input.user_id {
         Some(id) => load_user(conn, id).await?,
         None => None,
@@ -343,14 +475,15 @@ pub async fn queue_notice(
     let merchant_id = input
         .merchant_id
         .or_else(|| user.as_ref().and_then(|user| user.merchant_id));
-    let merchant = match merchant_id {
-        Some(id) => load_merchant(conn, id).await?,
-        None => None,
+    let (merchant, admin) = match merchant_id {
+        Some(id) => match input.merchant_cache {
+            Some(cache) => cache.contacts(conn, id).await?,
+            None => load_merchant_with_admin(conn, id).await?,
+        },
+        None => (None, None),
     };
     if user.is_none() {
-        if let Some(merchant) = &merchant {
-            user = load_merchant_admin(conn, merchant.id).await?;
-        }
+        user = admin;
     }
     if user.is_none() && merchant.is_none() {
         return Ok(0);
@@ -377,7 +510,7 @@ pub async fn queue_notice(
         });
     let default_channels = [NotificationChannel::InApp, NotificationChannel::Email];
     let channels = input.channels.unwrap_or(&default_channels);
-    let mut created = 0_u32;
+    let mut rows: Vec<Value> = Vec::with_capacity(channels.len());
     for channel in channels {
         let address = match channel {
             NotificationChannel::Email => email.clone(),
@@ -408,32 +541,46 @@ pub async fn queue_notice(
             _ => mask_notice_address(address.as_deref()),
         };
         let event_id = notice_event_id(input.event_key, *channel);
-        let affected = sqlx::query(
-            "INSERT INTO notifications (
-                id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
-                address_masked, address_ciphertext, template_code, channel, lang, payload_json,
-                status, attempts
-             ) VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8::\"NotificationChannel\",
-                       $9::\"NotificationLang\", $10::jsonb, 'QUEUED', 0)
-             ON CONFLICT (event_id) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(&event_id)
-        .bind(user.as_ref().map(|user| user.id))
-        .bind(merchant.as_ref().map(|merchant| merchant.id))
-        .bind(&masked)
-        .bind(&ciphertext)
-        .bind(input.definition.code)
-        .bind(channel.as_str())
-        .bind(input.lang.as_str())
-        .bind(&input.payload)
-        .execute(&mut *conn)
-        .await
-        .map_err(notice_error)?
-        .rows_affected();
-        created += u32::try_from(affected).unwrap_or(0);
+        rows.push(serde_json::json!({
+            "id": Uuid::now_v7().to_string(),
+            "event_id": event_id,
+            "recipient_user_id": user.as_ref().map(|user| user.id.to_string()),
+            "recipient_merchant_id": merchant.as_ref().map(|merchant| merchant.id.to_string()),
+            "address_masked": masked,
+            "address_ciphertext": ciphertext,
+            "template_code": input.definition.code,
+            "channel": channel.as_str(),
+            "lang": input.lang.as_str(),
+            "payload": input.payload,
+        }));
     }
-    Ok(created)
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // One statement for every channel row (an insert per channel before); the rows travel as
+    // JSON through `jsonb_to_recordset` and the conflict clause is unchanged.
+    let created = sqlx::query(
+        "INSERT INTO notifications (
+            id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
+            address_masked, address_ciphertext, template_code, channel, lang, payload_json,
+            status, attempts
+         )
+         SELECT r.id, now(), now(), r.event_id, r.recipient_user_id, r.recipient_merchant_id,
+                r.address_masked, r.address_ciphertext, r.template_code,
+                r.channel::\"NotificationChannel\", r.lang::\"NotificationLang\", r.payload,
+                'QUEUED', 0
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, event_id text, recipient_user_id uuid, recipient_merchant_id uuid,
+                address_masked text, address_ciphertext text, template_code text, channel text,
+                lang text, payload jsonb)
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *conn)
+    .await
+    .map_err(notice_error)?
+    .rows_affected();
+    Ok(u32::try_from(created).unwrap_or(0))
 }
 
 /// One row [`queue_address_notice`] would insert, decided without touching the database.
@@ -516,8 +663,8 @@ pub async fn queue_address_notice(
     conn: &mut PgConnection,
     input: &AddressNoticeInput<'_>,
 ) -> Result<u32, WorkerError> {
-    ensure_notice_templates(conn, &[input.definition]).await?;
-    let mut created = 0_u32;
+    ensure_notice_templates_cached(conn, input.definition).await?;
+    let mut rows: Vec<Value> = Vec::new();
     for target in address_notice_targets(input) {
         let ciphertext = match (target.address, input.cipher) {
             (Some(address), Some(cipher)) => cipher.seal(address, NOTICE_ADDRESS_AAD)?,
@@ -532,30 +679,41 @@ pub async fn queue_address_notice(
             (None, _) => String::new(),
         };
         let event_id = notice_event_id(input.event_key, target.channel);
-        let affected = sqlx::query(
-            "INSERT INTO notifications (
-                id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
-                address_masked, address_ciphertext, template_code, channel, lang, payload_json,
-                status, attempts
-             ) VALUES ($1, now(), now(), $2, NULL, NULL, $3, $4, $5, $6::\"NotificationChannel\",
-                       $7::\"NotificationLang\", $8::jsonb, 'QUEUED', 0)
-             ON CONFLICT (event_id) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(&event_id)
-        .bind(&target.masked)
-        .bind(&ciphertext)
-        .bind(input.definition.code)
-        .bind(target.channel.as_str())
-        .bind(input.lang.as_str())
-        .bind(Value::Object(serde_json::Map::new()))
-        .execute(&mut *conn)
-        .await
-        .map_err(notice_error)?
-        .rows_affected();
-        created += u32::try_from(affected).unwrap_or(0);
+        rows.push(serde_json::json!({
+            "id": Uuid::now_v7().to_string(),
+            "event_id": event_id,
+            "address_masked": target.masked,
+            "address_ciphertext": ciphertext,
+            "template_code": input.definition.code,
+            "channel": target.channel.as_str(),
+            "lang": input.lang.as_str(),
+            "payload": {},
+        }));
     }
-    Ok(created)
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // One statement for every target row (an insert per target before).
+    let created = sqlx::query(
+        "INSERT INTO notifications (
+            id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
+            address_masked, address_ciphertext, template_code, channel, lang, payload_json,
+            status, attempts
+         )
+         SELECT r.id, now(), now(), r.event_id, NULL, NULL, r.address_masked,
+                r.address_ciphertext, r.template_code, r.channel::\"NotificationChannel\",
+                r.lang::\"NotificationLang\", r.payload, 'QUEUED', 0
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, event_id text, address_masked text, address_ciphertext text,
+                template_code text, channel text, lang text, payload jsonb)
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *conn)
+    .await
+    .map_err(notice_error)?
+    .rows_affected();
+    Ok(u32::try_from(created).unwrap_or(0))
 }
 
 fn notice_error(error: sqlx::Error) -> WorkerError {
@@ -565,6 +723,241 @@ fn notice_error(error: sqlx::Error) -> WorkerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cache's contract for its owning workers: one contact read per merchant per tick,
+    /// regardless of how many notices that merchant gets (a KYB batch scans several documents of
+    /// one merchant; the join-request pass can touch the same merchant twice).
+    #[tokio::test]
+    async fn merchant_contact_cache_issues_one_load_per_merchant_per_tick() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = sqlx::PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let suffix = Uuid::now_v7().simple().to_string();
+        let first_id = Uuid::now_v7();
+        let second_id = Uuid::now_v7();
+        let email = format!("loads-{suffix}@example.test");
+        for (merchant_id, name) in [
+            (first_id, format!("Cache Loads One {suffix}")),
+            (second_id, format!("Cache Loads Two {suffix}")),
+        ] {
+            sqlx::query(
+                "INSERT INTO merchants
+                   (id, updated_at, legal_name, trade_name, status, kyb_status, risk_tier,
+                    onboarding_channel, country, contact_email, negative_balance_ceiling)
+                 VALUES ($1, now(), $2, $2, 'ACTIVE', 'VERIFIED', 'STANDARD', 'SELF_SERVICE', 'LY', $3, 0)",
+            )
+            .bind(merchant_id)
+            .bind(name)
+            .bind(&email)
+            .execute(&pool)
+            .await
+            .expect("insert merchant");
+        }
+        let mut conn = pool.acquire().await.expect("connection");
+        let cache = MerchantContactCache::new();
+        let first = cache.contacts(&mut conn, first_id).await.expect("first");
+        let first_again = cache
+            .contacts(&mut conn, first_id)
+            .await
+            .expect("first again");
+        assert_eq!(first, first_again, "the second notice reuses the entry");
+        assert_eq!(cache.loads(), 1, "one read for two notices of one merchant");
+        let direct = load_merchant_with_admin(&mut conn, first_id)
+            .await
+            .expect("direct");
+        assert_eq!(first, direct, "the cached record equals the direct load");
+        let second = cache.contacts(&mut conn, second_id).await.expect("second");
+        assert_eq!(cache.loads(), 2, "another merchant is its own read");
+        assert_ne!(first, second, "each merchant keeps its own record");
+        cache.contacts(&mut conn, first_id).await.expect("hit");
+        assert_eq!(cache.loads(), 2, "a repeat still does not read");
+        cache.clear();
+        cache.contacts(&mut conn, first_id).await.expect("new tick");
+        assert_eq!(cache.loads(), 3, "a tick boundary reads again");
+        for merchant_id in [first_id, second_id] {
+            let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+                .bind(merchant_id)
+                .execute(&mut *conn)
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn merchant_contacts_cache_matches_the_direct_load_and_requeue_is_idempotent() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = sqlx::PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let suffix = Uuid::now_v7().simple().to_string();
+        let merchant_id = Uuid::now_v7();
+        let user_id = Uuid::now_v7();
+        let email = format!("cache-{suffix}@example.test");
+        let event_key = format!("cachetest-{suffix}");
+        let event_pattern = format!("notice:{event_key}:%");
+        sqlx::query(
+            "INSERT INTO merchants
+               (id, updated_at, legal_name, trade_name, status, kyb_status, risk_tier,
+                onboarding_channel, country, contact_email, negative_balance_ceiling)
+             VALUES ($1, now(), $2, $2, 'ACTIVE', 'VERIFIED', 'STANDARD', 'SELF_SERVICE', 'LY', $3, 0)",
+        )
+        .bind(merchant_id)
+        .bind(format!("Cache Fixture {suffix}"))
+        .bind(&email)
+        .execute(&pool)
+        .await
+        .expect("insert merchant");
+        sqlx::query(
+            "INSERT INTO users (id, updated_at, email, role, authorities_map, status, merchant_id)
+             VALUES ($1, now(), $2, 'MERCHANT_ADMIN', '[]'::jsonb, 'ACTIVE', $3)",
+        )
+        .bind(user_id)
+        .bind(&email)
+        .bind(merchant_id)
+        .execute(&pool)
+        .await
+        .expect("insert merchant admin");
+        let cache = MerchantContactCache::new();
+        let definition = crate::compliance_workers::notify::commission_receivable_due_notice();
+        let mut conn = pool.acquire().await.expect("connection");
+        let input = QueueNoticeInput {
+            definition: &definition,
+            event_key: &event_key,
+            payload: serde_json::json!({ "receivable": "1.0000" }),
+            user_id: None,
+            merchant_id: Some(merchant_id),
+            channels: None,
+            lang: NotificationLang::En,
+            cipher: None,
+            merchant_cache: Some(&cache),
+        };
+        let created = queue_notice(&mut conn, &input).await.expect("queue once");
+        assert!(created >= 1, "the in-app row is queued");
+        let again = queue_notice(&mut conn, &input).await.expect("queue twice");
+        assert_eq!(again, 0, "the event id makes a repeat a no-op");
+        let direct = load_merchant_with_admin(&mut conn, merchant_id)
+            .await
+            .expect("direct contacts");
+        let cached = cache
+            .contacts(&mut conn, merchant_id)
+            .await
+            .expect("cached contacts");
+        let cached_again = cache
+            .contacts(&mut conn, merchant_id)
+            .await
+            .expect("cached contacts again");
+        assert_eq!(direct, cached, "cached equals the direct load");
+        assert_eq!(cached, cached_again, "a warm entry is stable");
+        // A deleted admin stays visible to a warm tick cache and disappears after a clear.
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user_id)
+            .execute(&mut *conn)
+            .await
+            .expect("delete admin");
+        let warm = cache
+            .contacts(&mut conn, merchant_id)
+            .await
+            .expect("warm contacts");
+        assert_eq!(warm, cached, "the tick keeps the contact it already read");
+        cache.clear();
+        let cold = cache
+            .contacts(&mut conn, merchant_id)
+            .await
+            .expect("cold contacts");
+        assert!(cold.1.is_none(), "after a clear the deleted admin is gone");
+        let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+            .bind(&event_pattern)
+            .execute(&mut *conn)
+            .await;
+        let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+            .bind(merchant_id)
+            .execute(&mut *conn)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn template_seeds_are_memoised_and_reset() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = sqlx::PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        // A unique code keeps the process-wide memo away from the shared definitions.
+        let code: &'static str =
+            Box::leak(format!("TEST_MEMO_{}", Uuid::now_v7().simple()).into_boxed_str());
+        let definition = bilingual_notice(
+            code,
+            ConfidentialityClass::Internal,
+            ("Subject", "Body"),
+            ("موضوع", "نص"),
+        );
+        reset_notice_template_seed_cache();
+        let Ok(mut conn) = pool.acquire().await else {
+            return;
+        };
+        async fn count(conn: &mut sqlx::PgConnection, code: &str) -> Result<i64, sqlx::Error> {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*)::bigint FROM notification_templates WHERE code = $1",
+            )
+            .bind(code)
+            .fetch_one(conn)
+            .await
+        }
+        assert!(
+            ensure_notice_templates_cached(&mut conn, &definition)
+                .await
+                .expect("cold seed"),
+            "the first call seeds"
+        );
+        assert_eq!(count(&mut conn, code).await.expect("rows"), 4);
+        assert!(
+            !ensure_notice_templates_cached(&mut conn, &definition)
+                .await
+                .expect("warm memo"),
+            "the second call reuses the memo"
+        );
+        // Removing the rows does not make the memo re-seed before the TTL.
+        sqlx::query("DELETE FROM notification_templates WHERE code = $1")
+            .bind(code)
+            .execute(&mut *conn)
+            .await
+            .expect("delete templates");
+        assert!(
+            !ensure_notice_templates_cached(&mut conn, &definition)
+                .await
+                .expect("warm memo after delete"),
+            "a warm memo skips the seed"
+        );
+        assert_eq!(count(&mut conn, code).await.expect("rows"), 0);
+        // A reset seeds again (operator template edit or a new process).
+        reset_notice_template_seed_cache();
+        assert!(
+            ensure_notice_templates_cached(&mut conn, &definition)
+                .await
+                .expect("seed after reset"),
+            "a reset seeds again"
+        );
+        assert_eq!(count(&mut conn, code).await.expect("rows"), 4);
+        let _ = sqlx::query("DELETE FROM notification_templates WHERE code = $1")
+            .bind(code)
+            .execute(&mut *conn)
+            .await;
+        reset_notice_template_seed_cache();
+    }
 
     #[test]
     fn masked_addresses_never_contain_the_full_local_part() {

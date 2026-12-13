@@ -233,25 +233,52 @@ pub fn merchants_summary<'a>(
 
 async fn load_summary(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
-    let groups = sqlx::query(
-        "SELECT status::text AS status, count(*)::bigint AS count
-           FROM merchants GROUP BY status",
+    // One statement for the merchant status distribution and the three portfolio counters;
+    // `total` is the sum of the status groups, so no separate count query is needed and the
+    // counters are still reported when there are no merchants.
+    let rows = sqlx::query(
+        "SELECT 'status' AS kind, status::text AS label, count(*)::bigint AS count
+           FROM merchants GROUP BY status
+         UNION ALL
+         SELECT 'attempts', NULL, (SELECT count(*)::bigint FROM payment_attempts)
+         UNION ALL
+         SELECT 'cashouts', NULL,
+                (SELECT count(*)::bigint FROM cashout_requests
+                  WHERE state IN ('PENDING','PROCESSING'))
+         UNION ALL
+         SELECT 'disputes', NULL,
+                (SELECT count(*)::bigint FROM disputes
+                  WHERE status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED'))",
     )
     .fetch_all(pool)
     .await
     .map_err(support::sqlx_error)?;
-    let mut status = Vec::with_capacity(groups.len());
-    // `total` is the sum of the status groups, so no separate count query is needed.
+    let mut status = Vec::new();
     let mut total = 0i64;
-    for row in &groups {
+    let mut attempts = 0_i64;
+    let mut cashouts = 0_i64;
+    let mut disputes = 0_i64;
+    for row in &rows {
         let count: i64 = row.try_get("count").map_err(support::sqlx_error)?;
-        total += count;
-        status.push((
-            row.try_get::<String, _>("status")
-                .map_err(support::sqlx_error)?,
-            count,
-        ));
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(support::sqlx_error)?
+            .as_str()
+        {
+            "attempts" => attempts = count,
+            "cashouts" => cashouts = count,
+            "disputes" => disputes = count,
+            _ => {
+                total += count;
+                status.push((
+                    row.try_get::<String, _>("label")
+                        .map_err(support::sqlx_error)?,
+                    count,
+                ));
+            }
+        }
     }
+    status.sort_by(|left, right| left.0.cmp(&right.0));
     let wallets = support::safe_query(format!(
         "SELECT {WALLET_COLUMNS} FROM wallets w ORDER BY w.created_at DESC"
     ))
@@ -294,21 +321,6 @@ async fn load_summary(state: &AppState) -> Result<Value, ApiError> {
             Value::String(money(Some(current + value))),
         );
     }
-    // One statement for the three portfolio counters.
-    let counts = sqlx::query(
-        "SELECT
-            (SELECT count(*)::bigint FROM payment_attempts) AS attempts,
-            (SELECT count(*)::bigint FROM cashout_requests
-              WHERE state IN ('PENDING','PROCESSING')) AS cashouts,
-            (SELECT count(*)::bigint FROM disputes
-              WHERE status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED')) AS disputes",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
-    let attempts: i64 = counts.try_get("attempts").map_err(support::sqlx_error)?;
-    let cashouts: i64 = counts.try_get("cashouts").map_err(support::sqlx_error)?;
-    let disputes: i64 = counts.try_get("disputes").map_err(support::sqlx_error)?;
     let fake_accounts = ControlClient::from_env()
         .accounts(&[])
         .await
@@ -371,7 +383,7 @@ async fn load_merchants(state: &AppState, request: &HttpRequest) -> Result<Value
         .with("createdAt", "m.created_at", ColumnKind::Timestamp);
     let built = build_list(request, &spec, &columns)?;
     let pool = &state.pools.main;
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "merchants m",
         &[
             "m.id",
@@ -389,9 +401,16 @@ async fn load_merchants(state: &AppState, request: &HttpRequest) -> Result<Value
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let total = count_unless_skipped(&built, "merchants m", pool)
-        .await
-        .map_err(support::filter_error)?;
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, "merchants m", pool)
+            .await
+            .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut ids = Vec::with_capacity(rows.len());
     let mut counts: Vec<(Uuid, String, String, Option<String>, String)> =
@@ -932,16 +951,23 @@ async fn load_audits(state: &AppState, request: &HttpRequest) -> Result<Value, A
         .with("createdAt", "created_at", ColumnKind::Timestamp);
     let built = build_list(request, &spec, &columns)?;
     let pool = &state.pools.main;
-    let sql = built.select_sql("sandbox_sync_audits", &[AUDIT_COLUMNS]);
+    let sql = built.select_sql_with_total("sandbox_sync_audits", &[AUDIT_COLUMNS]);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(support::sqlx_error)?;
     let out = ordered_rows(&rows, AUDIT_FIELDS)?;
-    let total = count_unless_skipped(&built, "sandbox_sync_audits", pool)
-        .await
-        .map_err(support::filter_error)?;
+    let page_total = support::page_total(&rows)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, "sandbox_sync_audits", pool)
+            .await
+            .map_err(support::filter_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let source_rows = cursor_rows(
         built.keyset.as_ref(),
         &rows,

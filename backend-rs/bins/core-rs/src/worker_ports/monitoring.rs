@@ -1558,6 +1558,7 @@ impl CommunicationAlertCheck {
                     channels: Some(channels.as_slice()),
                     lang: NotificationLang::En,
                     cipher: Some(self.cipher.as_ref()),
+                    merchant_cache: None,
                 },
             )
             .await

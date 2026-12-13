@@ -43,47 +43,23 @@ fn secret_fields(key: &str) -> &'static [&'static str] {
 /// `listPlatformSettingsForApi`: every version, ordered `key ASC, version DESC`, with the known
 /// secret fields masked when that exact version has a sealed value.
 async fn list_platform_settings_for_api(pool: &sqlx::PgPool) -> Result<Vec<Value>, ApiError> {
+    // One statement for every settings version and its sealed secret field names (per key and
+    // version); the list used to run a second `platform_setting_secrets` query.
     let rows = sqlx::query(
-        "SELECT id, created_at, updated_at, key, scope, value_json, version, source,
-                effective_from, approval_request_id
-           FROM platform_settings
-          ORDER BY key ASC, version DESC",
+        "SELECT p.id, p.created_at, p.updated_at, p.key, p.scope, p.value_json, p.version,
+                p.source, p.effective_from, p.approval_request_id,
+                COALESCE(s.fields, ARRAY[]::text[]) AS secret_fields
+           FROM platform_settings p
+           LEFT JOIN LATERAL (
+             SELECT array_agg(x.field ORDER BY x.field) AS fields
+               FROM platform_setting_secrets x
+              WHERE x.scope = 'PLATFORM' AND x.key = p.key AND x.version = p.version
+           ) s ON TRUE
+          ORDER BY p.key ASC, p.version DESC",
     )
     .fetch_all(pool)
     .await
     .map_err(crate::routes::common::database_error)?;
-
-    let secret_rows = sqlx::query(
-        "SELECT key, scope, version, field
-           FROM platform_setting_secrets
-          WHERE scope = 'PLATFORM'
-          ORDER BY version DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let mut secrets: BTreeMap<(String, String, i32), BTreeSet<String>> = BTreeMap::new();
-    for row in &secret_rows {
-        let key: String = row
-            .try_get("key")
-            .map_err(crate::routes::common::database_error)?;
-        if secret_fields(&key).is_empty() {
-            continue;
-        }
-        let scope: String = row
-            .try_get("scope")
-            .map_err(crate::routes::common::database_error)?;
-        let version: i32 = row
-            .try_get("version")
-            .map_err(crate::routes::common::database_error)?;
-        let field: String = row
-            .try_get("field")
-            .map_err(crate::routes::common::database_error)?;
-        secrets
-            .entry((key, scope, version))
-            .or_default()
-            .insert(field);
-    }
 
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -108,9 +84,12 @@ async fn list_platform_settings_for_api(pool: &sqlx::PgPool) -> Result<Vec<Value
         let version: i32 = row
             .try_get("version")
             .map_err(crate::routes::common::database_error)?;
-        if let Some(fields) = secrets.get(&(key.clone(), scope.clone(), version)) {
+        let fields: Vec<String> = row
+            .try_get("secret_fields")
+            .map_err(crate::routes::common::database_error)?;
+        if !secret_fields(&key).is_empty() {
             if let Value::Object(object) = &mut value_json {
-                for field in fields {
+                for field in &fields {
                     object.insert(field.clone(), Value::String(SECRET_MASK.to_owned()));
                 }
             }
@@ -293,16 +272,25 @@ async fn load_communication_rows(pool: &sqlx::PgPool) -> Result<CommunicationRow
         COMMUNICATION_POLICY.to_owned(),
         AUTH_GOOGLE.to_owned(),
     ];
+    // One statement for the latest communication settings and the sealed field names of each
+    // version; the helper used to run a second `platform_setting_secrets` query.
     let rows = sqlx::query(
-        "SELECT key, version, value_json, source
-           FROM platform_settings
-          WHERE scope = 'PLATFORM' AND key = ANY($1::text[])
-          ORDER BY key ASC, version DESC",
+        "SELECT p.key, p.version, p.value_json, p.source,
+                COALESCE(s.fields, ARRAY[]::text[]) AS secret_fields
+           FROM platform_settings p
+           LEFT JOIN LATERAL (
+             SELECT array_agg(x.field ORDER BY x.field) AS fields
+               FROM platform_setting_secrets x
+              WHERE x.scope = 'PLATFORM' AND x.key = p.key AND x.version = p.version
+           ) s ON TRUE
+          WHERE p.scope = 'PLATFORM' AND p.key = ANY($1::text[])
+          ORDER BY p.key ASC, p.version DESC",
     )
     .bind(&keys)
     .fetch_all(pool)
     .await
     .map_err(crate::routes::common::database_error)?;
+    let mut secrets: BTreeMap<(String, i32), BTreeSet<String>> = BTreeMap::new();
     let mut latest: BTreeMap<String, (i32, Value, String)> = BTreeMap::new();
     for row in &rows {
         let key: String = row
@@ -320,31 +308,14 @@ async fn load_communication_rows(pool: &sqlx::PgPool) -> Result<CommunicationRow
         let source: String = row
             .try_get("source")
             .map_err(crate::routes::common::database_error)?;
+        let fields: Vec<String> = row
+            .try_get("secret_fields")
+            .map_err(crate::routes::common::database_error)?;
+        secrets
+            .entry((key.clone(), version))
+            .or_default()
+            .extend(fields);
         latest.insert(key, (version, value_json, source));
-    }
-
-    let secret_rows = sqlx::query(
-        "SELECT key, version, field
-           FROM platform_setting_secrets
-          WHERE scope = 'PLATFORM' AND key = ANY($1::text[])
-          ORDER BY version DESC",
-    )
-    .bind(&keys)
-    .fetch_all(pool)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let mut secrets: BTreeMap<(String, i32), BTreeSet<String>> = BTreeMap::new();
-    for row in &secret_rows {
-        let key: String = row
-            .try_get("key")
-            .map_err(crate::routes::common::database_error)?;
-        let version: i32 = row
-            .try_get("version")
-            .map_err(crate::routes::common::database_error)?;
-        let field: String = row
-            .try_get("field")
-            .map_err(crate::routes::common::database_error)?;
-        secrets.entry((key, version)).or_default().insert(field);
     }
 
     let view = |key: &str| -> Option<SettingView> {

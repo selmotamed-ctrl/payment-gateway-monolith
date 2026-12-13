@@ -50,7 +50,7 @@ mod gateways;
 mod inquiries;
 mod pricing;
 mod rails;
-mod route_health;
+pub(crate) mod route_health;
 mod versions;
 
 use std::collections::BTreeMap;

@@ -46,7 +46,7 @@ use crate::cases::{write_system_audit, SystemAudit};
 use crate::notices::{queue_notice, NoticeAddressCipher, QueueNoticeInput};
 use crate::runtime::{Worker, WorkerContext, WorkerError, WorkerOutcome};
 
-use super::common::{sanitize_error_message, staff_by_role};
+use super::common::sanitize_error_message;
 use super::notify::regulatory_report_drafted_notice;
 use super::regulatory_payloads::{
     build_annual_aml_return, build_large_transaction_batch, build_monthly_payment_return,
@@ -291,6 +291,8 @@ pub struct RegulatoryReportWorker {
     /// The `jurisdictions`/`business_calendar` registry (`F2.3`): its holidays and business
     /// weekdays are merged with the `calendar.holidays` platform setting.
     policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
+    /// Staff recipients by role list for one tick (one lookup per drafted report otherwise).
+    staff_cache: crate::lifecycle_workers::TickStaffCache,
 }
 
 impl RegulatoryReportWorker {
@@ -308,6 +310,7 @@ impl RegulatoryReportWorker {
             generator,
             notice_cipher,
             policy: None,
+            staff_cache: crate::lifecycle_workers::TickStaffCache::new(),
         }
     }
 
@@ -322,6 +325,7 @@ impl RegulatoryReportWorker {
     }
 
     pub async fn tick_once(&self) -> Result<RegulatoryReportSummary, WorkerError> {
+        self.staff_cache.clear();
         let Some(cipher) = self.cipher.as_ref() else {
             return Err(WorkerError::Failed(
                 "RegulatoryReportWorker: report payload cipher is not configured".to_owned(),
@@ -660,7 +664,10 @@ impl RegulatoryReportWorker {
             ),
         )
         .await?;
-        let recipients = staff_by_role(&mut tx, &REPORT_DRAFT_ROLES, &[], 20).await?;
+        let recipients = self
+            .staff_cache
+            .get(&mut tx, &REPORT_DRAFT_ROLES, &[])
+            .await?;
         let definition = regulatory_report_drafted_notice();
         for user_id in recipients {
             let event_key = format!("report-drafted:{report_id}:{user_id}");
@@ -679,6 +686,7 @@ impl RegulatoryReportWorker {
                     channels: None,
                     lang: NotificationLang::En,
                     cipher: self.notice_cipher.as_deref(),
+                    merchant_cache: None,
                 },
             )
             .await?;

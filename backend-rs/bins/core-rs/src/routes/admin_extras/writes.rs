@@ -1618,58 +1618,53 @@ pub fn maintenance<'a>(
     })
 }
 
-async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
-    let now = Utc::now();
-    let candidates = sqlx::query(
-        "SELECT id, bucket::text AS bucket, storage_key, status::text AS status, legal_hold,
-                gc_claim_token, staging_expires_at, gc_eligible_at, retain_until
+/// The GC candidate page. Objects with an unreleased lock are excluded in the page statement,
+/// so the loop does not issue a lock-count query per candidate (the locked in-transaction
+/// re-read still guards a lock taken between the page and the purge).
+/// The claim decision read: locks the object row and returns its state plus the active-lock count.
+const GC_CLAIM_READ_SQL: &str =
+    "SELECT status::text AS status, legal_hold, gc_claim_token, staging_expires_at,
+            gc_eligible_at, retain_until,
+            (SELECT count(*) FROM storage_object_locks l
+              WHERE l.object_id = storage_objects.id AND l.released_at IS NULL) AS locks
+       FROM storage_objects WHERE id = $1 FOR UPDATE";
+
+const GC_CANDIDATE_SQL: &str =
+    "SELECT id, bucket::text AS bucket, storage_key, status::text AS status,
+                legal_hold, gc_claim_token, staging_expires_at, gc_eligible_at, retain_until
            FROM storage_objects
           WHERE legal_hold = false AND gc_claim_token IS NULL
+            AND NOT EXISTS (SELECT 1 FROM storage_object_locks l
+                             WHERE l.object_id = storage_objects.id AND l.released_at IS NULL)
             AND ((status IN ('STAGING'::\"StorageObjectStatus\",
                              'QUARANTINE_PENDING_AV'::\"StorageObjectStatus\",
                              'QUARANTINE_REJECTED'::\"StorageObjectStatus\")
                   AND staging_expires_at <= $1)
                  OR (status = 'ACTIVE'::\"StorageObjectStatus\" AND gc_eligible_at <= $1
                      AND (retain_until IS NULL OR retain_until <= $1)))
-          LIMIT 100",
-    )
-    .bind(now)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(database_error)?;
+          LIMIT 100";
+
+async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
+    let now = Utc::now();
+    let candidates = sqlx::query(GC_CANDIDATE_SQL)
+        .bind(now)
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(database_error)?;
     let mut purged: Vec<String> = Vec::new();
     for candidate in &candidates {
         let id: Uuid = candidate.try_get("id").map_err(database_error)?;
         let bucket: String = candidate.try_get("bucket").map_err(database_error)?;
         let storage_key: String = candidate.try_get("storage_key").map_err(database_error)?;
-        let locks: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM storage_object_locks WHERE object_id = $1 AND released_at IS NULL",
-        )
-        .bind(id)
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-        if locks > 0 {
-            continue;
-        }
         let claim = Uuid::new_v4();
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;
-        let _ = sqlx::query("SELECT id FROM storage_objects WHERE id = $1 FOR UPDATE")
+        // One statement locks the object row and returns the state the claim decision needs
+        // (a `SELECT … FOR UPDATE` followed by a plain re-read before).
+        let current = sqlx::query(GC_CLAIM_READ_SQL)
             .bind(id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(database_error)?;
-        let current = sqlx::query(
-            "SELECT status::text AS status, legal_hold, gc_claim_token, staging_expires_at,
-                    gc_eligible_at, retain_until,
-                    (SELECT count(*) FROM storage_object_locks l
-                      WHERE l.object_id = storage_objects.id AND l.released_at IS NULL) AS locks
-               FROM storage_objects WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(database_error)?;
         let Some(current) = current else {
             continue;
         };
@@ -1796,27 +1791,14 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
                 Ok(files) => files,
                 Err(error) => return Err(storage_error("sweep", &error.to_string())),
             };
+            // One look-up per tier instead of one query per file: the registered keys and their
+            // statuses are compared in memory (`get` misses are orphans, as are PURGED rows).
+            let known = known_blob_keys(state, name).await?;
             for file in files {
                 if file.mtime_ms > min_age_cutoff {
                     continue;
                 }
-                let row = sqlx::query(
-                    "SELECT id, status::text AS status FROM storage_objects
-                      WHERE bucket = $1::\"StorageBucketTier\" AND storage_key = $2",
-                )
-                .bind(name)
-                .bind(&file.rel_path)
-                .fetch_optional(&state.pools.main)
-                .await
-                .map_err(database_error)?;
-                let orphan = match &row {
-                    None => true,
-                    Some(row) => {
-                        let status: String = row.try_get("status").map_err(database_error)?;
-                        status == "PURGED"
-                    }
-                };
-                if !orphan {
+                if !is_orphan_blob(&known, &file.rel_path) {
                     continue;
                 }
                 if store
@@ -1845,6 +1827,34 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
         result.insert("orphanSweepSkipped".to_owned(), Value::Bool(true));
     }
     Ok(Value::Object(result))
+}
+
+/// The registered storage keys of one bucket with their statuses.
+async fn known_blob_keys(
+    state: &AppState,
+    bucket: &str,
+) -> Result<std::collections::HashMap<String, String>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT storage_key, status::text AS status FROM storage_objects
+          WHERE bucket = $1::\"StorageBucketTier\"",
+    )
+    .bind(bucket)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    let mut known = std::collections::HashMap::with_capacity(rows.len());
+    for row in &rows {
+        known.insert(
+            row.try_get("storage_key").map_err(database_error)?,
+            row.try_get("status").map_err(database_error)?,
+        );
+    }
+    Ok(known)
+}
+
+/// A blob is an orphan when no row registers it or its row is `PURGED`.
+fn is_orphan_blob(known: &std::collections::HashMap<String, String>, key: &str) -> bool {
+    known.get(key).is_none_or(|status| status == "PURGED")
 }
 
 fn object_crypto_metadata(row: &PgRow) -> Result<ObjectCryptoMetadata, String> {
@@ -2368,5 +2378,148 @@ mod tests {
         );
         assert!(MAINTENANCE_JOBS.contains(&"scrub"));
         assert!(!MAINTENANCE_JOBS.contains(&"delete-everything"));
+    }
+
+    #[test]
+    fn orphan_blobs_are_unregistered_or_purged_keys() {
+        let mut known = std::collections::HashMap::new();
+        known.insert("hot/live.bin".to_owned(), "ACTIVE".to_owned());
+        known.insert("hot/gone.bin".to_owned(), "PURGED".to_owned());
+        known.insert(
+            "hot/quarantined.bin".to_owned(),
+            "QUARANTINE_REJECTED".to_owned(),
+        );
+        assert!(!is_orphan_blob(&known, "hot/live.bin"));
+        assert!(!is_orphan_blob(&known, "hot/quarantined.bin"));
+        assert!(
+            is_orphan_blob(&known, "hot/gone.bin"),
+            "a purged row is an orphan"
+        );
+        assert!(
+            is_orphan_blob(&known, "hot/unknown.bin"),
+            "an unregistered key is an orphan"
+        );
+    }
+
+    #[tokio::test]
+    async fn gc_candidates_exclude_objects_with_an_unreleased_lock() {
+        let Ok(url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let Ok(pool) = sqlx::PgPool::connect(&url).await else {
+            return;
+        };
+        // A rolled-back transaction: two existing objects are made collectable, one of them gets
+        // an unreleased lock, and the candidate page must return only the unlocked one.
+        let mut tx = pool.begin().await.expect("gc tx");
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM storage_objects s
+              WHERE s.status = 'ACTIVE' AND s.legal_hold = false AND s.gc_claim_token IS NULL
+                AND s.retain_until IS NULL
+                AND NOT EXISTS (SELECT 1 FROM storage_object_locks l
+                                 WHERE l.object_id = s.id AND l.released_at IS NULL)
+              ORDER BY s.created_at LIMIT 2",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .expect("objects");
+        let Some((locked, unlocked)) = ids.split_first() else {
+            tx.rollback().await.ok();
+            return;
+        };
+        let unlocked = unlocked.first().copied().unwrap_or_default();
+        assert_ne!(*locked, unlocked, "two distinct objects");
+        for id in [*locked, unlocked] {
+            sqlx::query(
+                "UPDATE storage_objects SET gc_eligible_at = now() - interval '1 hour'
+                  WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .expect("make collectable");
+        }
+        sqlx::query(
+            "INSERT INTO storage_object_locks
+                (object_id, holder_type, holder_id, acquired_by_actor_id, acquired_reason)
+             VALUES ($1, 'TEST_CLEANUP', 'gc-candidate-test', 'test', 'gc candidate exclusion')",
+        )
+        .bind(locked)
+        .execute(&mut *tx)
+        .await
+        .expect("lock the first object");
+        let candidates: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM (SELECT id FROM storage_objects
+               WHERE legal_hold = false AND gc_claim_token IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM storage_object_locks l
+                                  WHERE l.object_id = storage_objects.id AND l.released_at IS NULL)
+                 AND ((status IN ('STAGING'::\"StorageObjectStatus\",
+                                  'QUARANTINE_PENDING_AV'::\"StorageObjectStatus\",
+                                  'QUARANTINE_REJECTED'::\"StorageObjectStatus\")
+                       AND staging_expires_at <= now())
+                      OR (status = 'ACTIVE'::\"StorageObjectStatus\" AND gc_eligible_at <= now()
+                          AND (retain_until IS NULL OR retain_until <= now())))) page",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .expect("candidate page");
+        assert!(
+            !candidates.contains(locked),
+            "locked object is not a candidate"
+        );
+        assert!(
+            candidates.contains(&unlocked),
+            "unlocked object is a candidate"
+        );
+        tx.rollback().await.expect("gc rollback");
+    }
+
+    #[tokio::test]
+    async fn gc_claim_read_locks_the_row_and_reports_locks() {
+        let Ok(url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let Ok(pool) = sqlx::PgPool::connect(&url).await else {
+            return;
+        };
+        let Some(id): Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM storage_objects ORDER BY created_at LIMIT 1")
+                .fetch_optional(&pool)
+                .await
+                .expect("object")
+        else {
+            return;
+        };
+        let mut tx = pool.begin().await.expect("gc tx");
+        let row = sqlx::query(GC_CLAIM_READ_SQL)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("claim read");
+        let locks: i64 = row.try_get("locks").expect("locks");
+        let direct: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM storage_object_locks
+              WHERE object_id = $1 AND released_at IS NULL",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .expect("direct locks");
+        assert_eq!(
+            locks, direct,
+            "the claim read reports the active-lock count"
+        );
+        // The read locks the row: a concurrent NOWAIT lock attempt fails.
+        let mut other = pool.acquire().await.expect("second connection");
+        let blocked = sqlx::query("SELECT 1 FROM storage_objects WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(id)
+            .fetch_optional(&mut *other)
+            .await;
+        assert!(
+            blocked.is_err(),
+            "the claim read must lock the object row it reads"
+        );
+        drop(other);
+        tx.rollback().await.expect("gc rollback");
     }
 }

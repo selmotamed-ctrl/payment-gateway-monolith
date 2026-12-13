@@ -59,10 +59,6 @@ const LOCK_SELECT: &str = "id, object_id, holder_type, holder_id, retention_floo
     acquired_by_actor_id, acquired_reason, acquired_at, released_at, released_by_actor_id,
     release_reason";
 
-const ACCESS_LOG_SELECT: &str = "id, object_id, actor_type, actor_id, action, allowed,
-    denial_reason, holder_type, holder_id, ip_address, request_id, bytes_served::text AS bytes_served,
-    occurred_at";
-
 /// The documented `UnavailableBlobStore.healthCheck()` result (TS `blobStore.ts:488-496`).
 fn unavailable_health(detail: &str) -> Value {
     json!({
@@ -375,80 +371,85 @@ fn access_log_row(row: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
 
 /// `GET /internal/admin/object-storage/summary`.
 pub async fn summary(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
-    let status_rows = sqlx::query(
-        "SELECT status::text AS status, count(*)::bigint AS count
-           FROM storage_objects GROUP BY status ORDER BY status",
+    // One statement for the status distribution, the namespace roll-up and the six storage
+    // scalars; they were three sequential queries (and five scalars before the earlier batch).
+    let rows = sqlx::query(
+        "SELECT 'status' AS kind, status::text AS label, count(*)::bigint AS count,
+                NULL::text AS bytes, NULL::jsonb AS payload
+           FROM storage_objects GROUP BY status
+         UNION ALL
+         SELECT 'namespace', namespace::text, count(*)::bigint,
+                COALESCE(sum(byte_size), 0)::text, NULL::jsonb
+           FROM storage_objects GROUP BY namespace
+         UNION ALL
+         SELECT 'scalars', NULL, NULL, NULL,
+                jsonb_build_object(
+                    'active_locks', (SELECT count(*)::bigint FROM storage_object_locks
+                                      WHERE released_at IS NULL),
+                    'legal_holds', (SELECT count(*)::bigint FROM storage_objects
+                                     WHERE legal_hold),
+                    'quarantine_pending', (SELECT count(*)::bigint FROM storage_objects
+                                            WHERE status = 'QUARANTINE_PENDING_AV'),
+                    'scrub_errors', (SELECT COALESCE(sum(scrub_error_count), 0)::bigint
+                                      FROM storage_objects
+                                      WHERE status = 'ACTIVE' AND scrub_error_count > 0),
+                    'scrub_objects', (SELECT count(*)::bigint FROM storage_objects
+                                       WHERE status = 'ACTIVE' AND scrub_error_count > 0),
+                    'total_objects', (SELECT count(*)::bigint FROM storage_objects))",
     )
     .fetch_all(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
     let mut counts_by_status: Map<String, Value> = Map::new();
-    for row in &status_rows {
-        let status: String = row
-            .try_get("status")
-            .map_err(crate::routes::common::database_error)?;
-        let count: i64 = row
-            .try_get("count")
-            .map_err(crate::routes::common::database_error)?;
+    let mut status_entries: Vec<(String, i64)> = Vec::new();
+    let mut namespace_entries: Vec<(String, i64, String)> = Vec::new();
+    let mut scalars = Map::new();
+    for row in &rows {
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(crate::routes::common::database_error)?
+            .as_str()
+        {
+            "namespace" => namespace_entries.push((
+                row.try_get("label")
+                    .map_err(crate::routes::common::database_error)?,
+                row.try_get("count")
+                    .map_err(crate::routes::common::database_error)?,
+                row.try_get("bytes")
+                    .map_err(crate::routes::common::database_error)?,
+            )),
+            "scalars" => {
+                scalars = row
+                    .try_get::<Option<Value>, _>("payload")
+                    .map_err(crate::routes::common::database_error)?
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
+            }
+            _ => status_entries.push((
+                row.try_get("label")
+                    .map_err(crate::routes::common::database_error)?,
+                row.try_get("count")
+                    .map_err(crate::routes::common::database_error)?,
+            )),
+        }
+    }
+    status_entries.sort_by(|left, right| left.0.cmp(&right.0));
+    for (status, count) in status_entries {
         counts_by_status.insert(status, json!(count));
     }
-    let namespace_rows = sqlx::query(
-        "SELECT namespace::text AS namespace, count(*)::bigint AS objects,
-                COALESCE(sum(byte_size), 0)::text AS bytes
-           FROM storage_objects GROUP BY namespace ORDER BY namespace",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
+    namespace_entries.sort_by(|left, right| left.0.cmp(&right.0));
     let mut bytes_by_namespace: Map<String, Value> = Map::new();
-    for row in &namespace_rows {
-        let namespace: String = row
-            .try_get("namespace")
-            .map_err(crate::routes::common::database_error)?;
-        let objects: i64 = row
-            .try_get("objects")
-            .map_err(crate::routes::common::database_error)?;
-        let bytes: String = row
-            .try_get("bytes")
-            .map_err(crate::routes::common::database_error)?;
+    for (namespace, objects, bytes) in namespace_entries {
         bytes_by_namespace.insert(namespace, json!({ "objects": objects, "bytes": bytes }));
     }
-    // One statement for the five independent storage scalars (active locks, legal holds,
-    // quarantine backlog, scrub errors and total objects); they were five sequential queries.
-    let scalars = sqlx::query(
-        "SELECT
-            (SELECT count(*)::bigint FROM storage_object_locks WHERE released_at IS NULL)
-                AS active_locks,
-            (SELECT count(*)::bigint FROM storage_objects WHERE legal_hold) AS legal_holds,
-            (SELECT count(*)::bigint FROM storage_objects
-              WHERE status = 'QUARANTINE_PENDING_AV') AS quarantine_pending,
-            (SELECT COALESCE(sum(scrub_error_count), 0)::bigint FROM storage_objects
-              WHERE status = 'ACTIVE' AND scrub_error_count > 0) AS scrub_errors,
-            (SELECT count(*)::bigint FROM storage_objects
-              WHERE status = 'ACTIVE' AND scrub_error_count > 0) AS scrub_objects,
-            (SELECT count(*)::bigint FROM storage_objects) AS total_objects",
-    )
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let active_locks: i64 = scalars
-        .try_get("active_locks")
-        .map_err(crate::routes::common::database_error)?;
-    let legal_holds: i64 = scalars
-        .try_get("legal_holds")
-        .map_err(crate::routes::common::database_error)?;
-    let quarantine_pending: i64 = scalars
-        .try_get("quarantine_pending")
-        .map_err(crate::routes::common::database_error)?;
-    let scrub_errors: i64 = scalars
-        .try_get("scrub_errors")
-        .map_err(crate::routes::common::database_error)?;
-    let scrub_objects: i64 = scalars
-        .try_get("scrub_objects")
-        .map_err(crate::routes::common::database_error)?;
-    let total_objects: i64 = scalars
-        .try_get("total_objects")
-        .map_err(crate::routes::common::database_error)?;
+    let scalar =
+        |key: &str| -> i64 { scalars.get(key).and_then(Value::as_i64).unwrap_or_default() };
+    let active_locks = scalar("active_locks");
+    let legal_holds = scalar("legal_holds");
+    let quarantine_pending = scalar("quarantine_pending");
+    let scrub_errors = scalar("scrub_errors");
+    let scrub_objects = scalar("scrub_objects");
+    let total_objects = scalar("total_objects");
     Ok(json!({
         "health": storage_health().await,
         "activeKekVersion": active_kek_version(),
@@ -681,8 +682,10 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
     let limit = Bind::Text(String::new());
     let limit_placeholder = limit.push(&mut binds);
     let offset_placeholder = Bind::Text(String::new()).push(&mut binds);
+    // The page carries the matching total when the filter is exactly the list filter (no keyset
+    // cursor); an out-of-range page still falls back to the count statement below.
     let sql = format!(
-        "SELECT {OBJECT_SELECT} FROM storage_objects{page_where} ORDER BY {} {direction_sql}, id {direction_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}",
+        "SELECT {OBJECT_SELECT}, count(*) OVER () AS page_total FROM storage_objects{page_where} ORDER BY {} {direction_sql}, id {direction_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}",
         object_sort_column(&sort_key),
     );
     // The two pagination binds are integers, not text; bind them separately.
@@ -712,8 +715,18 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
     } else {
         None
     };
-    let count_sql = format!("SELECT count(*)::bigint FROM storage_objects{where_sql}");
-    let total: i64 = {
+    // `count(*) OVER ()` only equals the filtered total when the page filter is the list filter;
+    // with a keyset cursor it counts the remaining rows, and an empty page carries no value, so
+    // both cases keep the count statement.
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: i64 = if cursor_applied || (page_total.is_none() && offset != 0) {
+        let count_sql = format!("SELECT count(*)::bigint FROM storage_objects{where_sql}");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str()));
         for bind in &binds[..count_binds_len] {
             query = match bind {
@@ -729,6 +742,8 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
             .map_err(crate::routes::common::database_error)?
             .try_get("count")
             .map_err(crate::routes::common::database_error)?
+    } else {
+        page_total.unwrap_or(0)
     };
 
     let mut objects = Vec::with_capacity(rows.len());
@@ -839,29 +854,50 @@ pub async fn object_detail(state: &AppState, request: &HttpRequest) -> Result<Va
         )
     })?;
     let object = object_row(&row)?;
-    let locks = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {LOCK_SELECT} FROM storage_object_locks
-          WHERE object_id = $1 ORDER BY acquired_at DESC, id DESC"
-    )))
+    // One statement for the object's locks and its most recent access logs; the `kind`
+    // discriminant keeps the typed columns aligned (unused columns are NULL).
+    let related = sqlx::query(
+        "SELECT 'lock' AS kind, id, object_id, holder_type, holder_id, retention_floor_until,
+                acquired_by_actor_id, acquired_reason, acquired_at, released_at,
+                released_by_actor_id, release_reason,
+                NULL::text AS actor_type, NULL::text AS actor_id, NULL::text AS action,
+                NULL::boolean AS allowed, NULL::text AS denial_reason,
+                NULL::text AS ip_address, NULL::text AS request_id,
+                NULL::text AS bytes_served, NULL::timestamptz AS occurred_at
+           FROM (
+             SELECT id, object_id, holder_type, holder_id, retention_floor_until,
+                    acquired_by_actor_id, acquired_reason, acquired_at, released_at,
+                    released_by_actor_id, release_reason
+               FROM storage_object_locks WHERE object_id = $1
+              ORDER BY acquired_at DESC, id DESC
+           ) locks
+         UNION ALL
+         SELECT 'log', id, object_id, holder_type, holder_id, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, actor_type, actor_id, action, allowed, denial_reason, ip_address,
+                request_id, bytes_served, occurred_at
+           FROM (
+             SELECT id, object_id, actor_type, actor_id, action, allowed, denial_reason,
+                    holder_type, holder_id, ip_address, request_id,
+                    bytes_served::text AS bytes_served, occurred_at
+               FROM storage_object_access_logs WHERE object_id = $1
+              ORDER BY occurred_at DESC, id DESC LIMIT 50
+           ) logs",
+    )
     .bind(id)
     .fetch_all(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let mut lock_rows = Vec::with_capacity(locks.len());
-    for lock in &locks {
-        lock_rows.push(lock_row(lock)?);
-    }
-    let logs = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ACCESS_LOG_SELECT} FROM storage_object_access_logs
-          WHERE object_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT 50"
-    )))
-    .bind(id)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let mut log_rows = Vec::with_capacity(logs.len());
-    for log in &logs {
-        log_rows.push(access_log_row(log)?);
+    let mut lock_rows = Vec::new();
+    let mut log_rows = Vec::new();
+    for row in &related {
+        let kind: String = row
+            .try_get("kind")
+            .map_err(crate::routes::common::database_error)?;
+        if kind == "lock" {
+            lock_rows.push(lock_row(row)?);
+        } else {
+            log_rows.push(access_log_row(row)?);
+        }
     }
     Ok(json!({
         "object": object,
@@ -954,7 +990,8 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
                 l.holder_id AS holder_id, l.ip_address AS ip_address, l.request_id AS request_id,
                 l.bytes_served::text AS bytes_served, l.occurred_at AS occurred_at,
                 o.id AS related_id, o.namespace::text AS related_namespace,
-                o.storage_key AS related_storage_key, o.detected_mime_type AS related_mime_type
+                o.storage_key AS related_storage_key, o.detected_mime_type AS related_mime_type,
+                count(*) OVER () AS page_total
            FROM storage_object_access_logs l
            JOIN storage_objects o ON o.id = l.object_id{page_where}
           ORDER BY l.occurred_at DESC, l.id DESC
@@ -986,8 +1023,19 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
     } else {
         None
     };
-    let count_sql = format!("SELECT count(*)::bigint FROM storage_object_access_logs l{where_sql}");
-    let total: i64 = {
+    // `count(*) OVER ()` only equals the filtered total when the page filter is the list filter;
+    // with a keyset cursor it counts the remaining rows, and an empty page carries no value, so
+    // both cases keep the count statement.
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: i64 = if cursor_applied || (page_total.is_none() && offset != 0) {
+        let count_sql =
+            format!("SELECT count(*)::bigint FROM storage_object_access_logs l{where_sql}");
         let mut query = sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str()));
         for bind in &binds[..count_binds_len] {
             query = match bind {
@@ -1003,6 +1051,8 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
             .map_err(crate::routes::common::database_error)?
             .try_get("count")
             .map_err(crate::routes::common::database_error)?
+    } else {
+        page_total.unwrap_or(0)
     };
     let mut logs = Vec::with_capacity(rows.len());
     for row in &rows {

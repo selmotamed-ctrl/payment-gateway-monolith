@@ -47,6 +47,7 @@ gaps:
   - FIU-confirmed XSDs and CBL XLSX workbooks are not in the repository; the seven baseline schemas are `PROVISIONAL` and the filing gate blocks XML/XLSX filing until a schema is promoted to `CONFIRMED`.
   - A merchant-direct AML-held attempt has no platform-held escrow; the AML case is case-only and cannot post a release.
   - The no-tipping-off guard covers templates and notifications; free-text operator notes are not machine-scanned.
+  - Merchant lifecycle notices (`queue_merchant_lifecycle_notification`) seed their three code-owned templates (in-app and e-mail, English) with one `jsonb_to_recordset` insert per call instead of a statement per row.
   - Some reporting outputs (DOCX narrative, incidents) are generated, but filing adapters remain environment-specific configuration.
 ---
 

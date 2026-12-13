@@ -578,6 +578,21 @@ async fn admin_operation_summaries_and_catalog_answer() {
     .await
     .expect("reconciliation runs");
     assert_eq!(reconciliation.body["runs"], json!(direct_runs));
+    // The item result distribution rides the same statement and must match direct SQL.
+    let direct_results: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT result::text, count(*)::bigint FROM reconciliation_items
+          WHERE created_at >= now() - interval '30 days' GROUP BY result",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("reconciliation results");
+    let reported_results = reconciliation.body["resultCounts"]
+        .as_object()
+        .expect("resultCounts object");
+    assert_eq!(reported_results.len(), direct_results.len());
+    for (result, count) in &direct_results {
+        assert_eq!(reported_results[result.as_str()], json!(count), "{result}");
+    }
 
     let catalog = call(
         &state,
@@ -614,6 +629,29 @@ async fn list_filters_and_pagination_are_applied() {
         assert_eq!(row["state"], "OPEN");
     }
     assert_eq!(response.body["pageSize"], 2);
+
+    // The page carries the filtered total; an out-of-range page falls back to the count.
+    let all_cases = call(
+        &state,
+        "/internal/admin/operator-cases?page=1&pageSize=25",
+        &["case:read"],
+    )
+    .await;
+    assert_eq!(all_cases.status, 200, "{}", all_cases.body);
+    let direct_cases: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM operator_cases")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct operator cases");
+    assert_eq!(all_cases.body["total"], json!(direct_cases));
+    let beyond_cases = call(
+        &state,
+        "/internal/admin/operator-cases?page=100000&pageSize=25",
+        &["case:read"],
+    )
+    .await;
+    assert_eq!(beyond_cases.status, 200, "{}", beyond_cases.body);
+    assert_eq!(beyond_cases.body["total"], json!(direct_cases));
+    assert_eq!(beyond_cases.body["cases"].as_array().map(Vec::len), Some(0));
 
     let disputes = call(
         &state,
@@ -660,6 +698,142 @@ async fn list_filters_and_pagination_are_applied() {
     assert!(approvals.body["approvals"]
         .as_array()
         .is_some_and(|rows| rows.len() <= 1));
+
+    // The reconciliation source and run lists carry the filtered total on the page; an
+    // out-of-range page keeps it (the empty tables exercise the fallback path).
+    for (path, key, table) in [
+        (
+            "/internal/admin/reconciliation/sources",
+            "sources",
+            "statement_sources",
+        ),
+        (
+            "/internal/admin/reconciliation/runs",
+            "runs",
+            "reconciliation_runs",
+        ),
+    ] {
+        let response = call(&state, path, &["reconciliation:read"]).await;
+        assert_eq!(response.status, 200, "{path}: {}", response.body);
+        let direct: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*)::bigint FROM {table}"
+        )))
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct reconciliation count");
+        assert_eq!(response.body["total"], json!(direct));
+        let beyond = call(
+            &state,
+            &format!("{path}?page=100000&pageSize=25"),
+            &["reconciliation:read"],
+        )
+        .await;
+        assert_eq!(beyond.status, 200, "{path}: {}", beyond.body);
+        assert_eq!(beyond.body["total"], json!(direct));
+        assert_eq!(beyond.body[key].as_array().map(Vec::len), Some(0));
+    }
+
+    // The run's item page carries the filtered total (all items, then one result filter).
+    let gateway: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM gateways ORDER BY created_at LIMIT 1")
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("gateway");
+    if let Some(gateway) = gateway {
+        let source = uuid::Uuid::new_v4();
+        let run = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO statement_sources (id, gateway_id, type, parser_config)
+             VALUES ($1, $2, 'API'::\"StatementSourceType\", '{}'::jsonb)",
+        )
+        .bind(source)
+        .bind(gateway)
+        .execute(&state.pools.main)
+        .await
+        .expect("statement source");
+        sqlx::query(
+            "INSERT INTO reconciliation_runs
+                (id, statement_source_id, window_start, window_end, file_hash, stats_json)
+             VALUES ($1, $2, now() - interval '1 day', now(), $3, '{}'::jsonb)",
+        )
+        .bind(run)
+        .bind(source)
+        .bind(format!("items-{run}"))
+        .execute(&state.pools.main)
+        .await
+        .expect("reconciliation run");
+        for (index, result) in ["MATCHED", "MATCHED", "AMOUNT_MISMATCH"].iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO reconciliation_items
+                    (id, run_id, our_reference, provider_reference, statement_amount,
+                     statement_fee, result, row_type)
+                 VALUES ($1, $2, $3, $4, 40.0000, 0.0000, $5::\"ReconciliationResult\", 'PAYMENT')",
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(run)
+            .bind(format!("REF-{run}-{index}"))
+            .bind(format!("PROV-{run}-{index}"))
+            .bind(*result)
+            .execute(&state.pools.main)
+            .await
+            .expect("reconciliation item");
+        }
+        let all = call(
+            &state,
+            &format!("/internal/admin/reconciliation/runs/{run}"),
+            &["reconciliation:read"],
+        )
+        .await;
+        assert_eq!(all.status, 200, "{}", all.body);
+        assert_eq!(all.body["run"]["itemsTotal"], json!(3));
+        assert_eq!(all.body["run"]["items"].as_array().map(Vec::len), Some(3));
+        let matched = call(
+            &state,
+            &format!("/internal/admin/reconciliation/runs/{run}?result=MATCHED"),
+            &["reconciliation:read"],
+        )
+        .await;
+        assert_eq!(matched.status, 200, "{}", matched.body);
+        assert_eq!(matched.body["run"]["itemsTotal"], json!(2));
+        assert_eq!(
+            matched.body["run"]["items"].as_array().map(Vec::len),
+            Some(2)
+        );
+        let none = call(
+            &state,
+            &format!("/internal/admin/reconciliation/runs/{run}?result=DUPLICATE"),
+            &["reconciliation:read"],
+        )
+        .await;
+        assert_eq!(none.status, 200, "{}", none.body);
+        assert_eq!(none.body["run"]["itemsTotal"], json!(0));
+        assert_eq!(none.body["run"]["items"].as_array().map(Vec::len), Some(0));
+        let export = call(
+            &state,
+            &format!("/internal/admin/reconciliation/runs/{run}/export"),
+            &["reconciliation:read"],
+        )
+        .await;
+        assert_eq!(export.status, 200, "{}", export.body);
+        assert_eq!(export.body["total"], json!(3));
+        assert_eq!(export.body["exported"], json!(3));
+        assert_eq!(export.body["truncated"], json!(false));
+        sqlx::query("DELETE FROM reconciliation_items WHERE run_id = $1")
+            .bind(run)
+            .execute(&state.pools.main)
+            .await
+            .expect("clean items");
+        sqlx::query("DELETE FROM reconciliation_runs WHERE id = $1")
+            .bind(run)
+            .execute(&state.pools.main)
+            .await
+            .expect("clean run");
+        sqlx::query("DELETE FROM statement_sources WHERE id = $1")
+            .bind(source)
+            .execute(&state.pools.main)
+            .await
+            .expect("clean source");
+    }
 
     let runs = call(
         &state,
@@ -916,7 +1090,16 @@ async fn finance_and_reconciliation_details_answer() {
         return;
     };
     let principal = principal(&["finance:read", "cashout:read", "reconciliation:read"]);
-    if let Some(id) = scalar_uuid(&state, "SELECT id FROM adjustments LIMIT 1").await {
+    // Prefer an adjustment that has an approval so the folded approval is actually exercised.
+    if let Some(id) = scalar_uuid(
+        &state,
+        "SELECT a.id FROM adjustments a WHERE EXISTS (SELECT 1 FROM approval_requests ap \
+          WHERE ap.subject_id = a.id::text AND ap.subject_type::text = ANY(ARRAY['ADJUSTMENT','Adjustment','adjustment'])) \
+          ORDER BY a.created_at DESC LIMIT 1",
+    )
+    .await
+    .or(scalar_uuid(&state, "SELECT id FROM adjustments LIMIT 1").await)
+    {
         let request = request_path(&format!("/internal/admin/adjustments/{id}"));
         let response = detail_result(super::finance::adjustment_detail(
             &state,
@@ -928,6 +1111,76 @@ async fn finance_and_reconciliation_details_answer() {
         if response.status != 404 {
             assert_eq!(response.status, 200, "{}", response.body);
             assert_eq!(response.body["adjustment"]["id"], id.to_string());
+            // The approval rides the detail read now; it must still be the newest one.
+            let newest: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM approval_requests \
+                  WHERE subject_type::text = ANY($1::text[]) AND subject_id = $2 \
+                  ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(vec!["ADJUSTMENT", "Adjustment", "adjustment"])
+            .bind(id.to_string())
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("newest adjustment approval");
+            match newest {
+                Some(expected) => assert_eq!(
+                    response.body["adjustment"]["approval"]["id"],
+                    expected.to_string()
+                ),
+                None => {
+                    assert!(response.body["adjustment"]["approval"].is_null());
+                    // Exercise the populated branch: a temporary pending approval for this
+                    // adjustment must come back from the same statement.
+                    let maker: Option<Uuid> = sqlx::query_scalar(
+                        "SELECT id FROM users WHERE merchant_id IS NULL AND status = 'ACTIVE' \
+                          ORDER BY created_at ASC LIMIT 1",
+                    )
+                    .fetch_optional(&state.pools.main)
+                    .await
+                    .expect("approval maker");
+                    if let Some(maker) = maker {
+                        let approval_id = Uuid::new_v4();
+                        sqlx::query(
+                            "INSERT INTO approval_requests \
+                               (id, subject_type, subject_id, payload_diff_json, maker_user_id, state) \
+                             VALUES ($1, 'ADJUSTMENT', $2, '{}'::jsonb, $3, 'PENDING_REVIEW')",
+                        )
+                        .bind(approval_id)
+                        .bind(id.to_string())
+                        .bind(maker)
+                        .execute(&state.pools.main)
+                        .await
+                        .expect("insert adjustment approval");
+                        let request = request_path(&format!("/internal/admin/adjustments/{id}"));
+                        let populated = detail_result(super::finance::adjustment_detail(
+                            &state,
+                            &request,
+                            Some(&principal),
+                        ))
+                        .await;
+                        sqlx::query("DELETE FROM approval_requests WHERE id = $1")
+                            .bind(approval_id)
+                            .execute(&state.pools.main)
+                            .await
+                            .expect("cleanup adjustment approval");
+                        assert_eq!(populated.status, 200, "{}", populated.body);
+                        {
+                            assert_eq!(
+                                populated.body["adjustment"]["approval"]["id"],
+                                approval_id.to_string()
+                            );
+                            assert_eq!(
+                                populated.body["adjustment"]["approval"]["state"],
+                                "PENDING_REVIEW"
+                            );
+                            assert_eq!(
+                                populated.body["adjustment"]["approval"]["makerUserId"],
+                                maker.to_string()
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
     if let Some(id) = scalar_uuid(&state, "SELECT id FROM cashout_requests LIMIT 1").await {
@@ -942,6 +1195,35 @@ async fn finance_and_reconciliation_details_answer() {
             assert_eq!(response.status, 200, "{}", response.body);
             assert_eq!(response.body["cashout"]["id"], id.to_string());
             assert!(response.body["cashout"].get("walletBalance").is_some());
+            // The balance now rides the detail read; it must still equal the natural-sign shard
+            // sum computed independently for this cash-out's wallet.
+            let direct: Option<(String, rust_decimal::Decimal)> = sqlx::query_as(
+                "SELECT ga.account_type::text, COALESCE(SUM(s.current_balance), 0) \
+                   FROM wallets w JOIN gl_accounts ga ON ga.id = w.gl_account_id \
+                   LEFT JOIN gl_account_shards s ON s.gl_account_id = ga.id \
+                  WHERE w.id = (SELECT wallet_id FROM cashout_requests WHERE id = $1) \
+                  GROUP BY ga.account_type",
+            )
+            .bind(id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("direct wallet balance");
+            if let Some((account_type, total)) = direct {
+                let debit_positive = ["ASSET", "EXPENSE", "MERCHANT_WALLET", "GATEWAY_CLEARING"];
+                let natural = if debit_positive.contains(&account_type.as_str()) {
+                    total
+                } else {
+                    -total
+                };
+                let reported = response.body["cashout"]["walletBalance"]
+                    .as_str()
+                    .and_then(|value| value.parse::<rust_decimal::Decimal>().ok());
+                assert_eq!(
+                    reported,
+                    Some(natural),
+                    "walletBalance matches the shard sum"
+                );
+            }
         }
     }
     if let Some(id) = scalar_uuid(&state, "SELECT id FROM reconciliation_runs LIMIT 1").await {
@@ -1398,4 +1680,1132 @@ async fn detail_routes_match_the_path_template_and_authorize() {
     if !checked {
         eprintln!("SKIP: no stable dispute row for the 200/403 assertions");
     }
+}
+
+#[tokio::test]
+async fn join_request_readiness_reads_both_settings_in_one_statement() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some(id) = scalar_uuid(&state, "SELECT id FROM join_requests LIMIT 1").await else {
+        return;
+    };
+    // Pin both settings to known newer versions so the assertion does not depend on seed data,
+    // and remove them again before the test ends.
+    let documents_id = Uuid::new_v4();
+    let four_eyes_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_settings
+           (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+         SELECT $1, now(), now(), 'onboarding.required_documents', 'PLATFORM',
+                '{\"default\": [\"COMMERCIAL_REGISTRY\", \"TAX_CERTIFICATE\"]}'::jsonb,
+                COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+           FROM platform_settings WHERE key = 'onboarding.required_documents'",
+    )
+    .bind(documents_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert documents setting");
+    sqlx::query(
+        "INSERT INTO platform_settings
+           (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+         SELECT $1, now(), now(), 'join_request.four_eyes_policy', 'PLATFORM',
+                '{\"ownerThresholdPercent\": 40}'::jsonb,
+                COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+           FROM platform_settings WHERE key = 'join_request.four_eyes_policy'",
+    )
+    .bind(four_eyes_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert four-eyes setting");
+
+    let readiness = crate::routes::admin_writes::ops::compute_readiness(&state.pools.main, id)
+        .await
+        .expect("readiness");
+    let business_category: Option<String> = sqlx::query_scalar(
+        "SELECT m.business_category FROM join_requests j
+           JOIN merchants m ON m.id = j.merchant_id WHERE j.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("business category")
+    .flatten();
+    // Both settings must resolve exactly as the per-key lookups did.
+    let documents_setting: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT value_json FROM platform_settings
+          WHERE key = 'onboarding.required_documents' ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("required documents setting");
+    let expected_documents = crate::routes::admin_writes::ops::required_documents_from_setting(
+        documents_setting.as_ref(),
+        business_category.as_deref(),
+    );
+    assert_eq!(
+        readiness["requiredDocuments"],
+        serde_json::json!(expected_documents)
+    );
+    let four_eyes_setting: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT value_json FROM platform_settings
+          WHERE key = 'join_request.four_eyes_policy' ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("four-eyes setting");
+    let (_, threshold, _) = crate::routes::admin_writes::ops::parse_four_eyes_setting(
+        &four_eyes_setting.unwrap_or(serde_json::Value::Null),
+    );
+    let expected_threshold = threshold.unwrap_or_else(|| {
+        rust_decimal::Decimal::new(
+            crate::routes::admin_writes::ops::DEFAULT_OWNER_THRESHOLD_PERCENT,
+            0,
+        )
+    });
+    let reported_threshold = readiness["ownerThreshold"]
+        .as_f64()
+        .expect("ownerThreshold");
+    let expected_f64: f64 = expected_threshold
+        .to_string()
+        .parse()
+        .expect("threshold as f64");
+    assert!(
+        (reported_threshold - expected_f64).abs() < 1e-9,
+        "ownerThreshold={reported_threshold} expected={expected_threshold}"
+    );
+    // The document policy drives the missing list for the same accepted set.
+    let accepted: Vec<String> = readiness["acceptedDocuments"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let expected_missing: Vec<String> = expected_documents
+        .iter()
+        .filter(|doc_type| !accepted.contains(doc_type))
+        .cloned()
+        .collect();
+    assert_eq!(
+        readiness["missingDocuments"],
+        serde_json::json!(expected_missing)
+    );
+    assert_eq!(expected_threshold.to_string(), "40");
+
+    for setting_id in [documents_id, four_eyes_id] {
+        sqlx::query("DELETE FROM platform_settings WHERE id = $1")
+            .bind(setting_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete pinned setting");
+    }
+}
+
+#[tokio::test]
+async fn four_eyes_setting_reads_both_keys_in_one_statement() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    // Pin both keys with distinct values so precedence is observable, then remove them again.
+    let primary_id = Uuid::new_v4();
+    let legacy_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO platform_settings
+           (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+         SELECT $1, now(), now(), 'join_request.four_eyes_policy', 'PLATFORM',
+                '{\"policy\": \"ALWAYS\", \"ownerThresholdPercent\": 40}'::jsonb,
+                COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+           FROM platform_settings WHERE key = 'join_request.four_eyes_policy'",
+    )
+    .bind(primary_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert four-eyes policy");
+    sqlx::query(
+        "INSERT INTO platform_settings
+           (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+         SELECT $1, now(), now(), 'OD-2', 'PLATFORM',
+                '{\"policy\": \"NEVER\", \"ownerThresholdPercent\": 10}'::jsonb,
+                COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+           FROM platform_settings WHERE key = 'OD-2'",
+    )
+    .bind(legacy_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert legacy policy");
+
+    let resolved = crate::routes::admin_writes::ops::read_four_eyes_setting(&state.pools.main)
+        .await
+        .expect("four-eyes setting");
+    // The primary key wins over the legacy `OD-2` record, exactly as the per-key reads did.
+    assert_eq!(resolved.policy.as_str(), "ALWAYS");
+    assert_eq!(resolved.owner_threshold_percent.to_string(), "40");
+
+    for setting_id in [primary_id, legacy_id] {
+        sqlx::query("DELETE FROM platform_settings WHERE id = $1")
+            .bind(setting_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete pinned setting");
+    }
+}
+
+#[tokio::test]
+async fn join_request_readiness_verdicts_match_direct_queries() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM join_requests ORDER BY created_at ASC, id ASC LIMIT 5")
+            .fetch_all(&state.pools.main)
+            .await
+            .expect("join requests");
+    assert!(!ids.is_empty(), "the seeded database has join requests");
+    for id in ids {
+        let readiness = crate::routes::admin_writes::ops::compute_readiness(&state.pools.main, id)
+            .await
+            .expect("readiness");
+        let (screening_id, approval_id): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "SELECT screening_id, approval_request_id FROM join_requests WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("join verdict ids");
+        // The merged verdict statement must return exactly the direct screening state.
+        let direct_result: Option<String> =
+            sqlx::query_scalar("SELECT result::text FROM aml_screenings WHERE id = $1")
+                .bind(screening_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .expect("direct screening result");
+        assert_eq!(
+            readiness["screeningResult"],
+            serde_json::json!(direct_result),
+            "join {id}"
+        );
+        if direct_result.is_none() {
+            assert_eq!(readiness["screeningBlocked"], serde_json::json!(true));
+        }
+        // And the approval state must match the same statement's scalar.
+        let direct_approval: Option<String> =
+            sqlx::query_scalar("SELECT state::text FROM approval_requests WHERE id = $1")
+                .bind(approval_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .expect("direct approval state");
+        assert_eq!(
+            readiness["approvalPending"],
+            serde_json::json!(direct_approval.as_deref() == Some("PENDING_REVIEW")),
+            "join {id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn duplicate_flags_report_a_shared_document_hash() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some((join_id, merchant_id)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT id, merchant_id FROM join_requests ORDER BY created_at ASC LIMIT 1")
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("join request")
+    else {
+        return;
+    };
+    let Some(other_merchant): Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM merchants WHERE id <> $1 LIMIT 1")
+            .bind(merchant_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("second merchant")
+    else {
+        return;
+    };
+    let original_flags: serde_json::Value = sqlx::query_scalar(
+        "SELECT COALESCE(duplicate_flags_json, '[]'::jsonb) FROM join_requests WHERE id = $1",
+    )
+    .bind(join_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("original duplicate flags");
+    // Two documents with one shared hash on different merchants: the second must be flagged.
+    let hash = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    assert_eq!(hash.len(), 64);
+    let own_document = Uuid::new_v4();
+    let other_document = Uuid::new_v4();
+    for (document, merchant, join) in [
+        (own_document, merchant_id, Some(join_id)),
+        (other_document, other_merchant, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO kyb_documents
+               (id, merchant_id, join_request_id, subject_type, subject_id, doc_type,
+                storage_key, sha256, mime, size_bytes)
+             VALUES ($1, $2, $3, 'MERCHANT'::\"KybSubjectType\", $4, 'OWNER_ID'::\"KybDocumentType\",
+                     $5, $6, 'application/pdf', 16)",
+        )
+        .bind(document)
+        .bind(merchant)
+        .bind(join)
+        .bind(merchant.to_string())
+        .bind(format!("tests/duplicate/{document}"))
+        .bind(hash.as_str())
+        .execute(&state.pools.main)
+        .await
+        .expect("insert duplicate document");
+    }
+
+    // A shared owner national-ID hash on another merchant must be flagged as well.
+    let owner_hash = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let own_owner = Uuid::new_v4();
+    let other_owner = Uuid::new_v4();
+    for (owner, merchant) in [(own_owner, merchant_id), (other_owner, other_merchant)] {
+        sqlx::query(
+            "INSERT INTO beneficial_owners
+               (id, merchant_id, full_name_ar, full_name_en, national_id_ciphertext,
+                national_id_hash, date_of_birth, nationality, ownership_percent, role,
+                screening_status, active, valid_from)
+             VALUES ($1, $2, 'مالك', 'Owner', 'ciphertext', $3, '1990-01-01', 'LY', 10,
+                     'OWNER'::\"BeneficialOwnerRole\", 'CLEAR'::\"ScreeningStatus\", true, now())",
+        )
+        .bind(owner)
+        .bind(merchant)
+        .bind(owner_hash.as_str())
+        .execute(&state.pools.main)
+        .await
+        .expect("insert duplicate owner");
+    }
+
+    let flags =
+        crate::routes::admin_writes::ops::refresh_duplicate_flags(&state.pools.main, join_id)
+            .await
+            .expect("refresh duplicate flags");
+
+    // Clean up before asserting so a failure cannot leave fixtures or flags behind.
+    sqlx::query("DELETE FROM beneficial_owners WHERE id = ANY($1::uuid[])")
+        .bind(vec![own_owner, other_owner])
+        .execute(&state.pools.main)
+        .await
+        .expect("delete duplicate owners");
+    sqlx::query("DELETE FROM kyb_documents WHERE id = ANY($1::uuid[])")
+        .bind(vec![own_document, other_document])
+        .execute(&state.pools.main)
+        .await
+        .expect("delete duplicate documents");
+    sqlx::query("UPDATE join_requests SET duplicate_flags_json = $2::jsonb WHERE id = $1")
+        .bind(join_id)
+        .bind(original_flags)
+        .execute(&state.pools.main)
+        .await
+        .expect("restore duplicate flags");
+
+    let matched: Vec<&serde_json::Value> = flags
+        .iter()
+        .filter(|flag| {
+            flag["type"] == "DUPLICATE_DOCUMENT"
+                && flag["matchedDocumentId"] == serde_json::json!(other_document.to_string())
+        })
+        .collect();
+    assert_eq!(matched.len(), 1, "flags: {flags:?}");
+    assert_eq!(matched[0]["field"], "documentSha256");
+    assert_eq!(matched[0]["valueHash"], serde_json::json!(hash));
+    assert_eq!(
+        matched[0]["matchedMerchantId"],
+        serde_json::json!(other_merchant.to_string())
+    );
+    let owner_matches: Vec<&serde_json::Value> = flags
+        .iter()
+        .filter(|flag| {
+            flag["type"] == "DUPLICATE_OR_RELATED"
+                && flag["matchedOwnerId"] == serde_json::json!(other_owner.to_string())
+        })
+        .collect();
+    assert_eq!(owner_matches.len(), 1, "flags: {flags:?}");
+    assert_eq!(owner_matches[0]["field"], "ownerNationalId");
+    assert_eq!(owner_matches[0]["valueHash"], serde_json::json!(owner_hash));
+    assert_eq!(
+        owner_matches[0]["matchedMerchantId"],
+        serde_json::json!(other_merchant.to_string())
+    );
+}
+
+#[tokio::test]
+async fn join_request_readiness_documents_and_owners_match_direct_sql() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some((join_id, merchant_id)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT id, merchant_id FROM join_requests ORDER BY created_at ASC LIMIT 1")
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("join request")
+    else {
+        return;
+    };
+    // Pin the document policy and the owner threshold, then add one accepted document and one
+    // controlling owner so both arms of the merged statement carry rows.
+    let mut pinned = Vec::new();
+    for (key, value) in [
+        (
+            "onboarding.required_documents",
+            r#"{"default": ["COMMERCIAL_REGISTRY", "TAX_CERTIFICATE"]}"#,
+        ),
+        (
+            "join_request.four_eyes_policy",
+            r#"{"policy": "RISK_BASED", "ownerThresholdPercent": 40}"#,
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO platform_settings
+               (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+             SELECT $1, now(), now(), $2, 'PLATFORM', $3::jsonb,
+                    COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+               FROM platform_settings WHERE key = $2",
+        )
+        .bind(id)
+        .bind(key)
+        .bind(value)
+        .execute(&state.pools.main)
+        .await
+        .expect("pin readiness setting");
+        pinned.push(id);
+    }
+    let document = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO kyb_documents
+           (id, merchant_id, join_request_id, subject_type, subject_id, doc_type,
+            storage_key, sha256, mime, size_bytes, status)
+         VALUES ($1, $2, $3, 'MERCHANT'::\"KybSubjectType\", $4,
+                 'COMMERCIAL_REGISTRY'::\"KybDocumentType\", $5, $6, 'application/pdf', 16,
+                 'ACCEPTED'::\"KybDocumentStatus\")",
+    )
+    .bind(document)
+    .bind(merchant_id)
+    .bind(join_id)
+    .bind(merchant_id.to_string())
+    .bind(format!("tests/readiness/{document}"))
+    .bind(format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    ))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert readiness document");
+    sqlx::query(
+        "INSERT INTO beneficial_owners
+           (id, merchant_id, full_name_ar, full_name_en, national_id_ciphertext,
+            date_of_birth, nationality, ownership_percent, role, screening_status,
+            active, valid_from)
+         VALUES ($1, $2, 'مالك', 'Owner', 'ciphertext', '1990-01-01', 'LY', 30,
+                 'CONTROLLER'::\"BeneficialOwnerRole\", 'CLEAR'::\"ScreeningStatus\",
+                 true, now())",
+    )
+    .bind(owner)
+    .bind(merchant_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert readiness owner");
+
+    let readiness = crate::routes::admin_writes::ops::compute_readiness(&state.pools.main, join_id)
+        .await
+        .expect("readiness");
+    // Direct SQL over the same rows (computed while the fixtures exist).
+    let direct_accepted: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT doc_type::text FROM kyb_documents
+          WHERE join_request_id = $1 AND status::text = 'ACCEPTED'
+            AND (expires_on IS NULL OR expires_on >= CURRENT_DATE)
+          ORDER BY 1",
+    )
+    .bind(join_id)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct accepted documents");
+    let direct_owner: (rust_decimal::Decimal, i64, bool) = sqlx::query_as(
+        "SELECT COALESCE(sum(ownership_percent), 0),
+                count(*)::bigint,
+                COALESCE(bool_or(role::text = 'CONTROLLER'), false)
+           FROM beneficial_owners WHERE merchant_id = $1 AND active = true",
+    )
+    .bind(merchant_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct owners");
+
+    // Clean up before asserting so a failure cannot leave fixtures or pinned settings behind.
+    sqlx::query("DELETE FROM kyb_documents WHERE id = $1")
+        .bind(document)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete readiness document");
+    sqlx::query("DELETE FROM beneficial_owners WHERE id = $1")
+        .bind(owner)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete readiness owner");
+    for id in pinned {
+        sqlx::query("DELETE FROM platform_settings WHERE id = $1")
+            .bind(id)
+            .execute(&state.pools.main)
+            .await
+            .expect("unpin readiness setting");
+    }
+
+    assert_eq!(
+        readiness["requiredDocuments"],
+        serde_json::json!(["COMMERCIAL_REGISTRY", "TAX_CERTIFICATE"])
+    );
+    let mut reported_accepted: Vec<String> = readiness["acceptedDocuments"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    reported_accepted.sort();
+    assert_eq!(reported_accepted, direct_accepted);
+    assert_eq!(
+        readiness["missingDocuments"],
+        serde_json::json!(["TAX_CERTIFICATE"])
+    );
+    assert!(readiness["expiredDocuments"]
+        .as_array()
+        .is_some_and(Vec::is_empty));
+    let (direct_total, direct_count, direct_controller) = direct_owner;
+    let reported_total = readiness["ownersTotal"].as_f64().expect("ownersTotal");
+    let expected_total: f64 = direct_total.to_string().parse().expect("owner total f64");
+    assert!((reported_total - expected_total).abs() < 1e-9);
+    let expected_ready = direct_count > 0
+        && (direct_controller || direct_total >= rust_decimal::Decimal::new(40, 0));
+    assert_eq!(readiness["ownersReady"], serde_json::json!(expected_ready));
+    assert_eq!(readiness["ownersReady"], serde_json::json!(true));
+}
+
+#[tokio::test]
+async fn join_detail_readiness_inputs_match_direct_sql() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some(id) = scalar_uuid(&state, "SELECT id FROM join_requests LIMIT 1").await else {
+        return;
+    };
+    // Pin both readiness settings so the assertion does not depend on seed data.
+    let mut pinned = Vec::new();
+    for (key, value) in [
+        (
+            "onboarding.required_documents",
+            r#"{"default": ["COMMERCIAL_REGISTRY", "TAX_CERTIFICATE"]}"#,
+        ),
+        (
+            "join_request.four_eyes_policy",
+            r#"{"policy": "RISK_BASED", "ownerThresholdPercent": 40}"#,
+        ),
+    ] {
+        let setting_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO platform_settings
+               (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+             SELECT $1, now(), now(), $2, 'PLATFORM', $3::jsonb,
+                    COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+               FROM platform_settings WHERE key = $2",
+        )
+        .bind(setting_id)
+        .bind(key)
+        .bind(value)
+        .execute(&state.pools.main)
+        .await
+        .expect("pin readiness setting");
+        pinned.push(setting_id);
+    }
+    let principal = principal(&["kyb:read"]);
+    let request = request_path(&format!("/internal/admin/join-requests/{id}"));
+    let response = detail_result(super::onboarding::join_detail(
+        &state,
+        &request,
+        Some(&principal),
+    ))
+    .await;
+    let direct_payout: Option<bool> = sqlx::query_scalar(
+        "SELECT (m.payout_bank_details_json IS NOT NULL
+                 AND m.payout_bank_details_json <> 'null'::jsonb)
+           FROM merchants m JOIN join_requests j ON j.merchant_id = m.id WHERE j.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("direct payout flag");
+    // Unpin before asserting so a failure cannot leave rows behind.
+    for setting_id in pinned {
+        sqlx::query("DELETE FROM platform_settings WHERE id = $1")
+            .bind(setting_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("unpin readiness setting");
+    }
+    assert_eq!(response.status, 200, "{}", response.body);
+    let readiness = response.body["joinRequest"]["readiness"]
+        .as_object()
+        .expect("join readiness object");
+    assert_eq!(
+        readiness["requiredDocuments"],
+        serde_json::json!(["COMMERCIAL_REGISTRY", "TAX_CERTIFICATE"])
+    );
+    assert_eq!(readiness["ownerThreshold"], serde_json::json!(40.0));
+    assert_eq!(
+        readiness["payoutBankReady"],
+        serde_json::json!(direct_payout.unwrap_or(false))
+    );
+}
+
+#[tokio::test]
+async fn join_detail_screening_children_match_direct_sql() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some((join_id, merchant_id)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT id, merchant_id FROM join_requests ORDER BY created_at ASC LIMIT 1")
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("join request")
+    else {
+        return;
+    };
+    let original_screening: Option<Uuid> =
+        sqlx::query_scalar("SELECT screening_id FROM join_requests WHERE id = $1")
+            .bind(join_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("original screening");
+    let screening = Uuid::new_v4();
+    let first_match = Uuid::new_v4();
+    let second_match = Uuid::new_v4();
+    let aml_case = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO aml_screenings
+           (id, subject_type, subject_id, trigger, provider_code, list_versions_json,
+            input_hash, result, match_count, requested_at)
+         VALUES ($1, 'MERCHANT'::\"AmlScreeningSubjectType\", $2,
+                 'ONBOARDING'::\"AmlScreeningTrigger\", 'tests', '{}'::jsonb,
+                 $3, 'POTENTIAL_MATCH'::\"AmlScreeningResult\", 2, now())",
+    )
+    .bind(screening)
+    .bind(merchant_id.to_string())
+    .bind(format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    ))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert screening");
+    sqlx::query(
+        "INSERT INTO aml_screening_matches
+           (id, created_at, screening_id, list_type, list_name, list_entry_ref, matched_name,
+            score, attributes_json, disposition)
+         VALUES ($1, now() - interval '1 minute', $2, 'SANCTIONS'::\"AmlMatchListType\",
+                 'SDN', 'ref-1', 'Matched Name', 95.50, '{}'::jsonb,
+                 'TRUE_MATCH'::\"AmlMatchDisposition\")",
+    )
+    .bind(first_match)
+    .bind(screening)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert screening match");
+    sqlx::query(
+        "INSERT INTO aml_screening_matches
+           (id, created_at, screening_id, list_type, list_name, list_entry_ref, matched_name,
+            score, attributes_json, disposition)
+         VALUES ($1, now(), $2, 'SANCTIONS'::\"AmlMatchListType\",
+                 'SDN', 'ref-1', 'Matched Name', 95.50, '{}'::jsonb,
+                 'UNREVIEWED'::\"AmlMatchDisposition\")",
+    )
+    .bind(second_match)
+    .bind(screening)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert screening match");
+    sqlx::query(
+        "INSERT INTO aml_cases
+           (id, subject_type, subject_id, trigger_reason, severity, severity_inputs_json,
+            screening_id, status)
+         VALUES ($1, 'MERCHANT'::\"AmlSubjectType\", $2, 'screening match',
+                 'HIGH'::\"AmlSeverity\", '{}'::jsonb, $3, 'OPEN'::\"AmlCaseStatus\")",
+    )
+    .bind(aml_case)
+    .bind(merchant_id.to_string())
+    .bind(screening)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert aml case");
+    sqlx::query("UPDATE join_requests SET screening_id = $2 WHERE id = $1")
+        .bind(join_id)
+        .bind(screening)
+        .execute(&state.pools.main)
+        .await
+        .expect("bind screening to join");
+
+    let principal = principal(&["kyb:read"]);
+    let request = request_path(&format!("/internal/admin/join-requests/{join_id}"));
+    let response = detail_result(super::onboarding::join_detail(
+        &state,
+        &request,
+        Some(&principal),
+    ))
+    .await;
+    // Direct SQL for both child lists, captured before cleanup.
+    let direct_matches: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM aml_screening_matches WHERE screening_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(screening)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct matches");
+    let direct_cases: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM aml_cases WHERE screening_id = $1 ORDER BY created_at DESC",
+    )
+    .bind(screening)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct cases");
+    // Clean up before asserting.
+    sqlx::query("DELETE FROM aml_cases WHERE id = $1")
+        .bind(aml_case)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete aml case");
+    sqlx::query("DELETE FROM aml_screening_matches WHERE screening_id = $1")
+        .bind(screening)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete screening matches");
+    sqlx::query("DELETE FROM aml_screenings WHERE id = $1")
+        .bind(screening)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete screening");
+    sqlx::query("UPDATE join_requests SET screening_id = $2 WHERE id = $1")
+        .bind(join_id)
+        .bind(original_screening)
+        .execute(&state.pools.main)
+        .await
+        .expect("restore screening");
+
+    assert_eq!(response.status, 200, "{}", response.body);
+    let screening_json = response.body["joinRequest"]["screening"]
+        .as_object()
+        .expect("screening object");
+    let reported_matches: Vec<String> = screening_json["matches"]
+        .as_array()
+        .expect("screening matches")
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        reported_matches,
+        direct_matches
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        screening_json["matches"][1]["listType"].as_str(),
+        Some("SANCTIONS")
+    );
+    assert_eq!(
+        screening_json["matches"][1]["disposition"].as_str(),
+        Some("UNREVIEWED")
+    );
+    let reported_cases: Vec<String> = screening_json["amlCases"]
+        .as_array()
+        .expect("aml cases")
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        reported_cases,
+        direct_cases.iter().map(Uuid::to_string).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        screening_json["amlCases"][0]["severity"].as_str(),
+        Some("HIGH")
+    );
+}
+
+#[tokio::test]
+async fn kyb_detail_duplicates_and_open_join_match_direct_sql() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some((join_id, merchant)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT id, merchant_id FROM join_requests ORDER BY created_at ASC LIMIT 1")
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("join request")
+    else {
+        return;
+    };
+    let Some(other_merchant): Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM merchants WHERE id <> $1 LIMIT 1")
+            .bind(merchant)
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("second merchant")
+    else {
+        return;
+    };
+    let original_status: String =
+        sqlx::query_scalar("SELECT status::text FROM join_requests WHERE id = $1")
+            .bind(join_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("join status");
+    let hash = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let own_document = Uuid::new_v4();
+    let duplicate_document = Uuid::new_v4();
+    for (document, doc_merchant, doc_join) in [
+        (own_document, merchant, Some(join_id)),
+        (duplicate_document, other_merchant, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO kyb_documents
+               (id, merchant_id, join_request_id, subject_type, subject_id, doc_type,
+                storage_key, sha256, mime, size_bytes)
+             VALUES ($1, $2, $3, 'MERCHANT'::\"KybSubjectType\", $4,
+                     'COMMERCIAL_REGISTRY'::\"KybDocumentType\", $5, $6, 'application/pdf', 16)",
+        )
+        .bind(document)
+        .bind(doc_merchant)
+        .bind(doc_join)
+        .bind(doc_merchant.to_string())
+        .bind(format!("tests/kyb-detail/{document}"))
+        .bind(hash.as_str())
+        .execute(&state.pools.main)
+        .await
+        .expect("insert kyb document");
+    }
+    let principal = principal(&["kyb:read"]);
+    let request = request_path(&format!("/internal/admin/kyb-documents/{own_document}"));
+    let first = detail_result(super::onboarding::kyb_detail(
+        &state,
+        &request,
+        Some(&principal),
+    ))
+    .await;
+    sqlx::query("UPDATE join_requests SET status = 'SUBMITTED' WHERE id = $1")
+        .bind(join_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("mark join submitted");
+    let second = detail_result(super::onboarding::kyb_detail(
+        &state,
+        &request,
+        Some(&principal),
+    ))
+    .await;
+    let direct_duplicates: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM kyb_documents
+          WHERE sha256 = $1 AND id <> $2 AND merchant_id <> $3
+          ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(hash.as_str())
+    .bind(own_document)
+    .bind(merchant)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct duplicates");
+    // Clean up before asserting.
+    sqlx::query("DELETE FROM kyb_documents WHERE id = ANY($1::uuid[])")
+        .bind(vec![own_document, duplicate_document])
+        .execute(&state.pools.main)
+        .await
+        .expect("delete kyb documents");
+    sqlx::query("UPDATE join_requests SET status = $2::\"JoinRequestStatus\" WHERE id = $1")
+        .bind(join_id)
+        .bind(original_status.as_str())
+        .execute(&state.pools.main)
+        .await
+        .expect("restore join status");
+
+    assert_eq!(first.status, 200, "{}", first.body);
+    let document = first.body["kybDocument"]
+        .as_object()
+        .expect("kyb document object");
+    let reported: Vec<String> = document["duplicateMatches"]
+        .as_array()
+        .expect("duplicate matches")
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        reported,
+        direct_duplicates
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        first.body["kybDocument"]["duplicateMatches"][0]["merchant"]["id"].as_str(),
+        Some(other_merchant.to_string().as_str())
+    );
+    assert_eq!(
+        first.body["kybDocument"]["openJoinRequest"],
+        serde_json::Value::Null
+    );
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert_eq!(
+        second.body["kybDocument"]["openJoinRequest"]["id"].as_str(),
+        Some(join_id.to_string().as_str())
+    );
+    assert_eq!(
+        second.body["kybDocument"]["openJoinRequest"]["status"].as_str(),
+        Some("SUBMITTED")
+    );
+}
+
+#[tokio::test]
+async fn incidents_list_reads_total_and_summary_with_the_page() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let principal = principal(&["aml:read"]);
+    let stamp = Uuid::new_v4().simple().to_string();
+    let cases = [
+        ("CLOSED", "SEV1", false),
+        ("DETECTED", "SEV1", true),
+        ("DETECTED", "SEV3", false),
+    ];
+    let mut ids = Vec::with_capacity(cases.len());
+    for (index, (status, severity, postmortem)) in cases.iter().enumerate() {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO incidents
+               (id, created_at, updated_at, reference, title, category, severity, status,
+                impact_scope, detected_at, affected_services, affected_merchant_ids,
+                affected_attempt_ids, regulators_notified, postmortem_required)
+             VALUES ($1, now(), now(), $2, $3, 'AVAILABILITY',
+                     $4::\"IncidentSeverity\", $5::\"IncidentStatus\", 'PLATFORM',
+                     now() - make_interval(mins => $6), '{}'::text[], '{}'::uuid[],
+                     '{}'::uuid[], false, $7)",
+        )
+        .bind(id)
+        .bind(format!("INC-{stamp}-{index}"))
+        .bind(format!("Incident {stamp} {index}"))
+        .bind(*severity)
+        .bind(*status)
+        .bind(i32::try_from(index).unwrap_or(0))
+        .bind(*postmortem)
+        .execute(&state.pools.main)
+        .await
+        .expect("insert incident");
+        ids.push(id);
+    }
+    let page = detail_result(super::incidents::list(
+        &state,
+        &request_path("/internal/admin/incidents?page=1&pageSize=50"),
+        Some(&principal),
+    ))
+    .await;
+    // An out-of-range page has no rows, so the list falls back to the count and summary reads.
+    let beyond = detail_result(super::incidents::list(
+        &state,
+        &request_path("/internal/admin/incidents?page=100000&pageSize=50"),
+        Some(&principal),
+    ))
+    .await;
+    let direct: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*)::bigint,
+                count(*) FILTER (WHERE status::text <> 'CLOSED')::bigint,
+                count(*) FILTER (WHERE severity::text IN ('SEV1','SEV2')
+                                   AND status::text <> 'CLOSED')::bigint,
+                count(*) FILTER (WHERE postmortem_required AND postmortem_summary IS NULL)::bigint
+           FROM incidents",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct incident counters");
+    for id in &ids {
+        sqlx::query("DELETE FROM incidents WHERE id = $1")
+            .bind(id)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete incident");
+    }
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(beyond.status, 200, "{}", beyond.body);
+    assert!(direct.0 >= 3, "the three fixtures were counted");
+    assert!(direct.2 >= 1, "at least one high open fixture");
+    assert!(direct.3 >= 1, "at least one postmortem due fixture");
+    for (body, label) in [(&page.body, "page"), (&beyond.body, "beyond")] {
+        assert_eq!(body["total"], json!(direct.0), "{label} total");
+        assert_eq!(
+            body["summary"]["total"],
+            json!(direct.0),
+            "{label} summary total"
+        );
+        assert_eq!(
+            body["summary"]["open"],
+            json!(direct.1),
+            "{label} summary open"
+        );
+        assert_eq!(
+            body["summary"]["high"],
+            json!(direct.2),
+            "{label} summary high"
+        );
+        assert_eq!(
+            body["summary"]["postmortemDue"],
+            json!(direct.3),
+            "{label} summary postmortemDue"
+        );
+    }
+    assert_eq!(
+        beyond.body["incidents"].as_array().map(Vec::len),
+        Some(0),
+        "the out-of-range page is empty"
+    );
+}
+
+#[tokio::test]
+async fn incidents_export_reads_total_with_the_rows() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let principal = principal(&["aml:read"]);
+    let stamp = Uuid::new_v4().simple().to_string();
+    let mut ids = Vec::new();
+    for (index, (status, severity)) in [("DETECTED", "SEV2"), ("CLOSED", "SEV3")]
+        .iter()
+        .enumerate()
+    {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO incidents
+               (id, created_at, updated_at, reference, title, category, severity, status,
+                impact_scope, detected_at, affected_services, affected_merchant_ids,
+                affected_attempt_ids, regulators_notified, postmortem_required)
+             VALUES ($1, now(), now(), $2, $3, 'AVAILABILITY',
+                     $4::\"IncidentSeverity\", $5::\"IncidentStatus\", 'PLATFORM',
+                     now() - make_interval(mins => $6), '{}'::text[], '{}'::uuid[],
+                     '{}'::uuid[], false, false)",
+        )
+        .bind(id)
+        .bind(format!("INC-EXP-{stamp}-{index}"))
+        .bind(format!("Incident export {stamp} {index}"))
+        .bind(*severity)
+        .bind(*status)
+        .bind(i32::try_from(index).unwrap_or(0))
+        .execute(&state.pools.main)
+        .await
+        .expect("insert incident");
+        ids.push(id);
+    }
+    let export = detail_result(super::incidents::export(
+        &state,
+        &request_path("/internal/admin/incidents/export"),
+        Some(&principal),
+    ))
+    .await;
+    let filtered = detail_result(super::incidents::export(
+        &state,
+        &request_path(&format!(
+            "/internal/admin/incidents/export?search={stamp}-missing"
+        )),
+        Some(&principal),
+    ))
+    .await;
+    let direct: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM incidents")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct incident count");
+    for id in &ids {
+        sqlx::query("DELETE FROM incidents WHERE id = $1")
+            .bind(id)
+            .execute(&state.pools.main)
+            .await
+            .expect("delete incident");
+    }
+    assert_eq!(export.status, 200, "{}", export.body);
+    assert_eq!(filtered.status, 200, "{}", filtered.body);
+    assert!(direct >= 2, "the two fixtures were counted");
+    assert_eq!(export.body["total"], json!(direct));
+    assert_eq!(
+        export.body["exported"],
+        export.body["incidents"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    );
+    assert_eq!(export.body["truncated"], json!(false));
+    // An empty export carries no rows and must still report a zero total.
+    assert_eq!(filtered.body["total"], json!(0));
+    assert_eq!(filtered.body["exported"], json!(0));
+    assert_eq!(filtered.body["truncated"], json!(false));
+}
+
+#[tokio::test]
+async fn join_list_reads_total_with_the_page() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let wide = call(
+        &state,
+        "/internal/admin/join-requests?page=1&pageSize=50",
+        &["kyb:read"],
+    )
+    .await;
+    assert_eq!(wide.status, 200, "{}", wide.body);
+    let direct: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM join_requests")
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct join requests");
+    assert!(direct >= 1, "the scratch database seeds join requests");
+    assert_eq!(wide.body["total"], json!(direct));
+
+    // An out-of-range page has no rows, so the list falls back to the count statement.
+    let beyond = call(
+        &state,
+        "/internal/admin/join-requests?page=100000&pageSize=50",
+        &["kyb:read"],
+    )
+    .await;
+    assert_eq!(beyond.status, 200, "{}", beyond.body);
+    assert_eq!(beyond.body["total"], json!(direct));
+    assert_eq!(
+        beyond.body["joinRequests"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    // The export carries the same filtered total on its 5000-row export.
+    let export = call(
+        &state,
+        "/internal/admin/join-requests/export",
+        &["kyb:read"],
+    )
+    .await;
+    assert_eq!(export.status, 200, "{}", export.body);
+    assert_eq!(export.body["total"], json!(direct));
+    assert_eq!(
+        export.body["exported"],
+        export.body["joinRequests"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    );
+    let empty = call(
+        &state,
+        "/internal/admin/join-requests/export?search=no-such-join-request",
+        &["kyb:read"],
+    )
+    .await;
+    assert_eq!(empty.status, 200, "{}", empty.body);
+    assert_eq!(empty.body["total"], json!(0));
+    assert_eq!(empty.body["exported"], json!(0));
 }

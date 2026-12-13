@@ -582,6 +582,16 @@ pub fn safe_query(
     sqlx::query(sqlx::AssertSqlSafe(sql))
 }
 
+/// Read the page total produced by [`pg_db::BuiltListQuery::select_sql_with_total`].
+///
+/// `None` when the page had no rows (the window carries no value there).
+pub fn page_total(rows: &[sqlx::postgres::PgRow]) -> Result<Option<i64>, ApiError> {
+    use sqlx::Row;
+    rows.first()
+        .map(|row| row.try_get::<i64, _>("page_total").map_err(sqlx_error))
+        .transpose()
+}
+
 /// A rejected list spec/filter (`DbError`) as `400 INVALID_FILTER`.
 #[must_use]
 pub fn filter_error(error: pg_db::DbError) -> ApiError {

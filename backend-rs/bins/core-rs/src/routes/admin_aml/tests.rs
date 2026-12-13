@@ -1135,6 +1135,21 @@ async fn regulatory_schemas_reports_filing_and_downloads() {
     assert_eq!(value["schema"]["id"], json!(fixture.schema_xml.to_string()));
     assert_eq!(value["usage"]["defaultBindings"], json!(1));
     assert_eq!(value["usage"]["ruleBindings"], json!(1));
+    // The consolidated usage statement must equal the direct counts.
+    for (key, table) in [
+        ("defaultBindings", "regulatory_schema_default_bindings"),
+        ("ruleBindings", "regulatory_rule_schema_bindings"),
+        ("outputs", "regulatory_report_outputs"),
+    ] {
+        let direct: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*)::bigint FROM {table} WHERE schema_id = $1"
+        )))
+        .bind(fixture.schema_xml)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct schema usage");
+        assert_eq!(value["usage"][key], json!(direct), "{key}");
+    }
     assert_eq!(value["capabilities"]["edit"], json!(false));
     assert_eq!(value["capabilities"]["setDefault"], json!(true));
 

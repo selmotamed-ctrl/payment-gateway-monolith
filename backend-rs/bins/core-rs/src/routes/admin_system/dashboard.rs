@@ -16,9 +16,9 @@ use serde_json::{json, Map, Value};
 use sqlx::Row;
 
 use super::helpers::{
-    approval_age_hours, approval_domain, effective_health, fixed_4, is_problematic_status,
-    is_success_status, now_iso, period_days, period_label, rate_fixed_4,
-    resolve_reporting_currency, success_rate_percent, Params,
+    approval_age_hours, approval_domain, fixed_4, is_problematic_status, is_success_status,
+    now_iso, period_days, period_label, rate_fixed_4, resolve_reporting_currency,
+    success_rate_percent, Params,
 };
 use crate::http::error_response;
 use crate::routes::common::json_ok;
@@ -67,70 +67,63 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 AS operator_p1,
             (SELECT count(*)::bigint FROM operator_cases
               WHERE state IN ('OPEN','IN_PROGRESS','PENDING_CHECKER') AND sla_due_at < $1)
-                AS operator_breaches",
+                AS operator_breaches,
+            (SELECT min(received_at) FROM inbound_events
+              WHERE processed_at IS NULL) AS inbound_oldest",
     )
     .bind(now_naive)
     .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
 
-    let attempt_rows = sqlx::query(
-        "SELECT status::text AS status, currency,
+    // One statement for the four period/queue distributions the dashboard renders: the attempt
+    // status/currency aggregate, the approval queue by subject type, the effective route-health
+    // distribution and the reconciliation results. The arms share a typed shape and a `kind`
+    // discriminant; unused columns are typed NULLs.
+    let groups = sqlx::query(
+        "SELECT 'attempt' AS kind, status::text AS label, currency AS label2,
                 count(*)::bigint AS count,
-                COALESCE(sum(total_charged_amount), 0)::text AS charged
+                COALESCE(sum(total_charged_amount), 0)::text AS charged,
+                NULL::timestamp AS oldest, NULL::bigint AS extra_a, NULL::bigint AS extra_b
            FROM payment_attempts
-          WHERE created_at >= $1
+          WHERE created_at >= $2
           GROUP BY status, currency
-          ORDER BY status, currency",
-    )
-    .bind(since_naive)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let approvals = sqlx::query(
-        "SELECT subject_type, count(*)::bigint AS count,
-                min(created_at) AS oldest_created_at,
-                count(*) FILTER (WHERE expires_at < $1)::bigint AS expired,
+         UNION ALL
+         SELECT 'approval', subject_type, NULL::text, count(*)::bigint, NULL::text,
+                min(created_at),
+                count(*) FILTER (WHERE expires_at < $1)::bigint,
                 count(*) FILTER (WHERE mode::text = 'EMERGENCY_RATIFICATION'
-                                   AND ratify_due_at <= $1)::bigint AS emergency_due
+                                  AND ratify_due_at <= $1)::bigint
            FROM approval_requests
           WHERE state IN ('DRAFT', 'PENDING_REVIEW')
-          GROUP BY subject_type",
+          GROUP BY subject_type
+         UNION ALL
+         SELECT 'route', effective, NULL::text, count(*)::bigint, NULL::text, NULL::timestamp,
+                count(*) FILTER (WHERE forced)::bigint,
+                count(*) FILTER (WHERE forced AND conflict)::bigint
+           FROM (
+             SELECT CASE
+                      WHEN health_override_state IS NOT NULL
+                           AND (health_override_expires_at IS NULL
+                                OR health_override_expires_at > $1)
+                        THEN health_override_state::text
+                      ELSE health_computed_state::text
+                    END AS effective,
+                    (health_override_state IS NOT NULL
+                     AND (health_override_expires_at IS NULL
+                          OR health_override_expires_at > $1)) AS forced,
+                    (health_state IS DISTINCT FROM health_computed_state) AS conflict
+               FROM rail_routes
+           ) route_rows
+          GROUP BY effective
+         UNION ALL
+         SELECT 'recon', result::text, NULL::text, count(*)::bigint, NULL::text,
+                NULL::timestamp, NULL::bigint, NULL::bigint
+           FROM reconciliation_items
+          WHERE created_at >= $2
+          GROUP BY result",
     )
     .bind(now_naive)
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let routes = sqlx::query(
-        "SELECT health_state::text AS health_state,
-                health_computed_state::text AS computed,
-                health_override_state::text AS override_state,
-                health_override_expires_at AS override_expires_at
-           FROM rail_routes",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let inbound = sqlx::query(
-        "SELECT received_at FROM inbound_events
-          WHERE processed_at IS NULL
-          ORDER BY received_at ASC
-          LIMIT 1",
-    )
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-
-    let reconciliation = sqlx::query(
-        "SELECT result::text AS result, count(*)::bigint AS count
-           FROM reconciliation_items
-          WHERE created_at >= $1
-          GROUP BY result
-          ORDER BY result",
-    )
     .bind(since_naive)
     .fetch_all(&state.pools.main)
     .await
@@ -145,61 +138,138 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     let mut gross_charged: String = "0".to_owned();
     let mut per_currency: BTreeMap<String, CurrencyAggregate> = BTreeMap::new();
 
-    for row in &attempt_rows {
-        let status: String = row
-            .try_get("status")
-            .map_err(crate::routes::common::database_error)?;
-        let currency_raw: String = row
-            .try_get("currency")
-            .map_err(crate::routes::common::database_error)?;
-        let currency = {
-            let trimmed = currency_raw.trim();
-            if trimmed.is_empty() {
-                "UNKNOWN".to_owned()
-            } else {
-                trimmed.to_owned()
+    let mut by_domain: Vec<ApprovalDomainAge> = Vec::new();
+    let mut approval_expired: i64 = 0;
+    let mut approval_emergency_due: i64 = 0;
+    let mut route_health: BTreeMap<String, i64> = BTreeMap::new();
+    let mut forced: i64 = 0;
+    let mut conflicts: i64 = 0;
+
+    let mut reconciliation_matched: i64 = 0;
+    let mut reconciliation_items: i64 = 0;
+
+    for row in &groups {
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(crate::routes::common::database_error)?
+            .as_str()
+        {
+            "attempt" => {
+                let status: String = row
+                    .try_get("label")
+                    .map_err(crate::routes::common::database_error)?;
+                let currency_raw: String = row
+                    .try_get("label2")
+                    .map_err(crate::routes::common::database_error)?;
+                let currency = {
+                    let trimmed = currency_raw.trim();
+                    if trimmed.is_empty() {
+                        "UNKNOWN".to_owned()
+                    } else {
+                        trimmed.to_owned()
+                    }
+                };
+                let count: i64 = row
+                    .try_get("count")
+                    .map_err(crate::routes::common::database_error)?;
+                let charged: String = row
+                    .try_get("charged")
+                    .map_err(crate::routes::common::database_error)?;
+                let charged_text = fixed_4(parse_decimal(&charged));
+                let aggregate =
+                    per_currency
+                        .entry(currency.clone())
+                        .or_insert_with(|| CurrencyAggregate {
+                            currency: currency.clone(),
+                            ..CurrencyAggregate::default()
+                        });
+                aggregate.attempts = aggregate.attempts.saturating_add(count);
+                aggregate
+                    .volume_by_state
+                    .insert(status.clone(), charged_text.clone());
+                if is_success_status(&status) {
+                    aggregate.succeeded = aggregate.succeeded.saturating_add(count);
+                    aggregate.counted = aggregate.counted.saturating_add(count);
+                } else if is_problematic_status(&status) {
+                    aggregate.counted = aggregate.counted.saturating_add(count);
+                }
+                if currency != requested_currency {
+                    continue;
+                }
+                // `grossVolume` is the SUCCEEDED slice of this same aggregate; deriving it here
+                // removes a second scan of `payment_attempts` over the same period (Campaign v2 R1).
+                if status == "SUCCEEDED" {
+                    gross_volume_attempts = count;
+                    gross_charged = charged.clone();
+                }
+                attempts_by_state.insert(status.clone(), json!(count));
+                attempts_total = attempts_total.saturating_add(count);
+                volume_by_state.insert(status.clone(), Value::String(charged_text));
+                if is_success_status(&status) {
+                    attempts_succeeded = attempts_succeeded.saturating_add(count);
+                    attempts_counted = attempts_counted.saturating_add(count);
+                } else if is_problematic_status(&status) {
+                    attempts_counted = attempts_counted.saturating_add(count);
+                }
             }
-        };
-        let count: i64 = row
-            .try_get("count")
-            .map_err(crate::routes::common::database_error)?;
-        let charged: String = row
-            .try_get("charged")
-            .map_err(crate::routes::common::database_error)?;
-        let charged_text = fixed_4(parse_decimal(&charged));
-        let aggregate = per_currency
-            .entry(currency.clone())
-            .or_insert_with(|| CurrencyAggregate {
-                currency: currency.clone(),
-                ..CurrencyAggregate::default()
-            });
-        aggregate.attempts = aggregate.attempts.saturating_add(count);
-        aggregate
-            .volume_by_state
-            .insert(status.clone(), charged_text.clone());
-        if is_success_status(&status) {
-            aggregate.succeeded = aggregate.succeeded.saturating_add(count);
-            aggregate.counted = aggregate.counted.saturating_add(count);
-        } else if is_problematic_status(&status) {
-            aggregate.counted = aggregate.counted.saturating_add(count);
-        }
-        if currency != requested_currency {
-            continue;
-        }
-        // `grossVolume` is the SUCCEEDED slice of this same aggregate; deriving it here
-        // removes a second scan of `payment_attempts` over the same period (Campaign v2 R1).
-        if status == "SUCCEEDED" {
-            gross_volume_attempts = count;
-            gross_charged = charged.clone();
-        }
-        attempts_by_state.insert(status.clone(), json!(count));
-        attempts_total = attempts_total.saturating_add(count);
-        volume_by_state.insert(status.clone(), Value::String(charged_text));
-        if is_success_status(&status) {
-            attempts_succeeded = attempts_succeeded.saturating_add(count);
-            attempts_counted = attempts_counted.saturating_add(count);
-        } else if is_problematic_status(&status) {
-            attempts_counted = attempts_counted.saturating_add(count);
+            "approval" => {
+                let subject_type: String = row
+                    .try_get("label")
+                    .map_err(crate::routes::common::database_error)?;
+                let count: i64 = row
+                    .try_get("count")
+                    .map_err(crate::routes::common::database_error)?;
+                let created_at: NaiveDateTime = row
+                    .try_get("oldest")
+                    .map_err(crate::routes::common::database_error)?;
+                let domain = approval_domain(&subject_type);
+                if let Some(entry) = by_domain.iter_mut().find(|entry| entry.domain == domain) {
+                    entry.count += count;
+                    if created_at < entry.oldest {
+                        entry.oldest = created_at;
+                    }
+                } else {
+                    by_domain.push(ApprovalDomainAge {
+                        domain: domain.to_owned(),
+                        count,
+                        oldest: created_at,
+                    });
+                }
+                approval_expired += row
+                    .try_get::<i64, _>("extra_a")
+                    .map_err(crate::routes::common::database_error)?;
+                approval_emergency_due += row
+                    .try_get::<i64, _>("extra_b")
+                    .map_err(crate::routes::common::database_error)?;
+            }
+            "route" => {
+                let effective: String = row
+                    .try_get("label")
+                    .map_err(crate::routes::common::database_error)?;
+                let count: i64 = row
+                    .try_get("count")
+                    .map_err(crate::routes::common::database_error)?;
+                *route_health.entry(effective).or_insert(0) += count;
+                forced += row
+                    .try_get::<i64, _>("extra_a")
+                    .map_err(crate::routes::common::database_error)?;
+                conflicts += row
+                    .try_get::<i64, _>("extra_b")
+                    .map_err(crate::routes::common::database_error)?;
+            }
+            "recon" => {
+                let result: String = row
+                    .try_get("label")
+                    .map_err(crate::routes::common::database_error)?;
+                let count: i64 = row
+                    .try_get("count")
+                    .map_err(crate::routes::common::database_error)?;
+                reconciliation_items = reconciliation_items.saturating_add(count);
+                if result == "MATCHED" {
+                    reconciliation_matched = reconciliation_matched.saturating_add(count);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -210,99 +280,14 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         .try_get("unknown_oldest")
         .map_err(crate::routes::common::database_error)?;
 
-    let mut by_domain: Vec<ApprovalDomainAge> = Vec::new();
-    let mut approval_expired: i64 = 0;
-    let mut approval_emergency_due: i64 = 0;
-    for row in &approvals {
-        let subject_type: String = row
-            .try_get("subject_type")
-            .map_err(crate::routes::common::database_error)?;
-        let count: i64 = row
-            .try_get("count")
-            .map_err(crate::routes::common::database_error)?;
-        let created_at: NaiveDateTime = row
-            .try_get("oldest_created_at")
-            .map_err(crate::routes::common::database_error)?;
-        let domain = approval_domain(&subject_type);
-        if let Some(entry) = by_domain.iter_mut().find(|entry| entry.domain == domain) {
-            entry.count += count;
-            if created_at < entry.oldest {
-                entry.oldest = created_at;
-            }
-        } else {
-            by_domain.push(ApprovalDomainAge {
-                domain: domain.to_owned(),
-                count,
-                oldest: created_at,
-            });
-        }
-        approval_expired += row
-            .try_get::<i64, _>("expired")
-            .map_err(crate::routes::common::database_error)?;
-        approval_emergency_due += row
-            .try_get::<i64, _>("emergency_due")
-            .map_err(crate::routes::common::database_error)?;
-    }
     by_domain.sort_by_key(|entry| std::cmp::Reverse(entry.count));
     // The grouped rows are (subject type, count) aggregates, so the queue size is the sum of the
     // group counts, not the number of rows.
     let approval_pending: i64 = by_domain.iter().map(|entry| entry.count).sum();
 
-    let mut route_health: BTreeMap<String, i64> = BTreeMap::new();
-    let mut forced: i64 = 0;
-    let mut conflicts: i64 = 0;
-    for row in &routes {
-        let health_state: String = row
-            .try_get("health_state")
-            .map_err(crate::routes::common::database_error)?;
-        let computed: String = row
-            .try_get("computed")
-            .map_err(crate::routes::common::database_error)?;
-        let override_state: Option<String> = row
-            .try_get("override_state")
-            .map_err(crate::routes::common::database_error)?;
-        let override_expires_at: Option<NaiveDateTime> = row
-            .try_get("override_expires_at")
-            .map_err(crate::routes::common::database_error)?;
-        let effective = effective_health(
-            &computed,
-            &health_state,
-            override_state.as_deref(),
-            override_expires_at,
-            now_naive,
-        );
-        *route_health.entry(effective).or_insert(0) += 1;
-        if override_state.is_some() && override_expires_at.is_none_or(|expires| expires > now_naive)
-        {
-            forced += 1;
-            if health_state != computed {
-                conflicts += 1;
-            }
-        }
-    }
-
-    let oldest_inbound: Option<NaiveDateTime> = inbound
-        .as_ref()
-        .map(|row| {
-            row.try_get("received_at")
-                .map_err(crate::routes::common::database_error)
-        })
-        .transpose()?;
-
-    let mut reconciliation_matched: i64 = 0;
-    let mut reconciliation_items: i64 = 0;
-    for row in &reconciliation {
-        let result: String = row
-            .try_get("result")
-            .map_err(crate::routes::common::database_error)?;
-        let count: i64 = row
-            .try_get("count")
-            .map_err(crate::routes::common::database_error)?;
-        reconciliation_items = reconciliation_items.saturating_add(count);
-        if result == "MATCHED" {
-            reconciliation_matched = reconciliation_matched.saturating_add(count);
-        }
-    }
+    let oldest_inbound: Option<NaiveDateTime> = scalars
+        .try_get("inbound_oldest")
+        .map_err(crate::routes::common::database_error)?;
 
     let join_open: i64 = scalars
         .try_get("join_open")

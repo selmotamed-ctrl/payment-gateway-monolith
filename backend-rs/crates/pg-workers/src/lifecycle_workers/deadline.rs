@@ -41,8 +41,8 @@ use crate::lifecycle_workers::calendar::{
 };
 use crate::lifecycle_workers::{
     claim_stage, dispute_evidence_due_notice, dispute_expired_notice, minutes_until,
-    notify_merchant, notify_staff, priority_bump, sla_breach_notice, sla_reminder_notice,
-    staff_by_role, suspension_ended_notice,
+    notify_merchant_cached, notify_staff, priority_bump, sla_breach_notice, sla_reminder_notice,
+    suspension_ended_notice, TickStaffCache,
 };
 use crate::notices::NoticeAddressCipher;
 use crate::runtime::{Worker, WorkerContext, WorkerError, WorkerOutcome};
@@ -237,6 +237,10 @@ pub struct DeadlineWorker {
     config: DeadlineConfig,
     cipher: Option<Arc<dyn NoticeAddressCipher>>,
     reverters: BTreeMap<String, Arc<dyn EmergencyReverter>>,
+    /// Staff recipient sets by role list, for the duration of one tick.
+    staff_cache: TickStaffCache,
+    /// Merchant/admin contacts for the merchant notices of one tick.
+    merchant_cache: crate::notices::MerchantContactCache,
 }
 
 impl DeadlineWorker {
@@ -250,7 +254,23 @@ impl DeadlineWorker {
             config,
             cipher,
             reverters,
+            staff_cache: TickStaffCache::new(),
+            merchant_cache: crate::notices::MerchantContactCache::new(),
         }
+    }
+
+    /// The tick-scoped staff lookup: the first call for a role list queries, the rest reuse it.
+    async fn staff_for(
+        &self,
+        conn: &mut PgConnection,
+        roles: &[&str],
+        exclude: &[Uuid],
+    ) -> Result<Vec<Uuid>, WorkerError> {
+        self.staff_cache.get(conn, roles, exclude).await
+    }
+
+    fn clear_staff_cache(&self) {
+        self.staff_cache.clear();
     }
 
     fn cipher(&self) -> Option<&dyn NoticeAddressCipher> {
@@ -294,6 +314,8 @@ impl DeadlineWorker {
 
     /// One tick; a failing rule is recorded and the tick still runs the others.
     pub async fn run_once(&self, now: NaiveDateTime) -> Result<DeadlineSummary, WorkerError> {
+        self.clear_staff_cache();
+        self.merchant_cache.clear();
         let rules: Vec<DeadlineRule> = self
             .config
             .rules
@@ -407,7 +429,7 @@ impl DeadlineWorker {
         }
         let recipients = match assignee {
             Some(user) => vec![user],
-            None => staff_by_role(&mut tx, &["OPERATOR"], &[], 20).await?,
+            None => self.staff_for(&mut tx, &["OPERATOR"], &[]).await?,
         };
         let payload = json!({
             "kind": "Operator case",
@@ -480,7 +502,7 @@ impl DeadlineWorker {
             tx.commit().await.map_err(db_error)?;
             return Ok(0);
         }
-        let mut recipients = staff_by_role(&mut tx, &["OPERATOR"], &[], 20).await?;
+        let mut recipients = self.staff_for(&mut tx, &["OPERATOR"], &[]).await?;
         if let Some(assignee) = assignee {
             if !recipients.contains(&assignee) {
                 recipients.push(assignee);
@@ -553,7 +575,10 @@ impl DeadlineWorker {
             }
             let recipients = match reviewer {
                 Some(user) => vec![user],
-                None => staff_by_role(&mut tx, &["MLRO", "COMPLIANCE"], &[], 20).await?,
+                None => {
+                    self.staff_for(&mut tx, &["MLRO", "COMPLIANCE"], &[])
+                        .await?
+                }
             };
             // Only the case id travels: nothing about the subject, the trigger or the severity.
             notify_staff(
@@ -635,7 +660,9 @@ impl DeadlineWorker {
                 },
             )
             .await?;
-            let mut recipients = staff_by_role(&mut tx, &["MLRO", "COMPLIANCE"], &[], 20).await?;
+            let mut recipients = self
+                .staff_for(&mut tx, &["MLRO", "COMPLIANCE"], &[])
+                .await?;
             if let Some(reviewer) = reviewer {
                 if !recipients.contains(&reviewer) {
                     recipients.push(reviewer);
@@ -713,7 +740,10 @@ impl DeadlineWorker {
             }
             let recipients = match reviewer {
                 Some(user) => vec![user],
-                None => staff_by_role(&mut tx, &["COMPLIANCE", "OPERATOR"], &[], 20).await?,
+                None => {
+                    self.staff_for(&mut tx, &["COMPLIANCE", "OPERATOR"], &[])
+                        .await?
+                }
             };
             notify_staff(
                 &mut tx,
@@ -796,16 +826,17 @@ impl DeadlineWorker {
                 let remaining = ((due - now).num_milliseconds() as f64 / HOUR_MS as f64)
                     .round()
                     .max(1.0) as i64;
-                notify_merchant(
+                notify_merchant_cached(
                     &mut tx,
                     &dispute_evidence_due_notice(),
                     &format!("deadline:dispute:{id}:{stage}"),
                     &json!({ "reference": reference, "hours": remaining }),
                     merchant_id,
                     self.cipher(),
+                    Some(&self.merchant_cache),
                 )
                 .await?;
-                let finance = staff_by_role(&mut tx, &["FINANCE"], &[], 20).await?;
+                let finance = self.staff_for(&mut tx, &["FINANCE"], &[]).await?;
                 notify_staff(
                     &mut tx,
                     &sla_reminder_notice(),
@@ -920,16 +951,17 @@ impl DeadlineWorker {
                 },
             )
             .await?;
-            notify_merchant(
+            notify_merchant_cached(
                 &mut tx,
                 &dispute_expired_notice(),
                 &format!("deadline:dispute:{id}:EXPIRY"),
                 &json!({ "reference": reference }),
                 merchant_id,
                 self.cipher(),
+                Some(&self.merchant_cache),
             )
             .await?;
-            let finance = staff_by_role(&mut tx, &["FINANCE"], &[], 20).await?;
+            let finance = self.staff_for(&mut tx, &["FINANCE"], &[]).await?;
             notify_staff(
                 &mut tx,
                 &sla_breach_notice(),
@@ -1007,7 +1039,7 @@ impl DeadlineWorker {
                 },
             )
             .await?;
-            let finance = staff_by_role(&mut tx, &["FINANCE"], &[], 20).await?;
+            let finance = self.staff_for(&mut tx, &["FINANCE"], &[]).await?;
             notify_staff(
                 &mut tx,
                 &sla_breach_notice(),
@@ -1099,7 +1131,7 @@ impl DeadlineWorker {
             };
             let reference = id.to_string();
             if top == "REMIND_75" {
-                let finance = staff_by_role(&mut tx, &["FINANCE"], &[], 20).await?;
+                let finance = self.staff_for(&mut tx, &["FINANCE"], &[]).await?;
                 let minutes = ((self.cashout_sla_hours() - hours) * 60.0).round().max(1.0) as i64;
                 notify_staff(
                     &mut tx,
@@ -1139,9 +1171,9 @@ impl DeadlineWorker {
                     },
                 )
                 .await?;
-                let mut recipients = staff_by_role(&mut tx, &["FINANCE"], &[], 20).await?;
+                let mut recipients = self.staff_for(&mut tx, &["FINANCE"], &[]).await?;
                 if level == 2 {
-                    for user in staff_by_role(&mut tx, &["COMPLIANCE"], &[], 20).await? {
+                    for user in self.staff_for(&mut tx, &["COMPLIANCE"], &[]).await? {
                         if !recipients.contains(&user) {
                             recipients.push(user);
                         }
@@ -1244,7 +1276,7 @@ impl DeadlineWorker {
                     tx.commit().await.map_err(db_error)?;
                     continue;
                 };
-                let recipients = staff_by_role(&mut tx, &RATIFIER_ROLES, &exclude, 20).await?;
+                let recipients = self.staff_for(&mut tx, &RATIFIER_ROLES, &exclude).await?;
                 notify_staff(
                     &mut tx,
                     &sla_reminder_notice(),
@@ -1357,7 +1389,7 @@ impl DeadlineWorker {
                     },
                 )
                 .await?;
-                let recipients = staff_by_role(&mut tx, &RATIFIER_ROLES, &exclude, 20).await?;
+                let recipients = self.staff_for(&mut tx, &RATIFIER_ROLES, &exclude).await?;
                 notify_staff(
                     &mut tx,
                     &sla_breach_notice(),
@@ -1424,7 +1456,7 @@ impl DeadlineWorker {
                     .await?
                 {
                     acted += 1;
-                    let recipients = staff_by_role(&mut tx, &RATIFIER_ROLES, &exclude, 20).await?;
+                    let recipients = self.staff_for(&mut tx, &RATIFIER_ROLES, &exclude).await?;
                     notify_staff(
                         &mut tx,
                         &sla_breach_notice(),
@@ -1590,17 +1622,18 @@ impl DeadlineWorker {
         if lifted > 0 {
             if let Some(merchant_id) = merchant_id {
                 // The merchant learns only that the suspension ended.
-                notify_merchant(
+                notify_merchant_cached(
                     tx,
                     &suspension_ended_notice(),
                     &format!("deadline:emergency:{approval_id}:LIFT"),
                     &json!({}),
                     merchant_id,
                     self.cipher(),
+                    Some(&self.merchant_cache),
                 )
                 .await?;
             }
-            let recipients = staff_by_role(tx, &RATIFIER_ROLES, &[], 20).await?;
+            let recipients = self.staff_for(tx, &RATIFIER_ROLES, &[]).await?;
             notify_staff(
                 tx,
                 &sla_breach_notice(),
@@ -1667,7 +1700,7 @@ impl DeadlineWorker {
                 tx.commit().await.map_err(db_error)?;
                 continue;
             }
-            let recipients = staff_by_role(&mut tx, &FILERS, &[], 20).await?;
+            let recipients = self.staff_for(&mut tx, &FILERS, &[]).await?;
             let kind = format!(
                 "Regulatory report {} {}",
                 report_code.unwrap_or_default(),
@@ -1762,7 +1795,7 @@ impl DeadlineWorker {
                 },
             )
             .await?;
-            let recipients = staff_by_role(&mut tx, &FILERS, &[], 20).await?;
+            let recipients = self.staff_for(&mut tx, &FILERS, &[]).await?;
             notify_staff(
                 &mut tx,
                 &sla_breach_notice(),
@@ -1895,6 +1928,108 @@ impl Worker for DeadlineWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle_workers::staff_by_role;
+
+    #[tokio::test]
+    async fn the_tick_staff_cache_returns_the_uncached_recipients() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let worker = DeadlineWorker::new(DeadlineConfig::new(pool.clone()), None, BTreeMap::new());
+        let mut conn = pool.acquire().await.expect("connection");
+        for roles in [
+            vec!["OPERATOR"],
+            vec!["MLRO", "COMPLIANCE"],
+            vec!["FINANCE"],
+        ] {
+            let direct = staff_by_role(&mut conn, &roles, &[], 20)
+                .await
+                .expect("uncached staff");
+            let first = worker
+                .staff_for(&mut conn, &roles, &[])
+                .await
+                .expect("cached staff");
+            let second = worker
+                .staff_for(&mut conn, &roles, &[])
+                .await
+                .expect("cached staff again");
+            assert_eq!(first, direct, "{roles:?} first lookup");
+            assert_eq!(second, direct, "{roles:?} cached lookup");
+        }
+        // A new tick starts from a fresh cache and answers the same way.
+        worker.clear_staff_cache();
+        let after_clear = worker
+            .staff_for(&mut conn, &["OPERATOR"], &[])
+            .await
+            .expect("refetched staff");
+        let direct = staff_by_role(&mut conn, &["OPERATOR"], &[], 20)
+            .await
+            .expect("uncached staff");
+        assert_eq!(after_clear, direct, "after a tick boundary");
+    }
+
+    #[tokio::test]
+    async fn the_shared_staff_cache_matches_the_uncached_lookup_and_clears() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let cache = TickStaffCache::new();
+        let mut conn = pool.acquire().await.expect("connection");
+        let roles = ["GATEWAY_ADMIN", "SECURITY_ADMIN"];
+        let direct = staff_by_role(&mut conn, &roles, &[], 20)
+            .await
+            .expect("uncached staff");
+        let first = cache
+            .get(&mut conn, &roles, &[])
+            .await
+            .expect("cached staff");
+        let second = cache
+            .get(&mut conn, &roles, &[])
+            .await
+            .expect("cached staff again");
+        assert_eq!(first, direct);
+        assert_eq!(second, direct);
+        cache.clear();
+        let after_clear = cache
+            .get(&mut conn, &roles, &[])
+            .await
+            .expect("refetched staff");
+        assert_eq!(after_clear, direct);
+
+        // A non-empty exclusion is part of the cache key: cached and direct answers agree, and a
+        // different exclusion is a separate entry.
+        let excluded = direct.first().copied().unwrap_or_else(Uuid::now_v7);
+        let direct_excluded = staff_by_role(&mut conn, &roles, &[excluded], 20)
+            .await
+            .expect("uncached staff with an exclusion");
+        let cached_excluded = cache
+            .get(&mut conn, &roles, &[excluded])
+            .await
+            .expect("cached staff with an exclusion");
+        assert_eq!(cached_excluded, direct_excluded);
+        assert!(!cached_excluded.contains(&excluded));
+        let other_excluded = Uuid::now_v7();
+        let direct_other = staff_by_role(&mut conn, &roles, &[other_excluded], 20)
+            .await
+            .expect("uncached staff with another exclusion");
+        let cached_other = cache
+            .get(&mut conn, &roles, &[other_excluded])
+            .await
+            .expect("cached staff with another exclusion");
+        assert_eq!(cached_other, direct_other);
+    }
 
     #[test]
     fn the_rule_names_match_the_typescript_keys() {

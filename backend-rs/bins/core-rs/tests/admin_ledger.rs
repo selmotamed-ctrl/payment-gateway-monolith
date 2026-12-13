@@ -425,6 +425,28 @@ async fn journal_entries_list_filters_and_paginates() {
         "keyset cursor on a full page"
     );
 
+    // A non-empty offset page carries the total on its rows; an out-of-range page has no rows
+    // and falls back to the count statement.
+    let second = call(
+        &state,
+        "GET",
+        "/internal/admin/finance/journal-entries?pageSize=2&page=2",
+        &headers,
+    )
+    .await;
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert_eq!(second.json()["total"], body["total"]);
+    let beyond = call(
+        &state,
+        "GET",
+        "/internal/admin/finance/journal-entries?pageSize=2&page=100000",
+        &headers,
+    )
+    .await;
+    assert_eq!(beyond.status, 200, "{}", beyond.body);
+    assert_eq!(beyond.json()["total"], body["total"]);
+    assert_eq!(beyond.json()["journalEntries"], json!([]));
+
     let filtered = call(
         &state,
         "GET",
@@ -814,6 +836,28 @@ async fn audit_list_summary_detail_and_empty() {
     assert_eq!(body["auditLogs"][0]["actorEmail"], email);
     assert_eq!(body["auditLogs"][0]["entityType"], "TEST_ENTITY");
 
+    // A non-empty offset page carries the total on its rows; an out-of-range page has no rows
+    // and falls back to the count statement, still reporting the filtered total.
+    let second_page = call(
+        &state,
+        "GET",
+        &format!("/internal/admin/audit-logs?search={marker}&page=2&pageSize=2"),
+        &headers,
+    )
+    .await;
+    assert_eq!(second_page.status, 200, "{}", second_page.body);
+    assert_eq!(second_page.json()["total"], 3);
+    let beyond = call(
+        &state,
+        "GET",
+        &format!("/internal/admin/audit-logs?search={marker}&page=100000&pageSize=2"),
+        &headers,
+    )
+    .await;
+    assert_eq!(beyond.status, 200, "{}", beyond.body);
+    assert_eq!(beyond.json()["total"], 3);
+    assert_eq!(beyond.json()["auditLogs"], json!([]));
+
     let contains = call(
         &state,
         "GET",
@@ -887,6 +931,31 @@ async fn audit_list_summary_detail_and_empty() {
             .unwrap_or(0)
             >= 3
     );
+    // The merged statement must reproduce the direct top-25 action distribution and every
+    // entity bucket.
+    let direct_top_actions: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT action, count(*)::bigint FROM audit_log
+          GROUP BY action ORDER BY 2 DESC, action ASC LIMIT 25",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("direct top actions");
+    assert_eq!(by_action.len(), direct_top_actions.len());
+    for (action, count) in &direct_top_actions {
+        assert_eq!(by_action[action], json!(count), "{action}");
+    }
+    let direct_entities: Vec<(String, i64)> =
+        sqlx::query_as("SELECT entity_type, count(*)::bigint FROM audit_log GROUP BY entity_type")
+            .fetch_all(&state.pools.main)
+            .await
+            .expect("direct entity buckets");
+    let reported_entities = summary_body["summary"]["byEntityType"]
+        .as_object()
+        .expect("byEntityType object");
+    assert_eq!(reported_entities.len(), direct_entities.len());
+    for (entity, count) in &direct_entities {
+        assert_eq!(reported_entities[entity], json!(count), "{entity}");
+    }
 
     let missing_id = Uuid::new_v4();
     let id = call(
@@ -1051,6 +1120,57 @@ async fn finance_dashboards_return_the_expected_shapes() {
     assert!(body["byRail"].is_array());
     assert!(body["byDay"].is_array());
     assert!(body["byGateway"].is_array());
+    // The grouped aggregates must equal direct SQL for the same 30-day window.
+    let direct_totals: (
+        i64,
+        rust_decimal::Decimal,
+        rust_decimal::Decimal,
+        rust_decimal::Decimal,
+    ) = sqlx::query_as(
+        "SELECT count(*)::bigint,
+                    COALESCE(SUM(total_charged_amount), 0),
+                    COALESCE(SUM(platform_commission_amount), 0),
+                    COALESCE(SUM(gateway_fee_amount), 0)
+               FROM payment_attempts
+              WHERE status::text = 'SUCCEEDED' AND currency = 'LYD'
+                AND created_at >= $1",
+    )
+    .bind(
+        body["windowStart"]
+            .as_str()
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.naive_utc())
+            .expect("profitability window start"),
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct profitability totals");
+    assert_eq!(body["succeededAttempts"], json!(direct_totals.0));
+    assert_eq!(
+        body["grossVolume"].as_str(),
+        Some(pg_types::Money4(direct_totals.1).to_string().as_str())
+    );
+    assert_eq!(
+        body["grossCommissionRevenue"].as_str(),
+        Some(pg_types::Money4(direct_totals.2).to_string().as_str())
+    );
+    assert_eq!(
+        body["gatewayCostPeriod"].as_str(),
+        Some(pg_types::Money4(direct_totals.3).to_string().as_str())
+    );
+    // Every bucket dimension partitions the same gross volume.
+    for key in ["byRail", "byDay", "byGateway"] {
+        let sum: rust_decimal::Decimal = body[key]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| row["volume"].as_str())
+                    .filter_map(|value| value.parse::<rust_decimal::Decimal>().ok())
+                    .sum()
+            })
+            .unwrap_or_default();
+        assert_eq!(sum, direct_totals.1, "{key} volume sum");
+    }
 
     let empty = call(
         &state,
@@ -1097,6 +1217,21 @@ async fn finance_dashboards_return_the_expected_shapes() {
     assert_eq!(
         body["cashoutQueue"]["nextDayDemand"].as_str(),
         Some(pg_types::Money4(direct_queue.3).to_string().as_str())
+    );
+    // The oldest-open-case age shares the queue statement and must match direct SQL (the
+    // response captures `now` at request time, so allow a one-day boundary difference).
+    let direct_oldest_days: Option<i64> = sqlx::query_scalar(
+        "SELECT FLOOR(EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'UTC') - min(created_at)))
+                      / 86400)::bigint
+           FROM operator_cases WHERE state::text <> 'RESOLVED'",
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct oldest case age");
+    let reported = body["oldestItemAgeDays"].as_i64().unwrap_or(-1);
+    assert!(
+        (reported - direct_oldest_days.unwrap_or(0)).abs() <= 1,
+        "oldestItemAgeDays={reported} direct={direct_oldest_days:?}"
     );
     // The settlement ageing buckets must equal the direct grouped CASE.
     let direct_ageing: Vec<(String, i64, rust_decimal::Decimal)> = sqlx::query_as(

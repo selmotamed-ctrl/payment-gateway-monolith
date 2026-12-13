@@ -39,8 +39,8 @@ use crate::state::AppState;
 use super::support::{
     build_page, checklist, col_bool, col_char, col_date, col_decimal, col_i32, col_i64, col_json,
     col_opt_date, col_opt_decimal, col_opt_json, col_opt_text, col_opt_uuid, col_text, col_uuid,
-    count_always, database_error, date_iso, decimal_json, filters_json, money4, object,
-    uuid_path_param, write_audit,
+    database_error, date_iso, decimal_json, filters_json, money4, object, uuid_path_param,
+    write_audit,
 };
 
 const GATEWAY_FROM: &str =
@@ -244,15 +244,21 @@ pub(crate) async fn gateways_export(
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let built = build_page(request, &gateway_spec(), &gateway_columns())?;
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when the
+    // 5000-row export is truncated, and an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {GATEWAY_SELECT} FROM {GATEWAY_FROM} {} ORDER BY {} LIMIT 5000",
+        "SELECT {GATEWAY_SELECT}, count(*) OVER () AS page_total FROM {GATEWAY_FROM} {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
     );
     let rows = super::support::bind_where(&sql, &built)
         .fetch_all(&state.pools.main)
         .await
         .map_err(database_error)?;
-    let total = count_always(&state.pools.main, &built, GATEWAY_FROM).await?;
+    let total: i64 = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(database_error))
+        .transpose()?
+        .unwrap_or(0);
     let ids: Vec<Uuid> = rows
         .iter()
         .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
@@ -296,37 +302,60 @@ pub(crate) async fn gateways_export(
 
 /// `buildGatewaySummary` (`admin.ts:13188`).
 async fn gateway_summary(state: &AppState) -> Result<Value, ApiError> {
-    let by_status = count_by(
-        state,
-        "SELECT status::text AS key, count(*) AS count FROM gateways GROUP BY status",
+    // One statement for the five gateway/route distributions and the pending-version scalar;
+    // they were six sequential queries on a polled summary.
+    let rows = sqlx::query(
+        "SELECT 'status' AS kind, status::text AS label, count(*)::bigint AS count
+           FROM gateways GROUP BY status
+         UNION ALL
+         SELECT 'kind', kind::text, count(*)::bigint FROM gateways GROUP BY kind
+         UNION ALL
+         SELECT 'verification', verification_state::text, count(*)::bigint
+           FROM gateways GROUP BY verification_state
+         UNION ALL
+         SELECT 'risk', risk_class::text, count(*)::bigint
+           FROM gateways GROUP BY risk_class
+         UNION ALL
+         SELECT 'health', health_state::text, count(*)::bigint
+           FROM rail_routes GROUP BY health_state
+         UNION ALL
+         SELECT 'pending_versions', NULL, count(*)::bigint
+           FROM gateway_versions WHERE state = 'PENDING_APPROVAL'",
     )
-    .await?;
-    let by_kind = count_by(
-        state,
-        "SELECT kind::text AS key, count(*) AS count FROM gateways GROUP BY kind",
-    )
-    .await?;
-    let by_verification = count_by(
-        state,
-        "SELECT verification_state::text AS key, count(*) AS count FROM gateways GROUP BY verification_state",
-    )
-    .await?;
-    let by_risk = count_by(
-        state,
-        "SELECT risk_class::text AS key, count(*) AS count FROM gateways GROUP BY risk_class",
-    )
-    .await?;
-    let by_health = count_by(
-        state,
-        "SELECT health_state::text AS key, count(*) AS count FROM rail_routes GROUP BY health_state",
-    )
-    .await?;
-    let pending_versions: i64 =
-        sqlx::query("SELECT count(*) FROM gateway_versions WHERE state = 'PENDING_APPROVAL'")
-            .fetch_one(&state.pools.main)
-            .await
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    let mut by_status = Map::new();
+    let mut by_kind = Map::new();
+    let mut by_verification = Map::new();
+    let mut by_risk = Map::new();
+    let mut by_health = Map::new();
+    let mut pending_versions = 0_i64;
+    for row in &rows {
+        let count: i64 = row.try_get("count").map_err(database_error)?;
+        match row
+            .try_get::<String, _>("kind")
             .map_err(database_error)?
-            .get(0);
+            .as_str()
+        {
+            "kind" => {
+                by_kind.insert(col_text(row, "label")?, Value::from(count));
+            }
+            "verification" => {
+                by_verification.insert(col_text(row, "label")?, Value::from(count));
+            }
+            "risk" => {
+                by_risk.insert(col_text(row, "label")?, Value::from(count));
+            }
+            "health" => {
+                by_health.insert(col_text(row, "label")?, Value::from(count));
+            }
+            "pending_versions" => pending_versions = count,
+            _ => {
+                by_status.insert(col_text(row, "label")?, Value::from(count));
+            }
+        }
+    }
     let total: i64 = by_status.values().filter_map(Value::as_i64).sum();
     Ok(object(vec![
         ("total", Value::from(total)),
@@ -368,18 +397,6 @@ async fn gateway_summary(state: &AppState) -> Result<Value, ApiError> {
             ]),
         ),
     ]))
-}
-
-async fn count_by(state: &AppState, sql: &str) -> Result<Map<String, Value>, ApiError> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .fetch_all(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-    let mut map = Map::new();
-    for row in rows {
-        map.insert(col_text(&row, "key")?, Value::from(col_i64(&row, "count")?));
-    }
-    Ok(map)
 }
 
 /// `GET /internal/admin/gateways/summary/export` (`admin.ts:13188`).
@@ -521,15 +538,21 @@ pub(crate) async fn rails_export(
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let built = build_page(request, &rail_spec(), &rail_columns())?;
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when the
+    // 5000-row export is truncated, and an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {RAIL_SELECT} FROM {RAIL_FROM} {} ORDER BY {} LIMIT 5000",
+        "SELECT {RAIL_SELECT}, count(*) OVER () AS page_total FROM {RAIL_FROM} {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
     );
     let rows = super::support::bind_where(&sql, &built)
         .fetch_all(&state.pools.main)
         .await
         .map_err(database_error)?;
-    let total = count_always(&state.pools.main, &built, RAIL_FROM).await?;
+    let total: i64 = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(database_error))
+        .transpose()?
+        .unwrap_or(0);
     let ids: Vec<Uuid> = rows
         .iter()
         .filter_map(|row| row.try_get::<Uuid, _>("id").ok())
@@ -600,24 +623,45 @@ pub(crate) async fn rails_export(
 }
 
 async fn rail_summary(state: &AppState) -> Result<Value, ApiError> {
-    let total_row = sqlx::query(
-        "SELECT count(*) AS total, count(*) FILTER (WHERE blocked) AS blocked FROM rails",
+    // One statement for the rail totals, the collection-mode distribution and the route-health
+    // distribution; they were three sequential queries.
+    let rows = sqlx::query(
+        "SELECT 'total' AS kind, NULL::text AS label, count(*)::bigint AS count,
+                count(*) FILTER (WHERE blocked)::bigint AS blocked
+           FROM rails
+         UNION ALL
+         SELECT 'mode', collection_mode::text, count(*)::bigint, NULL::bigint
+           FROM rails GROUP BY collection_mode
+         UNION ALL
+         SELECT 'health', health_state::text, count(*)::bigint, NULL::bigint
+           FROM rail_routes GROUP BY health_state",
     )
-    .fetch_one(&state.pools.main)
+    .fetch_all(&state.pools.main)
     .await
     .map_err(database_error)?;
-    let total = col_i64(&total_row, "total")?;
-    let blocked = col_i64(&total_row, "blocked")?;
-    let by_mode = count_by(
-        state,
-        "SELECT collection_mode::text AS key, count(*) AS count FROM rails GROUP BY collection_mode",
-    )
-    .await?;
-    let by_health = count_by(
-        state,
-        "SELECT health_state::text AS key, count(*) AS count FROM rail_routes GROUP BY health_state",
-    )
-    .await?;
+    let mut total = 0_i64;
+    let mut blocked = 0_i64;
+    let mut by_mode = Map::new();
+    let mut by_health = Map::new();
+    for row in &rows {
+        let count: i64 = row.try_get("count").map_err(database_error)?;
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(database_error)?
+            .as_str()
+        {
+            "total" => {
+                total = count;
+                blocked = row.try_get("blocked").map_err(database_error)?;
+            }
+            "mode" => {
+                by_mode.insert(col_text(row, "label")?, Value::from(count));
+            }
+            _ => {
+                by_health.insert(col_text(row, "label")?, Value::from(count));
+            }
+        }
+    }
     Ok(object(vec![
         ("total", Value::from(total)),
         ("active", Value::from(total - blocked)),
@@ -658,7 +702,6 @@ async fn rail_summary(state: &AppState) -> Result<Value, ApiError> {
     ]))
 }
 
-/// `GET /internal/admin/rails/summary/export` (`admin.ts:16022`).
 pub(crate) async fn rails_summary_export(
     state: &AppState,
     request: &HttpRequest,
@@ -890,15 +933,22 @@ pub(crate) async fn routes_export(
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let built = build_page(request, &route_spec(), &route_columns())?;
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when
+    // truncated; an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {ROUTE_SELECT} FROM {ROUTE_FROM} {} ORDER BY {} LIMIT 5000",
+        "SELECT {ROUTE_SELECT}, count(*) OVER () AS page_total \
+           FROM {ROUTE_FROM} {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
     );
     let rows = super::support::bind_where(&sql, &built)
         .fetch_all(&state.pools.main)
         .await
         .map_err(database_error)?;
-    let total = count_always(&state.pools.main, &built, ROUTE_FROM).await?;
+    let total: i64 = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(database_error))
+        .transpose()?
+        .unwrap_or(0);
     let now = Utc::now();
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -968,84 +1018,10 @@ pub(crate) async fn routes_export(
     ]))
 }
 
-async fn route_summary(state: &AppState) -> Result<Value, ApiError> {
-    let by_status = count_by(
-        state,
-        "SELECT status::text AS key, count(*) AS count FROM rail_routes GROUP BY status",
-    )
-    .await?;
-    let rows = sqlx::query(
-        "SELECT health_state::text AS health_state, health_computed_state::text AS health_computed_state,
-                health_override_state::text AS health_override_state,
-                health_override_expires_at
-           FROM rail_routes",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-    let now = Utc::now();
-    let mut by_health: Map<String, Value> = Map::new();
-    for row in &rows {
-        let mut value = Map::new();
-        value.insert(
-            "healthState".to_owned(),
-            Value::String(col_text(row, "health_state")?),
-        );
-        value.insert(
-            "healthComputedState".to_owned(),
-            Value::String(col_text(row, "health_computed_state")?),
-        );
-        value.insert(
-            "healthOverrideState".to_owned(),
-            col_opt_text(row, "health_override_state")?.map_or(Value::Null, Value::String),
-        );
-        value.insert("healthOverrideExpiresAt".to_owned(), {
-            let expires: Option<NaiveDateTime> = row
-                .try_get("health_override_expires_at")
-                .map_err(database_error)?;
-            expires.map_or(Value::Null, |value| {
-                Value::String(date_iso(value.and_utc()))
-            })
-        });
-        let health = effective_health(&value, now);
-        let entry = by_health.get(&health).and_then(Value::as_i64).unwrap_or(0);
-        by_health.insert(health, Value::from(entry + 1));
-    }
-    let pair_rows =
-        sqlx::query("SELECT rail_id, gateway_id FROM rail_routes GROUP BY rail_id, gateway_id")
-            .fetch_all(&state.pools.main)
-            .await
-            .map_err(database_error)?;
-    let total: i64 = sqlx::query("SELECT count(*) FROM rail_routes")
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(database_error)?
-        .get(0);
-    Ok(object(vec![
-        ("total", Value::from(total)),
-        ("byStatus", Value::Object(by_status.clone())),
-        ("byHealth", Value::Object(by_health.clone())),
-        ("railGatewayPairs", Value::from(pair_rows.len())),
-        (
-            "active",
-            by_status.get("ACTIVE").cloned().unwrap_or(Value::from(0)),
-        ),
-        (
-            "paused",
-            by_status.get("PAUSED").cloned().unwrap_or(Value::from(0)),
-        ),
-        (
-            "draining",
-            by_status.get("DRAINING").cloned().unwrap_or(Value::from(0)),
-        ),
-        (
-            "openBreaker",
-            by_health
-                .get("OPEN_BREAKER")
-                .cloned()
-                .unwrap_or(Value::from(0)),
-        ),
-    ]))
+async fn route_summary(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
+    // Delegates to the route-health summary so the export path shares the grouped, single-pass
+    // aggregation instead of streaming every route row a second time.
+    crate::routes::admin_gateways::route_health::route_summary(state, request).await
 }
 
 /// `GET /internal/admin/routes/summary/export` (`admin.ts:16432`).
@@ -1054,7 +1030,7 @@ pub(crate) async fn routes_summary_export(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    let summary = route_summary(state).await?;
+    let summary = route_summary(state, request).await?;
     let allowed = [
         "ROUTE_SCOPE_VERIFIED",
         "STATUS_HEALTH_REVIEWED",
@@ -1089,19 +1065,28 @@ pub(crate) async fn inquiry_summary_export(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    let by_status = count_by(
-        state,
-        "SELECT status::text AS key, count(*) AS count FROM gateway_inquiry_schedules GROUP BY status",
+    // One statement for the status distribution and the overdue scalar.
+    let rows = sqlx::query(
+        "SELECT 'status' AS kind, status::text AS label, count(*)::bigint AS count
+           FROM gateway_inquiry_schedules GROUP BY status
+         UNION ALL
+         SELECT 'overdue', NULL,
+                (SELECT count(*)::bigint FROM gateway_inquiry_schedules
+                  WHERE status IN ('SCHEDULED', 'RETRYING') AND next_run_at <= now())",
     )
-    .await?;
-    let overdue: i64 = sqlx::query(
-        "SELECT count(*) FROM gateway_inquiry_schedules
-          WHERE status IN ('SCHEDULED', 'RETRYING') AND next_run_at <= now()",
-    )
-    .fetch_one(&state.pools.main)
+    .fetch_all(&state.pools.main)
     .await
-    .map_err(database_error)?
-    .get(0);
+    .map_err(database_error)?;
+    let mut by_status = Map::new();
+    let mut overdue = 0_i64;
+    for row in &rows {
+        let count: i64 = row.try_get("count").map_err(database_error)?;
+        if row.try_get::<String, _>("kind").map_err(database_error)? == "overdue" {
+            overdue = count;
+        } else {
+            by_status.insert(col_text(row, "label")?, Value::from(count));
+        }
+    }
     let total: i64 = by_status.values().filter_map(Value::as_i64).sum();
     let summary = object(vec![
         ("total", Value::from(total)),

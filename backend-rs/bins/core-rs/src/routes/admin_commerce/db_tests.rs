@@ -92,6 +92,25 @@ async fn merchants_list_and_detail() {
             .iter()
             .any(|value| value == "payoutBankDetailsJson"));
 
+        // A non-empty page carries the filtered total; an out-of-range page has no rows and
+        // falls back to the count statement.
+        let wide = ok(
+            "merchant list wide",
+            merchants::list(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_merchants: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM merchants")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct merchants: {error}"))?;
+        check!(direct_merchants >= 1, "the scratch database seeds merchants");
+        check_eq!(number(&wide, "total"), direct_merchants);
+        let beyond = ok(
+            "merchant list beyond",
+            merchants::list(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_merchants);
+        check_eq!(rows(&beyond, "merchants").len(), 0);
+
         let full = test_support::staff("GATEWAY_ADMIN", &["*"]);
         let list = ok(
             "merchant list full",
@@ -124,9 +143,52 @@ async fn merchants_list_and_detail() {
         check_eq!(rows(merchant, "users").len(), 0);
         let balance = merchant.get("walletBalance").ok_or("walletBalance")?;
         check_eq!(test_support::text(balance, "balance"), "25.0000");
+        // The helper reads the wallets and their natural-sign shard sums in one statement.
+        let direct_total: String = sqlx::query_scalar(
+            "SELECT COALESCE(sum(
+                        CASE WHEN g.account_type::text IN
+                                  ('TREASURY','GATEWAY_CLEARING','COMMISSION_RECEIVABLE',
+                                   'PROVIDER_FEE_EXPENSE','GATEWAY_FEE_EXPENSE')
+                             THEN 1 ELSE -1 END
+                        * COALESCE((SELECT sum(sh.current_balance) FROM gl_account_shards sh
+                                     WHERE sh.gl_account_id = w.gl_account_id), 0)
+                    ), 0)::numeric(18,4)::text
+               FROM wallets w JOIN gl_accounts g ON g.id = w.gl_account_id
+              WHERE w.merchant_id = $1 AND w.currency = 'LYD'",
+        )
+        .bind(fixture.merchant)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct wallet total: {error}"))?;
+        check_eq!(test_support::text(balance, "balance"), direct_total.clone());
+        let by_currency = balance
+            .get("byCurrency")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        check_eq!(by_currency.len(), 1);
+        check_eq!(test_support::text(&by_currency[0], "currency"), "LYD");
+        check_eq!(test_support::text(&by_currency[0], "balance"), direct_total);
         check_eq!(rows(merchant, "fieldHistory").len(), 0);
         check_eq!(number(merchant, "openDisputes"), 0);
         check_eq!(number(merchant, "pendingCashouts"), 1);
+        // Both queue counters come from one statement; compare them with direct SQL.
+        let (direct_disputes, direct_cashouts): (i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM disputes d
+                   JOIN payment_attempts pa ON pa.id = d.attempt_id
+                  WHERE pa.merchant_id = $1
+                    AND d.status::text IN ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')),
+                (SELECT count(*) FROM cashout_requests
+                  WHERE merchant_id = $1 AND state::text IN ('PENDING', 'PROCESSING'))",
+        )
+        .bind(fixture.merchant)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct merchant counters: {error}"))?;
+        check_eq!(number(merchant, "openDisputes"), direct_disputes);
+        check_eq!(number(merchant, "pendingCashouts"), direct_cashouts);
+        check_eq!(direct_cashouts, 1);
 
         // A merchant with a join request: `joinRequests[].onboardingChannel` is the
         // `"OnboardingChannel"` enum column and must be read as text (it answered 500 before).
@@ -251,6 +313,28 @@ async fn applications_list_pagination_and_detail() {
             applications::list(&pool, Some(&reader), &query).await,
         )?;
         check_eq!(number(&list, "total"), 3);
+        // A non-empty page carries the filtered total; an out-of-range page has no rows and
+        // falls back to the count statement.
+        let wide = ok(
+            "application list wide",
+            applications::list(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_applications: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM applications")
+                .fetch_one(&pool)
+                .await
+                .map_err(|error| format!("direct applications: {error}"))?;
+        check!(
+            direct_applications >= 3,
+            "the fixture creates three applications"
+        );
+        check_eq!(number(&wide, "total"), direct_applications);
+        let beyond = ok(
+            "application list beyond",
+            applications::list(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_applications);
+        check_eq!(rows(&beyond, "applications").len(), 0);
         let application = rows(&list, "applications")
             .into_iter()
             .find(|row| test_support::text(row, "id") == fixture.application.to_string())
@@ -334,6 +418,20 @@ async fn applications_list_pagination_and_detail() {
             .ok_or("token")?;
         check_eq!(test_support::text(&token, "status"), "ACTIVE");
         check_eq!(rows(&token, "cidrs").len(), 1);
+        // The merged token statement must return the same allow-list as a direct read.
+        let token_id = test_support::text(&token, "id");
+        let direct_cidrs: Vec<String> = sqlx::query_scalar(
+            "SELECT cidr FROM access_token_ips WHERE token_id = $1::uuid ORDER BY cidr",
+        )
+        .bind(&token_id)
+        .fetch_all(&pool)
+        .await
+        .map_err(|error| format!("direct token cidrs: {error}"))?;
+        let reported: Vec<String> = rows(&token, "cidrs")
+            .into_iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect();
+        check_eq!(reported, direct_cidrs);
         check_eq!(rows(application, "paymentLinks").len(), 1);
         check_eq!(rows(application, "posTerminals").len(), 1);
         check_eq!(rows(application, "pendingApprovals").len(), 0);
@@ -361,6 +459,24 @@ async fn wallets_list_and_detail() {
             wallets::list(&pool, Some(&reader), &query).await,
         )?;
         check_eq!(number(&list, "total"), 1);
+        // A non-empty page carries the filtered total; an out-of-range page has no rows and
+        // falls back to the count statement.
+        let wide = ok(
+            "wallet list wide",
+            wallets::list(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_wallets: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM wallets")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct wallets: {error}"))?;
+        check!(direct_wallets >= 1, "the scratch database seeds wallets");
+        check_eq!(number(&wide, "total"), direct_wallets);
+        let beyond = ok(
+            "wallet list beyond",
+            wallets::list(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_wallets);
+        check_eq!(rows(&beyond, "wallets").len(), 0);
         let wallet = rows(&list, "wallets")
             .into_iter()
             .next()
@@ -393,6 +509,20 @@ async fn wallets_list_and_detail() {
         )?;
         let wallet = detail.get("wallet").ok_or("wallet key")?;
         let account = wallet.get("glAccount").ok_or("glAccount")?;
+        // The wallet row and its GL account share one statement; compare with direct SQL.
+        let direct_gl: (Uuid, String, String, i32) = sqlx::query_as(
+            "SELECT g.id, g.account_type::text, g.currency::text, g.shard_count::int
+               FROM gl_accounts g JOIN wallets w ON w.gl_account_id = g.id
+              WHERE w.id = $1",
+        )
+        .bind(fixture.wallet)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct gl account: {error}"))?;
+        check_eq!(test_support::text(account, "id"), direct_gl.0.to_string());
+        check_eq!(test_support::text(account, "accountType"), direct_gl.1);
+        check_eq!(test_support::text(account, "currency"), direct_gl.2);
+        check_eq!(number(account, "shardCount"), i64::from(direct_gl.3));
         check_eq!(number(account, "shardCount"), 1);
         check_eq!(test_support::text(account, "checkpointBalance"), "25.0000");
         check_eq!(test_support::text(account, "pendingLines"), "2");
@@ -433,6 +563,25 @@ async fn transactions_list_and_attempt_detail() {
             transactions::list(&pool, Some(&reader), &query).await,
         )?;
         check_eq!(number(&list, "total"), 1);
+        // A non-empty page carries the filtered total; an out-of-range page has no rows and
+        // falls back to the count statement.
+        let wide = ok(
+            "transaction list wide",
+            transactions::list(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_transactions: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM payment_attempts")
+                .fetch_one(&pool)
+                .await
+                .map_err(|error| format!("direct transactions: {error}"))?;
+        check!(direct_transactions >= 1, "the fixture creates an attempt");
+        check_eq!(number(&wide, "total"), direct_transactions);
+        let beyond = ok(
+            "transaction list beyond",
+            transactions::list(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_transactions);
+        check_eq!(rows(&beyond, "transactions").len(), 0);
         let attempt = rows(&list, "transactions")
             .into_iter()
             .next()
@@ -565,6 +714,24 @@ async fn payment_links_list_filters() {
             catalog::payment_links(&pool, Some(&reader), &query).await,
         )?;
         check_eq!(number(&list, "total"), 1);
+        // The page carries the filtered total; an out-of-range page has no rows and falls back
+        // to the count statement.
+        let wide = ok(
+            "payment link list wide",
+            catalog::payment_links(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_links: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM payment_links")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct payment links: {error}"))?;
+        check!(direct_links >= 1, "the fixture creates a payment link");
+        check_eq!(number(&wide, "total"), direct_links);
+        let beyond = ok(
+            "payment link list beyond",
+            catalog::payment_links(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_links);
+        check_eq!(rows(&beyond, "paymentLinks").len(), 0);
         let link = rows(&list, "paymentLinks")
             .into_iter()
             .next()
@@ -620,6 +787,22 @@ async fn pos_terminals_list_filters() {
             .await,
         )?;
         check_eq!(number(&list, "total"), 1);
+        let wide = ok(
+            "pos list wide",
+            catalog::pos_terminals(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_pos: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM pos_terminals")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct POS terminals: {error}"))?;
+        check!(direct_pos >= 1, "the fixture creates a POS terminal");
+        check_eq!(number(&wide, "total"), direct_pos);
+        let beyond = ok(
+            "pos list beyond",
+            catalog::pos_terminals(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_pos);
+        check_eq!(rows(&beyond, "posTerminals").len(), 0);
         let terminal = rows(&list, "posTerminals")
             .into_iter()
             .next()
@@ -670,6 +853,22 @@ async fn access_tokens_list_filters() {
             .await,
         )?;
         check_eq!(number(&list, "total"), 1);
+        let wide = ok(
+            "token list wide",
+            catalog::access_tokens(&pool, Some(&reader), "page=1&pageSize=25").await,
+        )?;
+        let direct_tokens: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM access_tokens")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct access tokens: {error}"))?;
+        check!(direct_tokens >= 1, "the fixture creates an access token");
+        check_eq!(number(&wide, "total"), direct_tokens);
+        let beyond = ok(
+            "token list beyond",
+            catalog::access_tokens(&pool, Some(&reader), "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_tokens);
+        check_eq!(rows(&beyond, "accessTokens").len(), 0);
         let token = rows(&list, "accessTokens")
             .into_iter()
             .next()
@@ -710,6 +909,56 @@ async fn access_tokens_list_filters() {
         .await
         .expect_err("bad boolean");
         check_eq!(strict.code, "INVALID_FILTER");
+        Ok(())
+    })
+    .await;
+    if let Err(error) = outcome {
+        panic!("{error}");
+    }
+}
+
+#[tokio::test]
+async fn access_tokens_summary_matches_direct_counts() {
+    let outcome = test_support::with_fixture("tokens-summary", |pool, fixture| async move {
+        let summary = ok(
+            "token summary",
+            super::summaries::access_tokens_summary_value(&pool).await,
+        )?;
+        let direct: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint AS total,
+                    count(*) FILTER (
+                        WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+                    )::bigint AS active,
+                    count(*) FILTER (WHERE revoked_at IS NOT NULL)::bigint AS revoked,
+                    count(*) FILTER (
+                        WHERE revoked_at IS NULL AND expires_at <= now()
+                    )::bigint AS expired,
+                    count(*) FILTER (WHERE ip_whitelist_enabled)::bigint AS ip_restricted
+               FROM access_tokens",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct token counts: {error}"))?;
+        let direct_cidrs: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM access_token_ips")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("direct cidr count: {error}"))?;
+        check!(direct.0 >= 1, "the fixture token is counted");
+        check_eq!(number(&summary, "total"), direct.0);
+        check_eq!(number(&summary, "active"), direct.1);
+        check_eq!(number(&summary, "revoked"), direct.2);
+        check_eq!(number(&summary, "expired"), direct.3);
+        check_eq!(number(&summary, "ipRestricted"), direct.4);
+        check_eq!(number(&summary, "ipCidrs"), direct_cidrs);
+        // The three state buckets partition the total (revoked and expired are exclusive).
+        check_eq!(
+            number(&summary, "active") + number(&summary, "revoked") + number(&summary, "expired"),
+            number(&summary, "total")
+        );
+        // The fixture token is LIVE, whitelisted and holds a CIDR, so both counters see it.
+        check_eq!(direct.4, 1);
+        check_eq!(direct_cidrs, 1);
+        let _ = fixture.application;
         Ok(())
     })
     .await;
@@ -787,6 +1036,56 @@ async fn wallets_summary_matches_direct_counts() {
         );
     }
     assert!(summary["totalBalanceByCurrency"].is_array());
+
+    // The redacted view gets the distinct currencies from the same counts statement.
+    let redacted_flags = super::common::Flags {
+        support: false,
+        can_financial: false,
+        can_sensitive: false,
+        can_aml: false,
+    };
+    let currencies_before: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT currency::text FROM wallets ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("currencies before");
+    let redacted = super::summaries::wallets_summary_value(&pool, &redacted_flags)
+        .await
+        .expect("redacted wallets summary");
+    let currencies_after: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT currency::text FROM wallets ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("currencies after");
+    assert_eq!(
+        redacted["redactedFields"],
+        serde_json::json!(["totalBalanceByCurrency"])
+    );
+    let reported: Vec<String> = redacted["totalBalanceByCurrency"]
+        .as_array()
+        .expect("redacted totals array")
+        .iter()
+        .map(|entry| {
+            assert!(entry["total"].is_null(), "redacted totals carry no amount");
+            entry["currency"].as_str().unwrap_or_default().to_owned()
+        })
+        .collect();
+    let allowed: std::collections::BTreeSet<&String> = currencies_before
+        .iter()
+        .chain(currencies_after.iter())
+        .collect();
+    for currency in &reported {
+        assert!(
+            allowed.contains(currency),
+            "{currency} outside the direct set"
+        );
+    }
+    for currency in &currencies_after {
+        assert!(
+            reported.contains(currency),
+            "{currency} missing from the summary"
+        );
+    }
 }
 
 async fn direct_wallet_counts(pool: &sqlx::PgPool) -> (i64, i64, i64, i64) {

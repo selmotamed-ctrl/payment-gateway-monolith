@@ -378,25 +378,74 @@ where
 
 /// Idempotently seed built-in `config_definitions`, `worker_controls`, and default Evolution
 /// `feature_flags`, `retry_policies`, and `sla_policies` on demand.
+const FLAG_DEFAULTS: &[(&str, &str, bool)] = &[
+    (
+        "async_inbound_v2",
+        "Queue inbound callbacks asynchronously with HTTP 202 acknowledgment",
+        false,
+    ),
+    (
+        "sse_ring_buffer_v2",
+        "Enable 15-minute Last-Event-ID ring buffer replay on checkout SSE",
+        true,
+    ),
+    (
+        "api_tokens_v2_default",
+        "Allow v2 HMAC API tokens with public_id lookup and event:read scope",
+        true,
+    ),
+    (
+        "arabic_fts_search",
+        "Enable Arabic diacritic & alef normalization in global search",
+        true,
+    ),
+];
+
 async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
     let registry = ConfigRegistry::builtin();
-    for def in registry.definitions() {
-        let scopes: Vec<String> = def.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-        let sensitivity = match def.sensitivity {
-            pg_config::ConfigSensitivity::Public => "public",
-            pg_config::ConfigSensitivity::Internal => "internal",
-            pg_config::ConfigSensitivity::Secret => "secret",
-        };
-        let reload_mode = match def.reload_mode {
-            pg_config::ConfigReloadMode::Live => "live",
-            pg_config::ConfigReloadMode::Restart => "restart",
-        };
-        let labels = json!({ "en": def.label_en, "ar": def.label_ar });
+    // One statement for every registry definition (one upsert per definition before). The rows
+    // are JSON, so a single `jsonb_to_recordset` binds them all and the conflict clause is
+    // unchanged.
+    let definitions: Vec<Value> = registry
+        .definitions()
+        .into_iter()
+        .map(|def| {
+            let scopes: Vec<String> = def.scopes.iter().map(|s| s.as_str().to_owned()).collect();
+            let sensitivity = match def.sensitivity {
+                pg_config::ConfigSensitivity::Public => "public",
+                pg_config::ConfigSensitivity::Internal => "internal",
+                pg_config::ConfigSensitivity::Secret => "secret",
+            };
+            let reload_mode = match def.reload_mode {
+                pg_config::ConfigReloadMode::Live => "live",
+                pg_config::ConfigReloadMode::Restart => "restart",
+            };
+            json!({
+                "key": def.key.as_str(),
+                "schema_json": def.schema_json,
+                "scopes": scopes,
+                "default_json": def.default_json,
+                "sensitivity": sensitivity,
+                "requires_approval": def.requires_approval.as_deref(),
+                "reload_mode": reload_mode,
+                "owner_team": def.owner_team.as_str(),
+                "labels_json": { "en": def.label_en, "ar": def.label_ar },
+                "definition_version": def.definition_version,
+            })
+        })
+        .collect();
+    if !definitions.is_empty() {
         sqlx::query(
             "INSERT INTO config_definitions (
                 key, schema_json, scopes, default_json, sensitivity, requires_approval,
                 reload_mode, owner_team, labels_json, definition_version
-             ) VALUES ($1, $2::jsonb, $3, $4::jsonb, $5, $6, $7, $8, $9::jsonb, $10)
+             )
+             SELECT key, schema_json, scopes, default_json, sensitivity, requires_approval,
+                    reload_mode, owner_team, labels_json, definition_version
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    key text, schema_json jsonb, scopes text[], default_json jsonb,
+                    sensitivity text, requires_approval text, reload_mode text, owner_team text,
+                    labels_json jsonb, definition_version integer)
              ON CONFLICT (key) DO UPDATE SET
                 schema_json = EXCLUDED.schema_json,
                 scopes = EXCLUDED.scopes,
@@ -407,16 +456,7 @@ async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
                 owner_team = EXCLUDED.owner_team,
                 labels_json = EXCLUDED.labels_json",
         )
-        .bind(def.key.as_str())
-        .bind(def.schema_json.clone())
-        .bind(&scopes)
-        .bind(def.default_json.clone())
-        .bind(sensitivity)
-        .bind(def.requires_approval.as_deref())
-        .bind(reload_mode)
-        .bind(def.owner_team.as_str())
-        .bind(labels)
-        .bind(def.definition_version)
+        .bind(Value::Array(definitions))
         .execute(pool)
         .await
         .map_err(database_error)?;
@@ -426,73 +466,80 @@ async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
     // win over an operator's settings. The row is copied (keeping enabled/interval/batch/
     // concurrency/dry_run/paused_until/version) and the slug row is removed, so the runtime starts
     // honouring an edit made before the rename.
-    for (slug, worker) in LEGACY_WORKER_CONTROL_NAMES {
+    // Two statements for every legacy rename (copy to the runtime name, then drop the slug)
+    // instead of an insert+delete pair per name. The target names never appear as slugs, so the
+    // set-based copy and the bulk delete are order-independent.
+    if !LEGACY_WORKER_CONTROL_NAMES.is_empty() {
+        let mapping: Vec<Value> = LEGACY_WORKER_CONTROL_NAMES
+            .iter()
+            .map(|(slug, worker)| json!({ "slug": slug, "worker": worker }))
+            .collect();
+        let slugs: Vec<String> = LEGACY_WORKER_CONTROL_NAMES
+            .iter()
+            .map(|(slug, _)| (*slug).to_owned())
+            .collect();
         sqlx::query(
             "INSERT INTO worker_controls
                  (name, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until,
                   version, updated_by, updated_at)
-             SELECT $2, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until,
-                    version, updated_by, updated_at
-               FROM worker_controls WHERE name = $1
+             SELECT m.worker, w.enabled, w.interval_ms, w.batch_size, w.concurrency, w.dry_run,
+                    w.paused_until, w.version, w.updated_by, w.updated_at
+               FROM jsonb_to_recordset($1::jsonb) AS m(slug text, worker text)
+               JOIN worker_controls w ON w.name = m.slug
              ON CONFLICT (name) DO NOTHING",
         )
-        .bind(*slug)
-        .bind(*worker)
+        .bind(Value::Array(mapping))
         .execute(pool)
         .await
         .map_err(database_error)?;
-        sqlx::query("DELETE FROM worker_controls WHERE name = $1")
-            .bind(*slug)
+        sqlx::query("DELETE FROM worker_controls WHERE name = ANY($1::text[])")
+            .bind(&slugs)
             .execute(pool)
             .await
             .map_err(database_error)?;
     }
 
-    for (name, interval_ms, batch_size, concurrency) in WORKER_DEFAULTS {
+    // One statement for the default worker rows (one upsert per worker before).
+    if !WORKER_DEFAULTS.is_empty() {
+        let workers: Vec<Value> = WORKER_DEFAULTS
+            .iter()
+            .map(|(name, interval_ms, batch_size, concurrency)| {
+                json!({
+                    "name": name,
+                    "interval_ms": interval_ms,
+                    "batch_size": batch_size,
+                    "concurrency": concurrency,
+                })
+            })
+            .collect();
         sqlx::query(
-            "INSERT INTO worker_controls (name, enabled, interval_ms, batch_size, concurrency, dry_run, version)
-             VALUES ($1, true, $2, $3, $4, false, 1)
+            "INSERT INTO worker_controls
+                 (name, enabled, interval_ms, batch_size, concurrency, dry_run, version)
+             SELECT name, true, interval_ms, batch_size, concurrency, false, 1
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    name text, interval_ms integer, batch_size integer, concurrency integer)
              ON CONFLICT (name) DO NOTHING",
         )
-        .bind(*name)
-        .bind(*interval_ms)
-        .bind(*batch_size)
-        .bind(*concurrency)
+        .bind(Value::Array(workers))
         .execute(pool)
         .await
         .map_err(database_error)?;
     }
 
-    for (key, desc, enabled) in [
-        (
-            "async_inbound_v2",
-            "Queue inbound callbacks asynchronously with HTTP 202 acknowledgment",
-            false,
-        ),
-        (
-            "sse_ring_buffer_v2",
-            "Enable 15-minute Last-Event-ID ring buffer replay on checkout SSE",
-            true,
-        ),
-        (
-            "api_tokens_v2_default",
-            "Allow v2 HMAC API tokens with public_id lookup and event:read scope",
-            true,
-        ),
-        (
-            "arabic_fts_search",
-            "Enable Arabic diacritic & alef normalization in global search",
-            true,
-        ),
-    ] {
+    // One statement for the default feature flags (one upsert per flag before).
+    let defaults: Vec<Value> = FLAG_DEFAULTS
+        .iter()
+        .map(|(key, desc, enabled)| json!({ "key": key, "description": desc, "enabled": enabled }))
+        .collect();
+    if !defaults.is_empty() {
         sqlx::query(
             "INSERT INTO feature_flags (key, description, enabled, rules_json, version)
-             VALUES ($1, $2, $3, '{}'::jsonb, 1)
+             SELECT key, description, enabled, '{}'::jsonb, 1
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    key text, description text, enabled boolean)
              ON CONFLICT (key) DO NOTHING",
         )
-        .bind(key)
-        .bind(desc)
-        .bind(enabled)
+        .bind(Value::Array(defaults))
         .execute(pool)
         .await
         .map_err(database_error)?;
@@ -2498,90 +2545,13 @@ fn post_sandbox_sync<'a>(
             }
 
             ensure_evolution_seeded(&state.pools.main).await?;
-            let mut synced_counts = Map::new();
             let allowed_set: BTreeSet<&str> =
                 plan.allowed_tables.iter().map(String::as_str).collect();
 
-            for table in SANDBOX_SYNC_SAFE_TABLES {
-                if allowed_set.contains(table) {
-                    let count: i64 = match table {
-                        "currencies" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"currencies\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "config_definitions" => sqlx::query_scalar(
-                            "SELECT count(*)::bigint FROM \"config_definitions\"",
-                        )
-                        .fetch_one(&state.pools.main)
-                        .await
-                        .unwrap_or(0),
-                        "worker_controls" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"worker_controls\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "feature_flags" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"feature_flags\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "retry_policies" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"retry_policies\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "sla_policies" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"sla_policies\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "case_types" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"case_types\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "aml_policies" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"aml_policies\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "jurisdictions" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"jurisdictions\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "business_calendar" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"business_calendar\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        "regulator_profiles" => sqlx::query_scalar(
-                            "SELECT count(*)::bigint FROM \"regulator_profiles\"",
-                        )
-                        .fetch_one(&state.pools.main)
-                        .await
-                        .unwrap_or(0),
-                        "gateways" => {
-                            sqlx::query_scalar("SELECT count(*)::bigint FROM \"gateways\"")
-                                .fetch_one(&state.pools.main)
-                                .await
-                                .unwrap_or(0)
-                        }
-                        _ => 0,
-                    };
-                    synced_counts.insert(table.to_owned(), Value::from(count));
-                }
-            }
+            // One statement for every safe table's row count (a query per table before), read
+            // through a single row of scalar subqueries.
+            let counts = sandbox_sync_row_counts(&state.pools.main, &allowed_set).await?;
+            let synced_counts: Map<String, Value> = counts.into_iter().collect();
 
             let audit_id = pg_types::new_v7().to_string();
             let summary = json!({
@@ -2632,9 +2602,94 @@ fn post_sandbox_sync<'a>(
     })
 }
 
+/// The row count of every allowed safe table, in one statement (`SELECT count(*) FROM t` per
+/// table before). The table names are compile-time constants from
+/// [`SANDBOX_SYNC_SAFE_TABLES`], so the statement carries no user input.
+async fn sandbox_sync_row_counts(
+    pool: &PgPool,
+    allowed: &BTreeSet<&str>,
+) -> Result<Map<String, Value>, ApiError> {
+    let tables: Vec<&str> = SANDBOX_SYNC_SAFE_TABLES
+        .iter()
+        .copied()
+        .filter(|table| allowed.contains(table))
+        .collect();
+    if tables.is_empty() {
+        return Ok(Map::new());
+    }
+    let projections: Vec<String> = tables
+        .iter()
+        .map(|table| {
+            format!(
+                "(SELECT count(*)::bigint FROM \"{table}\") AS \"{table}\"",
+                table = table.replace('"', "")
+            )
+        })
+        .collect();
+    let sql = format!("SELECT {}", projections.join(", "));
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)?;
+    let mut counts = Map::new();
+    for table in tables {
+        let count: i64 = row
+            .try_get(table)
+            .map_err(|error| database_error(sqlx::Error::Decode(Box::new(error))))?;
+        counts.insert(table.to_owned(), Value::from(count));
+    }
+    Ok(counts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sandbox_sync_row_counts_match_direct_counts() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let allowed: BTreeSet<&str> = ["currencies", "gateways", "feature_flags"]
+            .into_iter()
+            .collect();
+        let counts = sandbox_sync_row_counts(&pool, &allowed)
+            .await
+            .expect("row counts");
+        assert_eq!(counts.len(), allowed.len(), "one entry per allowed table");
+        for table in &allowed {
+            let direct: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*)::bigint FROM \"{table}\""
+            )))
+            .fetch_one(&pool)
+            .await
+            .expect("direct count");
+            assert_eq!(
+                counts.get(*table).and_then(Value::as_i64),
+                Some(direct),
+                "{table} count"
+            );
+        }
+        // A table outside the allowed set is not counted at all.
+        let restricted: BTreeSet<&str> = ["currencies"].into_iter().collect();
+        let restricted_counts = sandbox_sync_row_counts(&pool, &restricted)
+            .await
+            .expect("restricted row counts");
+        assert_eq!(restricted_counts.len(), 1);
+        assert!(!restricted_counts.contains_key("gateways"));
+        // No allowed table: no statement, no entries.
+        let empty: BTreeSet<&str> = BTreeSet::new();
+        assert!(sandbox_sync_row_counts(&pool, &empty)
+            .await
+            .expect("empty row counts")
+            .is_empty());
+    }
 
     #[test]
     fn every_seeded_worker_control_matches_a_runtime_worker_name() {

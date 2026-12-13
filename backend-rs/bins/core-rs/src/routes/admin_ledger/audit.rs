@@ -247,24 +247,14 @@ async fn store_page(
         .as_ref()
         .ok_or_else(ApiError::server_error)?;
     let builder = StoreSql::from_filters(filters);
-    let count_sql = format!(
-        "SELECT count(*)::bigint FROM {}{}",
-        pg_db::AUDIT_TABLE,
-        builder.where_sql()
-    );
-    let count: i64 = builder
-        .bind(sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str())))
-        .fetch_one(pool)
-        .await
-        .map_err(sqlx_error)?
-        .try_get(0)
-        .map_err(sqlx_error)?;
-
     // `queryAuditLogs` clamps the limit to 1..5000 and always orders created_at/id descending.
+    // `count(*) OVER ()` runs before LIMIT/OFFSET, so a non-empty page carries its filtered total;
+    // only an empty offset page falls back to the count statement below.
     let clamped = limit.clamp(1, 5_000);
     let sql = format!(
         "SELECT id, created_at, actor_id, actor_email, role, action, entity_type, entity_id,
-                before_json, after_json, approval_request_id
+                before_json, after_json, approval_request_id,
+                count(*) OVER () AS page_total
          FROM {}{}
          ORDER BY created_at DESC, id DESC
          LIMIT ${} OFFSET ${}",
@@ -280,6 +270,26 @@ async fn store_page(
         .fetch_all(pool)
         .await
         .map_err(sqlx_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(sqlx_error))
+        .transpose()?;
+    let count: i64 = if page_total.is_none() && offset.max(0) != 0 {
+        let count_sql = format!(
+            "SELECT count(*)::bigint FROM {}{}",
+            pg_db::AUDIT_TABLE,
+            builder.where_sql()
+        );
+        builder
+            .bind(sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str())))
+            .fetch_one(pool)
+            .await
+            .map_err(sqlx_error)?
+            .try_get(0)
+            .map_err(sqlx_error)?
+    } else {
+        page_total.unwrap_or(0)
+    };
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
         items.push(store_row_json(row)?);
@@ -465,45 +475,59 @@ async fn audit_logs_export_inner(
 async fn audit_summary_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
     let since = Utc::now() - chrono::Duration::hours(24);
-    // One statement for the three audit scalars (total, last 24 h, distinct actors); the two
-    // distributions below need their own grouped result sets.
-    let scalars = sqlx::query(
-        "SELECT
-            (SELECT count(*)::bigint FROM audit_log) AS total,
-            (SELECT count(*)::bigint FROM audit_log WHERE created_at >= $1) AS last_24h,
-            (SELECT count(DISTINCT actor_id)::bigint FROM audit_log) AS actors",
+    // One statement for the three scalars and both distributions; the `kind` discriminant
+    // separates them and the action rows keep their total-descending order/limit in Rust.
+    let rows = sqlx::query(
+        "SELECT 'scalar' AS kind, NULL::text AS label, NULL::bigint AS count,
+                (SELECT count(*)::bigint FROM audit_log) AS total,
+                (SELECT count(*)::bigint FROM audit_log WHERE created_at >= $1) AS last_24h,
+                (SELECT count(DISTINCT actor_id)::bigint FROM audit_log) AS actors
+         UNION ALL
+         SELECT 'action', action, count(*)::bigint, NULL, NULL, NULL
+           FROM audit_log GROUP BY action
+         UNION ALL
+         SELECT 'entity', entity_type, count(*)::bigint, NULL, NULL, NULL
+           FROM audit_log GROUP BY entity_type",
     )
     .bind(since.naive_utc())
-    .fetch_one(pool)
-    .await
-    .map_err(sqlx_error)?;
-    let total: i64 = scalars.try_get("total").map_err(sqlx_error)?;
-    let last_24h: i64 = scalars.try_get("last_24h").map_err(sqlx_error)?;
-    let actors: i64 = scalars.try_get("actors").map_err(sqlx_error)?;
-    let action_rows = sqlx::query(
-        "SELECT action, count(*)::bigint AS total FROM audit_log
-         GROUP BY action ORDER BY total DESC, action ASC LIMIT 25",
-    )
     .fetch_all(pool)
     .await
     .map_err(sqlx_error)?;
+    let mut total = 0_i64;
+    let mut last_24h = 0_i64;
+    let mut actors = 0_i64;
+    let mut action_rows: Vec<(String, i64)> = Vec::new();
+    let mut entity_rows: Vec<(String, i64)> = Vec::new();
+    for row in &rows {
+        match row
+            .try_get::<String, _>("kind")
+            .map_err(sqlx_error)?
+            .as_str()
+        {
+            "scalar" => {
+                total = row.try_get("total").map_err(sqlx_error)?;
+                last_24h = row.try_get("last_24h").map_err(sqlx_error)?;
+                actors = row.try_get("actors").map_err(sqlx_error)?;
+            }
+            "action" => action_rows.push((
+                row.try_get("label").map_err(sqlx_error)?,
+                row.try_get("count").map_err(sqlx_error)?,
+            )),
+            _ => entity_rows.push((
+                row.try_get("label").map_err(sqlx_error)?,
+                row.try_get("count").map_err(sqlx_error)?,
+            )),
+        }
+    }
+    action_rows.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    action_rows.truncate(25);
     let mut by_action = Map::new();
-    for row in &action_rows {
-        let action: String = row.try_get("action").map_err(sqlx_error)?;
-        let count: i64 = row.try_get("total").map_err(sqlx_error)?;
+    for (action, count) in action_rows {
         by_action.insert(action, json!(count));
     }
-    let entity_rows = sqlx::query(
-        "SELECT entity_type, count(*)::bigint AS total FROM audit_log
-         GROUP BY entity_type ORDER BY entity_type ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(sqlx_error)?;
+    entity_rows.sort_by(|left, right| left.0.cmp(&right.0));
     let mut by_entity = Map::new();
-    for row in &entity_rows {
-        let entity_type: String = row.try_get("entity_type").map_err(sqlx_error)?;
-        let count: i64 = row.try_get("total").map_err(sqlx_error)?;
+    for (entity_type, count) in entity_rows {
         by_entity.insert(entity_type, json!(count));
     }
     Ok(json!({

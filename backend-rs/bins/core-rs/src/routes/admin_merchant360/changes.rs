@@ -19,6 +19,7 @@ use pg_http::ApiError;
 use rust_decimal::RoundingStrategy;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use sqlx::Row;
 
 use crate::routes::admin_commerce::common;
 
@@ -154,13 +155,22 @@ pub async fn detail_changes(
             .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "d.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(DETAIL_CHANGES_FROM, DETAIL_CHANGES_COLUMNS);
+    // The page carries its filtered total; the count statement is kept for an empty page (this
+    // endpoint's total is always present).
+    let sql = built.select_sql_with_total(DETAIL_CHANGES_FROM, DETAIL_CHANGES_COLUMNS);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, DETAIL_CHANGES_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(common::database_error))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, DETAIL_CHANGES_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();

@@ -1241,6 +1241,32 @@ fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiE
     })
 }
 
+/// Stores a token's IP allowlist with one statement. The ids are generated in order (v7), so the
+/// rows keep the creation order the per-row inserts produced.
+async fn insert_token_ips(
+    tx: &mut sqlx::PgConnection,
+    token_id: Uuid,
+    cidrs: &[String],
+    now: chrono::NaiveDateTime,
+) -> Result<(), sqlx::Error> {
+    if cidrs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = cidrs.iter().map(|_| pg_types::new_v7()).collect();
+    sqlx::query(
+        "INSERT INTO access_token_ips (id, created_at, updated_at, token_id, cidr)
+         SELECT id, $2, $2, $3, cidr
+           FROM unnest($1::uuid[], $4::text[]) AS rows(id, cidr)",
+    )
+    .bind(&ids)
+    .bind(now)
+    .bind(token_id)
+    .bind(cidrs)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
 /// `POST /internal/merchant/tokens` (`merchant.ts:3150`).
 pub fn create_token<'a>(
     state: &'a AppState,
@@ -1434,20 +1460,8 @@ pub fn create_token<'a>(
             return error_response(request, database_error(error));
         }
         if let Some(cidrs) = &body.allowed_cidrs {
-            for cidr in cidrs {
-                if let Err(error) = sqlx::query(
-                    "INSERT INTO access_token_ips (id, created_at, updated_at, token_id, cidr)
-                     VALUES ($1, $2, $2, $3, $4)",
-                )
-                .bind(pg_types::new_v7())
-                .bind(now_naive)
-                .bind(token_id)
-                .bind(cidr.as_str())
-                .execute(&mut *tx)
-                .await
-                {
-                    return error_response(request, database_error(error));
-                }
+            if let Err(error) = insert_token_ips(&mut tx, token_id, cidrs, now_naive).await {
+                return error_response(request, database_error(error));
             }
         }
         let actor = merchant_actor(principal, "MERCHANT_API", token_id);
@@ -1609,20 +1623,8 @@ pub fn update_token_ips<'a>(
         {
             return error_response(request, database_error(error));
         }
-        for cidr in &cidrs {
-            if let Err(error) = sqlx::query(
-                "INSERT INTO access_token_ips (id, created_at, updated_at, token_id, cidr)
-                 VALUES ($1, $2, $2, $3, $4)",
-            )
-            .bind(pg_types::new_v7())
-            .bind(now)
-            .bind(token_id)
-            .bind(cidr.as_str())
-            .execute(&mut *tx)
-            .await
-            {
-                return error_response(request, database_error(error));
-            }
+        if let Err(error) = insert_token_ips(&mut tx, token_id, &cidrs, now).await {
+            return error_response(request, database_error(error));
         }
         if let Err(error) = sqlx::query(
             "UPDATE access_tokens SET ip_whitelist_enabled = $2, updated_at = $3 WHERE id = $1",

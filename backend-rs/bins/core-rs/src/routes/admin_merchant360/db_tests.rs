@@ -453,6 +453,27 @@ async fn transactions_filters_and_redaction() {
         )?;
         check_eq!(number(&list, "total"), 1);
         check_eq!(number(&list, "pageSize"), 10);
+        // A non-empty page carries the filtered total; an out-of-range page has no rows and
+        // falls back to `count_rows` (the total is always present on these handlers).
+        let wide = ok(
+            "transactions wide",
+            lists::transactions(&pool, Some(&reader), &id, "page=1&pageSize=25").await,
+        )?;
+        let direct_attempts: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1",
+        )
+        .bind(fixture.merchant)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct attempts: {error}"))?;
+        check!(direct_attempts >= 1, "the fixture creates an attempt");
+        check_eq!(number(&wide, "total"), direct_attempts);
+        let beyond = ok(
+            "transactions beyond",
+            lists::transactions(&pool, Some(&reader), &id, "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_attempts);
+        check_eq!(rows(&beyond, "transactions").len(), 0);
         let row = rows(&list, "transactions")
             .into_iter()
             .next()
@@ -566,6 +587,49 @@ async fn applications_pagination_and_redaction() {
             lists::applications(&pool, Some(&reader), &id, "").await,
         )?;
         check_eq!(number(&list, "total"), 3);
+        let wide = ok(
+            "applications wide",
+            lists::applications(&pool, Some(&reader), &id, "page=1&pageSize=25").await,
+        )?;
+        let direct_applications: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM applications WHERE merchant_id = $1")
+                .bind(fixture.merchant)
+                .fetch_one(&pool)
+                .await
+                .map_err(|error| format!("direct applications: {error}"))?;
+        check!(direct_applications >= 3, "the fixture creates applications");
+        check_eq!(number(&wide, "total"), direct_applications);
+        let beyond = ok(
+            "applications beyond",
+            lists::applications(&pool, Some(&reader), &id, "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond, "total"), direct_applications);
+        check_eq!(rows(&beyond, "applications").len(), 0);
+
+        // `detail-changes` carries its total on the page; the empty page keeps it.
+        let changes = ok(
+            "detail changes",
+            changes::detail_changes(&pool, Some(&reader), &id, "page=1&pageSize=25").await,
+        )?;
+        let wide_changes = ok(
+            "detail changes wide",
+            changes::detail_changes(&pool, Some(&reader), &id, "page=1&pageSize=25").await,
+        )?;
+        let direct_changes: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM detail_change_logs WHERE merchant_id = $1",
+        )
+        .bind(fixture.merchant)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct detail changes: {error}"))?;
+        check_eq!(number(&wide_changes, "total"), direct_changes);
+        check_eq!(number(&changes, "total"), direct_changes);
+        let changes_beyond = ok(
+            "detail changes beyond",
+            changes::detail_changes(&pool, Some(&reader), &id, "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&changes_beyond, "total"), direct_changes);
+        check_eq!(rows(&changes_beyond, "detailChanges").len(), 0);
         let row = rows(&list, "applications")
             .into_iter()
             .find(|row| test_support::text(row, "id") == fixture.application.to_string())
@@ -819,7 +883,9 @@ async fn merchant_export_counts_once_across_pages() {
             .fetch_one(&pool)
             .await
             .map_err(|error| format!("count statements: {error}"))?;
-            check_eq!(count_calls, 1);
+            // The merchant list now carries its total on the page (`count(*) OVER ()`), so
+            // the export never runs a separate `count(*)` statement at all.
+            check_eq!(count_calls, 0);
         }
         Ok(())
     })
@@ -922,6 +988,26 @@ async fn financial_lists_and_the_financial_gate() {
             lists::cashouts(&pool, Some(&finance), &id, "").await,
         )?;
         check_eq!(number(&cashouts, "total"), 1);
+        // The page carries the filtered total; an out-of-range page keeps it.
+        let wide_cashouts = ok(
+            "cashouts wide",
+            lists::cashouts(&pool, Some(&finance), &id, "page=1&pageSize=25").await,
+        )?;
+        let direct_cashouts: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM cashout_requests WHERE merchant_id = $1",
+        )
+        .bind(fixture.merchant)
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| format!("direct cashouts: {error}"))?;
+        check!(direct_cashouts >= 1, "the fixture creates a cash-out");
+        check_eq!(number(&wide_cashouts, "total"), direct_cashouts);
+        let beyond_cashouts = ok(
+            "cashouts beyond",
+            lists::cashouts(&pool, Some(&finance), &id, "page=100000&pageSize=25").await,
+        )?;
+        check_eq!(number(&beyond_cashouts, "total"), direct_cashouts);
+        check_eq!(rows(&beyond_cashouts, "cashouts").len(), 0);
         let row = rows(&cashouts, "cashouts")
             .into_iter()
             .next()
@@ -1206,6 +1292,51 @@ async fn stats_changes_and_beneficial_owners() {
             .and_then(Value::as_str)
             .is_some());
         check_eq!(rows(&stats, "byCurrency").len(), 1);
+        // The merchant row and its status distribution share one statement; compare the decoded
+        // values with direct SQL over the reported window.
+        let since: chrono::NaiveDateTime = stats
+            .get("since")
+            .and_then(Value::as_str)
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.naive_utc())
+            .ok_or("stats since")?;
+        let direct_statuses: Vec<(String, i64, rust_decimal::Decimal)> = sqlx::query_as(
+            "SELECT status::text, count(*)::bigint, COALESCE(sum(total_charged_amount), 0)
+               FROM payment_attempts
+              WHERE merchant_id = $1 AND currency = 'LYD' AND created_at >= $2
+              GROUP BY status ORDER BY status",
+        )
+        .bind(fixture.merchant)
+        .bind(since)
+        .fetch_all(&pool)
+        .await
+        .map_err(|error| format!("direct statuses: {error}"))?;
+        let direct_total: i64 = direct_statuses.iter().map(|(_, count, _)| count).sum();
+        check_eq!(number(totals, "attemptCount"), direct_total);
+        let direct_gross: rust_decimal::Decimal = direct_statuses
+            .iter()
+            .filter(|(status, _, _)| {
+                super::support::MERCHANT_SUCCESS_STATUSES.contains(&status.as_str())
+            })
+            .map(|(_, _, charged)| *charged)
+            .sum();
+        check_eq!(
+            test_support::text(totals, "grossVolume"),
+            pg_types::Money4(direct_gross).to_string()
+        );
+        let reported = rows(&stats, "statuses");
+        check_eq!(reported.len(), direct_statuses.len());
+        for (status, count, charged) in &direct_statuses {
+            let entry = reported
+                .iter()
+                .find(|entry| entry["status"].as_str() == Some(status.as_str()))
+                .ok_or_else(|| format!("missing status {status}"))?;
+            check_eq!(number(entry, "count"), *count);
+            check_eq!(
+                test_support::text(entry, "chargedAmount"),
+                pg_types::Money4(*charged).to_string()
+            );
+        }
 
         let changes = ok(
             "detail changes",

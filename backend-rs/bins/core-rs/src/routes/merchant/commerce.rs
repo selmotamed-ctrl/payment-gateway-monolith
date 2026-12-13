@@ -743,9 +743,13 @@ pub fn list_applications<'a>(
                 )
             }
         };
+        // The page carries its filtered total (`wallets` is joined on a NOT NULL unique key); the
+        // count statement is kept for an empty offset page and `includeTotal=false`.
         let sql = format!(
-            "SELECT {APPLICATION_COLUMNS}, {APPLICATION_WALLET_COLUMNS} FROM applications a \
-             JOIN wallets w ON w.id = a.assigned_wallet_id {} ORDER BY {} LIMIT ${} OFFSET ${}",
+            "SELECT {APPLICATION_COLUMNS}, {APPLICATION_WALLET_COLUMNS}, \
+                    count(*) OVER () AS page_total \
+               FROM applications a JOIN wallets w ON w.id = a.assigned_wallet_id \
+              {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
             built.binds.len() + 1,
@@ -755,15 +759,29 @@ pub fn list_applications<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(
-            &built,
-            "applications a JOIN wallets w ON w.id = a.assigned_wallet_id",
-            &state.pools.main,
-        )
-        .await
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
         {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(
+                &built,
+                "applications a JOIN wallets w ON w.id = a.assigned_wallet_id",
+                &state.pools.main,
+            )
+            .await
+            {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let mut applications = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -950,8 +968,11 @@ pub fn list_links<'a>(
                 )
             }
         };
+        // The page carries its filtered total (`applications` is joined on a NOT NULL unique key,
+        // so the window matches the count for the same WHERE); the count statement is kept for an
+        // empty offset page and `includeTotal=false`.
         let sql = format!(
-            "SELECT {LINK_COLUMNS} FROM payment_links l \
+            "SELECT {LINK_COLUMNS}, count(*) OVER () AS page_total FROM payment_links l \
              JOIN applications ap ON ap.id = l.application_id {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -962,15 +983,29 @@ pub fn list_links<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(
-            &built,
-            "payment_links l JOIN applications ap ON ap.id = l.application_id",
-            &state.pools.main,
-        )
-        .await
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
         {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(
+                &built,
+                "payment_links l JOIN applications ap ON ap.id = l.application_id",
+                &state.pools.main,
+            )
+            .await
+            {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let links = match rows_json(&rows, LINK_FIELDS) {
             Ok(value) => value,
@@ -1322,8 +1357,12 @@ pub fn list_payments<'a>(
                 )
             }
         };
+        // The page carries its filtered total; `rails` is joined on a NOT NULL foreign key and is
+        // unique, so the window matches the bare-table count for the same WHERE. The count
+        // statement is kept for an empty offset page and `includeTotal=false`.
         let sql = format!(
-            "SELECT {}, r.code AS rail_code, pa.customer_fields_masked AS customer_fields_masked \
+            "SELECT {}, r.code AS rail_code, pa.customer_fields_masked AS customer_fields_masked, \
+                    count(*) OVER () AS page_total \
                FROM payment_attempts pa JOIN rails r ON r.id = pa.rail_id {} ORDER BY {} LIMIT ${} OFFSET ${}",
             super::ATTEMPT_COLUMNS,
             built.where_sql,
@@ -1335,11 +1374,24 @@ pub fn list_payments<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total =
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
+        {
+            Ok(total) => total,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
             match count_unless_skipped(&built, "payment_attempts pa", &state.pools.main).await {
                 Ok(total) => total,
                 Err(error) => return error_response(request, crate::auth::db_error(error)),
-            };
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
+        };
         let payments = match rows_json(&rows, super::ATTEMPT_FIELDS) {
             Ok(value) => value,
             Err(error) => return error_response(request, error),
@@ -1424,8 +1476,10 @@ pub fn list_disputes<'a>(
                 )
             }
         };
+        // The page carries its filtered total (`payment_attempts` is joined on a NOT NULL unique
+        // key); the count statement is kept for an empty offset page and `includeTotal=false`.
         let sql = format!(
-            "SELECT {DISPUTE_COLUMNS} FROM disputes d \
+            "SELECT {DISPUTE_COLUMNS}, count(*) OVER () AS page_total FROM disputes d \
              JOIN payment_attempts a ON a.id = d.attempt_id {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -1436,15 +1490,29 @@ pub fn list_disputes<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(
-            &built,
-            "disputes d JOIN payment_attempts a ON a.id = d.attempt_id",
-            &state.pools.main,
-        )
-        .await
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
         {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(
+                &built,
+                "disputes d JOIN payment_attempts a ON a.id = d.attempt_id",
+                &state.pools.main,
+            )
+            .await
+            {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let mut disputes = Vec::with_capacity(rows.len());
         for row in &rows {

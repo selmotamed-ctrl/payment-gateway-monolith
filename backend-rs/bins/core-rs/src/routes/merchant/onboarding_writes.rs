@@ -3027,6 +3027,41 @@ fn mask_address(value: Option<&str>) -> String {
     format!("*******{tail}")
 }
 
+/// Ensure the code-owned KYB templates (five codes × two channels × two languages) exist.
+///
+/// One statement for all twenty rows (an insert per row before); the rows travel as JSON through
+/// `jsonb_to_recordset` and the conflict clause is unchanged.
+async fn ensure_kyb_templates(connection: &mut PgConnection) -> Result<(), ApiError> {
+    let rows: Vec<Value> = KYB_TEMPLATES
+        .iter()
+        .map(|(template_code, channel, lang, subject, body)| {
+            json!({
+                "id": pg_types::new_v7().to_string(),
+                "code": template_code,
+                "channel": channel,
+                "lang": lang,
+                "subject": subject,
+                "body": body,
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO notification_templates \
+            (id, code, channel, lang, subject_template, body_template, confidentiality_class, \
+             version, active) \
+         SELECT r.id, r.code, r.channel::\"NotificationChannel\", r.lang::\"NotificationLang\", \
+                r.subject, r.body, 'MERCHANT'::\"ConfidentialityClass\", 1, true \
+           FROM jsonb_to_recordset($1::jsonb) AS r( \
+                id uuid, code text, channel text, lang text, subject text, body text) \
+         ON CONFLICT (code, channel, lang, version) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *connection)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
 /// `queueKybNotification`: ensure the templates, then queue one row per channel (the unique event id
 /// makes the queue idempotent across retried ticks).
 async fn queue_kyb_notification(
@@ -3036,25 +3071,9 @@ async fn queue_kyb_notification(
     payload: Value,
     event_key: &str,
 ) -> Result<(), ApiError> {
-    for (template_code, channel, lang, subject, body) in KYB_TEMPLATES {
-        sqlx::query(
-            "INSERT INTO notification_templates \
-                (id, code, channel, lang, subject_template, body_template, confidentiality_class, \
-                 version, active) \
-             VALUES ($1, $2, $3::\"NotificationChannel\", $4::\"NotificationLang\", $5, $6, \
-                     'MERCHANT'::\"ConfidentialityClass\", 1, true) \
-             ON CONFLICT (code, channel, lang, version) DO NOTHING",
-        )
-        .bind(pg_types::new_v7())
-        .bind(template_code)
-        .bind(channel)
-        .bind(lang)
-        .bind(subject)
-        .bind(body)
-        .execute(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-    }
+    let mut connection = state.pools.main.acquire().await.map_err(database_error)?;
+    ensure_kyb_templates(&mut connection).await?;
+    drop(connection);
     let merchant = sqlx::query("SELECT contact_email, contact_phone FROM merchants WHERE id = $1")
         .bind(merchant_id)
         .fetch_optional(&state.pools.main)
@@ -4206,9 +4225,9 @@ async fn resolve_system_audit_actor(connection: &mut PgConnection) -> Result<Aud
 
 /* --------------------------------------------------------------- four eyes */
 
-struct FourEyesSetting {
-    policy: &'static str,
-    owner_threshold_percent: Decimal,
+pub(crate) struct FourEyesSetting {
+    pub(crate) policy: &'static str,
+    pub(crate) owner_threshold_percent: Decimal,
     high_risk_categories: Vec<String>,
 }
 
@@ -4406,6 +4425,47 @@ fn compute_four_eyes_decision(
 }
 
 /// `resolveFourEyesForSubmission`.
+/// The four-eyes policy keys and the submission volume threshold in one statement (they were
+/// three per-key `platform_settings` lookups on every onboarding submission).
+pub(crate) async fn four_eyes_submission_settings(
+    pool: &PgPool,
+) -> Result<(FourEyesSetting, Option<Decimal>), ApiError> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT ON (key) key, value_json
+           FROM platform_settings
+          WHERE key = ANY($1::text[])
+          ORDER BY key, version DESC",
+    )
+    .bind(vec![
+        FOUR_EYES_SETTING_KEYS[0].to_owned(),
+        FOUR_EYES_SETTING_KEYS[1].to_owned(),
+        "join_request.volume_threshold".to_owned(),
+    ])
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let mut by_key: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+    for row in &rows {
+        let key: String = row.try_get("key").map_err(database_error)?;
+        let value: Value = row.try_get("value_json").map_err(database_error)?;
+        by_key.insert(key, value);
+    }
+    let values: Vec<Value> = FOUR_EYES_SETTING_KEYS
+        .iter()
+        .filter_map(|key| by_key.get(*key).cloned())
+        .collect();
+    let setting = resolve_four_eyes_setting(&values);
+    let volume_threshold = by_key
+        .get("join_request.volume_threshold")
+        .and_then(|value| match value {
+            Value::Object(map) => map.get("amount").or_else(|| map.get("value")),
+            other => Some(other),
+        })
+        .and_then(parse_decimal_lenient)
+        .filter(|value| *value > Decimal::ZERO);
+    Ok((setting, volume_threshold))
+}
+
 async fn resolve_four_eyes_for_submission(
     state: &AppState,
     merchant_id: Uuid,
@@ -4416,20 +4476,7 @@ async fn resolve_four_eyes_for_submission(
     let merchant = load_merchant_onboarding(&state.pools.main, merchant_id).await?;
     // The owners are re-read after the screening so a fresh POTENTIAL_MATCH counts as a PEP.
     let owners = load_active_owners(&state.pools.main, merchant_id).await?;
-    let mut values = Vec::new();
-    for key in FOUR_EYES_SETTING_KEYS {
-        let setting: Option<Value> = sqlx::query_scalar(
-            "SELECT value_json FROM platform_settings WHERE key = $1 ORDER BY version DESC LIMIT 1",
-        )
-        .bind(key)
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-        if let Some(value) = setting {
-            values.push(value);
-        }
-    }
-    let setting = resolve_four_eyes_setting(&values);
+    let (setting, volume_threshold) = four_eyes_submission_settings(&state.pools.main).await?;
     let prior_rejection: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM join_requests WHERE merchant_id = $1 \
           AND status = 'REJECTED'::\"JoinRequestStatus\" ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -4438,21 +4485,6 @@ async fn resolve_four_eyes_for_submission(
     .fetch_optional(&state.pools.main)
     .await
     .map_err(database_error)?;
-    let volume_threshold: Option<Value> = sqlx::query_scalar(
-        "SELECT value_json FROM platform_settings WHERE key = 'join_request.volume_threshold' \
-          ORDER BY version DESC LIMIT 1",
-    )
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-    let volume_threshold = volume_threshold
-        .as_ref()
-        .and_then(|value| match value {
-            Value::Object(map) => map.get("amount").or_else(|| map.get("value")),
-            other => Some(other),
-        })
-        .and_then(parse_decimal_lenient)
-        .filter(|value| *value > Decimal::ZERO);
 
     // `[...screening.report.confirmedMatches, ...screening.report.potentialMatches].map(listType)`.
     let list_types: Vec<String> = screening
@@ -4488,6 +4520,60 @@ async fn resolve_four_eyes_for_submission(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn pool_or_skip() -> Option<sqlx::PgPool> {
+        let url = std::env::var("DATABASE_URL").ok()?;
+        sqlx::PgPool::connect(&url).await.ok()
+    }
+
+    #[tokio::test]
+    async fn kyb_templates_are_seeded_in_one_statement() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        // A rolled-back transaction proves the insert path without touching the shared rows.
+        let mut tx = pool.begin().await.expect("template tx");
+        let codes: Vec<String> = KYB_TEMPLATES
+            .iter()
+            .map(|row| (*row.0).to_owned())
+            .collect();
+        sqlx::query("DELETE FROM notification_templates WHERE code = ANY($1)")
+            .bind(&codes)
+            .execute(&mut *tx)
+            .await
+            .expect("clear kyb templates");
+        ensure_kyb_templates(&mut tx).await.expect("seed");
+        ensure_kyb_templates(&mut tx).await.expect("reseed");
+        for (code, channel, lang, subject, body) in KYB_TEMPLATES {
+            let row: Option<(String, Option<String>, String, String)> = sqlx::query_as(
+                "SELECT lang::text, subject_template, body_template, confidentiality_class::text
+                   FROM notification_templates
+                  WHERE code = $1 AND channel = $2::\"NotificationChannel\"
+                    AND lang = $3::\"NotificationLang\" AND version = 1",
+            )
+            .bind(code)
+            .bind(channel)
+            .bind(lang)
+            .fetch_optional(&mut *tx)
+            .await
+            .expect("template row");
+            let (db_lang, db_subject, db_body, db_class) =
+                row.unwrap_or_else(|| panic!("missing {code}/{channel}/{lang}"));
+            assert_eq!(db_lang, lang, "{code}/{channel} lang");
+            assert_eq!(db_subject.as_deref(), subject, "{code}/{channel} subject");
+            assert_eq!(db_body, body, "{code}/{channel} body");
+            assert_eq!(db_class, "MERCHANT", "{code}/{channel} class");
+        }
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM notification_templates WHERE code = ANY($1)",
+        )
+        .bind(&codes)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("kyb template count");
+        assert_eq!(seeded, 20, "five codes x two channels x two languages");
+        tx.rollback().await.expect("template rollback");
+    }
 
     #[test]
     fn upload_signature_accepts_only_png_jpeg_pdf() {

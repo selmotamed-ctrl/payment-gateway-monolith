@@ -546,8 +546,23 @@ async fn list(
     validate_filters(request)?;
     let built = build_list(request, &spec(), &columns())?;
     let extra = approval_extra(request, &built)?;
-    let rows = fetch_list(&state.pools.main, &built, PROJECTION, FROM, Some(&extra)).await?;
-    let total = count_list(&state.pools.main, &built, FROM, Some(&extra)).await?;
+    // The page carries its filtered total; the count statement is kept for an empty page.
+    let projection = format!("{PROJECTION}, count(*) OVER () AS page_total");
+    let rows = fetch_list(&state.pools.main, &built, &projection, FROM, Some(&extra)).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_list(&state.pools.main, &built, FROM, Some(&extra)).await?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let items = hydrate_subject_contexts(state, rows.iter().map(row).collect(), principal).await?;
     let response = list_envelope("approvals", Value::Array(items), total, &built);
     Ok(super::support::with_cursor(
@@ -574,8 +589,11 @@ async fn export(
             format!("{where_sql} AND {}", extra.sql)
         };
     }
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when
+    // truncated; an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {PROJECTION} FROM {FROM} {where_sql} ORDER BY {} LIMIT 5000",
+        "SELECT {PROJECTION}, count(*) OVER () AS page_total \
+           FROM {FROM} {where_sql} ORDER BY {} LIMIT 5000",
         built.order_by_sql
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -595,9 +613,18 @@ async fn export(
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
-    let total = count_list(&state.pools.main, &built, FROM, Some(&extra))
-        .await?
-        .unwrap_or(0);
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total = if built.include_total {
+        page_total.unwrap_or(0)
+    } else {
+        0
+    };
     let items: Vec<Value> = rows.iter().map(row).collect();
     Ok(export_envelope(
         "approvals",

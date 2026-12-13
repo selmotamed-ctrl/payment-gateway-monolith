@@ -369,20 +369,35 @@ pub async fn list(
         add_transaction_search(&mut built, &search, support);
     }
 
-    let sql = built.select_sql(LIST_FROM, LIST_COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`). Every join in `LIST_FROM` is
+    // NOT NULL-referenced and `gateway_settings` is unique per version, so the window matches the
+    // join-free count for the same WHERE; the count statement is kept for an empty offset page.
+    let mut columns: Vec<&str> = LIST_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(LIST_FROM, &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
     let count_from = if has_gateway_filter {
         LIST_COUNT_FROM_GATEWAY
     } else {
         LIST_COUNT_FROM
     };
-    let total = count_unless_skipped(&built, count_from, pool)
-        .await
-        .map_err(common::list_error)?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, count_from, pool)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut output = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();

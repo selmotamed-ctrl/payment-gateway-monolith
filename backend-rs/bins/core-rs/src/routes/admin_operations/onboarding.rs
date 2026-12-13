@@ -405,11 +405,25 @@ async fn join_list(
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &join_spec(), &join_columns())?;
-    let projection = format!("{JOIN_PROJECTION}, {JOIN_DOCS_SUBQUERY}");
+    // The page carries its filtered total (`count(*) OVER ()`), which sees the same WHERE as the
+    // page (including the keyset predicate), so a non-empty page skips the separate count; only
+    // an empty offset page falls back to `count_list`.
+    let projection =
+        format!("{JOIN_PROJECTION}, {JOIN_DOCS_SUBQUERY}, count(*) OVER () AS page_total");
     let from =
         format!("{JOIN_FROM} LEFT JOIN users reviewer ON reviewer.id = jr.assigned_reviewer_id");
     let rows = fetch_list(&state.pools.main, &built, &projection, &from, None).await?;
-    let total = count_always(&state.pools.main, &built, JOIN_FROM, None).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: i64 = match page_total {
+        Some(total) => total,
+        None => count_always(&state.pools.main, &built, JOIN_FROM, None).await?,
+    };
     let items: Vec<Value> = rows.iter().map(join_row).collect();
     let mut response = list_envelope("joinRequests", Value::Array(items), Some(total), &built);
     response = super::support::with_cursor(response, &built, &rows, "created_at");
@@ -426,7 +440,8 @@ async fn join_export(
         "SELECT jr.id, jr.merchant_id, m.trade_name, m.legal_name, jr.status::text AS status,
                 jr.proposed_risk_tier::text AS proposed_risk_tier, jr.onboarding_channel::text AS onboarding_channel,
                 jr.submitted_at, jr.created_at, jr.sla_due_at, jr.sla_paused_at,
-                reviewer.email AS reviewer_email, jr.four_eyes_required, jr.decision, jr.decision_reason_code
+                reviewer.email AS reviewer_email, jr.four_eyes_required, jr.decision,
+                jr.decision_reason_code, count(*) OVER () AS page_total
          FROM {JOIN_FROM} LEFT JOIN users reviewer ON reviewer.id = jr.assigned_reviewer_id
          {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
@@ -442,7 +457,16 @@ async fn join_export(
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
-    let total = count_always(&state.pools.main, &built, JOIN_FROM, None).await?;
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when
+    // the 5000-row export is truncated; an empty export reports zero.
+    let total: i64 = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?
+        .unwrap_or(0);
     Ok(export_envelope(
         "joinRequests",
         Value::Array(
@@ -650,24 +674,45 @@ pub(super) async fn join_detail(
             .fetch_optional(&state.pools.main)
             .await
             .map_err(super::support::database_error)?;
-            let matches = sqlx::query(
-                "SELECT id, created_at, updated_at, list_type::text AS list_type, list_name,
-                        list_entry_ref, matched_name, score, attributes_json, disposition::text AS disposition,
-                        disposition_by, disposition_notes, suppress_future, suppress_until
-                 FROM aml_screening_matches WHERE screening_id = $1 ORDER BY created_at ASC",
+            // One statement for the screening's matches and the AML cases it opened; unused
+            // columns are typed NULLs and each arm keeps its own ordering.
+            let children = sqlx::query(
+                "SELECT 'match' AS kind, id, created_at, updated_at, list_type, list_name,
+                        list_entry_ref, matched_name, score, attributes_json, disposition,
+                        disposition_by, disposition_notes, suppress_future, suppress_until,
+                        NULL::text AS status, NULL::text AS severity,
+                        NULL::text AS trigger_reason
+                   FROM (
+                     SELECT id, created_at, updated_at, list_type::text AS list_type, list_name,
+                            list_entry_ref, matched_name, score, attributes_json,
+                            disposition::text AS disposition, disposition_by, disposition_notes,
+                            suppress_future, suppress_until
+                       FROM aml_screening_matches WHERE screening_id = $1
+                      ORDER BY created_at ASC
+                   ) matches
+                 UNION ALL
+                 SELECT 'case', id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                        NULL, NULL, NULL, status, severity, trigger_reason
+                   FROM (
+                     SELECT id, status::text AS status, severity::text AS severity,
+                            trigger_reason, created_at
+                       FROM aml_cases WHERE screening_id = $1
+                      ORDER BY created_at DESC
+                   ) cases",
             )
             .bind(super::support::uuid_bind(screening_id))
             .fetch_all(&state.pools.main)
             .await
             .map_err(super::support::database_error)?;
-            let cases = sqlx::query(
-                "SELECT id, status::text AS status, severity::text AS severity, trigger_reason
-                 FROM aml_cases WHERE screening_id = $1 ORDER BY created_at DESC",
-            )
-            .bind(super::support::uuid_bind(screening_id))
-            .fetch_all(&state.pools.main)
-            .await
-            .map_err(super::support::database_error)?;
+            let mut matches = Vec::new();
+            let mut cases = Vec::new();
+            for child in &children {
+                if text(child, "kind") == "match" {
+                    matches.push(child);
+                } else {
+                    cases.push(child);
+                }
+            }
             screening_row.map(|screening_row| {
                 json!({
                     "id": uuid_json(&screening_row, "id"),
@@ -712,22 +757,30 @@ pub(super) async fn join_detail(
         }
         None => None,
     };
-    let required_setting = sqlx::query(
-        "SELECT value_json FROM platform_settings WHERE key = 'onboarding.required_documents'
-         ORDER BY version DESC LIMIT 1",
+    // One statement for both readiness settings and the merchant's payout-bank flag; each is a
+    // scalar subquery so the row is always present.
+    let readiness_inputs = sqlx::query(
+        "SELECT
+            (SELECT value_json FROM platform_settings
+              WHERE key = 'onboarding.required_documents' ORDER BY version DESC LIMIT 1)
+                AS required_setting,
+            (SELECT value_json FROM platform_settings
+              WHERE key = 'join_request.four_eyes_policy' ORDER BY version DESC LIMIT 1)
+                AS threshold_setting,
+            (SELECT (payout_bank_details_json IS NOT NULL
+                     AND payout_bank_details_json <> 'null'::jsonb)
+               FROM merchants WHERE id = $1::uuid) AS payout_bank_ready",
     )
-    .fetch_optional(&state.pools.main)
+    .bind(merchant_id.as_str().unwrap_or_default())
+    .fetch_one(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
+    let required_setting = readiness_inputs
+        .try_get::<Option<sqlx::types::Json<Value>>, _>("required_setting")
+        .map_err(super::support::database_error)?;
     let required_documents: Vec<String> = required_setting
         .as_ref()
-        .and_then(|setting| {
-            setting
-                .try_get::<Option<sqlx::types::Json<Value>>, _>("value_json")
-                .ok()
-                .flatten()
-        })
-        .and_then(|value| match value.0 {
+        .and_then(|value| match &value.0 {
             Value::Object(map) => map.get("default").and_then(Value::as_array).map(|entries| {
                 entries
                     .iter()
@@ -744,21 +797,11 @@ pub(super) async fn join_detail(
                 "PROOF_OF_ADDRESS".to_owned(),
             ]
         });
-    let threshold_setting = sqlx::query(
-        "SELECT value_json FROM platform_settings WHERE key = 'join_request.four_eyes_policy'
-         ORDER BY version DESC LIMIT 1",
-    )
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
+    let threshold_setting = readiness_inputs
+        .try_get::<Option<sqlx::types::Json<Value>>, _>("threshold_setting")
+        .map_err(super::support::database_error)?;
     let owner_threshold = threshold_setting
         .as_ref()
-        .and_then(|setting| {
-            setting
-                .try_get::<Option<sqlx::types::Json<Value>>, _>("value_json")
-                .ok()
-                .flatten()
-        })
         .and_then(|value| {
             value
                 .0
@@ -768,15 +811,10 @@ pub(super) async fn join_detail(
         })
         .filter(|value| *value > 0.0)
         .unwrap_or(25.0);
-    let payout_bank_ready: bool = sqlx::query_scalar(
-        "SELECT (payout_bank_details_json IS NOT NULL AND payout_bank_details_json <> 'null'::jsonb)
-         FROM merchants WHERE id = $1::uuid",
-    )
-    .bind(merchant_id.as_str().unwrap_or_default())
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?
-    .unwrap_or(false);
+    let payout_bank_ready: bool = readiness_inputs
+        .try_get::<Option<bool>, _>("payout_bank_ready")
+        .map_err(super::support::database_error)?
+        .unwrap_or(false);
     let audit = audit_trail(state, "JOIN_REQUEST", &id, 100).await?;
     let today = Utc::now().date_naive();
     let documents = jsonb(&row, "documents_json");
@@ -1195,38 +1233,68 @@ fn kyb_row(row: &sqlx::postgres::PgRow, duplicates: &Map<String, Value>) -> Valu
 }
 
 /// `duplicateDocumentsForHash`: other merchants' documents with the same SHA-256 (newest 20).
-async fn kyb_duplicate_matches(
+/// The cross-merchant duplicates of a KYB document and the merchant's open join request, in one
+/// statement (they were two lookups over `kyb_documents`/`join_requests`).
+async fn kyb_relations(
     state: &AppState,
     row: &sqlx::postgres::PgRow,
-) -> Result<Vec<Value>, ApiError> {
+) -> Result<(Vec<Value>, Option<Value>), ApiError> {
+    let statuses: Vec<String> = KYB_OPEN_JOIN_STATUSES
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect();
+    let linked: Option<uuid::Uuid> = row
+        .try_get::<Option<uuid::Uuid>, _>("join_request_id")
+        .map_err(super::support::database_error)?;
+    let merchant: uuid::Uuid = row
+        .try_get("merchant_id")
+        .map_err(super::support::database_error)?;
     let rows = sqlx::query(
-        "SELECT kd.id, kd.merchant_id, kd.join_request_id, kd.doc_type::text AS doc_type,
-                kd.status::text AS status, kd.av_status::text AS av_status, kd.created_at,
-                kd.reviewed_at, m.legal_name, m.trade_name, m.status::text AS merchant_status,
-                m.kyb_status::text AS merchant_kyb_status, jr.status::text AS join_status
-           FROM kyb_documents kd
-           JOIN merchants m ON m.id = kd.merchant_id
-           LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
-          WHERE kd.sha256 = $1 AND kd.id <> $2 AND kd.merchant_id <> $3
-          ORDER BY kd.created_at DESC
-          LIMIT 20",
+        "SELECT 'duplicate' AS kind, id, merchant_id, join_request_id, doc_type, status,
+                av_status, created_at, reviewed_at, legal_name, trade_name, merchant_status,
+                merchant_kyb_status, join_status
+           FROM (
+             SELECT kd.id, kd.merchant_id, kd.join_request_id,
+                    kd.doc_type::text AS doc_type, kd.status::text AS status,
+                    kd.av_status::text AS av_status, kd.created_at, kd.reviewed_at,
+                    m.legal_name, m.trade_name, m.status::text AS merchant_status,
+                    m.kyb_status::text AS merchant_kyb_status,
+                    jr.status::text AS join_status
+               FROM kyb_documents kd
+               JOIN merchants m ON m.id = kd.merchant_id
+               LEFT JOIN join_requests jr ON jr.id = kd.join_request_id
+              WHERE kd.sha256 = $1 AND kd.id <> $2 AND kd.merchant_id <> $3
+              ORDER BY kd.created_at DESC
+              LIMIT 20
+           ) duplicates
+         UNION ALL
+         SELECT 'open_join', id, merchant_id, id, NULL, status, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, status
+           FROM (
+             SELECT id, merchant_id, status::text AS status, created_at
+               FROM join_requests
+              WHERE status::text = ANY($4::text[]) AND (id = $5 OR merchant_id = $6)
+              ORDER BY (id = $5) DESC NULLS LAST, created_at DESC
+              LIMIT 1
+           ) open_joins",
     )
     .bind(text(row, "sha256"))
     .bind(
         row.try_get::<uuid::Uuid, _>("id")
             .map_err(super::support::database_error)?,
     )
-    .bind(
-        row.try_get::<uuid::Uuid, _>("merchant_id")
-            .map_err(super::support::database_error)?,
-    )
+    .bind(merchant)
+    .bind(&statuses)
+    .bind(linked)
+    .bind(merchant)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    Ok(rows
-        .iter()
-        .map(|entry| {
-            json!({
+    let mut duplicates = Vec::new();
+    let mut open_join = None;
+    for entry in &rows {
+        if text(entry, "kind") == "duplicate" {
+            duplicates.push(json!({
                 "id": uuid_json(entry, "id"),
                 "merchantId": uuid_json(entry, "merchant_id"),
                 "joinRequestId": uuid_json(entry, "join_request_id"),
@@ -1245,41 +1313,15 @@ async fn kyb_duplicate_matches(
                 "joinRequest": super::support::opt_text(entry, "join_status").map(|status| {
                     json!({"id": uuid_json(entry, "join_request_id"), "status": status})
                 }),
-            })
-        })
-        .collect())
-}
-
-/// `openJoinRequestForDocument`: the linked join request when it is still open, otherwise the
-/// merchant's newest open one.
-async fn kyb_open_join_request(
-    state: &AppState,
-    row: &sqlx::postgres::PgRow,
-) -> Result<Option<Value>, ApiError> {
-    let statuses: Vec<String> = KYB_OPEN_JOIN_STATUSES
-        .iter()
-        .map(|value| (*value).to_owned())
-        .collect();
-    let linked: Option<uuid::Uuid> = row
-        .try_get::<Option<uuid::Uuid>, _>("join_request_id")
-        .map_err(super::support::database_error)?;
-    let merchant: uuid::Uuid = row
-        .try_get("merchant_id")
-        .map_err(super::support::database_error)?;
-    let found = sqlx::query(
-        "SELECT id, status::text AS status FROM join_requests
-          WHERE status::text = ANY($3::text[])
-            AND (id = $1 OR merchant_id = $2)
-          ORDER BY (id = $1) DESC NULLS LAST, created_at DESC
-          LIMIT 1",
-    )
-    .bind(linked)
-    .bind(merchant)
-    .bind(&statuses)
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    Ok(found.map(|entry| json!({"id": uuid_json(&entry, "id"), "status": text(&entry, "status")})))
+            }));
+        } else if open_join.is_none() {
+            open_join = Some(json!({
+                "id": uuid_json(entry, "id"),
+                "status": text(entry, "status"),
+            }));
+        }
+    }
+    Ok((duplicates, open_join))
 }
 
 async fn duplicate_map(
@@ -1318,15 +1360,28 @@ async fn kyb_list(
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &kyb_spec(), &kyb_columns())?;
     let extra = kyb_extra(request, &built)?;
+    // The page carries its filtered total; the count statement is kept for an empty page (these
+    // handlers always return a total).
+    let projection = format!("{KYB_PROJECTION}, count(*) OVER () AS page_total");
     let rows = fetch_list(
         &state.pools.main,
         &built,
-        KYB_PROJECTION,
+        &projection,
         KYB_FROM,
         Some(&extra),
     )
     .await?;
-    let total = count_always(&state.pools.main, &built, KYB_FROM, Some(&extra)).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => count_always(&state.pools.main, &built, KYB_FROM, Some(&extra)).await?,
+    };
     let hashes: Vec<String> = rows
         .iter()
         .map(|row| text(row, "sha256"))
@@ -1354,8 +1409,11 @@ async fn kyb_export(
             format!("{where_sql} AND {}", extra.sql)
         };
     }
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when
+    // truncated; an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {KYB_PROJECTION} FROM {KYB_FROM} {where_sql} ORDER BY {} LIMIT 5000",
+        "SELECT {KYB_PROJECTION}, count(*) OVER () AS page_total \
+           FROM {KYB_FROM} {where_sql} ORDER BY {} LIMIT 5000",
         built.order_by_sql
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -1375,7 +1433,14 @@ async fn kyb_export(
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
-    let total = count_always(&state.pools.main, &built, KYB_FROM, Some(&extra)).await?;
+    let total: i64 = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?
+        .unwrap_or(0);
     let now = Utc::now().date_naive();
     Ok(export_envelope(
         "documents",
@@ -1549,8 +1614,7 @@ pub(super) async fn kyb_detail(
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let duplicate_matches = kyb_duplicate_matches(state, &row).await?;
-    let open_join = kyb_open_join_request(state, &row).await?;
+    let (duplicate_matches, open_join) = kyb_relations(state, &row).await?;
     let open_revalidation_count = revalidations.len();
     let mut document = kyb_row(&row, &duplicates);
     if let Some(object) = document.as_object_mut() {

@@ -16,9 +16,11 @@
 //! and sliced independently (`rankAndSliceCandidates`), a group is emitted only when it has at
 //! least one item, and the group order is the registry execution order.
 //!
-//! Remaining deviation (dependency, not a stub): providers run sequentially against the main pool.
-//! The TS `Promise.allSettled` runs them through `readThroughReplica`; the Rust `Pools` type has no
-//! replica router yet (P3-T02). A provider error still marks `partial` and is logged, exactly like
+//! Providers run bounded-parallel (`PROVIDER_CONCURRENCY`, six at a time) and their results are
+//! re-sorted into the registry order before the groups are built; a measured A/B on the populated
+//! database showed −74.5 % (2-char term) and −35.5 % (5-char term) versus the sequential loop with
+//! identical rows (E-017). The TS `Promise.allSettled` runs them through `readThroughReplica`; the
+//! Rust `Pools` type has no replica router yet (P3-T02). A provider error still marks `partial` and is logged, exactly like
 //! the TS `allSettled` rejection path. The audit provider reads `audit_log` through the main pool
 //! because the dedicated audit-store port is not wired into this route; a dedicated-audit
 //! deployment therefore reports the audit provider as `partial` instead of returning rows.
@@ -47,6 +49,9 @@ use serde_json::{json, Value};
 use super::common;
 use super::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
+
+/// How many global-search providers may run at once (the loop used to be fully sequential).
+pub const PROVIDER_CONCURRENCY: usize = 6;
 
 /// `STAFF_READ_AUTHORITIES` of `admin.ts:1209`.
 pub const STAFF_READ_AUTHORITIES: &[&str] = &[
@@ -332,6 +337,8 @@ async fn search_inner(
         .map_err(|error| ApiError::new(error.status(), error.code(), error.to_string()))?;
 
     // `type:`/`is:`/`kind:` aliases narrow the allowed set; an unknown alias is ignored.
+    // An explicitly requested provider with no SQL in this build still marks the response partial
+    // (the runnable filter below skips it; the flag is applied after `explicit_scope` is final).
     let mut explicit_scope = requested.is_some();
     let mut allowed = requested;
     if !parsed.scoped_type_aliases.is_empty() {
@@ -350,9 +357,13 @@ async fn search_inner(
 
     let actor = actor(principal);
     let take = i64::from(parsed_body.limit) * 3;
+    let unimplemented_explicit = explicit_scope
+        && pg_search::all_ordered()
+            .iter()
+            .any(|provider| !providers::implemented(*provider));
     let started = Instant::now();
     let mut groups = Vec::new();
-    let mut partial = false;
+    let mut partial = unimplemented_explicit;
     if let Ok(enabled) = crate::routes::admin_evolution::feature_flag_enabled(
         &state.pools.main,
         "arabic_fts_search",
@@ -363,31 +374,45 @@ async fn search_inner(
     {
         providers::set_arabic_fts_enabled(enabled);
     }
-    for provider in pg_search::all_ordered() {
-        if let Some(allowed) = &allowed {
-            if !allowed.contains(provider) {
-                continue;
+    // Every runnable provider is launched with a bounded fan-out, then the outcomes are restored
+    // to the registry order so the response keeps the documented group order.
+    let runnable: Vec<(usize, pg_search::SearchType)> = pg_search::all_ordered()
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, provider)| {
+            if let Some(allowed) = &allowed {
+                if !allowed.contains(provider) {
+                    return false;
+                }
             }
-        }
-        if !providers::can_access(*provider, actor) {
-            continue;
-        }
-        if !providers::implemented(*provider) {
-            // Every registered provider has SQL in this build. Keep the explicit-scope branch
-            // honest for a future provider that is temporarily disabled: the TS server would
-            // run it, so reporting it as `partial` is safer than silently returning nothing.
-            if explicit_scope {
-                partial = true;
-            }
-            continue;
-        }
-        match providers::run(&state.pools.main, *provider, &parsed, actor, take).await {
+            providers::can_access(*provider, actor) && providers::implemented(*provider)
+        })
+        .collect();
+    let mut outcomes: Vec<(
+        usize,
+        pg_search::SearchType,
+        Result<Vec<pg_search::SearchCandidate>, sqlx::Error>,
+    )> = {
+        use futures_util::StreamExt as _;
+        let parsed_ref = &parsed;
+        futures_util::stream::iter(runnable.into_iter().map(|(index, provider)| async move {
+            let found = providers::run(&state.pools.main, provider, parsed_ref, actor, take).await;
+            (index, provider, found)
+        }))
+        .buffer_unordered(PROVIDER_CONCURRENCY)
+        .collect()
+        .await
+    };
+    outcomes.sort_by_key(|(index, ..)| *index);
+    for (_, provider, found) in outcomes {
+        match found {
             Ok(found) => {
                 let (ranked, truncated) =
                     pg_search::rank_and_slice(&parsed, &found, parsed_body.limit as usize);
                 if !ranked.is_empty() {
                     groups.push(SearchGroup {
-                        search_type: *provider,
+                        search_type: provider,
                         items: ranked.into_iter().map(|ranked| ranked.hit).collect(),
                         truncated,
                     });

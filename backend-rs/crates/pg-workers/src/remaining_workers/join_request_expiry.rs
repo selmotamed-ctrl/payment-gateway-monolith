@@ -114,6 +114,8 @@ pub struct JoinRequestExpiryWorker {
     pool: PgPool,
     config: JoinRequestExpiryConfig,
     notice_cipher: Option<Arc<dyn NoticeAddressCipher>>,
+    /// Merchant/admin contacts for the notices of one tick.
+    merchant_cache: crate::notices::MerchantContactCache,
 }
 
 impl JoinRequestExpiryWorker {
@@ -126,6 +128,7 @@ impl JoinRequestExpiryWorker {
             pool,
             config,
             notice_cipher,
+            merchant_cache: crate::notices::MerchantContactCache::new(),
         }
     }
 
@@ -142,6 +145,7 @@ impl JoinRequestExpiryWorker {
             )
             .into());
         }
+        self.merchant_cache.clear();
         let now = tick_now();
         let drafts = self.expire_abandoned_drafts(now).await?;
         let reviews = self.expire_overdue_reviews(now).await?;
@@ -278,6 +282,7 @@ impl JoinRequestExpiryWorker {
                 channels: None,
                 lang: NotificationLang::En,
                 cipher: self.notice_cipher.as_deref(),
+                merchant_cache: Some(&self.merchant_cache),
             },
         )
         .await?;

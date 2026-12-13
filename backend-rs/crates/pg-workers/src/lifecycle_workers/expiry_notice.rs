@@ -33,8 +33,9 @@ use crate::cases::{
 use crate::db::now_utc;
 use crate::lifecycle_workers::notification::NotificationAddressVault;
 use crate::lifecycle_workers::{
-    api_token_expiring_notice, claim_stage, credential_expired_notice, credential_expiring_notice,
-    credential_failing_notice, notify_merchant, notify_staff, staff_by_role,
+    api_token_expiring_notice, claim_stage, claim_stages, credential_expired_notice,
+    credential_expiring_notice, credential_failing_notice, notify_merchant_cached, notify_staff,
+    TickStaffCache,
 };
 use crate::notices::NoticeAddressCipher;
 use crate::runtime::{Worker, WorkerContext, WorkerError, WorkerOutcome};
@@ -162,6 +163,10 @@ pub struct ExpiryNoticeWorker {
     cipher: Option<Arc<dyn NoticeAddressCipher>>,
     verifier: Option<Arc<dyn CredentialVerifier>>,
     _vault: Option<Arc<dyn NotificationAddressVault>>,
+    /// Staff recipients by role list for one tick (the same two roles for every subject).
+    staff_cache: TickStaffCache,
+    /// Merchant/admin contacts for the merchant notices of one tick.
+    merchant_cache: crate::notices::MerchantContactCache,
 }
 
 impl ExpiryNoticeWorker {
@@ -176,6 +181,8 @@ impl ExpiryNoticeWorker {
             cipher,
             verifier,
             _vault: None,
+            staff_cache: TickStaffCache::new(),
+            merchant_cache: crate::notices::MerchantContactCache::new(),
         }
     }
 
@@ -191,6 +198,8 @@ impl ExpiryNoticeWorker {
 
     /// One tick; a failing pass is recorded and the other passes still run.
     pub async fn run_once(&self, now: NaiveDateTime) -> Result<ExpiryNoticeSummary, WorkerError> {
+        self.staff_cache.clear();
+        self.merchant_cache.clear();
         let mut summary = ExpiryNoticeSummary::default();
         let mut errors: Vec<String> = Vec::new();
         match self.token_notices(now).await {
@@ -264,20 +273,20 @@ impl ExpiryNoticeWorker {
                 };
                 let mut tx = self.config.pool.begin().await.map_err(db_error)?;
                 // A token created with a short life reaches a lower stage first; the higher stages
-                // are claimed silently so they never fire later.
-                for higher in windows
+                // are claimed silently (one statement) so they never fire later.
+                let higher_stages: Vec<String> = windows
                     .iter()
                     .filter(|entry| entry.upper_days > window.upper_days)
-                {
-                    claim_stage(
-                        &mut tx,
-                        "ACCESS_TOKEN",
-                        &id.to_string(),
-                        &higher.stage,
-                        Some(&json!({ "silent": true })),
-                    )
-                    .await?;
-                }
+                    .map(|entry| entry.stage.clone())
+                    .collect();
+                claim_stages(
+                    &mut tx,
+                    "ACCESS_TOKEN",
+                    &id.to_string(),
+                    &higher_stages,
+                    Some(&json!({ "silent": true })),
+                )
+                .await?;
                 if !claim_stage(
                     &mut tx,
                     "ACCESS_TOKEN",
@@ -293,13 +302,14 @@ impl ExpiryNoticeWorker {
                 let days = (((expires_at - now).num_milliseconds() as f64) / DAY_MS as f64)
                     .round()
                     .max(1.0) as i64;
-                notify_merchant(
+                notify_merchant_cached(
                     &mut tx,
                     &api_token_expiring_notice(),
                     &format!("token-expiring:{id}:{}", window.stage),
                     &json!({ "name": name, "lastFour": last_four, "days": days }),
                     merchant_id,
                     self.cipher(),
+                    Some(&self.merchant_cache),
                 )
                 .await?;
                 write_system_audit(
@@ -383,8 +393,10 @@ impl ExpiryNoticeWorker {
                 let remaining = (((expires_at - now).num_milliseconds() as f64) / DAY_MS as f64)
                     .round()
                     .max(1.0) as i64;
-                let recipients =
-                    staff_by_role(&mut tx, &["GATEWAY_ADMIN", "SECURITY_ADMIN"], &[], 20).await?;
+                let recipients = self
+                    .staff_cache
+                    .get(&mut tx, &["GATEWAY_ADMIN", "SECURITY_ADMIN"], &[])
+                    .await?;
                 notify_staff(
                     &mut tx,
                     &credential_expiring_notice(),
@@ -516,8 +528,10 @@ impl ExpiryNoticeWorker {
                     },
                 )
                 .await?;
-                let recipients =
-                    staff_by_role(&mut tx, &["GATEWAY_ADMIN", "SECURITY_ADMIN"], &[], 20).await?;
+                let recipients = self
+                    .staff_cache
+                    .get(&mut tx, &["GATEWAY_ADMIN", "SECURITY_ADMIN"], &[])
+                    .await?;
                 notify_staff(
                     &mut tx,
                     &credential_expired_notice(),
@@ -626,8 +640,10 @@ impl ExpiryNoticeWorker {
                 },
             )
             .await?;
-            let recipients =
-                staff_by_role(&mut tx, &["GATEWAY_ADMIN", "SECURITY_ADMIN"], &[], 20).await?;
+            let recipients = self
+                .staff_cache
+                .get(&mut tx, &["GATEWAY_ADMIN", "SECURITY_ADMIN"], &[])
+                .await?;
             let day: String = as_utc(now).format("%Y-%m-%d").to_string();
             notify_staff(
                 &mut tx,

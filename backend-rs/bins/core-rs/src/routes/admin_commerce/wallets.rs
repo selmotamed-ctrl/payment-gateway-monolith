@@ -312,15 +312,29 @@ pub async fn list(
     common::assert_uuid_filter(&query, "merchantId")?;
     let built = build_list_query(&query, &spec(), &columns()).map_err(common::list_error)?;
 
-    let sql = built.select_sql(FROM, COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `includeTotal=false` callers.
+    let mut columns: Vec<&str> = COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(FROM, &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, FROM, pool)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, FROM, pool)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let wallets: Vec<WalletRow> = rows
         .iter()
@@ -377,7 +391,16 @@ pub async fn detail(
     let wallet_id = parse_uuid(id)?;
     let flags = common::flags(principal);
 
-    let sql = format!("SELECT {} FROM {FROM} WHERE w.id = $1", COLUMNS.join(", "));
+    // The wallet row and its GL account in one statement; the GL columns are prefixed so they
+    // cannot collide with the wallet aliases.
+    let sql = format!(
+        "SELECT {}, g.id AS gl_id, g.account_type::text AS gl_account_type,
+                g.currency::text AS gl_currency, g.shard_count::int AS gl_shard_count,
+                g.shard_scaled_at AS gl_shard_scaled_at
+           FROM {FROM} JOIN gl_accounts g ON g.id = w.gl_account_id
+          WHERE w.id = $1",
+        COLUMNS.join(", ")
+    );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(wallet_id)
         .fetch_optional(pool)
@@ -385,20 +408,6 @@ pub async fn detail(
         .map_err(common::database_error)?
         .ok_or_else(|| ApiError::new(404, "WALLET_NOT_FOUND", "The wallet does not exist"))?;
     let wallet = WalletRow::from_row(&row)?;
-
-    let gl_row = sqlx::query(
-        "SELECT id, account_type::text AS account_type, currency::text AS currency, \
-         shard_count::int AS shard_count, shard_scaled_at \
-         FROM gl_accounts WHERE id = $1",
-    )
-    .bind(
-        Uuid::parse_str(&wallet.gl_account_id)
-            .map_err(|_| ApiError::new(404, "WALLET_NOT_FOUND", "The wallet does not exist"))?,
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(common::database_error)?
-    .ok_or_else(|| ApiError::new(404, "WALLET_NOT_FOUND", "The wallet does not exist"))?;
 
     let pending = pending_cashout_counts(pool, std::slice::from_ref(&wallet.id)).await?;
     let account_ids = vec![wallet.gl_account_id.clone()];
@@ -425,9 +434,9 @@ pub async fn detail(
     base.insert(
         "glAccount".to_owned(),
         json!({
-            "id": common::uuid_text(&gl_row, "id")?,
-            "accountType": common::text(&gl_row, "account_type")?,
-            "currency": common::text(&gl_row, "currency")?,
+            "id": common::uuid_text(&row, "gl_id")?,
+            "accountType": common::text(&row, "gl_account_type")?,
+            "currency": common::text(&row, "gl_currency")?,
             "checkpointBalance": if flags.can_financial {
                 Value::String(wallet_natural_balance(
                     checkpoint.map(|summary| summary.checkpoint_balance).unwrap_or_default(),
@@ -440,8 +449,8 @@ pub async fn detail(
             } else {
                 Value::Null
             },
-            "shardCount": common::i32_of(&gl_row, "shard_count")?,
-            "shardScaledAt": common::iso_utc_value(common::opt_timestamptz(&gl_row, "shard_scaled_at")?),
+            "shardCount": common::i32_of(&row, "gl_shard_count")?,
+            "shardScaledAt": common::iso_utc_value(common::opt_timestamptz(&row, "gl_shard_scaled_at")?),
             "pendingLines": if flags.can_financial {
                 checkpoint.map_or(Value::String("0".to_owned()), |summary| {
                     Value::String(summary.pending_lines.clone())
@@ -494,9 +503,22 @@ pub async fn detail(
 pub async fn merchant_wallet_balance(pool: &PgPool, merchant_id: &str) -> Result<Value, ApiError> {
     let merchant_id = Uuid::parse_str(merchant_id)
         .map_err(|_| ApiError::new(404, "MERCHANT_NOT_FOUND", "The merchant does not exist"))?;
+    // One statement for the merchant wallets, their GL account type (natural sign) and each
+    // wallet's live shard sum; the helper used to run a second `live_balances` query for the
+    // same accounts.
     let rows = sqlx::query(
-        "SELECT id, currency::text AS currency, status::text AS status, gl_account_id \
-         FROM wallets WHERE merchant_id = $1 ORDER BY created_at ASC",
+        "SELECT w.id, w.currency::text AS currency, w.status::text AS status,
+                w.gl_account_id, g.account_type::text AS account_type,
+                COALESCE(s.total, 0) AS total
+           FROM wallets w
+           JOIN gl_accounts g ON g.id = w.gl_account_id
+           LEFT JOIN LATERAL (
+             SELECT sum(sh.current_balance) AS total
+               FROM gl_account_shards sh
+              WHERE sh.gl_account_id = w.gl_account_id
+           ) s ON TRUE
+          WHERE w.merchant_id = $1
+          ORDER BY w.created_at ASC",
     )
     .bind(merchant_id)
     .fetch_all(pool)
@@ -506,31 +528,28 @@ pub async fn merchant_wallet_balance(pool: &PgPool, merchant_id: &str) -> Result
         return Ok(json!({ "balance": "0.0000", "byCurrency": [], "wallets": [] }));
     }
 
-    let mut wallets: Vec<(String, String, String, String, String)> = Vec::with_capacity(rows.len());
-    let mut account_ids = Vec::with_capacity(rows.len());
+    let mut total = Decimal::ZERO;
+    let mut by_currency: Vec<(String, Decimal)> = Vec::new();
+    let mut wallet_rows = Vec::with_capacity(rows.len());
     for row in &rows {
         let id = common::uuid_text(row, "id")?;
         let currency = common::text(row, "currency")?;
         let status = common::text(row, "status")?;
-        let gl_account = common::uuid_text(row, "gl_account_id")?;
-        account_ids.push(gl_account.clone());
-        wallets.push((id.clone(), id, currency, status, gl_account));
-    }
-    let live = live_balances(pool, &account_ids).await?;
-
-    let mut total = Decimal::ZERO;
-    let mut by_currency: Vec<(String, Decimal)> = Vec::new();
-    let mut wallet_rows = Vec::with_capacity(wallets.len());
-    for (id, wallet_id, currency, status, gl_account) in &wallets {
-        let balance = live.get(gl_account).copied().unwrap_or_default();
+        let account_type = common::text(row, "account_type")?;
+        let stored: Decimal = common::decimal(row, "total")?;
+        let balance = if debit_positive(&account_type) {
+            stored
+        } else {
+            -stored
+        };
         total += balance;
-        match by_currency.iter_mut().find(|(code, _)| code == currency) {
+        match by_currency.iter_mut().find(|(code, _)| code == &currency) {
             Some((_, sum)) => *sum += balance,
             None => by_currency.push((currency.clone(), balance)),
         }
         wallet_rows.push(json!({
             "id": id,
-            "walletId": wallet_id,
+            "walletId": id,
             "currency": currency,
             "status": status,
             "balance": pg_types::Money4(balance).to_string(),

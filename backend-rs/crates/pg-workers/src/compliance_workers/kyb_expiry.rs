@@ -92,6 +92,86 @@ struct ExpiringDocument {
     expires_on: NaiveDate,
 }
 
+/// The two expiry-notice windows: (marker column, days before expiry, from, to).
+fn expiry_notice_windows(today: NaiveDate) -> [(&'static str, i64, NaiveDate, NaiveDate); 2] {
+    let today_plus = |days: i64| {
+        today
+            .checked_add_signed(chrono::Duration::days(days))
+            .unwrap_or(today)
+    };
+    [
+        (
+            "expiry_notice_30_sent_at",
+            30,
+            today_plus(8),
+            today_plus(30),
+        ),
+        ("expiry_notice_7_sent_at", 7, today, today_plus(7)),
+    ]
+}
+
+/// The documents due for a notice in either window: one statement for both windows, each with
+/// its own `LIMIT` (a windowed query per window before). Returns the window index with each row.
+async fn expiry_notice_candidates(
+    pool: &PgPool,
+    batch_size: i64,
+    ranges: &[(&'static str, i64, NaiveDate, NaiveDate); 2],
+) -> Result<Vec<(ExpiringDocument, i64, usize)>, WorkerError> {
+    let rows = sqlx::query(
+        "SELECT * FROM (
+            SELECT id, merchant_id, doc_type::text AS doc_type, expires_on, 30 AS days, 0 AS window
+              FROM kyb_documents
+             WHERE status = 'ACCEPTED' AND expires_on >= $1 AND expires_on <= $2
+               AND expiry_notice_30_sent_at IS NULL
+             ORDER BY expires_on ASC LIMIT $3
+         ) thirty
+         UNION ALL
+         SELECT * FROM (
+            SELECT id, merchant_id, doc_type::text AS doc_type, expires_on, 7 AS days, 1 AS window
+              FROM kyb_documents
+             WHERE status = 'ACCEPTED' AND expires_on >= $4 AND expires_on <= $5
+               AND expiry_notice_7_sent_at IS NULL
+             ORDER BY expires_on ASC LIMIT $6
+         ) seven",
+    )
+    .bind(ranges[0].2)
+    .bind(ranges[0].3)
+    .bind(batch_size)
+    .bind(ranges[1].2)
+    .bind(ranges[1].3)
+    .bind(batch_size)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
+    let mut candidates = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let document = ExpiringDocument {
+            id: row
+                .try_get("id")
+                .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?,
+            merchant_id: row
+                .try_get("merchant_id")
+                .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?,
+            doc_type: row
+                .try_get("doc_type")
+                .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?,
+            expires_on: row
+                .try_get("expires_on")
+                .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?,
+        };
+        // The `UNION ALL` arms carry `INT4` day markers, widened to `i64` here.
+        let days: i32 = row
+            .try_get("days")
+            .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
+        let days = i64::from(days);
+        let window: i32 = row
+            .try_get("window")
+            .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
+        candidates.push((document, days, usize::try_from(window).unwrap_or(0)));
+    }
+    Ok(candidates)
+}
+
 #[derive(Debug, Clone)]
 struct SuspensionMerchant {
     id: Uuid,
@@ -253,89 +333,54 @@ impl KybExpiryWorker {
         now: NaiveDateTime,
         today: NaiveDate,
     ) -> Result<u64, WorkerError> {
+        let ranges = expiry_notice_windows(today);
+        let candidates =
+            expiry_notice_candidates(&self.pool, self.config.batch_size, &ranges).await?;
         let mut sent = 0_u64;
-        let today_plus = |days: i64| {
-            today
-                .checked_add_signed(chrono::Duration::days(days))
-                .unwrap_or(today)
-        };
-        let ranges: [(&str, i64, NaiveDate, NaiveDate); 2] = [
-            (
-                "expiry_notice_30_sent_at",
-                30,
-                today_plus(8),
-                today_plus(30),
-            ),
-            ("expiry_notice_7_sent_at", 7, today, today_plus(7)),
-        ];
-        for (field, days, gte, lte) in ranges {
-            let sql = format!(
-                "SELECT id, merchant_id, doc_type::text AS doc_type, expires_on
-                   FROM kyb_documents
-                  WHERE status = 'ACCEPTED' AND expires_on >= $1 AND expires_on <= $2
-                    AND {field} IS NULL
-                  ORDER BY expires_on ASC LIMIT $3"
-            );
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(gte)
-                .bind(lte)
-                .bind(self.config.batch_size)
-                .fetch_all(&self.pool)
+        let mut sent_by_window = [0_usize; 2];
+        for (document, days, window) in candidates {
+            let mut tx = self
+                .pool
+                .begin()
                 .await
                 .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
-            for row in &rows {
-                let document = ExpiringDocument {
-                    id: row.try_get("id").map_err(|error| {
-                        WorkerError::Failed(format!("kyb expiry notices: {error}"))
-                    })?,
-                    merchant_id: row.try_get("merchant_id").map_err(|error| {
-                        WorkerError::Failed(format!("kyb expiry notices: {error}"))
-                    })?,
-                    doc_type: row.try_get("doc_type").map_err(|error| {
-                        WorkerError::Failed(format!("kyb expiry notices: {error}"))
-                    })?,
-                    expires_on: row.try_get("expires_on").map_err(|error| {
-                        WorkerError::Failed(format!("kyb expiry notices: {error}"))
-                    })?,
-                };
-                let mut tx =
-                    self.pool.begin().await.map_err(|error| {
-                        WorkerError::Failed(format!("kyb expiry notices: {error}"))
-                    })?;
-                let definition = kyb_doc_expiring_notice();
-                let event_key = format!("expiring:{}:{}", document.id, days);
-                let payload = json!({
-                    "documentType": document.doc_type,
-                    "expiresOn": document.expires_on.to_string(),
-                    "daysUntilExpiry": days_until_expiry(Some(document.expires_on), today),
-                });
-                queue_kyb_notice(
-                    &mut tx,
-                    &definition,
-                    &event_key,
-                    &payload,
-                    document.merchant_id,
-                    self.notice_cipher.as_deref(),
-                )
-                .await?;
-                let marker_sql = format!(
-                    "UPDATE kyb_documents SET {field} = $2 WHERE id = $1 AND {field} IS NULL"
-                );
-                sqlx::query(sqlx::AssertSqlSafe(marker_sql.as_str()))
-                    .bind(document.id)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
-                tx.commit()
-                    .await
-                    .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
-                sent += 1;
-            }
-            if !rows.is_empty() {
+            let definition = kyb_doc_expiring_notice();
+            let event_key = format!("expiring:{}:{}", document.id, days);
+            let payload = json!({
+                "documentType": document.doc_type,
+                "expiresOn": document.expires_on.to_string(),
+                "daysUntilExpiry": days_until_expiry(Some(document.expires_on), today),
+            });
+            queue_kyb_notice(
+                &mut tx,
+                &definition,
+                &event_key,
+                &payload,
+                document.merchant_id,
+                self.notice_cipher.as_deref(),
+            )
+            .await?;
+            let marker_sql = format!(
+                "UPDATE kyb_documents SET {} = $2 WHERE id = $1 AND {} IS NULL",
+                ranges[window].0, ranges[window].0
+            );
+            sqlx::query(sqlx::AssertSqlSafe(marker_sql.as_str()))
+                .bind(document.id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
+            tx.commit()
+                .await
+                .map_err(|error| WorkerError::Failed(format!("kyb expiry notices: {error}")))?;
+            sent += 1;
+            sent_by_window[window] += 1;
+        }
+        for (index, queued) in sent_by_window.iter().enumerate() {
+            if *queued > 0 {
                 info!(
-                    days,
-                    documents = rows.len(),
+                    days = ranges[index].1,
+                    documents = *queued,
                     "KybExpiryWorker: queued expiry notices"
                 );
             }
@@ -873,6 +918,77 @@ mod tests {
     #[test]
     fn the_suspension_cursor_key_is_the_typescript_one() {
         assert_eq!(KYB_SUSPENSION_CURSOR, "kyb_expiry.suspension");
+    }
+
+    #[tokio::test]
+    async fn expiry_notice_candidates_cover_both_windows_without_marked_documents() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let Some(merchant_id): Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM merchants ORDER BY created_at LIMIT 1")
+                .fetch_optional(&pool)
+                .await
+                .unwrap_or(None)
+        else {
+            return;
+        };
+        let today = NaiveDate::from_ymd_opt(2027, 3, 1).expect("date");
+        let ranges = expiry_notice_windows(today);
+        let in_seven = today + chrono::Duration::days(3);
+        let in_thirty = today + chrono::Duration::days(20);
+        let ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+        // Two documents in the two windows, plus one already marked in the seven-day window.
+        for (index, (id, expires_on)) in ids.iter().zip([in_seven, in_thirty, in_seven]).enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO kyb_documents
+                   (id, merchant_id, subject_type, subject_id, doc_type, storage_key, sha256,
+                    mime, size_bytes, status, expires_on, expiry_notice_7_sent_at)
+                 VALUES ($1, $2, 'MERCHANT', $2::text, 'COMMERCIAL_REGISTRY', $3, $4,
+                         'application/pdf', 10, 'ACCEPTED', $5, $6)",
+            )
+            .bind(id)
+            .bind(merchant_id)
+            .bind(format!("expiry-test/{id}.pdf"))
+            .bind(format!("{id:032x}"))
+            .bind(expires_on)
+            .bind(if index == 2 {
+                Some(chrono::Utc::now().naive_utc())
+            } else {
+                None
+            })
+            .execute(&pool)
+            .await
+            .expect("insert kyb document");
+        }
+        let candidates = expiry_notice_candidates(&pool, 10, &ranges)
+            .await
+            .expect("expiry candidates");
+        let ours: Vec<(Uuid, i64, usize)> = candidates
+            .iter()
+            .filter(|(document, _, _)| ids.contains(&document.id))
+            .map(|(document, days, window)| (document.id, *days, *window))
+            .collect();
+        for id in ids.iter() {
+            sqlx::query("DELETE FROM kyb_documents WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .expect("clean kyb document");
+        }
+        assert_eq!(ours.len(), 2, "the marked document is not a candidate");
+        let seven = ours.iter().find(|(id, ..)| *id == ids[0]).expect("seven");
+        assert_eq!((seven.1, seven.2), (7, 1));
+        let thirty = ours.iter().find(|(id, ..)| *id == ids[1]).expect("thirty");
+        assert_eq!((thirty.1, thirty.2), (30, 0));
+        assert!(ours.iter().all(|(id, ..)| *id != ids[2]));
     }
 
     #[test]

@@ -806,8 +806,20 @@ async fn list(
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &spec(), &columns())?;
     let extra = visibility_extra(principal, &built);
-    let rows = fetch_list(&state.pools.main, &built, PROJECTION, FROM, Some(&extra)).await?;
-    let total = count_always(&state.pools.main, &built, FROM, Some(&extra)).await?;
+    // The page carries its filtered total; the count statement is kept for an empty page.
+    let projection = format!("{PROJECTION}, count(*) OVER () AS page_total");
+    let rows = fetch_list(&state.pools.main, &built, &projection, FROM, Some(&extra)).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => count_always(&state.pools.main, &built, FROM, Some(&extra)).await?,
+    };
     let items: Vec<Value> = rows.iter().map(flatten).collect();
     let mut response = list_envelope("cases", Value::Array(items), Some(total), &built);
     response = super::support::with_cursor(response, &built, &rows, "created_at");

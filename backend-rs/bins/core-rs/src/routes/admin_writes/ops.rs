@@ -79,7 +79,7 @@
 // Style-only lints that the TS-derived control flow makes noisy without changing behaviour.
 #![allow(clippy::collapsible_if, clippy::too_many_arguments)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use ntex::web::types::Payload;
@@ -1762,6 +1762,29 @@ async fn read_setting_json(pool: &PgPool, key: &str) -> Result<Option<Value>, Ap
     }
 }
 
+/// The latest value of each requested `platform_settings` key, in one statement (a per-key
+/// lookup used to run once per key on the readiness and four-eyes paths).
+async fn read_settings(pool: &PgPool, keys: &[&str]) -> Result<HashMap<String, Value>, ApiError> {
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT DISTINCT ON (key) key, value_json
+           FROM platform_settings
+          WHERE key = ANY($1::text[])
+          ORDER BY key, version DESC",
+    )
+    .bind(keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let mut values = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        values.insert(text_of(row, "key")?, json_of(row, "value_json")?);
+    }
+    Ok(values)
+}
+
 /// `requiredDocumentsFromSetting`.
 #[must_use]
 pub fn required_documents_from_setting(
@@ -1804,37 +1827,40 @@ pub fn required_documents_from_setting(
     defaults()
 }
 
-async fn read_required_documents(
+/// The onboarding document policy and the four-eyes owner threshold in one statement (they were
+/// two per-key platform-setting lookups at every readiness computation).
+async fn read_readiness_settings(
     pool: &PgPool,
-    business_category: Option<&str>,
-) -> Result<Vec<String>, ApiError> {
-    let setting = read_setting_json(pool, "onboarding.required_documents").await?;
-    Ok(required_documents_from_setting(
-        setting.as_ref(),
-        business_category,
+) -> Result<(Option<Value>, Option<Value>), ApiError> {
+    let values = read_settings(
+        pool,
+        &[
+            "onboarding.required_documents",
+            "join_request.four_eyes_policy",
+        ],
+    )
+    .await?;
+    let mut values = values;
+    Ok((
+        values.remove("onboarding.required_documents"),
+        values.remove("join_request.four_eyes_policy"),
     ))
 }
 
-/// `readOwnerThreshold`.
-async fn read_owner_threshold(pool: &PgPool) -> Result<Decimal, ApiError> {
-    let setting = read_setting_json(pool, "join_request.four_eyes_policy").await?;
-    let (_, threshold, _) = parse_four_eyes_setting(&setting.unwrap_or(Value::Null));
-    Ok(threshold.unwrap_or(Decimal::new(DEFAULT_OWNER_THRESHOLD_PERCENT, 0)))
+pub(crate) async fn read_four_eyes_setting(
+    pool: &PgPool,
+) -> Result<FourEyesPolicySetting, ApiError> {
+    let values = read_settings(pool, &["join_request.four_eyes_policy", "OD-2"]).await?;
+    let ordered: Vec<Value> = ["join_request.four_eyes_policy", "OD-2"]
+        .iter()
+        .filter_map(|key| values.get(*key).cloned())
+        .collect();
+    Ok(resolve_four_eyes_setting(&ordered))
 }
 
-async fn read_four_eyes_setting(pool: &PgPool) -> Result<FourEyesPolicySetting, ApiError> {
-    let mut values = Vec::new();
-    for key in ["join_request.four_eyes_policy", "OD-2"] {
-        if let Some(value) = read_setting_json(pool, key).await? {
-            values.push(value);
-        }
-    }
-    Ok(resolve_four_eyes_setting(&values))
-}
-
-async fn read_volume_threshold(pool: &PgPool) -> Result<Option<Decimal>, ApiError> {
-    let value = read_setting_json(pool, "join_request.volume_threshold").await?;
-    let raw = value.as_ref().map(|value| {
+/// `readVolumeThreshold` over an already-fetched setting value.
+fn volume_threshold_from_setting(value: Option<&Value>) -> Option<Decimal> {
+    let raw = value.map(|value| {
         value
             .as_object()
             .and_then(|record| record.get("amount").or_else(|| record.get("value")))
@@ -1845,7 +1871,7 @@ async fn read_volume_threshold(pool: &PgPool) -> Result<Option<Decimal>, ApiErro
         Value::String(text) => text.parse::<Decimal>().ok(),
         _ => None,
     });
-    Ok(parsed.filter(|value| *value > Decimal::ZERO))
+    parsed.filter(|value| *value > Decimal::ZERO)
 }
 
 async fn read_kyb_refresh_policy(pool: &PgPool) -> Result<KybRefreshPolicy, ApiError> {
@@ -1865,38 +1891,71 @@ pub async fn compute_readiness(pool: &PgPool, join_request_id: Uuid) -> Result<V
             "The join request does not exist",
         )
     })?;
-    let required_documents =
-        read_required_documents(pool, join.merchant.business_category.as_deref()).await?;
-    let owner_threshold = read_owner_threshold(pool).await?;
+    let (documents_setting, four_eyes_setting) = read_readiness_settings(pool).await?;
+    let required_documents = required_documents_from_setting(
+        documents_setting.as_ref(),
+        join.merchant.business_category.as_deref(),
+    );
+    let (_, threshold, _) = parse_four_eyes_setting(&four_eyes_setting.unwrap_or(Value::Null));
+    let owner_threshold =
+        threshold.unwrap_or_else(|| Decimal::new(DEFAULT_OWNER_THRESHOLD_PERCENT, 0));
     let now = Utc::now().date_naive();
 
-    let documents = sqlx::query(
-        "SELECT id, doc_type::text AS doc_type, status::text AS status, expires_on FROM kyb_documents WHERE join_request_id = $1",
+    // One statement for the join's documents and the merchant's active owners; the `kind`
+    // discriminant keeps the typed document columns and the owner columns aligned.
+    let rows = sqlx::query(
+        "SELECT 'document' AS kind, id, doc_type::text AS label, status::text AS status,
+                expires_on, NULL::numeric AS ownership_percent
+           FROM kyb_documents WHERE join_request_id = $1
+         UNION ALL
+         SELECT 'owner', NULL::uuid, role::text, screening_status::text,
+                NULL::date, ownership_percent
+           FROM beneficial_owners WHERE merchant_id = $2 AND active = true",
     )
     .bind(join_request_id)
+    .bind(join.merchant_id)
     .fetch_all(pool)
     .await
     .map_err(db_error)?;
+    let mut documents: Vec<(Uuid, String, String, Option<NaiveDate>)> = Vec::new();
+    let mut owners_total = Decimal::ZERO;
+    let mut owner_count = 0_usize;
+    let mut has_controller = false;
+    let mut owners_screened = true;
+    for row in &rows {
+        if text_of(row, "kind")? == "owner" {
+            owner_count += 1;
+            owners_total += opt_decimal(row, "ownership_percent")?.unwrap_or_default();
+            if text_of(row, "label")? == "CONTROLLER" {
+                has_controller = true;
+            }
+            let status = text_of(row, "status")?;
+            if status != "CLEAR" && status != "POTENTIAL_MATCH" {
+                owners_screened = false;
+            }
+        } else {
+            documents.push((
+                uuid_of(row, "id")?,
+                text_of(row, "label")?,
+                text_of(row, "status")?,
+                opt_date(row, "expires_on")?,
+            ));
+        }
+    }
     let mut accepted_types: BTreeSet<String> = BTreeSet::new();
     let mut expired_documents: Vec<Uuid> = Vec::new();
-    for document in &documents {
-        let doc_type = text_of(document, "doc_type")?;
-        let status = text_of(document, "status")?;
-        let expires_on = opt_date(document, "expires_on")?;
+    for (_id, doc_type, status, expires_on) in &documents {
         if status == "ACCEPTED" && expires_on.is_none_or(|date| date >= now) {
             accepted_types.insert(doc_type.clone());
         }
     }
-    for document in &documents {
-        let doc_type = text_of(document, "doc_type")?;
-        let status = text_of(document, "status")?;
-        let expires_on = opt_date(document, "expires_on")?;
+    for (id, doc_type, status, expires_on) in &documents {
         if matches!(status.as_str(), "ACCEPTED" | "EXPIRED")
             && expires_on.is_some_and(|date| date < now)
-            && required_documents.contains(&doc_type)
-            && !accepted_types.contains(&doc_type)
+            && required_documents.contains(doc_type)
+            && !accepted_types.contains(doc_type)
         {
-            expired_documents.push(uuid_of(document, "id")?);
+            expired_documents.push(*id);
         }
     }
     let missing_documents: Vec<String> = required_documents
@@ -1904,55 +1963,40 @@ pub async fn compute_readiness(pool: &PgPool, join_request_id: Uuid) -> Result<V
         .filter(|doc_type| !accepted_types.contains(*doc_type))
         .cloned()
         .collect();
+    let owners_ready = owner_count > 0 && (has_controller || owners_total >= owner_threshold);
 
-    let owners = sqlx::query(
-        "SELECT ownership_percent, role::text AS role, screening_status::text AS screening_status
-         FROM beneficial_owners WHERE merchant_id = $1 AND active = true",
-    )
-    .bind(join.merchant_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
-    let mut owners_total = Decimal::ZERO;
-    let mut has_controller = false;
-    let mut owners_screened = true;
-    for owner in &owners {
-        owners_total += opt_decimal(owner, "ownership_percent")?.unwrap_or_default();
-        if text_of(owner, "role")? == "CONTROLLER" {
-            has_controller = true;
-        }
-        let status = text_of(owner, "screening_status")?;
-        if status != "CLEAR" && status != "POTENTIAL_MATCH" {
-            owners_screened = false;
-        }
-    }
-    let owners_ready = !owners.is_empty() && (has_controller || owners_total >= owner_threshold);
-
-    let screening = sqlx::query(
-        "SELECT s.result::text AS result,
-                (SELECT count(*) FROM aml_screening_matches m WHERE m.screening_id = s.id AND m.disposition = 'UNREVIEWED') AS pending_matches,
-                (SELECT count(*) FROM aml_screening_matches m WHERE m.screening_id = s.id AND m.disposition = 'TRUE_MATCH') AS true_matches,
-                (SELECT count(*) FROM aml_cases c WHERE c.screening_id = s.id AND c.status::text NOT IN ('RELEASED','REJECTED_VOID')) AS open_cases
-         FROM aml_screenings s WHERE s.id = $1",
+    // One statement for the screening verdict, its match/case counters and the approval state;
+    // scalar subqueries keep the row present even when the join has no screening or approval.
+    let verdicts = sqlx::query(
+        "SELECT
+            (SELECT s.result::text FROM aml_screenings s WHERE s.id = $1) AS result,
+            (SELECT count(*)::bigint FROM aml_screening_matches m
+              WHERE m.screening_id = $1 AND m.disposition = 'UNREVIEWED') AS pending_matches,
+            (SELECT count(*)::bigint FROM aml_screening_matches m
+              WHERE m.screening_id = $1 AND m.disposition = 'TRUE_MATCH') AS true_matches,
+            (SELECT count(*)::bigint FROM aml_cases c
+              WHERE c.screening_id = $1
+                AND c.status::text NOT IN ('RELEASED','REJECTED_VOID')) AS open_cases,
+            (SELECT a.state::text FROM approval_requests a WHERE a.id = $2)
+                AS approval_state",
     )
     .bind(join.screening_id)
-    .fetch_optional(pool)
+    .bind(join.approval_request_id)
+    .fetch_one(pool)
     .await
     .map_err(db_error)?;
-    let mut screening_result: Option<String> = None;
+    let screening_result: Option<String> = opt_text(&verdicts, "result")?;
     let mut screening_blocked = true;
-    if let Some(row) = &screening {
-        let result = text_of(row, "result")?;
-        let pending = int_of(row, "pending_matches")?;
-        let true_matches = int_of(row, "true_matches")?;
-        let open_cases = int_of(row, "open_cases")?;
+    if let Some(result) = &screening_result {
+        let pending = int_of(&verdicts, "pending_matches")?;
+        let true_matches = int_of(&verdicts, "true_matches")?;
+        let open_cases = int_of(&verdicts, "open_cases")?;
         screening_blocked = result == "ERROR"
             || result == "CONFIRMED_MATCH"
             || true_matches > 0
             || (result == "POTENTIAL_MATCH" && pending > 0)
             || open_cases > 0
             || !owners_screened;
-        screening_result = Some(result);
     }
     let checklist_complete = missing_join_request_checklist_items(
         &join
@@ -1990,17 +2034,8 @@ pub async fn compute_readiness(pool: &PgPool, join_request_id: Uuid) -> Result<V
     if !payout_bank_ready {
         blockers.push("PAYOUT_BANK_MISSING");
     }
-    let approval_pending = match join.approval_request_id {
-        Some(id) => sqlx::query_scalar::<_, String>(
-            "SELECT state::text FROM approval_requests WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_error)?
-        .is_some_and(|state| state == "PENDING_REVIEW"),
-        None => false,
-    };
+    let approval_pending =
+        opt_text(&verdicts, "approval_state")?.is_some_and(|state| state == "PENDING_REVIEW");
     Ok(json!({
         "ready": blockers.is_empty(),
         "blockers": blockers,
@@ -2032,19 +2067,29 @@ pub async fn refresh_duplicate_flags(
             "The join request does not exist",
         )
     })?;
-    let owner_hashes: Vec<String> = sqlx::query_scalar(
-        "SELECT national_id_hash FROM beneficial_owners WHERE merchant_id = $1 AND active = true AND national_id_hash IS NOT NULL",
+    // One statement for the owner and document hash lists (they were two per-table lookups).
+    let hash_rows = sqlx::query(
+        "SELECT 'owner' AS kind, national_id_hash AS hash
+           FROM beneficial_owners
+          WHERE merchant_id = $1 AND active = true AND national_id_hash IS NOT NULL
+         UNION ALL
+         SELECT 'document', sha256 FROM kyb_documents WHERE join_request_id = $2",
     )
     .bind(join.merchant_id)
+    .bind(join_request_id)
     .fetch_all(pool)
     .await
     .map_err(db_error)?;
-    let document_hashes: Vec<String> =
-        sqlx::query_scalar("SELECT sha256 FROM kyb_documents WHERE join_request_id = $1")
-            .bind(join_request_id)
-            .fetch_all(pool)
-            .await
-            .map_err(db_error)?;
+    let mut owner_hashes: Vec<String> = Vec::new();
+    let mut document_hashes: Vec<String> = Vec::new();
+    for row in &hash_rows {
+        let hash = text_of(row, "hash")?;
+        if row.try_get::<String, _>("kind").map_err(db_error)? == "owner" {
+            owner_hashes.push(hash);
+        } else {
+            document_hashes.push(hash);
+        }
+    }
 
     let mut flags: Vec<Value> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -2126,43 +2171,41 @@ pub async fn refresh_duplicate_flags(
         }
     }
 
-    if !owner_hashes.is_empty() {
-        let owners = sqlx::query(
-            "SELECT id, merchant_id, national_id_hash FROM beneficial_owners
-             WHERE merchant_id <> $1 AND national_id_hash = ANY($2)",
-        )
-        .bind(join.merchant_id)
-        .bind(owner_hashes.as_slice())
-        .fetch_all(pool)
-        .await
-        .map_err(db_error)?;
-        for owner in &owners {
+    // One statement for the cross-merchant owner and document matches on the collected hashes.
+    let matches = sqlx::query(
+        "SELECT 'owner' AS kind, id, merchant_id, national_id_hash AS hash
+           FROM beneficial_owners
+          WHERE merchant_id <> $1 AND national_id_hash = ANY($2)
+         UNION ALL
+         SELECT 'document', id, merchant_id, sha256
+           FROM kyb_documents
+          WHERE merchant_id <> $1 AND sha256 = ANY($3)",
+    )
+    .bind(join.merchant_id)
+    .bind(owner_hashes.as_slice())
+    .bind(document_hashes.as_slice())
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    for matched in &matches {
+        let matched_merchant = uuid_of(matched, "merchant_id")?.to_string();
+        let matched_id = uuid_of(matched, "id")?.to_string();
+        let hash = opt_text(matched, "hash")?;
+        if text_of(matched, "kind")? == "owner" {
             add(json!({
                 "type": "DUPLICATE_OR_RELATED",
                 "field": "ownerNationalId",
-                "matchedMerchantId": uuid_of(owner, "merchant_id")?.to_string(),
-                "matchedOwnerId": uuid_of(owner, "id")?.to_string(),
-                "valueHash": opt_text(owner, "national_id_hash")?,
+                "matchedMerchantId": matched_merchant,
+                "matchedOwnerId": matched_id,
+                "valueHash": hash,
             }));
-        }
-    }
-    if !document_hashes.is_empty() {
-        let documents = sqlx::query(
-            "SELECT id, merchant_id, sha256 FROM kyb_documents
-             WHERE merchant_id <> $1 AND sha256 = ANY($2)",
-        )
-        .bind(join.merchant_id)
-        .bind(document_hashes.as_slice())
-        .fetch_all(pool)
-        .await
-        .map_err(db_error)?;
-        for document in &documents {
+        } else {
             add(json!({
                 "type": "DUPLICATE_DOCUMENT",
                 "field": "documentSha256",
-                "matchedMerchantId": uuid_of(document, "merchant_id")?.to_string(),
-                "matchedDocumentId": uuid_of(document, "id")?.to_string(),
-                "valueHash": text_of(document, "sha256")?,
+                "matchedMerchantId": matched_merchant,
+                "matchedDocumentId": matched_id,
+                "valueHash": hash,
             }));
         }
     }
@@ -3508,8 +3551,23 @@ async fn four_eyes_for_submission(
     outcome: &OnboardingScreeningOutcome,
     _now: DateTime<Utc>,
 ) -> Result<FourEyesDecision, ApiError> {
-    let setting = read_four_eyes_setting(&state.pools.main).await?;
-    let volume_threshold = read_volume_threshold(&state.pools.main).await?;
+    // One statement for the four-eyes keys and the volume threshold.
+    let settings = read_settings(
+        &state.pools.main,
+        &[
+            "join_request.four_eyes_policy",
+            "OD-2",
+            "join_request.volume_threshold",
+        ],
+    )
+    .await?;
+    let four_eyes_values: Vec<Value> = ["join_request.four_eyes_policy", "OD-2"]
+        .iter()
+        .filter_map(|key| settings.get(*key).cloned())
+        .collect();
+    let setting = resolve_four_eyes_setting(&four_eyes_values);
+    let volume_threshold =
+        volume_threshold_from_setting(settings.get("join_request.volume_threshold"));
     let merchant = sqlx::query(
         "SELECT risk_tier::text AS risk_tier, business_category, payout_bank_details_json, legal_name, trade_name
          FROM merchants WHERE id = $1",
@@ -5156,9 +5214,13 @@ async fn recompute_merchant_kyb_status(
     if text_of(&merchant, "status")? != "ACTIVE" {
         return Ok(Some(current));
     }
-    let required =
-        read_required_documents(pool, opt_text(&merchant, "business_category")?.as_deref()).await?;
-    let threshold = read_owner_threshold(pool).await?;
+    let (documents_setting, four_eyes_setting) = read_readiness_settings(pool).await?;
+    let required = required_documents_from_setting(
+        documents_setting.as_ref(),
+        opt_text(&merchant, "business_category")?.as_deref(),
+    );
+    let (_, threshold, _) = parse_four_eyes_setting(&four_eyes_setting.unwrap_or(Value::Null));
+    let threshold = threshold.unwrap_or_else(|| Decimal::new(DEFAULT_OWNER_THRESHOLD_PERCENT, 0));
     let documents = sqlx::query("SELECT doc_type::text AS doc_type, status::text AS status, expires_on FROM kyb_documents WHERE merchant_id = $1")
         .bind(merchant_id)
         .fetch_all(pool)

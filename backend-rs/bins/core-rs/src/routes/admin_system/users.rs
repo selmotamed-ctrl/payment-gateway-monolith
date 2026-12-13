@@ -212,15 +212,32 @@ pub async fn list_users(state: &AppState, request: &HttpRequest) -> Result<Value
     let params = Params::parse(request.query_string());
     scope_clause(&mut built, normalize_scope(params.string("scope")));
     role_id_clause(&mut built, params.string("roleId").as_deref())?;
-    let sql = built.select_sql("users u", USER_SELECT);
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `include_total=false` callers.
+    let mut columns: Vec<&str> = USER_SELECT.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql("users u", &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let total = pg_db::count_unless_skipped(&built, "users u", &state.pools.main)
-        .await
-        .map_err(crate::auth::db_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        pg_db::count_unless_skipped(&built, "users u", &state.pools.main)
+            .await
+            .map_err(crate::auth::db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     // One connection and three set-based queries for the whole page. The per-row variant ran
     // ~6 queries (role summary, assigned ids, direct/denied, provenance) for every user.
     let mut users = Vec::with_capacity(rows.len());
@@ -746,79 +763,218 @@ pub async fn user_detail(
         .map_err(crate::routes::common::database_error)?;
     let now = Utc::now().naive_utc();
 
-    let approvals = if view_approvals {
-        sqlx::query(
-        "SELECT a.id, a.subject_type, a.subject_id, a.state::text AS state, a.mode::text AS mode,
-                a.maker_user_id, a.checker_user_id, a.maker_reason, a.rejection_reason,
-                a.created_at, a.updated_at, a.expires_at,
-                m.email AS maker_email, c.email AS checker_email
-           FROM approval_requests a
-           JOIN users m ON m.id = a.maker_user_id
-           LEFT JOIN users c ON c.id = a.checker_user_id
-          WHERE a.maker_user_id = $1 OR a.checker_user_id = $1
-          ORDER BY a.created_at DESC, a.id DESC
-          LIMIT 25",
+    // One statement for the approval history (when the caller may view approvals) and the
+    // pending activation request about this user (when the caller may view or manage access).
+    let (approval_history, pending_approval) = if view_approvals || manage_access {
+        let rows = sqlx::query(
+            "SELECT 'history' AS kind, id, subject_type, subject_id, state, mode, maker_user_id,
+                    checker_user_id, maker_reason, rejection_reason, created_at, updated_at,
+                    expires_at, maker_email, checker_email
+               FROM (
+                 SELECT a.id, a.subject_type, a.subject_id, a.state::text AS state,
+                        a.mode::text AS mode, a.maker_user_id, a.checker_user_id,
+                        a.maker_reason, a.rejection_reason, a.created_at, a.updated_at,
+                        a.expires_at, m.email AS maker_email, c.email AS checker_email
+                   FROM approval_requests a
+                   JOIN users m ON m.id = a.maker_user_id
+                   LEFT JOIN users c ON c.id = a.checker_user_id
+                  WHERE $3::boolean
+                    AND (a.maker_user_id = $1 OR a.checker_user_id = $1)
+                  ORDER BY a.created_at DESC, a.id DESC
+                  LIMIT 25
+               ) history
+             UNION ALL
+             SELECT 'pending', id, subject_type, subject_id, state, mode, maker_user_id,
+                    NULL::uuid, maker_reason, NULL::text, created_at, NULL::timestamp,
+                    expires_at, maker_email, NULL::text
+               FROM (
+                 SELECT a.id, a.subject_type, a.subject_id, a.state::text AS state,
+                        a.mode::text AS mode, a.maker_user_id, a.maker_reason, a.created_at,
+                        a.expires_at, m.email AS maker_email
+                   FROM approval_requests a
+                   JOIN users m ON m.id = a.maker_user_id
+                  WHERE a.subject_type = 'USER' AND a.subject_id = $2
+                    AND a.state IN ('PENDING_REVIEW', 'DRAFT')
+                  ORDER BY a.created_at DESC, a.id DESC
+                  LIMIT 1
+               ) pending",
         )
         .bind(user_id)
+        .bind(user_id.to_string())
+        .bind(view_approvals)
         .fetch_all(&state.pools.main)
         .await
-        .map_err(crate::routes::common::database_error)?
+        .map_err(crate::routes::common::database_error)?;
+        let mut histories: Vec<&sqlx::postgres::PgRow> = Vec::new();
+        let mut pending_row: Option<&sqlx::postgres::PgRow> = None;
+        for row in &rows {
+            let kind: String = row
+                .try_get("kind")
+                .map_err(crate::routes::common::database_error)?;
+            if kind == "history" {
+                histories.push(row);
+            } else if pending_row.is_none() {
+                pending_row = Some(row);
+            }
+        }
+        let mut approval_history = Vec::with_capacity(histories.len());
+        for entry in histories {
+            let approval_id: Uuid = entry
+                .try_get("id")
+                .map_err(crate::routes::common::database_error)?;
+            let subject_type: String = entry
+                .try_get("subject_type")
+                .map_err(crate::routes::common::database_error)?;
+            let subject_id: String = entry
+                .try_get("subject_id")
+                .map_err(crate::routes::common::database_error)?;
+            let state: String = entry
+                .try_get("state")
+                .map_err(crate::routes::common::database_error)?;
+            let mode: String = entry
+                .try_get("mode")
+                .map_err(crate::routes::common::database_error)?;
+            let maker_user_id: Uuid = entry
+                .try_get("maker_user_id")
+                .map_err(crate::routes::common::database_error)?;
+            let checker_user_id: Option<Uuid> = entry
+                .try_get("checker_user_id")
+                .map_err(crate::routes::common::database_error)?;
+            let maker_reason: Option<String> = entry
+                .try_get("maker_reason")
+                .map_err(crate::routes::common::database_error)?;
+            let rejection_reason: Option<String> = entry
+                .try_get("rejection_reason")
+                .map_err(crate::routes::common::database_error)?;
+            let approval_created_at: NaiveDateTime = entry
+                .try_get("created_at")
+                .map_err(crate::routes::common::database_error)?;
+            let approval_updated_at: NaiveDateTime = entry
+                .try_get("updated_at")
+                .map_err(crate::routes::common::database_error)?;
+            let expires_at: Option<NaiveDateTime> = entry
+                .try_get("expires_at")
+                .map_err(crate::routes::common::database_error)?;
+            let maker_email: String = entry
+                .try_get("maker_email")
+                .map_err(crate::routes::common::database_error)?;
+            let checker_email: Option<String> = entry
+                .try_get("checker_email")
+                .map_err(crate::routes::common::database_error)?;
+            approval_history.push(json!({
+                "id": approval_id,
+                "subjectType": subject_type,
+                "subjectId": subject_id,
+                "state": state,
+                "mode": mode,
+                "makerUserId": maker_user_id,
+                "checkerUserId": checker_user_id,
+                "makerReason": maker_reason,
+                "rejectionReason": rejection_reason,
+                "createdAt": iso(approval_created_at),
+                "updatedAt": iso(approval_updated_at),
+                "expiresAt": iso_or_null(expires_at),
+                "maker": { "id": maker_user_id, "email": maker_email },
+                "checker": checker_user_id.map_or(Value::Null, |checker_id| json!({
+                    "id": checker_id,
+                    "email": checker_email.unwrap_or_default(),
+                })),
+            }));
+        }
+        let pending_approval = pending_row
+            .map(|entry| {
+                let id: Uuid = entry
+                    .try_get("id")
+                    .map_err(crate::routes::common::database_error)?;
+                let state: String = entry
+                    .try_get("state")
+                    .map_err(crate::routes::common::database_error)?;
+                let subject_type: String = entry
+                    .try_get("subject_type")
+                    .map_err(crate::routes::common::database_error)?;
+                let subject_id: String = entry
+                    .try_get("subject_id")
+                    .map_err(crate::routes::common::database_error)?;
+                let mode: String = entry
+                    .try_get("mode")
+                    .map_err(crate::routes::common::database_error)?;
+                let maker_user_id: Uuid = entry
+                    .try_get("maker_user_id")
+                    .map_err(crate::routes::common::database_error)?;
+                let maker_email: String = entry
+                    .try_get("maker_email")
+                    .map_err(crate::routes::common::database_error)?;
+                let maker_reason: Option<String> = entry
+                    .try_get("maker_reason")
+                    .map_err(crate::routes::common::database_error)?;
+                let created_at: NaiveDateTime = entry
+                    .try_get("created_at")
+                    .map_err(crate::routes::common::database_error)?;
+                let expires_at: Option<NaiveDateTime> = entry
+                    .try_get("expires_at")
+                    .map_err(crate::routes::common::database_error)?;
+                Ok::<Value, ApiError>(json!({
+                    "id": id,
+                    "subjectType": subject_type,
+                    "subjectId": subject_id,
+                    "state": state,
+                    "mode": mode,
+                    "makerUserId": maker_user_id,
+                    "makerEmail": maker_email,
+                    "makerReason": maker_reason,
+                    "createdAt": iso(created_at),
+                    "expiresAt": iso_or_null(expires_at),
+                }))
+            })
+            .transpose()?;
+        (approval_history, pending_approval)
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
 
-    let pending_approval = if view_approvals || manage_access {
-        sqlx::query(
-            "SELECT a.id, a.subject_type, a.subject_id, a.state::text AS state, a.mode::text AS mode,
-                    a.maker_user_id, a.maker_reason, a.created_at, a.expires_at,
-                    m.email AS maker_email
-               FROM approval_requests a
-               JOIN users m ON m.id = a.maker_user_id
-              WHERE a.subject_type = 'USER' AND a.subject_id = $1
-                AND a.state IN ('PENDING_REVIEW', 'DRAFT')
-              ORDER BY a.created_at DESC, a.id DESC
-              LIMIT 1",
-        )
-        .bind(user_id.to_string())
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(crate::routes::common::database_error)?
-    } else {
-        None
-    };
-
-    let audit = if view_security {
-        sqlx::query(
-            "SELECT id, created_at, action, role, entity_type, entity_id, before_json,
-                    after_json, approval_request_id
-               FROM audit_log
-              WHERE actor_id = $1
-              ORDER BY created_at DESC, id DESC
-              LIMIT 50",
+    // One statement for the two audit trails (events by the user and events about the user);
+    // each arm keeps its own ordering and limit.
+    let (audit_trail, subject_audit_trail) = if view_security {
+        let rows = sqlx::query(
+            "SELECT 'actor' AS kind, id, created_at, action, role, entity_type, entity_id,
+                    before_json, after_json, approval_request_id
+               FROM (
+                 SELECT id, created_at, action, role, entity_type, entity_id, before_json,
+                        after_json, approval_request_id
+                   FROM audit_log WHERE actor_id = $1
+                  ORDER BY created_at DESC, id DESC LIMIT 50
+               ) actor_log
+             UNION ALL
+             SELECT 'subject', id, created_at, action, role, entity_type, entity_id,
+                    before_json, after_json, approval_request_id
+               FROM (
+                 SELECT id, created_at, action, role, entity_type, entity_id, before_json,
+                        after_json, approval_request_id
+                   FROM audit_log WHERE entity_type = 'USER' AND entity_id = $2
+                  ORDER BY created_at DESC, id DESC LIMIT 50
+               ) subject_log",
         )
         .bind(user_id)
-        .fetch_all(&state.pools.main)
-        .await
-        .map_err(crate::routes::common::database_error)?
-    } else {
-        Vec::new()
-    };
-
-    let subject_audit = if view_security {
-        sqlx::query(
-            "SELECT id, created_at, action, role, entity_type, entity_id, before_json,
-                    after_json, approval_request_id
-               FROM audit_log
-              WHERE entity_type = 'USER' AND entity_id = $1
-              ORDER BY created_at DESC, id DESC
-              LIMIT 50",
-        )
         .bind(user_id.to_string())
         .fetch_all(&state.pools.main)
         .await
-        .map_err(crate::routes::common::database_error)?
+        .map_err(crate::routes::common::database_error)?;
+        let mut audit_trail = Vec::new();
+        let mut subject_audit_trail = Vec::new();
+        for row in &rows {
+            let kind: String = row
+                .try_get("kind")
+                .map_err(crate::routes::common::database_error)?;
+            let entry = audit_entry_json(row)?;
+            if kind == "actor" {
+                audit_trail.push(entry);
+            } else {
+                subject_audit_trail.push(entry);
+            }
+        }
+        (audit_trail, subject_audit_trail)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let mfa_challenges = if view_security {
@@ -837,79 +993,6 @@ pub async fn user_detail(
         Vec::new()
     };
 
-    let mut approval_history = Vec::with_capacity(approvals.len());
-    for entry in &approvals {
-        let approval_id: Uuid = entry
-            .try_get("id")
-            .map_err(crate::routes::common::database_error)?;
-        let subject_type: String = entry
-            .try_get("subject_type")
-            .map_err(crate::routes::common::database_error)?;
-        let subject_id: String = entry
-            .try_get("subject_id")
-            .map_err(crate::routes::common::database_error)?;
-        let state: String = entry
-            .try_get("state")
-            .map_err(crate::routes::common::database_error)?;
-        let mode: String = entry
-            .try_get("mode")
-            .map_err(crate::routes::common::database_error)?;
-        let maker_user_id: Uuid = entry
-            .try_get("maker_user_id")
-            .map_err(crate::routes::common::database_error)?;
-        let checker_user_id: Option<Uuid> = entry
-            .try_get("checker_user_id")
-            .map_err(crate::routes::common::database_error)?;
-        let maker_reason: Option<String> = entry
-            .try_get("maker_reason")
-            .map_err(crate::routes::common::database_error)?;
-        let rejection_reason: Option<String> = entry
-            .try_get("rejection_reason")
-            .map_err(crate::routes::common::database_error)?;
-        let approval_created_at: NaiveDateTime = entry
-            .try_get("created_at")
-            .map_err(crate::routes::common::database_error)?;
-        let approval_updated_at: NaiveDateTime = entry
-            .try_get("updated_at")
-            .map_err(crate::routes::common::database_error)?;
-        let expires_at: Option<NaiveDateTime> = entry
-            .try_get("expires_at")
-            .map_err(crate::routes::common::database_error)?;
-        let maker_email: String = entry
-            .try_get("maker_email")
-            .map_err(crate::routes::common::database_error)?;
-        let checker_email: Option<String> = entry
-            .try_get("checker_email")
-            .map_err(crate::routes::common::database_error)?;
-        approval_history.push(json!({
-            "id": approval_id,
-            "subjectType": subject_type,
-            "subjectId": subject_id,
-            "state": state,
-            "mode": mode,
-            "makerUserId": maker_user_id,
-            "checkerUserId": checker_user_id,
-            "makerReason": maker_reason,
-            "rejectionReason": rejection_reason,
-            "createdAt": iso(approval_created_at),
-            "updatedAt": iso(approval_updated_at),
-            "expiresAt": iso_or_null(expires_at),
-            "maker": { "id": maker_user_id, "email": maker_email },
-            "checker": checker_user_id.map_or(Value::Null, |checker_id| json!({
-                "id": checker_id,
-                "email": checker_email.unwrap_or_default(),
-            })),
-        }));
-    }
-
-    let mut audit_trail = Vec::with_capacity(audit.len());
-    for entry in &audit {
-        audit_trail.push(audit_entry_json(entry)?);
-    }
-    let mut subject_audit_trail = Vec::with_capacity(subject_audit.len());
-    for entry in &subject_audit {
-        subject_audit_trail.push(audit_entry_json(entry)?);
-    }
     let mut authentication_events = Vec::with_capacity(mfa_challenges.len());
     for entry in &mfa_challenges {
         authentication_events.push(mfa_challenge_json(entry, now)?);
@@ -949,52 +1032,6 @@ pub async fn user_detail(
     if view_security {
         user["sessionsInvalidBefore"] = iso_tz_or_null(sessions_invalid_before);
     }
-    let pending_approval = pending_approval
-        .map(|entry| {
-            let id: Uuid = entry
-                .try_get("id")
-                .map_err(crate::routes::common::database_error)?;
-            let state: String = entry
-                .try_get("state")
-                .map_err(crate::routes::common::database_error)?;
-            let subject_type: String = entry
-                .try_get("subject_type")
-                .map_err(crate::routes::common::database_error)?;
-            let subject_id: String = entry
-                .try_get("subject_id")
-                .map_err(crate::routes::common::database_error)?;
-            let mode: String = entry
-                .try_get("mode")
-                .map_err(crate::routes::common::database_error)?;
-            let maker_user_id: Uuid = entry
-                .try_get("maker_user_id")
-                .map_err(crate::routes::common::database_error)?;
-            let maker_email: String = entry
-                .try_get("maker_email")
-                .map_err(crate::routes::common::database_error)?;
-            let maker_reason: Option<String> = entry
-                .try_get("maker_reason")
-                .map_err(crate::routes::common::database_error)?;
-            let created_at: NaiveDateTime = entry
-                .try_get("created_at")
-                .map_err(crate::routes::common::database_error)?;
-            let expires_at: Option<NaiveDateTime> = entry
-                .try_get("expires_at")
-                .map_err(crate::routes::common::database_error)?;
-            Ok::<Value, ApiError>(json!({
-                "id": id,
-                "subjectType": subject_type,
-                "subjectId": subject_id,
-                "state": state,
-                "mode": mode,
-                "makerUserId": maker_user_id,
-                "makerEmail": maker_email,
-                "makerReason": maker_reason,
-                "createdAt": iso(created_at),
-                "expiresAt": iso_or_null(expires_at),
-            }))
-        })
-        .transpose()?;
     let user = enrich_user_access(state, user).await?;
     Ok(json!({
         "user": user,

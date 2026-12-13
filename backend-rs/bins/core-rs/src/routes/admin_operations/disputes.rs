@@ -238,8 +238,11 @@ async fn export(
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &spec(), &columns())?;
+    // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when
+    // truncated; an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {PROJECTION} FROM {FROM} {} ORDER BY {} LIMIT 5000",
+        "SELECT {PROJECTION}, count(*) OVER () AS page_total \
+           FROM {FROM} {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -253,9 +256,18 @@ async fn export(
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
-    let total = count_list(&state.pools.main, &built, FROM, None)
-        .await?
-        .unwrap_or(0);
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total = if built.include_total {
+        page_total.unwrap_or(0)
+    } else {
+        0
+    };
     let items: Vec<Value> = rows.iter().map(dispute_row).collect();
     Ok(export_envelope(
         "disputes",

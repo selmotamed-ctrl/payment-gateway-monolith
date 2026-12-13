@@ -328,16 +328,26 @@ async fn adjustments_export(
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &adjustment_spec(), &adjustment_columns())?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {ADJUSTMENT_PROJECTION} FROM {ADJUSTMENT_FROM} {} ORDER BY {} LIMIT 5000",
+        "SELECT {ADJUSTMENT_PROJECTION}, count(*) OVER () AS page_total \
+           FROM {ADJUSTMENT_FROM} {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
     )))
     .bind_all_rows(&built)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let total = count_list(&state.pools.main, &built, ADJUSTMENT_FROM, None)
-        .await?
-        .unwrap_or(0);
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total = if built.include_total {
+        page_total.unwrap_or(0)
+    } else {
+        0
+    };
     let ids: Vec<String> = rows
         .iter()
         .filter_map(|row| uuid_value(row, "id"))
@@ -467,17 +477,33 @@ pub(super) async fn adjustment_detail(
         "ADJUSTMENT_NOT_FOUND",
         "The adjustment does not exist",
     )?;
+    // The latest approval used to be a second statement; it now rides the detail read as a lateral
+    // subquery so the row and its approval come from one snapshot.
     let row = sqlx::query(
         sqlx::AssertSqlSafe(format!(
             "SELECT {ADJUSTMENT_PROJECTION}, d.amount AS dispute_amount, d.opened_at AS dispute_opened_at,
                     je.id AS journal_id, je.ref_type::text AS journal_ref_type, je.ref_id AS journal_ref_id,
-                    je.description AS journal_description
+                    je.description AS journal_description,
+                    ap.id AS approval_id, ap.state::text AS approval_state,
+                    ap.checker_user_id AS approval_checker_user_id,
+                    ap.maker_user_id AS approval_maker_user_id,
+                    ap.rejection_reason AS approval_rejection_reason,
+                    ap.created_at AS approval_created_at
              FROM {ADJUSTMENT_FROM}
              LEFT JOIN journal_entries je ON je.id = a.journal_entry_id
+             LEFT JOIN LATERAL (
+                 SELECT id, state, checker_user_id, maker_user_id, rejection_reason, created_at
+                   FROM approval_requests
+                  WHERE subject_type::text = ANY($2::text[]) AND subject_id = $3
+                  ORDER BY created_at DESC
+                  LIMIT 1
+             ) ap ON TRUE
              WHERE a.id = $1"
         )),
     )
     .bind(super::support::uuid_bind(&id))
+    .bind(approval_variants("ADJUSTMENT"))
+    .bind(id.to_string())
     .fetch_optional(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
@@ -488,27 +514,23 @@ pub(super) async fn adjustment_detail(
             "The adjustment does not exist",
         ));
     };
-    let approval = sqlx::query(
-        "SELECT id, state::text AS state, checker_user_id, maker_user_id, rejection_reason, created_at
-         FROM approval_requests
-         WHERE subject_type::text = ANY($1::text[]) AND subject_id = $2
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(approval_variants("ADJUSTMENT"))
-    .bind(id.to_string())
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let approval_value = approval.as_ref().map(|approval| {
-        json!({
-            "id": uuid_json(approval, "id"),
-            "state": text(approval, "state"),
-            "makerUserId": uuid_json(approval, "maker_user_id"),
-            "checkerUserId": uuid_json(approval, "checker_user_id"),
-            "rejectionReason": super::support::text_value(approval, "rejection_reason"),
-            "createdAt": ts_json(approval, "created_at"),
-        })
-    });
+    let approval_value = if row
+        .try_get::<Option<uuid::Uuid>, _>("approval_id")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        Some(json!({
+            "id": uuid_json(&row, "approval_id"),
+            "state": text(&row, "approval_state"),
+            "makerUserId": uuid_json(&row, "approval_maker_user_id"),
+            "checkerUserId": uuid_json(&row, "approval_checker_user_id"),
+            "rejectionReason": super::support::text_value(&row, "approval_rejection_reason"),
+            "createdAt": ts_json(&row, "approval_created_at"),
+        }))
+    } else {
+        None
+    };
     let mut adjustment = adjustment_row(&row, approval_value.as_ref());
     if let Some(object) = adjustment.as_object_mut() {
         object.insert(
@@ -648,16 +670,26 @@ async fn cashouts_export(
 ) -> Result<Value, ApiError> {
     let built = build_list(request, &cashout_spec(), &cashout_columns())?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {CASHOUT_PROJECTION} FROM {CASHOUT_FROM} {} ORDER BY {} LIMIT 5000",
+        "SELECT {CASHOUT_PROJECTION}, count(*) OVER () AS page_total \
+           FROM {CASHOUT_FROM} {} ORDER BY {} LIMIT 5000",
         built.where_sql, built.order_by_sql
     )))
     .bind_all_rows(&built)
     .fetch_all(&state.pools.main)
     .await
     .map_err(super::support::database_error)?;
-    let total = count_list(&state.pools.main, &built, CASHOUT_FROM, None)
-        .await?
-        .unwrap_or(0);
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let total = if built.include_total {
+        page_total.unwrap_or(0)
+    } else {
+        0
+    };
     let items: Vec<Value> = rows.iter().map(cashout_row).collect();
     let exported = items.len();
     Ok(export_envelope(
@@ -743,30 +775,6 @@ async fn cashout_summary(state: &AppState, currency: &str) -> Result<Value, ApiE
     }))
 }
 
-async fn wallet_balance(state: &AppState, wallet_id: &str) -> Result<Value, ApiError> {
-    let row = sqlx::query(
-        "SELECT ga.account_type::text AS account_type, COALESCE(SUM(s.current_balance),0) AS total
-         FROM wallets w JOIN gl_accounts ga ON ga.id = w.gl_account_id
-         LEFT JOIN gl_account_shards s ON s.gl_account_id = ga.id
-         WHERE w.id = $1 GROUP BY ga.account_type",
-    )
-    .bind(super::support::uuid_bind(wallet_id))
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(super::support::database_error)?;
-    let Some(row) = row else {
-        return Ok(Value::Null);
-    };
-    let total: Decimal = row.try_get("total").unwrap_or_default();
-    let account_type = text(&row, "account_type");
-    let natural = if DEBIT_POSITIVE.contains(&account_type.as_str()) {
-        total
-    } else {
-        -total
-    };
-    Ok(money_value(Some(natural)))
-}
-
 pub(super) async fn cashout_detail(
     state: &AppState,
     request: &HttpRequest,
@@ -777,9 +785,20 @@ pub(super) async fn cashout_detail(
         "CASHOUT_NOT_FOUND",
         "The cash-out request does not exist",
     )?;
+    // The wallet balance used to be a second statement keyed by the wallet id; it now rides the
+    // detail read as a lateral aggregate over the same row's GL account.
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {CASHOUT_PROJECTION}, a.reason AS adjustment_reason, a.amount AS adjustment_amount
+        "SELECT {CASHOUT_PROJECTION}, a.reason AS adjustment_reason, a.amount AS adjustment_amount,
+                wb.account_type AS wallet_account_type, wb.total AS wallet_shard_total
              FROM {CASHOUT_FROM}
+             LEFT JOIN LATERAL (
+                 SELECT ga.account_type::text AS account_type,
+                        COALESCE(SUM(s.current_balance), 0) AS total
+                   FROM gl_accounts ga
+                   LEFT JOIN gl_account_shards s ON s.gl_account_id = ga.id
+                  WHERE ga.id = w.gl_account_id
+                  GROUP BY ga.account_type
+             ) wb ON TRUE
              WHERE c.id = $1"
     )))
     .bind(super::support::uuid_bind(&id))
@@ -793,8 +812,22 @@ pub(super) async fn cashout_detail(
             "The cash-out request does not exist",
         ));
     };
-    let wallet_id = uuid_value(&row, "wallet_id").unwrap_or_default();
-    let balance = wallet_balance(state, &wallet_id).await?;
+    let balance = match row
+        .try_get::<Option<String>, _>("wallet_account_type")
+        .ok()
+        .flatten()
+    {
+        Some(account_type) => {
+            let total: Decimal = row.try_get("wallet_shard_total").unwrap_or_default();
+            let natural = if DEBIT_POSITIVE.contains(&account_type.as_str()) {
+                total
+            } else {
+                -total
+            };
+            money_value(Some(natural))
+        }
+        None => Value::Null,
+    };
     let cashout_state = text(&row, "state");
     let mut cashout = cashout_row(&row);
     if let Some(object) = cashout.as_object_mut() {

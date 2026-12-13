@@ -814,9 +814,12 @@ pub fn list_cashouts<'a>(
                 )
             }
         };
+        // The page carries its filtered total (`wallets` is joined on a NOT NULL unique key);
+        // the count statement is kept for an empty offset page and `includeTotal=false`.
         let sql = format!(
             "SELECT c.id, c.created_at, c.updated_at, c.wallet_id, c.amount, \
-                    c.state::text AS state, c.adjustment_id, w.currency AS currency \
+                    c.state::text AS state, c.adjustment_id, w.currency AS currency, \
+                    count(*) OVER () AS page_total \
                FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id \
               {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
@@ -828,11 +831,24 @@ pub fn list_cashouts<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total =
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
+        {
+            Ok(total) => total,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
             match count_unless_skipped(&built, "cashout_requests c", &state.pools.main).await {
                 Ok(total) => total,
                 Err(error) => return error_response(request, crate::auth::db_error(error)),
-            };
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
+        };
         let mut cashouts = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut cashout = match row_json(row, CASHOUT_FIELDS) {
@@ -972,10 +988,12 @@ pub fn list_tokens<'a>(
                 )
             }
         };
+        // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept
+        // for an empty offset page and `includeTotal=false`.
         let sql = format!(
             "SELECT t.id, t.name, t.last_four, t.scopes, t.expires_at, t.ip_whitelist_enabled, \
                     t.revoked_at, t.last_used_at, t.created_at, t.token_version, t.public_id, \
-                    t.env::text AS env \
+                    t.env::text AS env, count(*) OVER () AS page_total \
                FROM access_tokens t {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -986,9 +1004,23 @@ pub fn list_tokens<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(&built, "access_tokens t", &state.pools.main).await {
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
+        {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(&built, "access_tokens t", &state.pools.main).await {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let ids: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
         let ips = if ids.is_empty() {
@@ -1162,7 +1194,7 @@ pub fn list_credential_sets<'a>(
                     c.status::text AS status, c.last_verified_at, c.expires_at, c.created_at, \
                     c.external_merchant_id, \
                     (c.entries_ciphertext IS NOT NULL AND c.entries_ciphertext::text <> '{{}}') \
-                        AS has_secret \
+                        AS has_secret, count(*) OVER () AS page_total \
                FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id \
               {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
@@ -1174,15 +1206,31 @@ pub fn list_credential_sets<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(
-            &built,
-            "credential_sets c JOIN gateways g ON g.id = c.gateway_id",
-            &state.pools.main,
-        )
-        .await
+        // The page carries its filtered total (`gateways` is joined on a NOT NULL unique key);
+        // the count statement is kept for an empty offset page and `includeTotal=false`.
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
         {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(
+                &built,
+                "credential_sets c JOIN gateways g ON g.id = c.gateway_id",
+                &state.pools.main,
+            )
+            .await
+            {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let mut credential_sets = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -1425,7 +1473,8 @@ pub fn list_users<'a>(
         };
         let sql = format!(
             "SELECT u.id, u.email, u.phone, u.role::text AS role, u.authorities_map, \
-                    u.app_scope_ids, u.status::text AS status, u.mfa_required, u.created_at \
+                    u.app_scope_ids, u.status::text AS status, u.mfa_required, u.created_at, \
+                    count(*) OVER () AS page_total \
                FROM users u {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -1436,9 +1485,25 @@ pub fn list_users<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(&built, "users u", &state.pools.main).await {
+        // The page carries its filtered total; the count statement is kept for an empty offset
+        // page and `includeTotal=false`.
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
+        {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(&built, "users u", &state.pools.main).await {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let mut users = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -1660,7 +1725,7 @@ pub fn list_pos_terminals<'a>(
             "SELECT p.id, p.created_at, p.updated_at, p.application_id, p.name, p.location, \
                     p.status::text AS status, \
                     (SELECT MAX(s.last_active_at) FROM pos_screens s WHERE s.pos_id = p.id) \
-                        AS last_seen_at \
+                        AS last_seen_at, count(*) OVER () AS page_total \
                FROM pos_terminals p JOIN applications a ON a.id = p.application_id \
               {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
@@ -1672,15 +1737,31 @@ pub fn list_pos_terminals<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(
-            &built,
-            "pos_terminals p JOIN applications a ON a.id = p.application_id",
-            &state.pools.main,
-        )
-        .await
+        // The page carries its filtered total; the count statement is kept for an empty offset
+        // page and `includeTotal=false`.
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
         {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(
+                &built,
+                "pos_terminals p JOIN applications a ON a.id = p.application_id",
+                &state.pools.main,
+            )
+            .await
+            {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let ids: Vec<Uuid> = rows.iter().map(|row| row.get("id")).collect();
         let mut screens = match screens_by_terminal(state, &ids).await {

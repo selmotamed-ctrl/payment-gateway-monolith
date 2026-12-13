@@ -28,8 +28,6 @@ use super::support::{
     filters_json, object, query_string, write_audit,
 };
 
-const USERS_FROM: &str = "users";
-
 fn users_columns() -> ColumnMap {
     // `id` is the list builder's sort tie-breaker; without it every export answered 500.
     ColumnMap::new()
@@ -102,9 +100,12 @@ pub(crate) async fn users_export(
     let sql = format!(
         // Explicit columns: `role`/`status` are enums and must be read as text, and `SELECT *`
         // would also fetch the password hash and MFA secret ciphertext for no reason.
+        // `count(*) OVER ()` runs before LIMIT, so the export carries its filtered total even when
+        // truncated, and an empty export correctly reports zero.
         "SELECT id, email, phone, role::text AS role, merchant_id, authorities_map, \
                 status::text AS status, is_maker, is_checker, mfa_required, \
-                invitation_expires_at, created_at, updated_at \
+                invitation_expires_at, created_at, updated_at, \
+                count(*) OVER () AS page_total \
            FROM users {where_sql} ORDER BY {} LIMIT 5000",
         built.order_by_sql
     );
@@ -112,12 +113,11 @@ pub(crate) async fn users_export(
         .fetch_all(&state.pools.main)
         .await
         .map_err(database_error)?;
-    let count_sql = format!("SELECT count(*) FROM {USERS_FROM} {where_sql}");
-    let total: i64 = super::support::bind_where(&count_sql, &built)
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(database_error)?
-        .get(0);
+    let total: i64 = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(database_error))
+        .transpose()?
+        .unwrap_or(0);
     let items = rows
         .iter()
         .map(user_export_row)

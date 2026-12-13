@@ -6418,13 +6418,32 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
     .execute(&mut *tx)
     .await
     .map_err(crate::routes::common::database_error)?;
-    for seed in pg_compliance::baseline_schemas::seeds() {
-        let mut schema_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM regulatory_report_schemas WHERE seed_key = $1")
-                .bind(&seed.seed_key)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(crate::routes::common::database_error)?;
+    // One lookup for every baseline seed instead of one per seed; the steady-state path (already
+    // seeded) is a single statement inside the existing advisory lock.
+    let seeds = pg_compliance::baseline_schemas::seeds();
+    let seed_keys: Vec<String> = seeds.iter().map(|seed| seed.seed_key.clone()).collect();
+    let existing_rows = sqlx::query(
+        "SELECT seed_key, id FROM regulatory_report_schemas WHERE seed_key = ANY($1::text[])",
+    )
+    .bind(&seed_keys)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let mut existing: Vec<(String, Uuid)> = Vec::with_capacity(existing_rows.len());
+    for row in &existing_rows {
+        let seed_key: String = row
+            .try_get("seed_key")
+            .map_err(crate::routes::common::database_error)?;
+        let id: Uuid = row
+            .try_get("id")
+            .map_err(crate::routes::common::database_error)?;
+        existing.push((seed_key, id));
+    }
+    for seed in seeds {
+        let mut schema_id: Option<Uuid> = existing
+            .iter()
+            .find(|(key, _)| key == &seed.seed_key)
+            .map(|(_, id)| *id);
         if schema_id.is_none() {
             let definition_sha256 = pg_crypto::sha256_hex(seed.definition_text.as_bytes());
             let mapping_sha256 =

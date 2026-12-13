@@ -367,8 +367,13 @@ pub fn list_wallets<'a>(
                 )
             }
         };
+        // The page carries its filtered total; the joins are on NOT NULL unique keys, so the
+        // window matches the count for the same WHERE. The count statement is kept for an empty
+        // offset page and `includeTotal=false`.
         let sql = format!(
-            "SELECT {WALLET_COLUMNS}, {ACCOUNT_COLUMNS}, {WALLET_SUMMARY_COLUMNS} FROM wallets w \
+            "SELECT {WALLET_COLUMNS}, {ACCOUNT_COLUMNS}, {WALLET_SUMMARY_COLUMNS}, \
+                    count(*) OVER () AS page_total \
+               FROM wallets w \
              JOIN gl_accounts g ON g.id = w.gl_account_id \
              JOIN merchants m ON m.id = w.merchant_id \
              {} ORDER BY {} LIMIT ${} OFFSET ${}",
@@ -381,15 +386,29 @@ pub fn list_wallets<'a>(
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let total = match count_unless_skipped(
-            &built,
-            "wallets w JOIN gl_accounts g ON g.id = w.gl_account_id",
-            &state.pools.main,
-        )
-        .await
+        let page_total = match rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("page_total"))
+            .transpose()
         {
             Ok(total) => total,
-            Err(error) => return error_response(request, crate::auth::db_error(error)),
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let total = if !built.include_total {
+            None
+        } else if page_total.is_none() && built.skip != 0 {
+            match count_unless_skipped(
+                &built,
+                "wallets w JOIN gl_accounts g ON g.id = w.gl_account_id",
+                &state.pools.main,
+            )
+            .await
+            {
+                Ok(total) => total,
+                Err(error) => return error_response(request, crate::auth::db_error(error)),
+            }
+        } else {
+            Some(page_total.unwrap_or(0))
         };
         let mut wallets = Vec::with_capacity(rows.len());
         for row in &rows {

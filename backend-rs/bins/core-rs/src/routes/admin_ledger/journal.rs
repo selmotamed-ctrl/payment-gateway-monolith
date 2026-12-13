@@ -254,6 +254,8 @@ async fn journal_entries_inner(
         crate::routes::common::request_read_consistency(request),
     )
     .await;
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `includeTotal=false` callers.
     let sql = built.select_sql(
         "journal_entries je",
         &[
@@ -262,6 +264,7 @@ async fn journal_entries_inner(
             "je.ref_type::text",
             "je.ref_id",
             "je.description",
+            "count(*) OVER () AS page_total",
         ],
     );
     let rows = built
@@ -269,9 +272,19 @@ async fn journal_entries_inner(
         .fetch_all(pool)
         .await
         .map_err(sqlx_error)?;
-    let total = count_unless_skipped(&built, "journal_entries je", pool)
-        .await
-        .map_err(db_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| row.try_get("page_total").map_err(sqlx_error))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, "journal_entries je", pool)
+            .await
+            .map_err(db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut entries = Vec::with_capacity(rows.len());
     for row in &rows {

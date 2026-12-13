@@ -1959,6 +1959,10 @@ async fn bind_object(
     let gc_claim: Option<Uuid> = row.try_get("gc_claim_token").map_err(database_error)?;
     let gc_eligible_at: Option<DateTime<Utc>> =
         row.try_get("gc_eligible_at").map_err(database_error)?;
+    let activated_at: Option<DateTime<Utc>> =
+        row.try_get("activated_at").map_err(database_error)?;
+    let retain_until: Option<DateTime<Utc>> =
+        row.try_get("retain_until").map_err(database_error)?;
     let namespace = namespace_by_name(&namespace_raw).ok_or_else(|| {
         ApiError::new(
             500,
@@ -2004,7 +2008,16 @@ async fn bind_object(
             || av_scan_status == "CLEAN"
             || av_scan_status == "NOT_REQUIRED");
     if should_promote {
-        promote_object(conn, object_id).await?;
+        // The row above is already read under `FOR UPDATE` in this transaction, so promotion
+        // reuses that state instead of re-reading the object.
+        let state = PromotionState {
+            namespace: namespace_raw.clone(),
+            status: status.clone(),
+            gc_claim,
+            activated_at,
+            retain_until,
+        };
+        promote_loaded(conn, object_id, &state).await?;
     } else if status == "STAGING" {
         sqlx::query(
             "UPDATE storage_objects SET status = 'QUARANTINE_PENDING_AV', gc_eligible_at = NULL,
@@ -2026,30 +2039,27 @@ async fn bind_object(
 }
 
 /// `promoteInTx`: ACTIVE, the first activation stamped once, retention = max(policy, lock floors).
-async fn promote_object(conn: &mut PgConnection, object_id: Uuid) -> Result<(), ApiError> {
-    let row = sqlx::query(
-        "SELECT namespace::text AS namespace, status::text AS status, gc_claim_token,
-                activated_at, retain_until
-         FROM storage_objects WHERE id = $1::uuid",
-    )
-    .bind(object_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(database_error)?
-    .ok_or_else(|| {
-        ApiError::new(
-            404,
-            "STORAGE_OBJECT_NOT_FOUND",
-            format!("StorageObject {object_id} not found"),
-        )
-    })?;
-    let namespace_raw: String = row.try_get("namespace").map_err(database_error)?;
-    let status: String = row.try_get("status").map_err(database_error)?;
-    let gc_claim: Option<Uuid> = row.try_get("gc_claim_token").map_err(database_error)?;
-    let activated_at: Option<DateTime<Utc>> =
-        row.try_get("activated_at").map_err(database_error)?;
-    let retain_until: Option<DateTime<Utc>> =
-        row.try_get("retain_until").map_err(database_error)?;
+/// The object state promotion decides on, so a caller that already read (and locked) the row can
+/// promote without a second read.
+struct PromotionState {
+    namespace: String,
+    status: String,
+    gc_claim: Option<Uuid>,
+    activated_at: Option<DateTime<Utc>>,
+    retain_until: Option<DateTime<Utc>>,
+}
+
+/// `promote_object` from state the caller already read under the row lock (`bind_object`).
+async fn promote_loaded(
+    conn: &mut PgConnection,
+    object_id: Uuid,
+    state: &PromotionState,
+) -> Result<(), ApiError> {
+    let namespace_raw = state.namespace.clone();
+    let status = state.status.clone();
+    let gc_claim = state.gc_claim;
+    let activated_at = state.activated_at;
+    let retain_until = state.retain_until;
     if status == "PURGED" {
         return Err(ApiError::new(
             409,
@@ -2071,21 +2081,6 @@ async fn promote_object(conn: &mut PgConnection, object_id: Uuid) -> Result<(), 
             format!("Object {object_id} is being collected"),
         ));
     }
-    let lock_count: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM storage_object_locks
-         WHERE object_id = $1::uuid AND released_at IS NULL",
-    )
-    .bind(object_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(database_error)?;
-    if lock_count == 0 {
-        return Err(ApiError::new(
-            409,
-            "STORAGE_OBJECT_HOLDER_REQUIRED",
-            format!("Object {object_id} cannot be activated without a domain-record lock"),
-        ));
-    }
     let namespace = namespace_by_name(&namespace_raw).ok_or_else(|| {
         ApiError::new(
             500,
@@ -2099,41 +2094,40 @@ async fn promote_object(conn: &mut PgConnection, object_id: Uuid) -> Result<(), 
     } else {
         Some(now + Duration::days(namespace.policy().default_retention_days))
     };
-    let mut max_retain = default_retain_until;
-    if let Some(existing) = retain_until {
-        if max_retain.is_none_or(|current| existing > current) {
-            max_retain = Some(existing);
-        }
-    }
-    let floors: Vec<Option<DateTime<Utc>>> = sqlx::query_scalar(
-        "SELECT retention_floor_until FROM storage_object_locks
-         WHERE object_id = $1::uuid AND released_at IS NULL",
-    )
-    .bind(object_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(database_error)?;
-    for floor in floors.into_iter().flatten() {
-        if max_retain.is_none_or(|current| floor > current) {
-            max_retain = Some(floor);
-        }
-    }
-    sqlx::query(
-        "UPDATE storage_objects SET status = 'ACTIVE', activated_at = COALESCE(activated_at, $2),
-                retain_until = $3, gc_eligible_at = NULL, updated_at = now()
-         WHERE id = $1::uuid",
+    // One statement promotes the object and computes the retention floor from the active locks:
+    // `GREATEST` ignores NULLs, so `max(retain_until, default, max(floor))` is the same choice
+    // the Rust loop made, and the `EXISTS` guard turns "no active lock" into zero rows affected
+    // (the caller maps that to the holder-required 409).
+    let promoted = sqlx::query(
+        "UPDATE storage_objects o
+            SET status = 'ACTIVE', activated_at = COALESCE(o.activated_at, $2),
+                retain_until = GREATEST(o.retain_until, $3,
+                    (SELECT max(l.retention_floor_until) FROM storage_object_locks l
+                      WHERE l.object_id = o.id AND l.released_at IS NULL)),
+                gc_eligible_at = NULL, updated_at = now()
+          WHERE o.id = $1::uuid
+            AND EXISTS (SELECT 1 FROM storage_object_locks l
+                         WHERE l.object_id = o.id AND l.released_at IS NULL)",
     )
     .bind(object_id)
     .bind(now)
-    .bind(max_retain)
+    .bind(default_retain_until)
     .execute(&mut *conn)
     .await
-    .map_err(database_error)?;
+    .map_err(database_error)?
+    .rows_affected();
+    if promoted == 0 {
+        return Err(ApiError::new(
+            409,
+            "STORAGE_OBJECT_HOLDER_REQUIRED",
+            format!("Object {object_id} cannot be activated without a domain-record lock"),
+        ));
+    }
     Ok(())
 }
 
 /// `releaseInTx`: mark the holder lock released; with no active locks left stamp the GC grace.
-async fn release_object(
+pub(crate) async fn release_object(
     conn: &mut PgConnection,
     object_id: Uuid,
     holder_type: &str,
@@ -2154,40 +2148,37 @@ async fn release_object(
     .execute(&mut *conn)
     .await
     .map_err(database_error)?;
-    let remaining: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM storage_object_locks
-         WHERE object_id = $1::uuid AND released_at IS NULL",
+    // One statement for the remaining lock count and the eligible-time stamp: the stamp is a
+    // data-modifying CTE over the not-purged object, gated on "no unreleased lock left", so the
+    // previous count-then-update pair is one round trip. `GREATEST(COALESCE(retain_until, grace),
+    // grace)` is the same choice the Rust code made (`retain > grace ? retain : grace`).
+    let grace_hours = std::env::var("OBJECT_STORAGE_GC_GRACE_HOURS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(GC_GRACE_HOURS_DEFAULT);
+    let grace = Utc::now() + Duration::hours(grace_hours);
+    let state = sqlx::query(
+        "WITH locks AS (
+            SELECT count(*)::bigint AS remaining
+              FROM storage_object_locks
+             WHERE object_id = $1::uuid AND released_at IS NULL
+         ),
+         stamped AS (
+            UPDATE storage_objects o
+               SET gc_eligible_at = GREATEST(COALESCE(o.retain_until, $2), $2)
+             WHERE o.id = $1::uuid AND o.status <> 'PURGED'
+               AND (SELECT remaining FROM locks) = 0
+            RETURNING 1
+         )
+         SELECT (SELECT remaining FROM locks) AS remaining,
+                (SELECT count(*)::bigint FROM stamped) AS stamped",
     )
     .bind(object_id)
+    .bind(grace)
     .fetch_one(&mut *conn)
     .await
     .map_err(database_error)?;
-    if remaining == 0 {
-        let retain_until: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-            "SELECT retain_until FROM storage_objects WHERE id = $1::uuid AND status <> 'PURGED'",
-        )
-        .bind(object_id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(database_error)?;
-        if let Some(retain_until) = retain_until {
-            let grace_hours = std::env::var("OBJECT_STORAGE_GC_GRACE_HOURS")
-                .ok()
-                .and_then(|value| value.parse::<i64>().ok())
-                .unwrap_or(GC_GRACE_HOURS_DEFAULT);
-            let grace = Utc::now() + Duration::hours(grace_hours);
-            let eligible = match retain_until {
-                Some(retain) if retain > grace => retain,
-                _ => grace,
-            };
-            sqlx::query("UPDATE storage_objects SET gc_eligible_at = $2 WHERE id = $1::uuid")
-                .bind(object_id)
-                .bind(eligible)
-                .execute(&mut *conn)
-                .await
-                .map_err(database_error)?;
-        }
-    }
+    let remaining: i64 = state.try_get("remaining").map_err(database_error)?;
     Ok(remaining)
 }
 
@@ -4718,10 +4709,10 @@ async fn delete_asset(
         )
         .await?;
     }
-    tx.commit().await.map_err(database_error)?;
-    let mut audit = state.pools.main.begin().await.map_err(database_error)?;
+    // The delete and its audit row commit together (one transaction, one commit), so the trail
+    // can never describe a delete that did not happen or miss one that did.
     write_audit_on(
-        &mut audit,
+        &mut tx,
         &actor,
         audit_enabled(state),
         "ASSET_DELETED",
@@ -4731,7 +4722,7 @@ async fn delete_asset(
         json!({}),
     )
     .await?;
-    audit.commit().await.map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
     Ok((200, json!({ "id": id, "deleted": true })))
 }
 
@@ -5186,5 +5177,418 @@ mod tests {
         assert!(!env_flag_value(Some("maybe"), false));
         assert!(env_flag_value(None, true));
         assert!(!env_flag_value(None, false));
+    }
+
+    async fn pool_or_skip() -> Option<sqlx::PgPool> {
+        let url = std::env::var("DATABASE_URL").ok()?;
+        sqlx::PgPool::connect(&url).await.ok()
+    }
+
+    struct LockFixture {
+        lock: Uuid,
+        object: Uuid,
+        holder_type: String,
+        holder_id: String,
+        released_at: Option<DateTime<Utc>>,
+        released_by_actor_id: Option<String>,
+        release_reason: Option<String>,
+        gc_eligible_at: Option<DateTime<Utc>>,
+    }
+
+    async fn lock_fixture(pool: &sqlx::PgPool, multi: bool) -> Option<LockFixture> {
+        let comparison = if multi { ">=" } else { "=" };
+        let status_filter = if multi {
+            ""
+        } else {
+            " AND o.status <> 'PURGED'"
+        };
+        let sql = format!(
+            "SELECT l.id, l.object_id, l.holder_type, l.holder_id, l.released_at,
+                    l.released_by_actor_id, l.release_reason, o.gc_eligible_at
+               FROM storage_object_locks l
+               JOIN storage_objects o ON o.id = l.object_id
+              WHERE l.released_at IS NULL{status_filter}
+                AND (SELECT count(*) FROM storage_object_locks x
+                      WHERE x.object_id = l.object_id AND x.released_at IS NULL) {comparison} {n}
+              LIMIT 1",
+            n = if multi { 2 } else { 1 }
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()?;
+        Some(LockFixture {
+            lock: row.try_get("id").ok()?,
+            object: row.try_get("object_id").ok()?,
+            holder_type: row.try_get("holder_type").ok()?,
+            holder_id: row.try_get("holder_id").ok()?,
+            released_at: row.try_get("released_at").ok()?,
+            released_by_actor_id: row.try_get("released_by_actor_id").ok()?,
+            release_reason: row.try_get("release_reason").ok()?,
+            gc_eligible_at: row.try_get("gc_eligible_at").ok()?,
+        })
+    }
+
+    async fn restore(pool: &sqlx::PgPool, fixture: &LockFixture) {
+        sqlx::query(
+            "UPDATE storage_object_locks
+                SET released_at = $2, released_by_actor_id = $3, release_reason = $4
+              WHERE id = $1",
+        )
+        .bind(fixture.lock)
+        .bind(fixture.released_at)
+        .bind(fixture.released_by_actor_id.as_deref())
+        .bind(fixture.release_reason.as_deref())
+        .execute(pool)
+        .await
+        .expect("restore lock");
+        sqlx::query("UPDATE storage_objects SET gc_eligible_at = $2 WHERE id = $1")
+            .bind(fixture.object)
+            .bind(fixture.gc_eligible_at)
+            .execute(pool)
+            .await
+            .expect("restore gc eligible");
+    }
+
+    #[tokio::test]
+    async fn release_object_counts_locks_and_stamps_gc_grace() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        // A shared object: releasing one lock leaves the count positive and must not stamp GC.
+        let Some(multi) = lock_fixture(&pool, true).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.expect("connection");
+        let remaining = release_object(
+            &mut conn,
+            multi.object,
+            &multi.holder_type,
+            &multi.holder_id,
+            "00000000-0000-4000-8000-000000000000",
+            "TEST_RELEASE",
+        )
+        .await
+        .expect("release shared lock");
+        drop(conn);
+        let after_gc: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT gc_eligible_at FROM storage_objects WHERE id = $1")
+                .bind(multi.object)
+                .fetch_one(&pool)
+                .await
+                .expect("shared gc eligible");
+        restore(&pool, &multi).await;
+        assert!(remaining >= 1, "a shared object keeps its remaining locks");
+        assert_eq!(after_gc, multi.gc_eligible_at);
+
+        // The last lock: remaining 0 and `gc_eligible_at = max(retain_until, now + grace)`.
+        let Some(single) = lock_fixture(&pool, false).await else {
+            return;
+        };
+        let retain_until: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT retain_until FROM storage_objects WHERE id = $1")
+                .bind(single.object)
+                .fetch_one(&pool)
+                .await
+                .expect("retain until");
+        let mut conn = pool.acquire().await.expect("connection");
+        let remaining = release_object(
+            &mut conn,
+            single.object,
+            &single.holder_type,
+            &single.holder_id,
+            "00000000-0000-4000-8000-000000000000",
+            "TEST_RELEASE",
+        )
+        .await
+        .expect("release last lock");
+        drop(conn);
+        let stamped: Option<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT gc_eligible_at FROM storage_objects WHERE id = $1")
+                .bind(single.object)
+                .fetch_one(&pool)
+                .await
+                .expect("single gc eligible");
+        restore(&pool, &single).await;
+        assert_eq!(remaining, 0);
+        let grace_hours = std::env::var("OBJECT_STORAGE_GC_GRACE_HOURS")
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(GC_GRACE_HOURS_DEFAULT);
+        let grace = Utc::now() + Duration::hours(grace_hours);
+        let expected = match retain_until {
+            Some(retain) if retain > grace => retain,
+            _ => grace,
+        };
+        let stamped = stamped.expect("gc stamped");
+        // Compare to the second (the stamp is computed inside the call, moments earlier).
+        assert!(
+            (stamped - expected).num_seconds().abs() <= 120,
+            "gc_eligible_at {stamped} vs expected {expected}"
+        );
+    }
+
+    async fn promote_state(pool: &sqlx::PgPool, object_id: Uuid) -> PromotionState {
+        let row = sqlx::query(
+            "SELECT namespace::text AS namespace, status::text AS status, gc_claim_token,
+                    activated_at, retain_until
+               FROM storage_objects WHERE id = $1",
+        )
+        .bind(object_id)
+        .fetch_one(pool)
+        .await
+        .expect("promotion state");
+        PromotionState {
+            namespace: row.try_get("namespace").expect("namespace"),
+            status: row.try_get("status").expect("status"),
+            gc_claim: row.try_get("gc_claim_token").expect("claim"),
+            activated_at: row.try_get("activated_at").expect("activated"),
+            retain_until: row.try_get("retain_until").expect("retain"),
+        }
+    }
+
+    struct ObjectFixture {
+        id: Uuid,
+        status: String,
+        activated_at: Option<DateTime<Utc>>,
+        retain_until: Option<DateTime<Utc>>,
+        gc_eligible_at: Option<DateTime<Utc>>,
+        updated_at: chrono::NaiveDateTime,
+    }
+
+    async fn promoted_fixture(pool: &sqlx::PgPool) -> Option<ObjectFixture> {
+        let row = sqlx::query(
+            "SELECT o.id, o.status::text AS status, o.activated_at, o.retain_until,
+                    o.gc_eligible_at, o.updated_at
+               FROM storage_objects o
+              WHERE o.status NOT IN ('PURGED','QUARANTINE_REJECTED')
+                AND o.gc_claim_token IS NULL
+                AND o.activated_at IS NOT NULL
+                AND o.retain_until IS NOT NULL
+                AND EXISTS(SELECT 1 FROM storage_object_locks l
+                            WHERE l.object_id = o.id AND l.released_at IS NULL)
+              LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+        Some(ObjectFixture {
+            id: row.try_get("id").ok()?,
+            status: row.try_get("status").ok()?,
+            activated_at: row.try_get("activated_at").ok()?,
+            retain_until: row.try_get("retain_until").ok()?,
+            gc_eligible_at: row.try_get("gc_eligible_at").ok()?,
+            updated_at: row.try_get("updated_at").ok()?,
+        })
+    }
+
+    async fn restore_object(pool: &sqlx::PgPool, fixture: &ObjectFixture) {
+        sqlx::query(
+            "UPDATE storage_objects
+                SET status = $2::\"StorageObjectStatus\", activated_at = $3,
+                    retain_until = $4, gc_eligible_at = $5, updated_at = $6
+              WHERE id = $1",
+        )
+        .bind(fixture.id)
+        .bind(fixture.status.as_str())
+        .bind(fixture.activated_at)
+        .bind(fixture.retain_until)
+        .bind(fixture.gc_eligible_at)
+        .bind(fixture.updated_at)
+        .execute(pool)
+        .await
+        .expect("restore object");
+    }
+
+    #[tokio::test]
+    async fn bind_object_promotes_from_the_locked_read() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        let row = sqlx::query(
+            "SELECT id, status::text AS status, activated_at, retain_until, gc_eligible_at
+               FROM storage_objects
+              WHERE gc_claim_token IS NULL AND legal_hold = false
+                AND status NOT IN ('PURGED','QUARANTINE_REJECTED')
+                AND av_scan_status IN ('CLEAN','NOT_REQUIRED')
+              ORDER BY created_at LIMIT 1",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("object");
+        let Some(row) = row else {
+            return;
+        };
+        let id: Uuid = row.try_get("id").expect("id");
+        let status: String = row.try_get("status").expect("status");
+        let activated_at: Option<DateTime<Utc>> = row.try_get("activated_at").expect("activated");
+        let retain_until: Option<DateTime<Utc>> = row.try_get("retain_until").expect("retain");
+        let gc_eligible_at: Option<DateTime<Utc>> =
+            row.try_get("gc_eligible_at").expect("gc eligible");
+        let holder = format!("TEST_BIND_{}", Uuid::new_v4().simple());
+        let mut conn = pool.acquire().await.expect("connection");
+        bind_object(
+            &mut conn,
+            id,
+            "TEST_BIND",
+            &holder,
+            "00000000-0000-4000-8000-000000000000",
+            "TEST_BIND",
+            true,
+        )
+        .await
+        .expect("bind object");
+        drop(conn);
+        let (locked, bound_status, bound_retain): (bool, String, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT EXISTS(SELECT 1 FROM storage_object_locks
+                                WHERE object_id = $1 AND holder_id = $2 AND released_at IS NULL),
+                        status::text, retain_until
+                   FROM storage_objects WHERE id = $1",
+            )
+            .bind(id)
+            .bind(&holder)
+            .fetch_one(&pool)
+            .await
+            .expect("bound object");
+        // Clean up before asserting so a failed assertion cannot leave the fixture behind.
+        sqlx::query(
+            "UPDATE storage_object_locks SET released_at = now(), release_reason = 'TEST_CLEANUP'
+              WHERE object_id = $1 AND holder_id = $2",
+        )
+        .bind(id)
+        .bind(&holder)
+        .execute(&pool)
+        .await
+        .expect("release binding");
+        let _ =
+            sqlx::query("DELETE FROM storage_object_locks WHERE object_id = $1 AND holder_id = $2")
+                .bind(id)
+                .bind(&holder)
+                .execute(&pool)
+                .await;
+        sqlx::query(
+            "UPDATE storage_objects SET status = $2::\"StorageObjectStatus\", activated_at = $3,
+                    retain_until = $4, gc_eligible_at = $5
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&status)
+        .bind(activated_at)
+        .bind(retain_until)
+        .bind(gc_eligible_at)
+        .execute(&pool)
+        .await
+        .expect("restore object");
+        assert!(locked, "binding writes the domain-record lock");
+        assert_eq!(bound_status, "ACTIVE", "a clean object is promoted on bind");
+        assert!(
+            bound_retain >= retain_until,
+            "promotion never shortens the retention floor"
+        );
+    }
+
+    #[tokio::test]
+    async fn promote_object_counts_locks_and_keeps_the_highest_retention() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        let Some(fixture) = promoted_fixture(&pool).await else {
+            return;
+        };
+        let expected: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT GREATEST(o.retain_until,
+                             COALESCE(max(l.retention_floor_until), o.retain_until))
+               FROM storage_objects o
+               JOIN storage_object_locks l
+                 ON l.object_id = o.id AND l.released_at IS NULL
+              WHERE o.id = $1
+              GROUP BY o.retain_until",
+        )
+        .bind(fixture.id)
+        .fetch_one(&pool)
+        .await
+        .expect("expected retention");
+        let state = promote_state(&pool, fixture.id).await;
+        let mut conn = pool.acquire().await.expect("connection");
+        promote_loaded(&mut conn, fixture.id, &state)
+            .await
+            .expect("promote object");
+        drop(conn);
+        let promoted: (String, bool, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                "SELECT status::text, activated_at IS NOT NULL, retain_until, gc_eligible_at
+                   FROM storage_objects WHERE id = $1",
+            )
+            .bind(fixture.id)
+            .fetch_one(&pool)
+            .await
+            .expect("promoted object");
+        restore_object(&pool, &fixture).await;
+        assert_eq!(promoted.0, "ACTIVE");
+        assert!(promoted.1, "promotion stamps activated_at");
+        assert_eq!(promoted.2, Some(expected));
+        assert!(promoted.3.is_none(), "promotion clears the GC eligibility");
+    }
+
+    #[tokio::test]
+    async fn promote_object_requires_an_active_holder_lock() {
+        let Some(pool) = pool_or_skip().await else {
+            return;
+        };
+        let row = sqlx::query(
+            "SELECT l.id, l.object_id, l.released_at, l.released_by_actor_id, l.release_reason
+               FROM storage_object_locks l
+               JOIN storage_objects o ON o.id = l.object_id
+              WHERE l.released_at IS NULL
+                AND o.status NOT IN ('PURGED','QUARANTINE_REJECTED')
+                AND o.gc_claim_token IS NULL
+                AND (SELECT count(*) FROM storage_object_locks x
+                      WHERE x.object_id = l.object_id AND x.released_at IS NULL) = 1
+              LIMIT 1",
+        )
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(row) = row else {
+            return;
+        };
+        let lock: Uuid = row.try_get("id").expect("lock id");
+        let object: Uuid = row.try_get("object_id").expect("object id");
+        let released_at: Option<DateTime<Utc>> = row.try_get("released_at").expect("released at");
+        let released_by: Option<String> = row.try_get("released_by_actor_id").expect("released by");
+        let reason: Option<String> = row.try_get("release_reason").expect("reason");
+        sqlx::query(
+            "UPDATE storage_object_locks
+                SET released_at = now(), release_reason = 'TEST_PROMOTE_HOLDER'
+              WHERE id = $1",
+        )
+        .bind(lock)
+        .execute(&pool)
+        .await
+        .expect("release the only lock");
+        let state = promote_state(&pool, object).await;
+        let mut conn = pool.acquire().await.expect("connection");
+        let error = promote_loaded(&mut conn, object, &state)
+            .await
+            .expect_err("an object without holders cannot be promoted");
+        drop(conn);
+        sqlx::query(
+            "UPDATE storage_object_locks
+                SET released_at = $2, released_by_actor_id = $3, release_reason = $4
+              WHERE id = $1",
+        )
+        .bind(lock)
+        .bind(released_at)
+        .bind(released_by.as_deref())
+        .bind(reason.as_deref())
+        .execute(&pool)
+        .await
+        .expect("restore the lock");
+        assert_eq!(error.status, 409);
+        assert_eq!(error.code, "STORAGE_OBJECT_HOLDER_REQUIRED");
     }
 }

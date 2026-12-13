@@ -94,16 +94,30 @@ pub async fn list_payment_links(
     common::assert_uuid_filter(&query, "walletId")?;
     let built = build_list_query(&query, &payment_link_spec(), &payment_link_columns())
         .map_err(common::list_error)?;
-    let sql = built.select_sql(PAYMENT_LINK_FROM, PAYMENT_LINK_COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `includeTotal=false` callers.
+    let mut columns: Vec<&str> = PAYMENT_LINK_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(PAYMENT_LINK_FROM, &columns);
     let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
         .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, PAYMENT_LINK_FROM, read)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, PAYMENT_LINK_FROM, read)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut output = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
@@ -178,16 +192,30 @@ pub async fn list_pos_terminals(
     common::assert_uuid_filter(&query, "applicationId")?;
     let built =
         build_list_query(&query, &pos_spec(), &pos_columns()).map_err(common::list_error)?;
-    let sql = built.select_sql(POS_TERMINAL_FROM, POS_TERMINAL_COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `includeTotal=false` callers.
+    let mut columns: Vec<&str> = POS_TERMINAL_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(POS_TERMINAL_FROM, &columns);
     let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
         .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, POS_TERMINAL_FROM, read)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, POS_TERMINAL_FROM, read)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut output = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
@@ -323,16 +351,30 @@ pub async fn list_access_tokens(
         common::add_condition(&mut built, &clause);
     }
 
-    let sql = built.select_sql(TOKEN_FROM, ACCESS_TOKEN_COLUMNS);
+    // The page carries its filtered total (`count(*) OVER ()`); the count statement is kept for
+    // an empty offset page and for `includeTotal=false` callers.
+    let mut columns: Vec<&str> = ACCESS_TOKEN_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(TOKEN_FROM, &columns);
     let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
         .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, TOKEN_FROM, read)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, TOKEN_FROM, read)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let mut tokens: Vec<TokenRow> = rows
         .iter()

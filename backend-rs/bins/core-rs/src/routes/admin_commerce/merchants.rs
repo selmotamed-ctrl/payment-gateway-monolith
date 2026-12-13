@@ -617,16 +617,31 @@ pub async fn list_with(
         );
     }
 
-    let sql = built.select_sql(FROM, COLUMNS);
+    // `count(*) OVER ()` sees the same WHERE as the page (including the keyset predicate), so a
+    // non-empty page carries the exact total the separate count would return; only an empty
+    // offset page falls back to `count_unless_skipped`, which still honours `include_total=false`.
+    let mut columns: Vec<&str> = COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(FROM, &columns);
     let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
         .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, FROM, read)
-        .await
-        .map_err(common::list_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        count_unless_skipped(&built, FROM, read)
+            .await
+            .map_err(common::list_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
 
     let ids: Vec<String> = rows
         .iter()
@@ -767,14 +782,22 @@ pub async fn detail(
             "metrics".to_owned(),
             Value::Array(load_metrics(pool, merchant_id).await?),
         );
-        out.insert(
-            "openDisputes".to_owned(),
-            Value::from(count_open_disputes(pool, merchant_id).await?),
-        );
-        out.insert(
-            "pendingCashouts".to_owned(),
-            Value::from(count_pending_cashouts(pool, merchant_id).await?),
-        );
+        // One statement for the two queue counters the merchant header shows.
+        let (open_disputes, pending_cashouts): (i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM disputes d
+                   JOIN payment_attempts pa ON pa.id = d.attempt_id
+                  WHERE pa.merchant_id = $1
+                    AND d.status::text IN ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')),
+                (SELECT count(*) FROM cashout_requests
+                  WHERE merchant_id = $1 AND state::text IN ('PENDING', 'PROCESSING'))",
+        )
+        .bind(merchant_id)
+        .fetch_one(pool)
+        .await
+        .map_err(common::database_error)?;
+        out.insert("openDisputes".to_owned(), Value::from(open_disputes));
+        out.insert("pendingCashouts".to_owned(), Value::from(pending_cashouts));
     }
 
     Ok(json!({ "merchant": Value::Object(out) }))
@@ -1271,28 +1294,6 @@ async fn load_metrics(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<Vec<Valu
             }))
         })
         .collect()
-}
-
-async fn count_open_disputes(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<i64, ApiError> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM disputes d JOIN payment_attempts pa ON pa.id = d.attempt_id \
-         WHERE pa.merchant_id = $1 AND d.status::text IN ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')",
-    )
-    .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)
-}
-
-async fn count_pending_cashouts(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<i64, ApiError> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM cashout_requests WHERE merchant_id = $1 \
-         AND state::text IN ('PENDING', 'PROCESSING')",
-    )
-    .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)
 }
 
 // ---------------------------------------------------------------- helpers

@@ -1444,6 +1444,38 @@ mod db_tests {
         }
     }
 
+    /// Dispatch a request with a JSON body (`POST`/`PUT`) and read the JSON answer.
+    async fn json_call(
+        state: &Arc<AppState>,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> Response {
+        let bytes = serde_json::to_vec(&body).expect("serialize body");
+        let request = test::TestRequest::default()
+            .method(Method::from_bytes(method.as_bytes()).expect("method"))
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .header("content-length", bytes.len())
+            .to_http_request();
+        let chunk = ntex::util::Bytes::from(bytes);
+        let stream = futures_util::stream::once(async move { Ok(chunk) });
+        let response = crate::app::dispatch(
+            state.clone(),
+            request,
+            Payload(ntex::http::Payload::Stream(Box::pin(stream))),
+        )
+        .await;
+        let status = response.status().as_u16();
+        let body = ntex::web::test::read_body(response).await;
+        Response {
+            status,
+            body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        }
+    }
+
     /// Dispatch a CSV response (status, content-type, body text).
     async fn csv_call(
         state: &Arc<AppState>,
@@ -1521,6 +1553,7 @@ mod db_tests {
         if let Some(merchant_id) = merchant_id {
             claims = claims.with_merchant(merchant_id.to_string());
         }
+        claims.mfa = true;
         claims.jti = Some(jti.to_string());
         claims.iat = Some(now.timestamp());
         claims.exp = Some(now.timestamp() + pg_domain_auth::SESSION_TTL_SECONDS);
@@ -1545,6 +1578,130 @@ mod db_tests {
         .await
         .expect("populated merchant lookup");
         row
+    }
+
+    /// The token allowlist is written by one statement; this pins the stored result: the request
+    /// order, the flag, and the full replacement on update. The actor is an existing merchant admin
+    /// so the audit row keeps a real actor and nothing has to be deleted afterwards.
+    #[tokio::test]
+    async fn merchant_token_allowlists_are_stored_in_order_and_replaced() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some((merchant_id, application_id, ..)) = populated_merchant(&state).await else {
+            eprintln!("SKIP: no populated merchant");
+            return;
+        };
+        let actor: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM users WHERE merchant_id = $1 AND role = 'MERCHANT_ADMIN' \
+              AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1",
+        )
+        .bind(merchant_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("merchant admin lookup");
+        let Some(actor) = actor else {
+            eprintln!("SKIP: the merchant has no active admin to act as");
+            return;
+        };
+        let token = mint_session(
+            actor,
+            "MERCHANT_ADMIN",
+            Some(merchant_id),
+            &["token:manage", "merchant:read"],
+            &[application_id],
+        );
+        let name = format!("allowlist-{}", Uuid::new_v4());
+        let created = json_call(
+            &state,
+            "POST",
+            "/internal/merchant/tokens",
+            &token,
+            serde_json::json!({
+                "name": name,
+                "scopes": ["link:read"],
+                "applicationId": application_id,
+                "allowedCidrs": ["10.0.0.0/8", "192.168.1.0/24", "2001:db8::/32"],
+            }),
+        )
+        .await;
+        assert_eq!(created.status, 201, "{:?}", created.body);
+        let token_id: Uuid = created.body["id"]
+            .as_str()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .expect("token id");
+
+        let stored = |id: Uuid| {
+            let pool = state.pools.main.clone();
+            async move {
+                let rows: Vec<String> = sqlx::query_scalar(
+                    "SELECT cidr FROM access_token_ips WHERE token_id = $1 \
+                      ORDER BY created_at ASC, id ASC",
+                )
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .expect("stored cidrs");
+                let flag: bool = sqlx::query_scalar(
+                    "SELECT ip_whitelist_enabled FROM access_tokens WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("flag");
+                (rows, flag)
+            }
+        };
+        assert_eq!(
+            stored(token_id).await,
+            (
+                vec![
+                    "10.0.0.0/8".to_owned(),
+                    "192.168.1.0/24".to_owned(),
+                    "2001:db8::/32".to_owned()
+                ],
+                true
+            )
+        );
+
+        let replaced = json_call(
+            &state,
+            "PUT",
+            &format!("/internal/merchant/tokens/{token_id}/ips"),
+            &token,
+            serde_json::json!({ "allowedCidrs": ["203.0.113.0/24", "198.51.100.0/24"] }),
+        )
+        .await;
+        assert_eq!(replaced.status, 200, "{:?}", replaced.body);
+        assert_eq!(
+            stored(token_id).await,
+            (
+                vec!["203.0.113.0/24".to_owned(), "198.51.100.0/24".to_owned()],
+                true
+            )
+        );
+
+        let cleared = json_call(
+            &state,
+            "PUT",
+            &format!("/internal/merchant/tokens/{token_id}/ips"),
+            &token,
+            serde_json::json!({ "allowedCidrs": [] }),
+        )
+        .await;
+        assert_eq!(cleared.status, 200, "{:?}", cleared.body);
+        assert_eq!(stored(token_id).await, (Vec::new(), false));
+
+        sqlx::query("DELETE FROM access_token_ips WHERE token_id = $1")
+            .bind(token_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup ips");
+        sqlx::query("DELETE FROM access_tokens WHERE id = $1")
+            .bind(token_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup token");
     }
 
     #[tokio::test]
@@ -1644,6 +1801,330 @@ mod db_tests {
         assert_eq!(first.body["page"], 1);
         assert_eq!(first.body["pageSize"], 1);
         assert!(first.body["total"].as_i64().is_some_and(|total| total >= 2));
+        // The page carries the filtered total; an out-of-range page has no rows and falls back
+        // to the count statement.
+        let direct_total: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct merchant payments");
+        assert_eq!(first.body["total"], serde_json::json!(direct_total));
+
+        // The payment-link list carries the same filtered total on its page.
+        let links = call(
+            &state,
+            "GET",
+            "/internal/merchant/links?pageSize=2",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(links.status, 200, "{:?}", links.body);
+        let direct_links: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM payment_links l \
+               JOIN applications ap ON ap.id = l.application_id WHERE ap.merchant_id = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct merchant links");
+        assert!(direct_links >= 1, "the populated merchant owns links");
+        assert_eq!(links.body["total"], serde_json::json!(direct_links));
+        let links_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/links?pageSize=2&page=100000",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(links_beyond.status, 200, "{:?}", links_beyond.body);
+        assert_eq!(links_beyond.body["total"], serde_json::json!(direct_links));
+        assert_eq!(links_beyond.body["links"].as_array().map(Vec::len), Some(0));
+
+        // The cash-out list carries the same filtered total on its page.
+        let cashouts = call(
+            &state,
+            "GET",
+            "/internal/merchant/cashouts?pageSize=2",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(cashouts.status, 200, "{:?}", cashouts.body);
+        let direct_cashouts: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM cashout_requests WHERE merchant_id = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct merchant cashouts");
+        assert_eq!(cashouts.body["total"], serde_json::json!(direct_cashouts));
+        let cashouts_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/cashouts?pageSize=2&page=100000",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(cashouts_beyond.status, 200, "{:?}", cashouts_beyond.body);
+        assert_eq!(
+            cashouts_beyond.body["total"],
+            serde_json::json!(direct_cashouts)
+        );
+        assert_eq!(
+            cashouts_beyond.body["cashouts"].as_array().map(Vec::len),
+            Some(0)
+        );
+
+        // The access-token list carries the same filtered total on its page (it requires
+        // `token:manage`, so use a dedicated principal for that merchant).
+        let token_manager = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_STAFF",
+            serde_json::json!(["token:manage"]),
+            serde_json::json!([]),
+        )
+        .await;
+        let token_manager_token = mint_session(
+            token_manager,
+            "MERCHANT_STAFF",
+            Some(merchant_id),
+            &["token:manage"],
+            &[],
+        );
+        let tokens = call(
+            &state,
+            "GET",
+            "/internal/merchant/tokens?pageSize=2",
+            Some(&token_manager_token),
+        )
+        .await;
+        assert_eq!(tokens.status, 200, "{:?}", tokens.body);
+        let direct_tokens: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM access_tokens WHERE merchant_id = $1")
+                .bind(merchant_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct merchant tokens");
+        assert_eq!(tokens.body["total"], serde_json::json!(direct_tokens));
+        let tokens_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/tokens?pageSize=2&page=100000",
+            Some(&token_manager_token),
+        )
+        .await;
+        assert_eq!(tokens_beyond.status, 200, "{:?}", tokens_beyond.body);
+        assert_eq!(
+            tokens_beyond.body["total"],
+            serde_json::json!(direct_tokens)
+        );
+        assert_eq!(
+            tokens_beyond.body["tokens"].as_array().map(Vec::len),
+            Some(0)
+        );
+
+        // The credential-set list carries the same filtered total on its page.
+        let credential_manager = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_STAFF",
+            serde_json::json!(["credential:manage"]),
+            serde_json::json!([]),
+        )
+        .await;
+        let credential_manager_token = mint_session(
+            credential_manager,
+            "MERCHANT_STAFF",
+            Some(merchant_id),
+            &["credential:manage"],
+            &[],
+        );
+        let credential_sets = call(
+            &state,
+            "GET",
+            "/internal/merchant/credential-sets?pageSize=2",
+            Some(&credential_manager_token),
+        )
+        .await;
+        assert_eq!(credential_sets.status, 200, "{:?}", credential_sets.body);
+        let direct_credential_sets: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM credential_sets WHERE owner_merchant_id = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct merchant credential sets");
+        assert_eq!(
+            credential_sets.body["total"],
+            serde_json::json!(direct_credential_sets)
+        );
+        let credential_sets_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/credential-sets?pageSize=2&page=100000",
+            Some(&credential_manager_token),
+        )
+        .await;
+        assert_eq!(
+            credential_sets_beyond.status, 200,
+            "{:?}",
+            credential_sets_beyond.body
+        );
+        assert_eq!(
+            credential_sets_beyond.body["total"],
+            serde_json::json!(direct_credential_sets)
+        );
+        assert_eq!(
+            credential_sets_beyond.body["credentialSets"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+
+        // The merchant user list carries the same filtered total on its page.
+        let user_manager = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_ADMIN",
+            serde_json::json!(["user:manage"]),
+            serde_json::json!([]),
+        )
+        .await;
+        let user_manager_token = mint_session(
+            user_manager,
+            "MERCHANT_ADMIN",
+            Some(merchant_id),
+            &["user:manage"],
+            &[],
+        );
+        let merchant_users = call(
+            &state,
+            "GET",
+            "/internal/merchant/users?pageSize=2",
+            Some(&user_manager_token),
+        )
+        .await;
+        assert_eq!(merchant_users.status, 200, "{:?}", merchant_users.body);
+        let direct_merchant_users: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM users WHERE merchant_id = $1")
+                .bind(merchant_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct merchant users");
+        assert_eq!(
+            merchant_users.body["total"],
+            serde_json::json!(direct_merchant_users)
+        );
+        let merchant_users_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/users?pageSize=2&page=100000",
+            Some(&user_manager_token),
+        )
+        .await;
+        assert_eq!(
+            merchant_users_beyond.status, 200,
+            "{:?}",
+            merchant_users_beyond.body
+        );
+        assert_eq!(
+            merchant_users_beyond.body["total"],
+            serde_json::json!(direct_merchant_users)
+        );
+        assert_eq!(
+            merchant_users_beyond.body["users"].as_array().map(Vec::len),
+            Some(0)
+        );
+
+        // The wallet list carries the same filtered total on its page.
+        let wallet_list = call(
+            &state,
+            "GET",
+            "/internal/merchant/wallets?pageSize=2",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(wallet_list.status, 200, "{:?}", wallet_list.body);
+        let direct_wallet_list: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM wallets WHERE merchant_id = $1")
+                .bind(merchant_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct merchant wallets");
+        assert_eq!(
+            wallet_list.body["total"],
+            serde_json::json!(direct_wallet_list)
+        );
+        let wallets_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/wallets?pageSize=2&page=100000",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(wallets_beyond.status, 200, "{:?}", wallets_beyond.body);
+        assert_eq!(
+            wallets_beyond.body["total"],
+            serde_json::json!(direct_wallet_list)
+        );
+        assert_eq!(
+            wallets_beyond.body["wallets"].as_array().map(Vec::len),
+            Some(0)
+        );
+
+        // The application list carries the same filtered total on its page.
+        let applications = call(
+            &state,
+            "GET",
+            "/internal/merchant/applications?pageSize=2",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(applications.status, 200, "{:?}", applications.body);
+        let direct_applications: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM applications WHERE merchant_id = $1")
+                .bind(merchant_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("direct merchant applications");
+        assert_eq!(
+            applications.body["total"],
+            serde_json::json!(direct_applications)
+        );
+        let applications_beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/applications?pageSize=2&page=100000",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(
+            applications_beyond.status, 200,
+            "{:?}",
+            applications_beyond.body
+        );
+        assert_eq!(
+            applications_beyond.body["total"],
+            serde_json::json!(direct_applications)
+        );
+        assert_eq!(
+            applications_beyond.body["applications"]
+                .as_array()
+                .map(Vec::len),
+            Some(0)
+        );
+        let beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/payments?pageSize=1&page=100000",
+            Some(&token),
+        )
+        .await;
+        assert_eq!(beyond.status, 200, "{:?}", beyond.body);
+        assert_eq!(beyond.body["total"], serde_json::json!(direct_total));
+        assert_eq!(beyond.body["payments"].as_array().map(Vec::len), Some(0));
         let payments = first.body["payments"].as_array().expect("payments array");
         assert_eq!(payments.len(), 1);
         assert_eq!(payments[0]["merchantId"], merchant_id.to_string());
@@ -1839,6 +2320,9 @@ mod db_tests {
             assert!(response.body.get(key).is_some(), "{path} key {key}");
         }
 
+        delete_user(&state, user_manager).await;
+        delete_user(&state, credential_manager).await;
+        delete_user(&state, token_manager).await;
         delete_user(&state, user).await;
     }
 
@@ -2994,5 +3478,269 @@ mod db_tests {
             "pendingCashouts must equal the direct count"
         );
         delete_user(&state, user).await;
+    }
+
+    #[tokio::test]
+    async fn four_eyes_submission_settings_read_three_keys_in_one_statement() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        // Pin the policy, the legacy key and the volume threshold, then remove them again.
+        let mut pinned = Vec::new();
+        for (key, value) in [
+            (
+                "join_request.four_eyes_policy",
+                r#"{"policy": "ALWAYS", "ownerThresholdPercent": 40}"#,
+            ),
+            (
+                "OD-2",
+                r#"{"policy": "NEVER", "ownerThresholdPercent": 10}"#,
+            ),
+            ("join_request.volume_threshold", r#"{"amount": "777777"}"#),
+        ] {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO platform_settings
+                   (id, created_at, updated_at, key, scope, value_json, version, effective_from, source)
+                 SELECT $1, now(), now(), $2, 'PLATFORM', $3::jsonb,
+                        COALESCE(max(version), 0) + 1, now(), 'ADMIN'
+                   FROM platform_settings WHERE key = $2",
+            )
+            .bind(id)
+            .bind(key)
+            .bind(value)
+            .execute(&state.pools.main)
+            .await
+            .expect("pin submission setting");
+            pinned.push(id);
+        }
+
+        let (setting, threshold) =
+            super::onboarding_writes::four_eyes_submission_settings(&state.pools.main)
+                .await
+                .expect("submission settings");
+        // Unpin before asserting so a failure cannot leave rows behind on the shared database.
+        for id in pinned {
+            sqlx::query("DELETE FROM platform_settings WHERE id = $1")
+                .bind(id)
+                .execute(&state.pools.main)
+                .await
+                .expect("unpin submission setting");
+        }
+        assert_eq!(setting.policy, "ALWAYS");
+        assert_eq!(setting.owner_threshold_percent.to_string(), "40");
+        assert_eq!(
+            threshold.map(|value| value.to_string()),
+            Some("777777".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn merchant_pos_list_reads_total_with_the_page() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some(merchant_id): Option<Uuid> = sqlx::query_scalar(
+            "SELECT a.merchant_id FROM pos_terminals p \
+               JOIN applications a ON a.id = p.application_id \
+              GROUP BY a.merchant_id ORDER BY count(*) DESC LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("merchant with POS terminals") else {
+            eprintln!("SKIP: no merchant owns POS terminals in this database");
+            return;
+        };
+        let user = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_STAFF",
+            serde_json::json!(["merchant:read"]),
+            serde_json::json!([]),
+        )
+        .await;
+        let token = mint_session(
+            user,
+            "MERCHANT_STAFF",
+            Some(merchant_id),
+            &["merchant:read"],
+            &[],
+        );
+        let page = call(
+            &state,
+            "GET",
+            "/internal/merchant/pos/terminals?pageSize=2",
+            Some(&token),
+        )
+        .await;
+        let direct: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pos_terminals p \
+               JOIN applications a ON a.id = p.application_id WHERE a.merchant_id = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct POS terminals");
+        let beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/pos/terminals?pageSize=2&page=100000",
+            Some(&token),
+        )
+        .await;
+        delete_user(&state, user).await;
+        assert_eq!(page.status, 200, "{:?}", page.body);
+        assert_eq!(beyond.status, 200, "{:?}", beyond.body);
+        assert!(direct >= 1, "the chosen merchant owns POS terminals");
+        assert_eq!(page.body["total"], serde_json::json!(direct));
+        assert_eq!(
+            page.body["terminals"].as_array().map(Vec::len),
+            Some(usize::try_from(direct.min(2)).unwrap_or(0))
+        );
+        assert_eq!(beyond.body["total"], serde_json::json!(direct));
+        assert_eq!(beyond.body["terminals"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[tokio::test]
+    async fn merchant_dispute_list_reads_total_with_the_page() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let Some(merchant_id): Option<Uuid> = sqlx::query_scalar(
+            "SELECT a.merchant_id FROM disputes d \
+               JOIN payment_attempts a ON a.id = d.attempt_id \
+              GROUP BY a.merchant_id ORDER BY count(*) DESC LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("merchant with disputes") else {
+            eprintln!("SKIP: no merchant owns disputes in this database");
+            return;
+        };
+        let user = insert_user(
+            &state,
+            Some(merchant_id),
+            "MERCHANT_STAFF",
+            serde_json::json!(["payment:read"]),
+            serde_json::json!([]),
+        )
+        .await;
+        let token = mint_session(
+            user,
+            "MERCHANT_STAFF",
+            Some(merchant_id),
+            &["payment:read"],
+            &[],
+        );
+        let page = call(
+            &state,
+            "GET",
+            "/internal/merchant/disputes?pageSize=2",
+            Some(&token),
+        )
+        .await;
+        let direct: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM disputes d \
+               JOIN payment_attempts a ON a.id = d.attempt_id WHERE a.merchant_id = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("direct merchant disputes");
+        let beyond = call(
+            &state,
+            "GET",
+            "/internal/merchant/disputes?pageSize=2&page=100000",
+            Some(&token),
+        )
+        .await;
+        delete_user(&state, user).await;
+        assert_eq!(page.status, 200, "{:?}", page.body);
+        assert_eq!(beyond.status, 200, "{:?}", beyond.body);
+        assert!(direct >= 1, "the chosen merchant owns disputes");
+        assert_eq!(page.body["total"], serde_json::json!(direct));
+        assert_eq!(
+            page.body["disputes"].as_array().map(Vec::len),
+            Some(usize::try_from(direct.min(2)).unwrap_or(0))
+        );
+        assert_eq!(beyond.body["total"], serde_json::json!(direct));
+        assert_eq!(beyond.body["disputes"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[tokio::test]
+    async fn auth_and_staff_notification_templates_are_seeded_in_one_statement() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        // A rolled-back transaction proves the insert path without touching the shared rows.
+        let mut tx = state.pools.main.begin().await.expect("template tx");
+        let auth_codes: Vec<String> = super::auth_writes::AUTH_TEMPLATES
+            .iter()
+            .map(|(code, ..)| (*code).to_owned())
+            .collect();
+        sqlx::query("DELETE FROM notification_templates WHERE code = ANY($1)")
+            .bind(&auth_codes)
+            .execute(&mut *tx)
+            .await
+            .expect("clear auth templates");
+        super::auth_writes::ensure_communication_templates(&mut tx, Utc::now())
+            .await
+            .expect("seed auth templates");
+        // A second call must insert nothing (the conflict clause is unchanged).
+        super::auth_writes::ensure_communication_templates(&mut tx, Utc::now())
+            .await
+            .expect("reseed auth templates");
+
+        for (code, channel, subject, en, ar) in super::auth_writes::AUTH_TEMPLATES {
+            for (lang, body) in [("EN", en), ("AR", ar)] {
+                let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+                    "SELECT channel::text, lang::text, subject_template, body_template
+                       FROM notification_templates
+                      WHERE code = $1 AND channel = $2::\"NotificationChannel\"
+                        AND lang = $3::\"NotificationLang\" AND version = 1",
+                )
+                .bind(code)
+                .bind(channel)
+                .bind(lang)
+                .fetch_optional(&mut *tx)
+                .await
+                .expect("template row");
+                let (db_channel, db_lang, db_subject, db_body) =
+                    row.unwrap_or_else(|| panic!("missing {code}/{channel}/{lang}"));
+                assert_eq!(db_channel, channel, "{code}/{lang} channel");
+                assert_eq!(db_lang, lang, "{code}/{lang} lang");
+                assert_eq!(db_subject.as_deref(), subject, "{code}/{lang} subject");
+                assert_eq!(db_body, body, "{code}/{lang} body");
+            }
+        }
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM notification_templates WHERE code = ANY($1)",
+        )
+        .bind(&auth_codes)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("auth template count");
+        assert_eq!(seeded, 16, "eight codes x two languages, inserted twice");
+
+        sqlx::query("DELETE FROM notification_templates WHERE code = 'STAFF_INVITATION'")
+            .execute(&mut *tx)
+            .await
+            .expect("clear staff template");
+        super::auth_writes::ensure_staff_invitation_templates(&mut tx, Utc::now())
+            .await
+            .expect("seed staff templates");
+        super::auth_writes::ensure_staff_invitation_templates(&mut tx, Utc::now())
+            .await
+            .expect("reseed staff templates");
+        let staff: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM notification_templates
+              WHERE code = 'STAFF_INVITATION' AND channel = 'EMAIL' AND version = 1",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("staff template count");
+        assert_eq!(staff, 2, "one row per language, inserted twice");
+
+        tx.rollback().await.expect("template rollback");
     }
 }

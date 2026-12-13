@@ -21,7 +21,7 @@ tests:
   - tests/unit/global-search.test.ts
   - tests/e2e/admin/global-search.spec.ts
 gaps:
-  - Providers run sequentially on the main pool; the Rust pool set has no replica router, so the `readThroughReplica` path of the old service is not reproduced.
+  - Providers run bounded-parallel on the main pool (six at a time, `PROVIDER_CONCURRENCY`, results re-sorted into the registry order); the Rust pool set has no replica router, so the `readThroughReplica` path of the old service is not reproduced. Measured −74.5 %/`ab` and −35.5 %/`gateway` versus the sequential loop (E-017).
   - The audit provider reads the core `audit_log` table; a deployment with a dedicated audit database reports that provider partial instead of querying the dedicated store.
   - `SearchScope` (`pg-search::scope`) is implemented and unit-tested but no HTTP route uses it yet; merchant-facing search is not mounted.
   - Token kind is parsed (`SHA256_HEX`, `EMAIL`, `PHONE`, `ID_OR_REF`, `FREE_TEXT`) but no provider narrows on it.
@@ -63,7 +63,7 @@ The historical deep-search design defines a federated, plugin-based search:
 The design's "20 groups" is stale: the working tree registers **21** providers (the `credential_set` group is the 21st). Its stronger claims are not reproduced:
 
 - the search is not full-text across all fields; it is a set of `ILIKE`/`contains` filters with an Arabic-normalised fallback, scored in memory over a small candidate window;
-- providers run sequentially (not concurrently) and only on the main pool;
+- providers run bounded-parallel (six at a time) and only on the main pool;
 - token kind does not narrow the provider set;
 - the rate limiter is per admin-edge process, not a shared Redis limiter;
 - there is no scale, latency or concurrency benchmark for deep search.
@@ -322,7 +322,7 @@ Response:
 
 ### Partial
 
-- Execution model: providers are sequential and main-pool only. A slow provider delays every later group; there is no replica routing.
+- Execution model: providers are bounded-parallel (`PROVIDER_CONCURRENCY = 6`) and main-pool only; the outcomes are re-sorted into the registry order, so a slow provider no longer delays every later group by its full latency. There is no replica routing.
 - Audit search: the provider reads the core `audit_log` table. A dedicated-audit deployment does not get audit rows here and reports the provider partial.
 - Token kind: `TokenKind` exists but no provider uses it to narrow the set.
 - Missing fields: several schema columns are not in any provider WHERE clause. Examples: merchant `supportEmail`, `supportPhone`, `businessCategory` and `country`; payment attempt link key and attempt-group fingerprint; audit `requestId` and `clientIp`; KYB `docType` (scored, not filtered) and `storageKey`.
@@ -416,3 +416,4 @@ The `pg-search` suite is pure. The core route suite needs PostgreSQL 18 and skip
 - The `arabic_fts_search` flag is read once per search request (was once per provider, up to 21
   flag queries); the payment-attempt fallback uses a `MATERIALIZED` GIN CTE for rare terms and a
   per-merchant covering-index `LATERAL` for merchant names (see the provider section).
+- 2026-12-13 — Providers switched to bounded-parallel execution (E-017); group order preserved by re-sorting on the registry index.

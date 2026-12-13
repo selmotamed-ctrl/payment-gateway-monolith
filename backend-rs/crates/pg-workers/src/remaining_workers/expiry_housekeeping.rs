@@ -417,6 +417,7 @@ impl ExpiryHousekeepingWorker {
                     channels: None,
                     lang: NotificationLang::En,
                     cipher: self.notice_cipher.as_deref(),
+                    merchant_cache: None,
                 },
             )
             .await?;
@@ -678,6 +679,7 @@ impl ExpiryHousekeepingWorker {
                         channels: None,
                         lang: NotificationLang::En,
                         cipher: self.notice_cipher.as_deref(),
+                        merchant_cache: None,
                     },
                 )
                 .await?;

@@ -98,12 +98,23 @@ pub async fn jobs_outbox_summary(
 }
 
 async fn ledger_automation_stats(state: &AppState) -> Result<Value, ApiError> {
+    // One statement for the shard checkpoint aggregates and the most recently scaled account;
+    // the scalar subqueries are allowed in the aggregate select list and each returns one row.
     let row = sqlx::query(
         "SELECT COUNT(*) FILTER (WHERE s.line_seq > COALESCE(c.checkpoint_seq, 0))::int AS shards_behind,
                 COALESCE(MAX(s.line_seq - COALESCE(c.checkpoint_seq, 0)), 0)::text AS max_pending_lines,
                 MIN(c.checkpoint_at) FILTER (WHERE s.line_seq > COALESCE(c.checkpoint_seq, 0)) AS oldest_pending_checkpoint_at,
                 COUNT(*) FILTER (WHERE c.status <> 'OK')::int AS failed_shards,
-                COUNT(*)::int AS shards
+                COUNT(*)::int AS shards,
+                (SELECT ga.id FROM gl_accounts ga
+                  WHERE ga.shard_scaled_at IS NOT NULL
+                  ORDER BY ga.shard_scaled_at DESC LIMIT 1) AS scaled_id,
+                (SELECT ga.shard_count FROM gl_accounts ga
+                  WHERE ga.shard_scaled_at IS NOT NULL
+                  ORDER BY ga.shard_scaled_at DESC LIMIT 1) AS scaled_shard_count,
+                (SELECT ga.shard_scaled_at FROM gl_accounts ga
+                  WHERE ga.shard_scaled_at IS NOT NULL
+                  ORDER BY ga.shard_scaled_at DESC LIMIT 1) AS scaled_at
            FROM gl_account_shards s
            LEFT JOIN gl_shard_checkpoints c
              ON c.gl_account_id = s.gl_account_id AND c.shard_id = s.shard_id",
@@ -126,27 +137,17 @@ async fn ledger_automation_stats(state: &AppState) -> Result<Value, ApiError> {
     let failed: i32 = row
         .try_get("failed_shards")
         .map_err(crate::routes::common::database_error)?;
-    let last_scaled = sqlx::query(
-        "SELECT id, shard_count, shard_scaled_at
-           FROM gl_accounts
-          WHERE shard_scaled_at IS NOT NULL
-          ORDER BY shard_scaled_at DESC
-          LIMIT 1",
-    )
-    .fetch_optional(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let last_scaling = match last_scaled {
+    let scaled_id: Option<uuid::Uuid> = row
+        .try_get("scaled_id")
+        .map_err(crate::routes::common::database_error)?;
+    let last_scaling = match scaled_id {
         None => Value::Null,
-        Some(row) => {
-            let id: uuid::Uuid = row
-                .try_get("id")
-                .map_err(crate::routes::common::database_error)?;
+        Some(id) => {
             let shard_count: i16 = row
-                .try_get("shard_count")
+                .try_get("scaled_shard_count")
                 .map_err(crate::routes::common::database_error)?;
             let at: Option<chrono::DateTime<Utc>> = row
-                .try_get("shard_scaled_at")
+                .try_get("scaled_at")
                 .map_err(crate::routes::common::database_error)?;
             json!({ "glAccountId": id, "shardCount": shard_count, "at": iso_tz_or_null(at) })
         }
@@ -262,7 +263,7 @@ pub async fn jobs(state: &AppState, request: &HttpRequest) -> Result<Value, ApiE
             &search,
         );
     }
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "background_jobs j",
         &[
             "j.id AS id",
@@ -285,9 +286,22 @@ pub async fn jobs(state: &AppState, request: &HttpRequest) -> Result<Value, ApiE
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let total = pg_db::count_unless_skipped(&built, "background_jobs j", &state.pools.main)
-        .await
-        .map_err(crate::auth::db_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        pg_db::count_unless_skipped(&built, "background_jobs j", &state.pools.main)
+            .await
+            .map_err(crate::auth::db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let mut jobs = Vec::with_capacity(rows.len());
     for row in &rows {
         jobs.push(job_item(row)?);
@@ -347,7 +361,7 @@ pub async fn outbox(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
     if let Some(search) = params.string("search") {
         append_search(&mut built, &["o.aggregate_id", "o.topic"], &[], &search);
     }
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "outbox_events o",
         &[
             "o.id AS id",
@@ -364,9 +378,22 @@ pub async fn outbox(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let total = pg_db::count_unless_skipped(&built, "outbox_events o", &state.pools.main)
-        .await
-        .map_err(crate::auth::db_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        pg_db::count_unless_skipped(&built, "outbox_events o", &state.pools.main)
+            .await
+            .map_err(crate::auth::db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let now = Utc::now();
     let mut events = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -456,6 +483,7 @@ pub async fn audit_outbox(state: &AppState, request: &HttpRequest) -> Result<Val
             "a.created_at AS created_at",
             "a.shipped_at AS shipped_at",
             "a.lease_until AS lease_until",
+            "count(*) OVER () AS page_total",
         ],
     );
     let rows = built
@@ -463,9 +491,24 @@ pub async fn audit_outbox(state: &AppState, request: &HttpRequest) -> Result<Val
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let total = pg_db::count_unless_skipped(&built, "audit_outbox a", &state.pools.main)
-        .await
-        .map_err(crate::auth::db_error)?;
+    // The page carries its filtered total; the count statement is kept for an empty offset page
+    // and for `includeTotal=false` callers.
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        pg_db::count_unless_skipped(&built, "audit_outbox a", &state.pools.main)
+            .await
+            .map_err(crate::auth::db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let mut out = Vec::with_capacity(rows.len());
     let mut source = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -585,7 +628,7 @@ pub async fn notifications(state: &AppState, request: &HttpRequest) -> Result<Va
             &search,
         );
     }
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "notifications n",
         &[
             "n.id AS id",
@@ -609,9 +652,22 @@ pub async fn notifications(state: &AppState, request: &HttpRequest) -> Result<Va
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let total = pg_db::count_unless_skipped(&built, "notifications n", &state.pools.main)
-        .await
-        .map_err(crate::auth::db_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        pg_db::count_unless_skipped(&built, "notifications n", &state.pools.main)
+            .await
+            .map_err(crate::auth::db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let mut out = Vec::with_capacity(rows.len());
     let mut source = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -806,7 +862,7 @@ pub async fn notification_templates(
             &search,
         );
     }
-    let sql = built.select_sql(
+    let sql = built.select_sql_with_total(
         "notification_templates t",
         &[
             "t.id AS id",
@@ -827,9 +883,22 @@ pub async fn notification_templates(
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let total = pg_db::count_unless_skipped(&built, "notification_templates t", &state.pools.main)
-        .await
-        .map_err(crate::auth::db_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
+    let total: Option<i64> = if !built.include_total {
+        None
+    } else if page_total.is_none() && built.skip != 0 {
+        pg_db::count_unless_skipped(&built, "notification_templates t", &state.pools.main)
+            .await
+            .map_err(crate::auth::db_error)?
+    } else {
+        Some(page_total.unwrap_or(0))
+    };
     let mut templates = Vec::with_capacity(rows.len());
     for row in &rows {
         templates.push(template_item(row)?);

@@ -286,7 +286,7 @@ async fn summary_counts(state: &AppState) -> Result<Value, ApiError> {
     }))
 }
 
-async fn list(
+pub(super) async fn list(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
@@ -298,6 +298,7 @@ async fn list(
     let cursor = query_string(request, "cursor")
         .map(|token| decode_incident_cursor(&token).ok_or_else(invalid_query))
         .transpose()?;
+    let cursor_applied = cursor.is_some();
     let mut page_binds = binds.clone();
     let mut page_where = where_sql.clone();
     if let Some((detected_at, id)) = cursor {
@@ -319,8 +320,22 @@ async fn list(
     } else {
         (page - 1) * page_size
     };
+    // The page carries its filtered total (`count(*) OVER ()`) and the four global summary
+    // counters as uncorrelated scalar subqueries, so a normal page needs one statement instead of
+    // the separate count and summary reads (kept below as the empty-page fallback).
     let sql = format!(
-        "SELECT {PROJECTION} FROM incidents i {page_where} ORDER BY i.detected_at DESC, i.id DESC LIMIT ${} OFFSET ${}",
+        "SELECT {PROJECTION}, count(*) OVER () AS page_total,
+                (SELECT count(*) FROM incidents) AS summary_total,
+                (SELECT count(*) FROM incidents WHERE status::text <> 'CLOSED') AS summary_open,
+                (SELECT count(*) FROM incidents
+                  WHERE severity::text IN ('SEV1','SEV2') AND status::text <> 'CLOSED')
+                    AS summary_high,
+                (SELECT count(*) FROM incidents
+                  WHERE postmortem_required AND postmortem_summary IS NULL)
+                    AS summary_postmortem_due
+           FROM incidents i {page_where}
+          ORDER BY i.detected_at DESC, i.id DESC
+          LIMIT ${} OFFSET ${}",
         page_binds.len() + 1,
         page_binds.len() + 2
     );
@@ -336,17 +351,42 @@ async fn list(
     } else {
         None
     };
-    let count_sql = format!("SELECT count(*) FROM incidents i {where_sql}");
-    let mut count_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
-    for bind in &binds {
-        count_query = count_query.bind(bind.as_str());
-    }
-    let total = count_query
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(super::support::database_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?;
+    let page_summary: Option<Value> = match rows.first() {
+        None => None,
+        Some(row) => Some(json!({
+            "total": row.try_get::<i64, _>("summary_total").map_err(super::support::database_error)?,
+            "open": row.try_get::<i64, _>("summary_open").map_err(super::support::database_error)?,
+            "high": row.try_get::<i64, _>("summary_high").map_err(super::support::database_error)?,
+            "postmortemDue": row
+                .try_get::<i64, _>("summary_postmortem_due")
+                .map_err(super::support::database_error)?,
+        })),
+    };
+    let total = if cursor_applied || (page_total.is_none() && offset != 0) {
+        let count_sql = format!("SELECT count(*) FROM incidents i {where_sql}");
+        let mut count_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+        for bind in &binds {
+            count_query = count_query.bind(bind.as_str());
+        }
+        count_query
+            .fetch_one(&state.pools.main)
+            .await
+            .map_err(super::support::database_error)?
+    } else {
+        page_total.unwrap_or(0)
+    };
     let incidents = views(state, &rows).await?;
-    let summary = summary_counts(state).await?;
+    let summary = match page_summary {
+        Some(summary) => summary,
+        None => summary_counts(state).await?,
+    };
     Ok(json!({
         "incidents": incidents,
         "total": total,
@@ -389,7 +429,7 @@ fn decode_incident_cursor(token: &str) -> Option<(String, String)> {
     Some((ts.to_owned(), id.to_owned()))
 }
 
-async fn export(
+pub(super) async fn export(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
@@ -397,22 +437,24 @@ async fn export(
     require_confidential_aml(principal)?;
     validate_query(request)?;
     let (where_sql, binds) = where_clause(request);
+    // `count(*) OVER ()` runs before LIMIT, so the page carries the filtered total even when the
+    // 5000-row export is truncated, and an empty export correctly reports zero.
     let sql = format!(
-        "SELECT {PROJECTION} FROM incidents i {where_sql} ORDER BY i.detected_at DESC LIMIT 5000"
+        "SELECT {PROJECTION}, count(*) OVER () AS page_total
+           FROM incidents i {where_sql} ORDER BY i.detected_at DESC LIMIT 5000"
     );
     let rows = bind_search(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
-    let count_sql = format!("SELECT count(*) FROM incidents i {where_sql}");
-    let mut count_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
-    for bind in &binds {
-        count_query = count_query.bind(bind.as_str());
-    }
-    let total = count_query
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(super::support::database_error)?;
+    let total: i64 = rows
+        .first()
+        .map(|row| {
+            row.try_get("page_total")
+                .map_err(super::support::database_error)
+        })
+        .transpose()?
+        .unwrap_or(0);
     let incidents = views(state, &rows).await?;
     Ok(json!({
         "incidents": incidents,

@@ -64,6 +64,549 @@ async fn test_pool() -> Option<PgPool> {
     Some(pool)
 }
 
+struct TestNoticeCipher;
+
+impl pg_workers::notices::NoticeAddressCipher for TestNoticeCipher {
+    fn seal(
+        &self,
+        address: &str,
+        _associated_data: &str,
+    ) -> Result<String, pg_workers::runtime::WorkerError> {
+        Ok(format!("sealed:{}", address.len()))
+    }
+}
+
+#[tokio::test]
+async fn queued_notice_writes_both_channels_in_one_statement() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let Ok(mut conn) = pool.acquire().await else {
+        eprintln!("skip: cannot acquire a connection");
+        return;
+    };
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    let merchant_id = uuid::Uuid::now_v7();
+    let user_id = uuid::Uuid::now_v7();
+    let email = format!("notice-{suffix}@example.test");
+    let event_key = format!("test-{suffix}");
+    let event_pattern = format!("notice:{event_key}:%");
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    sqlx::query(
+        "INSERT INTO merchants
+           (id, updated_at, legal_name, trade_name, status, kyb_status, risk_tier,
+            onboarding_channel, country, contact_email, negative_balance_ceiling)
+         VALUES ($1, now(), $2, $2, 'ACTIVE', 'VERIFIED', 'STANDARD', 'SELF_SERVICE', 'LY', $3, 0)",
+    )
+    .bind(merchant_id)
+    .bind(format!("Notice Fixture {suffix}"))
+    .bind(&email)
+    .execute(&mut *conn)
+    .await
+    .expect("insert merchant");
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, authorities_map, status, merchant_id)
+         VALUES ($1, now(), $2, 'MERCHANT_ADMIN', '[]'::jsonb, 'ACTIVE', $3)",
+    )
+    .bind(user_id)
+    .bind(&email)
+    .bind(merchant_id)
+    .execute(&mut *conn)
+    .await
+    .expect("insert merchant admin");
+    let definition = pg_workers::notices::join_request_draft_expired_notice();
+    let cipher = TestNoticeCipher;
+    let input = pg_workers::notices::QueueNoticeInput {
+        definition: &definition,
+        event_key: &event_key,
+        payload: serde_json::json!({ "test": true }),
+        user_id: None,
+        merchant_id: Some(merchant_id),
+        channels: None,
+        lang: pg_types::generated::enums::NotificationLang::En,
+        cipher: Some(&cipher),
+        merchant_cache: None,
+    };
+    let created = pg_workers::notices::queue_notice(&mut conn, &input)
+        .await
+        .expect("queue the notice");
+    assert_eq!(created, 2, "in-app and e-mail in one statement");
+    let again = pg_workers::notices::queue_notice(&mut conn, &input)
+        .await
+        .expect("repeat the notice");
+    assert_eq!(again, 0, "the event ids make a repeat a no-op");
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT channel::text, address_masked, address_ciphertext
+           FROM notifications WHERE event_id LIKE $1 ORDER BY channel::text",
+    )
+    .bind(&event_pattern)
+    .fetch_all(&mut *conn)
+    .await
+    .expect("notification rows");
+    assert_eq!(rows.len(), 2, "one row per channel");
+    assert_eq!(rows[0].0, "EMAIL");
+    assert!(
+        rows[0].1.ends_with("@example.test") && !rows[0].1.contains(&suffix),
+        "the e-mail address is masked: {}",
+        rows[0].1
+    );
+    assert!(rows[0].2.starts_with("sealed:"), "the e-mail is sealed");
+    assert_eq!(rows[1].0, "IN_APP");
+    assert_eq!(rows[1].1, "in-app");
+    assert!(rows[1].2.is_empty());
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await;
+    let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(merchant_id)
+        .execute(&mut *conn)
+        .await;
+}
+
+#[tokio::test]
+async fn kyb_notice_writes_both_channels_in_one_statement() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let Ok(mut conn) = pool.acquire().await else {
+        eprintln!("skip: cannot acquire a connection");
+        return;
+    };
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    let merchant_id = uuid::Uuid::now_v7();
+    let user_id = uuid::Uuid::now_v7();
+    let email = format!("kyb-{suffix}@example.test");
+    let event_key = format!("kybtest-{suffix}");
+    let event_pattern = format!("kyb:{event_key}:%");
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    sqlx::query(
+        "INSERT INTO merchants
+           (id, updated_at, legal_name, trade_name, status, kyb_status, risk_tier,
+            onboarding_channel, country, contact_email, negative_balance_ceiling)
+         VALUES ($1, now(), $2, $2, 'ACTIVE', 'VERIFIED', 'STANDARD', 'SELF_SERVICE', 'LY', $3, 0)",
+    )
+    .bind(merchant_id)
+    .bind(format!("KYB Fixture {suffix}"))
+    .bind(&email)
+    .execute(&mut *conn)
+    .await
+    .expect("insert merchant");
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, authorities_map, status, merchant_id)
+         VALUES ($1, now(), $2, 'MERCHANT_ADMIN', '[]'::jsonb, 'ACTIVE', $3)",
+    )
+    .bind(user_id)
+    .bind(&email)
+    .bind(merchant_id)
+    .execute(&mut *conn)
+    .await
+    .expect("insert merchant admin");
+    let definition = pg_workers::compliance_workers::notify::kyb_doc_expiring_notice();
+    let cipher = TestNoticeCipher;
+    let created = pg_workers::compliance_workers::notify::queue_kyb_notice(
+        &mut conn,
+        &definition,
+        &event_key,
+        &serde_json::json!({ "documentType": "COMMERCIAL_REGISTRY" }),
+        merchant_id,
+        Some(&cipher),
+    )
+    .await
+    .expect("queue the KYB notice");
+    assert_eq!(created, 2, "in-app and e-mail in one statement");
+    let again = pg_workers::compliance_workers::notify::queue_kyb_notice(
+        &mut conn,
+        &definition,
+        &event_key,
+        &serde_json::json!({ "documentType": "COMMERCIAL_REGISTRY" }),
+        merchant_id,
+        Some(&cipher),
+    )
+    .await
+    .expect("repeat the KYB notice");
+    assert_eq!(again, 0, "the event ids make a repeat a no-op");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT channel::text, address_masked FROM notifications
+          WHERE event_id LIKE $1 ORDER BY channel::text",
+    )
+    .bind(&event_pattern)
+    .fetch_all(&mut *conn)
+    .await
+    .expect("notification rows");
+    assert_eq!(rows.len(), 2, "one row per channel");
+    let find = |channel: &str| {
+        rows.iter()
+            .find(|row| row.0 == channel)
+            .map(|row| row.1.clone())
+            .unwrap_or_default()
+    };
+    let email_masked = find("EMAIL");
+    assert!(
+        email_masked.ends_with("@example.test") && !email_masked.contains(&suffix),
+        "the e-mail address is masked: {email_masked}"
+    );
+    // This path stores the masked recipient on both rows (the in-app row keeps the masked
+    // address rather than the literal "in-app" the generic notice path writes).
+    let in_app_masked = find("IN_APP");
+    assert!(
+        !in_app_masked.is_empty() && !in_app_masked.contains(&suffix),
+        "the in-app address is masked: {in_app_masked}"
+    );
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await;
+    let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(merchant_id)
+        .execute(&mut *conn)
+        .await;
+}
+
+#[tokio::test]
+async fn address_notice_writes_every_channel_in_one_statement() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let Ok(mut conn) = pool.acquire().await else {
+        eprintln!("skip: cannot acquire a connection");
+        return;
+    };
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    let event_key = format!("addrtest-{suffix}");
+    let event_pattern = format!("notice:{event_key}:%");
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    let definition = pg_workers::notices::join_request_draft_expired_notice();
+    let channels = [
+        pg_types::generated::enums::NotificationChannel::InApp,
+        pg_types::generated::enums::NotificationChannel::Email,
+        pg_types::generated::enums::NotificationChannel::Sms,
+    ];
+    let email = format!("addr-{suffix}@example.test");
+    let phone = "+218910000001";
+    let cipher = TestNoticeCipher;
+    let input = pg_workers::notices::AddressNoticeInput {
+        definition: &definition,
+        event_key: &event_key,
+        email: Some(&email),
+        phone: Some(phone),
+        channels: &channels,
+        lang: pg_types::generated::enums::NotificationLang::En,
+        cipher: Some(&cipher),
+    };
+    let created = pg_workers::notices::queue_address_notice(&mut conn, &input)
+        .await
+        .expect("queue the address notice");
+    assert_eq!(created, 3, "in-app, e-mail and SMS in one statement");
+    let again = pg_workers::notices::queue_address_notice(&mut conn, &input)
+        .await
+        .expect("repeat the address notice");
+    assert_eq!(again, 0, "the event ids make a repeat a no-op");
+    struct AddressRow {
+        channel: String,
+        masked: String,
+        ciphertext: String,
+        recipient_user_id: Option<uuid::Uuid>,
+        recipient_merchant_id: Option<uuid::Uuid>,
+    }
+    let rows: Vec<AddressRow> = sqlx::query(
+        "SELECT channel::text AS channel, address_masked, address_ciphertext, recipient_user_id,
+                recipient_merchant_id
+           FROM notifications WHERE event_id LIKE $1 ORDER BY channel::text",
+    )
+    .bind(&event_pattern)
+    .fetch_all(&mut *conn)
+    .await
+    .expect("notification rows")
+    .into_iter()
+    .map(|row| AddressRow {
+        channel: row.try_get("channel").expect("channel"),
+        masked: row.try_get("address_masked").expect("masked"),
+        ciphertext: row.try_get("address_ciphertext").expect("ciphertext"),
+        recipient_user_id: row.try_get("recipient_user_id").expect("user id"),
+        recipient_merchant_id: row.try_get("recipient_merchant_id").expect("merchant id"),
+    })
+    .collect();
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    assert_eq!(rows.len(), 3, "one row per channel");
+    let by_channel = |channel: &str| {
+        rows.iter()
+            .find(|row| row.channel == channel)
+            .unwrap_or_else(|| panic!("missing {channel}"))
+    };
+    assert_eq!(by_channel("IN_APP").masked, "in-app");
+    let email_row = by_channel("EMAIL");
+    assert!(
+        email_row.masked.ends_with("@example.test") && !email_row.masked.contains(&suffix),
+        "the e-mail address is masked: {}",
+        email_row.masked
+    );
+    assert!(email_row.ciphertext.starts_with("sealed:"));
+    let sms_row = by_channel("SMS");
+    assert!(!sms_row.masked.contains("910000001"), "the phone is masked");
+    assert!(sms_row.ciphertext.starts_with("sealed:"));
+    for row in &rows {
+        assert!(
+            row.recipient_user_id.is_none() && row.recipient_merchant_id.is_none(),
+            "no recipient ids"
+        );
+    }
+}
+
+#[tokio::test]
+async fn silent_stage_claims_are_one_statement_and_idempotent() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let subject = format!("stage-test-{}", uuid::Uuid::now_v7().simple());
+    let mut tx = pool.begin().await.expect("stage tx");
+    let stages = vec!["D30".to_owned(), "D7".to_owned()];
+    let created = pg_workers::lifecycle_workers::claim_stages(
+        &mut tx,
+        "ACCESS_TOKEN",
+        &subject,
+        &stages,
+        Some(&serde_json::json!({ "silent": true })),
+    )
+    .await
+    .expect("claim stages");
+    assert_eq!(created, 2, "both silent stages in one statement");
+    let again = pg_workers::lifecycle_workers::claim_stages(
+        &mut tx,
+        "ACCESS_TOKEN",
+        &subject,
+        &stages,
+        Some(&serde_json::json!({ "silent": true })),
+    )
+    .await
+    .expect("repeat claim");
+    assert_eq!(again, 0, "the conflict clause makes a repeat a no-op");
+    // The subject's own stage is then claimed (or already claimed) exactly once.
+    assert!(pg_workers::lifecycle_workers::claim_stage(
+        &mut tx,
+        "ACCESS_TOKEN",
+        &subject,
+        "D1",
+        None
+    )
+    .await
+    .expect("own stage"));
+    assert!(!pg_workers::lifecycle_workers::claim_stage(
+        &mut tx,
+        "ACCESS_TOKEN",
+        &subject,
+        "D1",
+        None
+    )
+    .await
+    .expect("own stage repeat"));
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT stage, COALESCE((detail_json->>'silent')::boolean, false) FROM deadline_stages
+          WHERE subject_type = 'ACCESS_TOKEN' AND subject_id = $1 ORDER BY stage",
+    )
+    .bind(&subject)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("stage rows");
+    assert_eq!(rows.len(), 3, "two silent stages and the own stage");
+    let silent: Vec<&str> = rows
+        .iter()
+        .filter(|(_, silent)| *silent)
+        .map(|(stage, _)| stage.as_str())
+        .collect();
+    assert_eq!(
+        silent,
+        vec!["D30", "D7"],
+        "the silent stages carry the detail"
+    );
+    pg_workers::lifecycle_workers::claim_stages(&mut tx, "ACCESS_TOKEN", &subject, &[], None)
+        .await
+        .expect("empty stage list");
+    tx.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
+async fn staff_notice_writes_every_recipient_in_one_statement() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let Ok(mut conn) = pool.acquire().await else {
+        eprintln!("skip: cannot acquire a connection");
+        return;
+    };
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    let event_key = format!("stafftest-{suffix}");
+    let event_pattern = format!("notice:{event_key}:%");
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    let with_email = uuid::Uuid::now_v7();
+    let without_email = uuid::Uuid::now_v7();
+    for (id, email) in [
+        (with_email, Some(format!("staff-{suffix}@example.test"))),
+        (without_email, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO users (id, updated_at, email, role, authorities_map, status)
+             VALUES ($1, now(), $2, 'OPERATOR', '[]'::jsonb, 'ACTIVE')",
+        )
+        .bind(id)
+        .bind(email.as_deref().unwrap_or(""))
+        .execute(&mut *conn)
+        .await
+        .expect("insert staff user");
+    }
+    let definition = pg_workers::notices::join_request_draft_expired_notice();
+    let cipher = TestNoticeCipher;
+    let recipients = [with_email, without_email];
+    let created = pg_workers::lifecycle_workers::notify_staff(
+        &mut conn,
+        &definition,
+        &event_key,
+        &serde_json::json!({ "test": true }),
+        &recipients,
+        Some(&cipher),
+    )
+    .await
+    .expect("queue the staff notice");
+    assert_eq!(
+        created, 3,
+        "two channels for the e-mailed user, one for the other"
+    );
+    let again = pg_workers::lifecycle_workers::notify_staff(
+        &mut conn,
+        &definition,
+        &event_key,
+        &serde_json::json!({ "test": true }),
+        &recipients,
+        Some(&cipher),
+    )
+    .await
+    .expect("repeat the staff notice");
+    assert_eq!(again, 0, "the event ids make a repeat a no-op");
+    let rows: Vec<(String, String, String, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT event_id, channel::text, address_masked, recipient_user_id
+           FROM notifications WHERE event_id LIKE $1 ORDER BY event_id",
+    )
+    .bind(&event_pattern)
+    .fetch_all(&mut *conn)
+    .await
+    .expect("notification rows");
+    let _ = sqlx::query("DELETE FROM notifications WHERE event_id LIKE $1")
+        .bind(&event_pattern)
+        .execute(&mut *conn)
+        .await;
+    for id in [with_email, without_email] {
+        let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(id)
+            .execute(&mut *conn)
+            .await;
+    }
+    assert_eq!(rows.len(), 3, "one row per addressable channel");
+    let with_email_rows: Vec<&(String, String, String, Option<uuid::Uuid>)> = rows
+        .iter()
+        .filter(|row| row.3 == Some(with_email))
+        .collect();
+    assert_eq!(with_email_rows.len(), 2, "in-app and e-mail");
+    assert!(with_email_rows
+        .iter()
+        .any(|row| row.1 == "EMAIL" && row.2.ends_with("@example.test")));
+    assert!(with_email_rows
+        .iter()
+        .any(|row| row.1 == "IN_APP" && row.2 == "in-app"));
+    let without_rows: Vec<&(String, String, String, Option<uuid::Uuid>)> = rows
+        .iter()
+        .filter(|row| row.3 == Some(without_email))
+        .collect();
+    assert_eq!(without_rows.len(), 1, "no e-mail address, in-app only");
+    assert_eq!(without_rows[0].1, "IN_APP");
+}
+
+#[tokio::test]
+async fn notice_templates_are_seeded_in_one_statement() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let definition = pg_workers::notices::join_request_draft_expired_notice();
+    let code = definition.code;
+    let mut connection = match pool.acquire().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            eprintln!("skip: {error}");
+            return;
+        }
+    };
+    let _ = sqlx::query("DELETE FROM notification_templates WHERE code = $1")
+        .bind(code)
+        .execute(&mut *connection)
+        .await;
+    pg_workers::notices::ensure_notice_templates(&mut connection, &[&definition])
+        .await
+        .expect("seed notice templates");
+    // A second call must insert nothing (the conflict clause is unchanged).
+    pg_workers::notices::ensure_notice_templates(&mut connection, &[&definition])
+        .await
+        .expect("reseed notice templates");
+    for template in &definition.templates {
+        let row: Option<(Option<String>, String, String)> = sqlx::query_as(
+            "SELECT subject_template, body_template, confidentiality_class::text
+               FROM notification_templates
+              WHERE code = $1 AND channel = $2::\"NotificationChannel\"
+                AND lang = $3::\"NotificationLang\" AND version = 1",
+        )
+        .bind(code)
+        .bind(template.channel.as_str())
+        .bind(template.lang.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .expect("template row");
+        let (subject, body, class) = row.expect("the template row exists");
+        assert_eq!(subject.as_deref(), template.subject, "{code} subject");
+        assert_eq!(body, template.body, "{code} body");
+        assert_eq!(
+            class,
+            format!("{:?}", definition.audience).to_uppercase(),
+            "{code} confidentiality"
+        );
+    }
+    let seeded: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM notification_templates WHERE code = $1")
+            .bind(code)
+            .fetch_one(&mut *connection)
+            .await
+            .expect("template count");
+    assert_eq!(
+        seeded,
+        i64::try_from(definition.templates.len()).unwrap_or(0),
+        "one row per template, inserted twice"
+    );
+    let _ = sqlx::query("DELETE FROM notification_templates WHERE code = $1")
+        .bind(code)
+        .execute(&mut *connection)
+        .await;
+}
+
 async fn exec_cleanup(pool: &PgPool, statements: &[(&str, Vec<String>)]) {
     let Ok(mut tx) = pool.begin().await else {
         return;

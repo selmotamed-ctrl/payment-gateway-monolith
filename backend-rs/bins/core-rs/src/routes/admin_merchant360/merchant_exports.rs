@@ -268,18 +268,6 @@ pub async fn summary_export(
     }))
 }
 
-async fn count_metric(
-    pool: &PgPool,
-    sql: &'static str,
-    merchant_id: uuid::Uuid,
-) -> Result<i64, ApiError> {
-    sqlx::query_scalar(sql)
-        .bind(merchant_id)
-        .fetch_one(pool)
-        .await
-        .map_err(common::database_error)
-}
-
 async fn load_metrics(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<Vec<Value>, ApiError> {
     let since = Utc::now().naive_utc() - chrono::Duration::days(30);
     let rows = sqlx::query(
@@ -318,49 +306,46 @@ pub async fn merchant_summary_export(
 
     let detail = merchants::detail(pool, principal, &merchant_id.to_string()).await?;
     let mut summary = detail.get("merchant").cloned().unwrap_or(Value::Null);
-    let pending_approval_count = count_metric(
-        pool,
-        "SELECT count(*) FROM approval_requests WHERE subject_type = 'MERCHANT' \
-         AND subject_id = $1::text AND state::text IN ('DRAFT', 'PENDING_REVIEW')",
-        merchant_id,
+    // One statement for the four summary counters; the financial/AML values are still gated on
+    // the caller's flags, they are just read together.
+    let counters = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM approval_requests
+              WHERE subject_type = 'MERCHANT' AND subject_id = $1::text
+                AND state::text IN ('DRAFT', 'PENDING_REVIEW')) AS pending_approvals,
+            (SELECT count(*)::bigint FROM disputes d
+               JOIN payment_attempts pa ON pa.id = d.attempt_id
+              WHERE pa.merchant_id = $1
+                AND d.status::text IN
+                    ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')) AS open_disputes,
+            (SELECT count(*)::bigint FROM cashout_requests
+              WHERE merchant_id = $1 AND state::text IN ('PENDING', 'PROCESSING'))
+                AS pending_cashouts,
+            (SELECT count(*)::bigint FROM aml_cases
+              WHERE subject_type = 'MERCHANT' AND subject_id = $1::text
+                AND status::text IN ('OPEN', 'IN_REVIEW', 'PENDING_CHECKER'))
+                AS open_aml_cases",
     )
-    .await?;
+    .bind(merchant_id)
+    .fetch_one(pool)
+    .await
+    .map_err(common::database_error)?;
+    let pending_approval_count = common::i64_of(&counters, "pending_approvals")?;
 
     let (metrics, balance, open_disputes, pending_cashouts) = if flags.can_financial {
         let metrics = load_metrics(pool, merchant_id).await?;
         let balance = wallets::merchant_wallet_balance(pool, &merchant_id.to_string()).await?;
-        let open_disputes = count_metric(
-            pool,
-            "SELECT count(*) FROM disputes d JOIN payment_attempts pa ON pa.id = d.attempt_id \
-             WHERE pa.merchant_id = $1 AND d.status::text IN \
-             ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')",
-            merchant_id,
-        )
-        .await?;
-        let pending_cashouts = count_metric(
-            pool,
-            "SELECT count(*) FROM cashout_requests WHERE merchant_id = $1 \
-             AND state::text IN ('PENDING', 'PROCESSING')",
-            merchant_id,
-        )
-        .await?;
         (
             Value::Array(metrics),
             balance,
-            open_disputes,
-            pending_cashouts,
+            common::i64_of(&counters, "open_disputes")?,
+            common::i64_of(&counters, "pending_cashouts")?,
         )
     } else {
         (Value::Array(Vec::new()), Value::Null, 0, 0)
     };
     let open_aml_cases = if flags.can_aml {
-        count_metric(
-            pool,
-            "SELECT count(*) FROM aml_cases WHERE subject_type = 'MERCHANT' \
-             AND subject_id = $1::text AND status::text IN ('OPEN', 'IN_REVIEW', 'PENDING_CHECKER')",
-            merchant_id,
-        )
-        .await?
+        common::i64_of(&counters, "open_aml_cases")?
     } else {
         0
     };

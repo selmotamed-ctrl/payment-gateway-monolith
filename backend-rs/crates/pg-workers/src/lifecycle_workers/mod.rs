@@ -62,7 +62,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::notices::{
-    bilingual_notice, queue_notice, NoticeAddressCipher, NoticeDefinition, QueueNoticeInput,
+    bilingual_notice, ensure_notice_templates_cached, has_real_address, mask_notice_address,
+    queue_notice, NoticeAddressCipher, NoticeDefinition, QueueNoticeInput, MAX_EVENT_ID_LENGTH,
+    NOTICE_ADDRESS_AAD,
 };
 use crate::runtime::{Worker, WorkerError};
 
@@ -293,6 +295,98 @@ pub async fn claim_stage(
     Ok(affected == 1)
 }
 
+/// A tick-scoped cache of [`staff_by_role`] answers, keyed by the role list and the excluded ids.
+///
+/// The deadline and expiry rules look up the same staff roles (and, for ratifier notices, the same
+/// excluded maker) for every subject of a tick; the first lookup queries and the rest reuse the
+/// answer until the tick clears the cache.
+#[derive(Default)]
+pub struct TickStaffCache {
+    entries: std::sync::Mutex<std::collections::HashMap<String, Vec<Uuid>>>,
+}
+
+impl TickStaffCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The staff of `roles` (20 per role, oldest first) minus `exclude`, querying only on the
+    /// first call for that pair.
+    pub async fn get(
+        &self,
+        conn: &mut PgConnection,
+        roles: &[&str],
+        exclude: &[Uuid],
+    ) -> Result<Vec<Uuid>, WorkerError> {
+        let key = format!(
+            "{}|{}",
+            roles.join(","),
+            exclude
+                .iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if let Some(found) = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+        {
+            return Ok(found);
+        }
+        let staff = staff_by_role(conn, roles, exclude, 20).await?;
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, staff.clone());
+        Ok(staff)
+    }
+
+    /// Drops every entry; call at the start of a tick.
+    pub fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
+/// Claims several stages of one subject in one statement (`silent` higher stages of a token or
+/// credential). The caller still holds its own transaction, so the exactly-once guarantee is
+/// unchanged; the conflict clause makes a repeated claim a no-op.
+pub async fn claim_stages(
+    conn: &mut PgConnection,
+    subject_type: &str,
+    subject_id: &str,
+    stages: &[String],
+    detail: Option<&Value>,
+) -> Result<u64, WorkerError> {
+    if stages.is_empty() {
+        return Ok(0);
+    }
+    let affected = sqlx::query(
+        "INSERT INTO deadline_stages (subject_type, subject_id, stage, detail_json)
+         SELECT $1, $2, stage, $4::jsonb FROM unnest($3::text[]) AS stage
+         ON CONFLICT (subject_type, subject_id, stage) DO NOTHING",
+    )
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(stages)
+    .bind(
+        detail
+            .cloned()
+            .unwrap_or(Value::Object(serde_json::Map::new())),
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| WorkerError::Failed(format!("deadline stages: {error}")))?
+    .rows_affected();
+    Ok(affected)
+}
+
 /// `staffByRole`: active staff of the roles, at most `limit` PER ROLE (oldest first), never the
 /// excluded users.
 pub async fn staff_by_role(
@@ -337,24 +431,113 @@ pub async fn notify_staff(
     recipients: &[Uuid],
     cipher: Option<&dyn NoticeAddressCipher>,
 ) -> Result<u32, WorkerError> {
-    let mut created = 0;
-    for user_id in recipients {
-        created += queue_notice(
-            conn,
-            &QueueNoticeInput {
-                definition,
-                event_key: &format!("{event_key}:{user_id}"),
-                payload: payload.clone(),
-                user_id: Some(*user_id),
-                merchant_id: None,
-                channels: None,
-                lang: pg_types::generated::enums::NotificationLang::En,
-                cipher,
-            },
-        )
-        .await?;
+    if recipients.is_empty() {
+        return Ok(0);
     }
-    Ok(created)
+    // One statement for the templates, one for every recipient's contact (with the merchant
+    // fallback joined) and one for every channel row, instead of a full `queue_notice` per
+    // recipient (templates + user + merchant + insert each).
+    ensure_notice_templates_cached(conn, definition).await?;
+    let contacts = sqlx::query(
+        "SELECT u.id AS user_id, u.email, u.merchant_id, m.contact_email
+           FROM users u
+           LEFT JOIN merchants m ON m.id = u.merchant_id
+          WHERE u.id = ANY($1::uuid[])
+          ORDER BY u.created_at ASC, u.id ASC",
+    )
+    .bind(recipients)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|error| WorkerError::Failed(format!("staff notice: {error}")))?;
+    let mut rows: Vec<Value> = Vec::with_capacity(contacts.len() * 2);
+    for contact in &contacts {
+        use sqlx::Row;
+        let user_id: Uuid = contact
+            .try_get("user_id")
+            .map_err(|error| WorkerError::Failed(format!("staff notice: {error}")))?;
+        let email: Option<String> = contact
+            .try_get("email")
+            .map_err(|error| WorkerError::Failed(format!("staff notice: {error}")))?;
+        let merchant_id: Option<Uuid> = contact
+            .try_get("merchant_id")
+            .map_err(|error| WorkerError::Failed(format!("staff notice: {error}")))?;
+        let merchant_email: Option<String> = contact
+            .try_get("contact_email")
+            .map_err(|error| WorkerError::Failed(format!("staff notice: {error}")))?;
+        let email = email
+            .filter(|value| has_real_address(Some(value)))
+            .or_else(|| merchant_email.filter(|value| has_real_address(Some(value))));
+        for channel in [
+            pg_types::generated::enums::NotificationChannel::InApp,
+            pg_types::generated::enums::NotificationChannel::Email,
+        ] {
+            let address = match channel {
+                pg_types::generated::enums::NotificationChannel::Email => email.as_deref(),
+                _ => None,
+            };
+            if channel == pg_types::generated::enums::NotificationChannel::Email
+                && address.is_none()
+            {
+                continue;
+            }
+            let ciphertext = match (address, cipher) {
+                (Some(address), Some(cipher)) => cipher.seal(address, NOTICE_ADDRESS_AAD)?,
+                (Some(_), None) => {
+                    tracing::warn!(
+                        notice = definition.code,
+                        "notice address cipher is not configured; skipping e-mail"
+                    );
+                    continue;
+                }
+                (None, _) => String::new(),
+            };
+            let masked = match channel {
+                pg_types::generated::enums::NotificationChannel::InApp => "in-app".to_owned(),
+                _ => mask_notice_address(address),
+            };
+            let event_id: String = format!("notice:{event_key}:{user_id}:{}", channel.as_str())
+                .chars()
+                .take(MAX_EVENT_ID_LENGTH)
+                .collect();
+            rows.push(serde_json::json!({
+                "id": Uuid::now_v7().to_string(),
+                "event_id": event_id,
+                "recipient_user_id": user_id.to_string(),
+                "recipient_merchant_id": merchant_id.map(|id| id.to_string()),
+                "address_masked": masked,
+                "address_ciphertext": ciphertext,
+                "template_code": definition.code,
+                "channel": channel.as_str(),
+                "lang": pg_types::generated::enums::NotificationLang::En.as_str(),
+                "payload": payload,
+            }));
+        }
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let created = sqlx::query(
+        "INSERT INTO notifications (
+            id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
+            address_masked, address_ciphertext, template_code, channel, lang, payload_json,
+            status, attempts
+         )
+         SELECT r.id, now(), now(), r.event_id, r.recipient_user_id, r.recipient_merchant_id,
+                r.address_masked, r.address_ciphertext, r.template_code,
+                r.channel::\"NotificationChannel\", r.lang::\"NotificationLang\", r.payload,
+                'QUEUED', 0
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, event_id text, recipient_user_id uuid, recipient_merchant_id uuid,
+                address_masked text, address_ciphertext text, template_code text, channel text,
+                lang text, payload jsonb)
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| WorkerError::Failed(format!("staff notice: {error}")))?
+    .rows_affected();
+    Ok(u32::try_from(created).unwrap_or(0))
 }
 
 /// A merchant notice (the dispute and expiry rules). The merchant's active admin is the recipient.
@@ -365,6 +548,28 @@ pub async fn notify_merchant(
     payload: &Value,
     merchant_id: Uuid,
     cipher: Option<&dyn NoticeAddressCipher>,
+) -> Result<u32, WorkerError> {
+    notify_merchant_cached(
+        conn,
+        definition,
+        event_key,
+        payload,
+        merchant_id,
+        cipher,
+        None,
+    )
+    .await
+}
+
+/// [`notify_merchant`] with the tick-scoped merchant contact cache.
+pub async fn notify_merchant_cached(
+    conn: &mut PgConnection,
+    definition: &NoticeDefinition,
+    event_key: &str,
+    payload: &Value,
+    merchant_id: Uuid,
+    cipher: Option<&dyn NoticeAddressCipher>,
+    merchant_cache: Option<&crate::notices::MerchantContactCache>,
 ) -> Result<u32, WorkerError> {
     queue_notice(
         conn,
@@ -377,6 +582,7 @@ pub async fn notify_merchant(
             channels: None,
             lang: pg_types::generated::enums::NotificationLang::En,
             cipher,
+            merchant_cache,
         },
     )
     .await

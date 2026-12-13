@@ -329,16 +329,26 @@ pub async fn transactions(
     .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "pa.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(TRANSACTIONS_FROM, TRANSACTIONS_COLUMNS);
+    // `TRANSACTIONS_FROM` joins one-to-one on NOT NULL primary/unique keys and no filter
+    // references a joined alias, so the page window equals the driving-table count. These
+    // handlers always return a total (even with `includeTotal=false`), so an empty page still
+    // runs `count_rows`.
+    let mut columns: Vec<&str> = TRANSACTIONS_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(TRANSACTIONS_FROM, &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    // `TRANSACTIONS_FROM` joins one-to-one on NOT NULL primary/unique keys and no filter
-    // references a joined alias, so the count can use the driving table alone
-    // (Campaign v2 R1; same pattern as admin transactions).
-    let total = support::count_rows(pool, &built, "payment_attempts pa").await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, "payment_attempts pa").await?,
+    };
 
     let attempt_ids: Vec<String> = rows
         .iter()
@@ -448,13 +458,24 @@ pub async fn applications(
         .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "a.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(APPLICATIONS_FROM, APPLICATIONS_COLUMNS);
+    // The page carries its filtered total; these handlers always return one, so an empty page
+    // still runs `count_rows`.
+    let mut columns: Vec<&str> = APPLICATIONS_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(APPLICATIONS_FROM, &columns);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, APPLICATIONS_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, APPLICATIONS_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
@@ -610,13 +631,25 @@ pub async fn wallets_list(
         .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "w.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(WALLETS_FROM, WALLETS_COLUMNS);
+    // The page carries its filtered total; these merchant-360 lists always return a
+    // total, so only an empty page runs `count_rows`.
+    let mut columns: Vec<&str> = WALLETS_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(WALLETS_FROM, &columns);
+
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, WALLETS_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, WALLETS_FROM).await?,
+    };
 
     // The page's balances, checkpoints and pending cash-outs ride on the list statement as
     // scalar subqueries; the handler used to run three more set-based queries (and the shared
@@ -750,13 +783,25 @@ pub async fn cashouts(
         .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "c.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(CASHOUTS_FROM, CASHOUTS_COLUMNS);
+    // The page carries its filtered total; these merchant-360 lists always return a
+    // total, so only an empty page runs `count_rows`.
+    let mut columns: Vec<&str> = CASHOUTS_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(CASHOUTS_FROM, &columns);
+
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, CASHOUTS_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, CASHOUTS_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
@@ -905,13 +950,25 @@ pub async fn disputes(
         .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "pa.merchant_id", &merchant_id);
 
-    let sql = built.select_sql(DISPUTES_FROM, DISPUTES_COLUMNS);
+    // The page carries its filtered total; these merchant-360 lists always return a
+    // total, so only an empty page runs `count_rows`.
+    let mut columns: Vec<&str> = DISPUTES_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(DISPUTES_FROM, &columns);
+
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, DISPUTES_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, DISPUTES_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -1050,13 +1107,25 @@ pub async fn adjustments(
         .map_err(common::list_error)?;
     support::scope_merchant_or_owner(&mut built, "pa.merchant_id", "tgt.owner_id", &merchant_id);
 
-    let sql = built.select_sql(ADJUSTMENTS_FROM, ADJUSTMENTS_COLUMNS);
+    // The page carries its filtered total; these merchant-360 lists always return a
+    // total, so only an empty page runs `count_rows`.
+    let mut columns: Vec<&str> = ADJUSTMENTS_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(ADJUSTMENTS_FROM, &columns);
+
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, ADJUSTMENTS_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, ADJUSTMENTS_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
@@ -1185,13 +1254,25 @@ pub async fn notifications(
             .map_err(common::list_error)?;
     support::scope_merchant(&mut built, "n.recipient_merchant_id", &merchant_id);
 
-    let sql = built.select_sql(NOTIFICATIONS_FROM, NOTIFICATIONS_COLUMNS);
+    // The page carries its filtered total; these merchant-360 lists always return a
+    // total, so only an empty page runs `count_rows`.
+    let mut columns: Vec<&str> = NOTIFICATIONS_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(NOTIFICATIONS_FROM, &columns);
+
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, NOTIFICATIONS_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, NOTIFICATIONS_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
@@ -1290,13 +1371,25 @@ pub async fn audit_events(
         &format!("a.entity_type = ${entity_type}::text AND a.entity_id = ${entity_id}::text"),
     );
 
-    let sql = built.select_sql(AUDIT_FROM, AUDIT_COLUMNS);
+    // The page carries its filtered total; these merchant-360 lists always return a
+    // total, so only an empty page runs `count_rows`.
+    let mut columns: Vec<&str> = AUDIT_COLUMNS.to_vec();
+    columns.push("count(*) OVER () AS page_total");
+    let sql = built.select_sql(AUDIT_FROM, &columns);
+
     let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = support::count_rows(pool, &built, AUDIT_FROM).await?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| common::i64_of(row, "page_total"))
+        .transpose()?;
+    let total = match page_total {
+        Some(total) => total,
+        None => support::count_rows(pool, &built, AUDIT_FROM).await?,
+    };
 
     let mut items = Vec::with_capacity(rows.len());
     let mut cursor_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();

@@ -22,8 +22,8 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::notices::{
-    ensure_notice_templates, has_real_address, mask_notice_address, NoticeAddressCipher,
-    NoticeDefinition, MAX_EVENT_ID_LENGTH, NOTICE_ADDRESS_AAD,
+    has_real_address, mask_notice_address, NoticeAddressCipher, NoticeDefinition,
+    MAX_EVENT_ID_LENGTH, NOTICE_ADDRESS_AAD,
 };
 use crate::runtime::WorkerError;
 
@@ -143,40 +143,41 @@ struct MerchantContact {
     contact_phone: Option<String>,
 }
 
-async fn load_merchant(
+/// The merchant and its active `MERCHANT_ADMIN` in one statement (a read each before).
+async fn load_merchant_with_admin(
     conn: &mut PgConnection,
     id: Uuid,
-) -> Result<Option<MerchantContact>, WorkerError> {
-    let row = sqlx::query("SELECT id, contact_email, contact_phone FROM merchants WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|error| WorkerError::Failed(format!("notice merchant: {error}")))?;
-    Ok(row.map(|row| MerchantContact {
-        id: row.get("id"),
-        contact_email: row.get("contact_email"),
-        contact_phone: row.get("contact_phone"),
-    }))
-}
-
-async fn load_merchant_admin(
-    conn: &mut PgConnection,
-    merchant_id: Uuid,
-) -> Result<Option<UserContact>, WorkerError> {
+) -> Result<Option<(MerchantContact, Option<UserContact>)>, WorkerError> {
     let row = sqlx::query(
-        "SELECT id, email, phone FROM users
-          WHERE merchant_id = $1 AND role = 'MERCHANT_ADMIN' AND status = 'ACTIVE'
-          ORDER BY created_at ASC LIMIT 1",
+        "SELECT m.id AS merchant_id, m.contact_email, m.contact_phone,
+                u.id AS user_id, u.email AS user_email, u.phone AS user_phone
+           FROM merchants m
+           LEFT JOIN LATERAL (
+                SELECT id, email, phone FROM users
+                 WHERE merchant_id = m.id AND role = 'MERCHANT_ADMIN' AND status = 'ACTIVE'
+                 ORDER BY created_at ASC LIMIT 1
+           ) u ON TRUE
+          WHERE m.id = $1",
     )
-    .bind(merchant_id)
+    .bind(id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|error| WorkerError::Failed(format!("notice merchant admin: {error}")))?;
-    Ok(row.map(|row| UserContact {
-        id: row.get("id"),
-        email: row.get("email"),
-        phone: row.get("phone"),
-    }))
+    .map_err(|error| WorkerError::Failed(format!("notice merchant: {error}")))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let merchant = MerchantContact {
+        id: row.get("merchant_id"),
+        contact_email: row.get("contact_email"),
+        contact_phone: row.get("contact_phone"),
+    };
+    let user_id: Option<Uuid> = row.get("user_id");
+    let recipient = user_id.map(|id| UserContact {
+        id,
+        email: row.get("user_email"),
+        phone: row.get("user_phone"),
+    });
+    Ok(Some((merchant, recipient)))
 }
 
 /// Queues one merchant notice with the family prefix in the unique event id.
@@ -193,11 +194,10 @@ pub async fn queue_prefixed_merchant_notice(
     merchant_id: Uuid,
     cipher: Option<&dyn NoticeAddressCipher>,
 ) -> Result<u32, WorkerError> {
-    ensure_notice_templates(conn, &[definition]).await?;
-    let Some(merchant) = load_merchant(conn, merchant_id).await? else {
+    crate::notices::ensure_notice_templates_cached(conn, definition).await?;
+    let Some((merchant, recipient)) = load_merchant_with_admin(conn, merchant_id).await? else {
         return Ok(0);
     };
-    let recipient = load_merchant_admin(conn, merchant.id).await?;
     let email = recipient
         .as_ref()
         .and_then(|user| user.email.as_deref())
@@ -217,7 +217,7 @@ pub async fn queue_prefixed_merchant_notice(
         .or_else(|| merchant.contact_email.clone())
         .or_else(|| merchant.contact_phone.clone());
     let masked = mask_notice_address(address.as_deref());
-    let mut created = 0_u32;
+    let mut rows: Vec<Value> = Vec::with_capacity(2);
     for channel in [NotificationChannel::InApp, NotificationChannel::Email] {
         if channel == NotificationChannel::Email && email.is_none() {
             continue;
@@ -238,32 +238,45 @@ pub async fn queue_prefixed_merchant_notice(
         };
         let event_id = format!("{prefix}:{event_key}:{}", channel.as_str());
         let event_id: String = event_id.chars().take(MAX_EVENT_ID_LENGTH).collect();
-        let affected = sqlx::query(
-            "INSERT INTO notifications (
-                id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
-                address_masked, address_ciphertext, template_code, channel, lang, payload_json,
-                status, attempts
-             ) VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8::\"NotificationChannel\",
-                       $9::\"NotificationLang\", $10::jsonb, 'QUEUED', 0)
-             ON CONFLICT (event_id) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(&event_id)
-        .bind(recipient.as_ref().map(|user| user.id))
-        .bind(merchant.id)
-        .bind(&masked)
-        .bind(&ciphertext)
-        .bind(definition.code)
-        .bind(channel.as_str())
-        .bind(NotificationLang::En.as_str())
-        .bind(payload)
-        .execute(&mut *conn)
-        .await
-        .map_err(|error| WorkerError::Failed(format!("notice queue: {error}")))?
-        .rows_affected();
-        created += u32::try_from(affected).unwrap_or(0);
+        rows.push(serde_json::json!({
+            "id": Uuid::now_v7().to_string(),
+            "event_id": event_id,
+            "recipient_user_id": recipient.as_ref().map(|user| user.id.to_string()),
+            "recipient_merchant_id": merchant.id.to_string(),
+            "address_masked": masked,
+            "address_ciphertext": ciphertext,
+            "template_code": definition.code,
+            "channel": channel.as_str(),
+            "lang": NotificationLang::En.as_str(),
+            "payload": payload,
+        }));
     }
-    Ok(created)
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // One statement for both channel rows (an insert per channel before).
+    let created = sqlx::query(
+        "INSERT INTO notifications (
+            id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
+            address_masked, address_ciphertext, template_code, channel, lang, payload_json,
+            status, attempts
+         )
+         SELECT r.id, now(), now(), r.event_id, r.recipient_user_id, r.recipient_merchant_id,
+                r.address_masked, r.address_ciphertext, r.template_code,
+                r.channel::\"NotificationChannel\", r.lang::\"NotificationLang\", r.payload,
+                'QUEUED', 0
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, event_id text, recipient_user_id uuid, recipient_merchant_id uuid,
+                address_masked text, address_ciphertext text, template_code text, channel text,
+                lang text, payload jsonb)
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| WorkerError::Failed(format!("notice queue: {error}")))?
+    .rows_affected();
+    Ok(u32::try_from(created).unwrap_or(0))
 }
 
 /// `queueKybNotification` with the `kyb:` event prefix.
