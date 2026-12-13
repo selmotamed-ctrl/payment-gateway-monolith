@@ -379,7 +379,7 @@
 | `backend-rs/crates/pg-workers/src/platform_workers/gateway_health.rs` | 2215 | 13 |
 | `backend-rs/crates/pg-workers/src/platform_workers/ledger.rs` | 1151 | 13 |
 | `backend-rs/crates/pg-workers/src/platform_workers/mod.rs` | 213 | 2 |
-| `backend-rs/crates/pg-workers/src/platform_workers/object_storage.rs` | 1603 | 10 |
+| `backend-rs/crates/pg-workers/src/platform_workers/object_storage.rs` | 1597 | 10 |
 | `backend-rs/crates/pg-workers/src/policy_registry.rs` | 1056 | 11 |
 | `backend-rs/crates/pg-workers/src/poll.rs` | 934 | 10 |
 | `backend-rs/crates/pg-workers/src/remaining_workers/consistency_audit.rs` | 295 | 2 |

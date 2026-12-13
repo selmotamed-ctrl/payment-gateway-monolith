@@ -496,9 +496,13 @@ pub const PROMOTE_UPDATE_SQL: &str = "UPDATE storage_objects
    SET status = 'ACTIVE', activated_at = $2, retain_until = $3, gc_eligible_at = NULL
  WHERE id = $1::uuid AND gc_claim_token IS NULL AND status <> 'QUARANTINE_REJECTED'";
 
-pub const AV_CLEAN_SQL: &str = "UPDATE storage_objects
+pub const AV_CLEAN_SQL: &str = "UPDATE storage_objects o
    SET av_scan_status = 'CLEAN', av_scanned_at = now(), av_signature = NULL
- WHERE id = $1::uuid AND gc_claim_token IS NULL";
+ WHERE o.id = $1::uuid AND o.gc_claim_token IS NULL
+   AND o.status NOT IN ('QUARANTINE_REJECTED'::\"StorageObjectStatus\",
+                        'PURGED'::\"StorageObjectStatus\")
+   AND EXISTS (SELECT 1 FROM storage_object_locks l
+                WHERE l.object_id = o.id AND l.released_at IS NULL)";
 
 pub const AV_RELEASE_LOCKS_SQL: &str = "UPDATE storage_object_locks
    SET released_at = now(), released_by_actor_id = 'av-scan-worker', release_reason = $2
@@ -765,32 +769,8 @@ impl ObjectStorageMaintenanceWorker {
         verdict: ScanVerdict,
     ) -> Result<(), WorkerError> {
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
-        let current: Option<(String, Option<String>, i64)> = sqlx::query_as(
-            "SELECT o.status::text, o.gc_claim_token::text,
-                    (SELECT count(*)::bigint FROM storage_object_locks l
-                      WHERE l.object_id = o.id AND l.released_at IS NULL)
-               FROM storage_objects o WHERE o.id = $1::uuid",
-        )
-        .bind(object.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage_error)?;
-        let Some((status, claim, active_locks)) = current else {
-            return Ok(()); // deleted meanwhile
-        };
-        if claim.is_some() {
-            return Ok(()); // the GC owns it; the AV worker must not interfere
-        }
         match verdict {
             ScanVerdict::Clean => {
-                if status == "QUARANTINE_REJECTED" || status == "PURGED" {
-                    return Ok(());
-                }
-                if active_locks == 0 {
-                    // `promoteInTx` refuses an object no domain record owns; the TypeScript transaction
-                    // then rolls the CLEAN verdict back, so the object stays PENDING and is retried.
-                    return Ok(());
-                }
                 let updated = sqlx::query(AV_CLEAN_SQL)
                     .bind(object.id)
                     .execute(&mut *tx)
@@ -803,6 +783,20 @@ impl ObjectStorageMaintenanceWorker {
                 self.promote(&mut tx, object.id).await?;
             }
             ScanVerdict::Infected { .. } => {
+                let current: Option<(String, Option<String>)> = sqlx::query_as(
+                    "SELECT status::text, gc_claim_token::text
+                       FROM storage_objects WHERE id = $1::uuid",
+                )
+                .bind(object.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+                let Some((status, claim)) = current else {
+                    return Ok(()); // deleted meanwhile
+                };
+                if claim.is_some() {
+                    return Ok(()); // the GC owns it; the AV worker must not interfere
+                }
                 if status == "QUARANTINE_REJECTED" {
                     return Ok(());
                 }
