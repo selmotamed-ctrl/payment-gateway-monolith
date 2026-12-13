@@ -669,7 +669,7 @@
 | `backend-rs/bins/core-rs/tests/migrate_pg.rs` | 452 | 6 |
 | `backend-rs/bins/core-rs/tests/report_transcripts.rs` | 286 | 7 |
 | `backend-rs/bins/core-rs/tests/seed_base_db.rs` | 441 | 2 |
-| `backend-rs/bins/core-rs/tests/shell.rs` | 936 | 11 |
+| `backend-rs/bins/core-rs/tests/shell.rs` | 943 | 11 |
 | `backend-rs/bins/fake-rails-rs/src/accounts.rs` | 2266 | 9 |
 | `backend-rs/bins/fake-rails-rs/src/automation.rs` | 369 | 4 |
 | `backend-rs/bins/fake-rails-rs/src/chaos.rs` | 1421 | 11 |

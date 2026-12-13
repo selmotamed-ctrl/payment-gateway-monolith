@@ -644,13 +644,20 @@ async fn api_token_double_check_happy_path_and_failures() {
         principal.token_id.as_deref(),
         Some(fixture.token_id.to_string().as_str())
     );
-    // `lastUsedAt` is touched.
-    let last_used: Option<chrono::NaiveDateTime> =
-        sqlx::query_scalar("SELECT last_used_at FROM access_tokens WHERE id = $1")
+    // `lastUsedAt` is touched asynchronously (the authenticator spawns the update), so poll for
+    // it instead of racing the background task.
+    let mut last_used: Option<chrono::NaiveDateTime> = None;
+    for _ in 0..40 {
+        last_used = sqlx::query_scalar("SELECT last_used_at FROM access_tokens WHERE id = $1")
             .bind(fixture.token_id)
             .fetch_one(&state.pools.main)
             .await
             .expect("last used");
+        if last_used.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     assert!(last_used.is_some());
 
     // Unknown token (valid shape, no row).

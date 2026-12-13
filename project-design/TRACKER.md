@@ -318,6 +318,8 @@ The generated status matrix is in `project-design/STATUS.md`. Part-level status 
 
 | 2026-12-13 | core.data | v3opt 01 (KEEP): fixed the migration contract tail assertion. `tests/unit/migrations-contracts.test.ts` now expects `20261211140000_merchant_runtime_default_privileges` as the last migration directory, matching the manifest and Rust history; all other checks unchanged. | `tests/unit/migrations-contracts.test.ts` | `project-design/parts/01-core-back/07-data-schema-and-migrations.md`, `project-design/appendices/design-source-map.md`, `project-design/TRACKER.md` | `cd tests && bunx vitest run unit/migrations-contracts.test.ts` (5 pass). |
 
+| 2026-12-13 | core.api | v3opt 02 (KEEP): removed the `last_used_at` race in the API-token shell test. The authenticator spawns the token touch, so the test now polls the column for up to one second (40 × 25 ms) until it becomes non-null and then asserts it, instead of reading once immediately; unknown/revoked/expired negative cases are unchanged. | `backend-rs/bins/core-rs/tests/shell.rs` | `project-design/parts/01-core-back/01-api-surface.md`, `project-design/TRACKER.md` | `cargo test -p core-rs --test shell api_token_double_check_happy_path_and_failures -- --nocapture` (1 pass) on the isolated PostgreSQL 18 fixture; fmt/clippy/build gates match baseline. |
+
 ## 3. Open gaps
 
 Track gaps by severity. A part's frontmatter `gaps` list is the short form; this table is the operational backlog.
