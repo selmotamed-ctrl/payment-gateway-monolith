@@ -3109,6 +3109,8 @@ async fn queue_kyb_notification(
     } else {
         None
     };
+    // One statement for the channel rows (in-app always, e-mail when there is a real address).
+    let mut rows: Vec<Value> = Vec::with_capacity(2);
     for channel in ["IN_APP", "EMAIL"] {
         if channel == "EMAIL" && email.is_none() {
             continue;
@@ -3131,26 +3133,33 @@ async fn queue_kyb_notification(
         } else {
             String::new()
         };
-        let _ = sqlx::query(
-            "INSERT INTO notifications \
-                (id, event_id, recipient_user_id, recipient_merchant_id, address_masked, \
-                 address_ciphertext, template_code, channel, lang, payload_json, status, attempts) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::\"NotificationChannel\", \
-                     'EN'::\"NotificationLang\", $9::jsonb, 'QUEUED'::\"NotificationStatus\", 0) \
-             ON CONFLICT (event_id) DO NOTHING",
-        )
-        .bind(pg_types::new_v7())
-        .bind(&event_id)
-        .bind(recipient_id)
-        .bind(merchant_id)
-        .bind(mask_address(address))
-        .bind(&address_ciphertext)
-        .bind(code)
-        .bind(channel)
-        .bind(&payload)
-        .execute(&state.pools.main)
-        .await;
+        rows.push(json!({
+            "id": pg_types::new_v7(),
+            "event_id": event_id,
+            "recipient_user_id": recipient_id,
+            "address_masked": mask_address(address),
+            "address_ciphertext": address_ciphertext,
+            "template_code": code,
+            "channel": channel,
+            "payload_json": payload,
+        }));
     }
+    let _ = sqlx::query(
+        "INSERT INTO notifications (id, created_at, updated_at, event_id, recipient_user_id,
+            recipient_merchant_id, address_masked, address_ciphertext, template_code, channel, lang,
+            payload_json, status, attempts)
+         SELECT x.id::uuid, now(), now(), x.event_id, x.recipient_user_id::uuid, $1,
+                x.address_masked, x.address_ciphertext, x.template_code,
+                x.channel::\"NotificationChannel\", 'EN', x.payload_json, 'QUEUED', 0
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, event_id text, recipient_user_id text, address_masked text,
+                address_ciphertext text, template_code text, channel text, payload_json jsonb)
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(merchant_id)
+    .bind(Value::Array(rows))
+    .execute(&state.pools.main)
+    .await;
     Ok(())
 }
 

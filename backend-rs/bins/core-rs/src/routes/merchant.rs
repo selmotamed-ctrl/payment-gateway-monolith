@@ -1580,6 +1580,181 @@ mod db_tests {
         row
     }
 
+    /// The password-changed notice queues both channel rows with one statement: the e-mail and the
+    /// SMS address are sealed per row, and a repeat is a no-op.
+    #[tokio::test]
+    async fn password_changed_notice_writes_both_channels_once() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let merchant_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let suffix = Uuid::now_v7().simple().to_string();
+        let email = format!("reset-notice-{suffix}@test.local");
+        let phone = "+218910000001";
+        sqlx::query(
+            "INSERT INTO merchants (id, updated_at, legal_name, trade_name, status, kyb_status,
+                                    onboarding_channel, country, contact_email, negative_balance_ceiling)
+             VALUES ($1, now(), $2, $2, 'ACTIVE', 'VERIFIED', 'SELF_SERVICE', 'LY', $3, 0)",
+        )
+        .bind(merchant_id)
+        .bind(format!("Notice fixture {suffix}"))
+        .bind(&email)
+        .execute(&state.pools.main)
+        .await
+        .expect("merchant");
+        sqlx::query(
+            "INSERT INTO users (id, updated_at, email, phone, role, authorities_map, status,
+                                merchant_id)
+             VALUES ($1, now(), $2, $3, 'MERCHANT_ADMIN', '[]'::jsonb, 'ACTIVE', $4)",
+        )
+        .bind(user_id)
+        .bind(&email)
+        .bind(phone)
+        .bind(merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("merchant admin");
+
+        // Communication settings: e-mail + SMS configured, SMS policy covering auth codes.
+        let mut versions: Vec<(&str, i32)> = Vec::new();
+        for key in [
+            "communication.email",
+            "communication.sms",
+            "communication.policy",
+        ] {
+            let next: i32 = sqlx::query_scalar(
+                "SELECT COALESCE(max(version), 0) + 1 FROM platform_settings
+                  WHERE key = $1 AND scope = 'PLATFORM'",
+            )
+            .bind(key)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("next version");
+            versions.push((key, next));
+        }
+        for (key, version) in &versions {
+            let value = match *key {
+                "communication.email" => serde_json::json!({
+                    "enabled": true,
+                    "smtpHost": "mail.test",
+                    "fromEmail": "no-reply@test.local",
+                }),
+                "communication.sms" => serde_json::json!({
+                    "enabled": true,
+                    "webhookUrl": "https://sms.test/hook",
+                }),
+                _ => serde_json::json!({ "smsMode": "AUTH_ONLY" }),
+            };
+            sqlx::query(
+                "INSERT INTO platform_settings
+                   (id, updated_at, key, scope, value_json, version, source, effective_from)
+                 VALUES ($1, now(), $2, 'PLATFORM', $3, $4, 'ADMIN', now())",
+            )
+            .bind(Uuid::now_v7())
+            .bind(key)
+            .bind(value)
+            .bind(version)
+            .execute(&state.pools.main)
+            .await
+            .expect("communication setting");
+        }
+        let sealer = crate::routes::admin_writes::settings::settings_vault(&state);
+        let sealed = sealer
+            .encrypt_secret("hook-secret", "platform-setting-secret")
+            .expect("seal sms secret");
+        sqlx::query(
+            "INSERT INTO platform_setting_secrets
+               (id, updated_at, key, scope, version, field, ciphertext)
+             VALUES ($1, now(), 'communication.sms', 'PLATFORM', $2, 'webhookSecret', $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(versions[1].1)
+        .bind(sealed)
+        .execute(&state.pools.main)
+        .await
+        .expect("sms secret");
+
+        let user = crate::routes::merchant::auth_writes::AuthUser {
+            id: user_id,
+            email: email.clone(),
+            phone: Some(phone.to_owned()),
+            status: "ACTIVE".to_owned(),
+            role: "MERCHANT_ADMIN".to_owned(),
+            merchant_id: Some(merchant_id),
+            password_hash: None,
+            authorities_map: serde_json::json!([]),
+            app_scope_ids: None,
+            is_maker: false,
+            is_checker: false,
+            mfa_required: false,
+            sessions_invalid_before: None,
+        };
+        let now = Utc::now();
+        for _ in 0..2 {
+            let mut connection = state.pools.main.acquire().await.expect("connection");
+            crate::routes::merchant::auth_writes::queue_password_changed_notice(
+                &state,
+                &mut connection,
+                &state.pools.main,
+                &user,
+                crate::routes::merchant::auth_writes::AuthChannel::Merchant,
+                now,
+            )
+            .await
+            .expect("queue password-changed notice");
+        }
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT channel::text, address_masked, address_ciphertext FROM notifications
+              WHERE recipient_user_id = $1 ORDER BY channel",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("notifications");
+        assert_eq!(rows.len(), 2, "one row per channel, the repeat is a no-op");
+        assert_eq!(rows[0].0, "EMAIL");
+        assert_eq!(rows[1].0, "SMS");
+        assert!(rows[0].1.contains("***@test.local"), "{}", rows[0].1);
+        assert!(rows[1].1.contains("***"), "{}", rows[1].1);
+        assert!(!rows[0].2.is_empty() && !rows[1].2.is_empty());
+        assert_ne!(rows[0].2, rows[1].2, "each address is sealed on its own");
+        assert!(!rows.iter().any(|row| row.2 == email || row.2 == phone));
+
+        sqlx::query("DELETE FROM notifications WHERE recipient_user_id = $1")
+            .bind(user_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup notifications");
+        for (key, version) in &versions {
+            sqlx::query(
+                "DELETE FROM platform_setting_secrets
+                  WHERE key = $1 AND scope = 'PLATFORM' AND version = $2",
+            )
+            .bind(key)
+            .bind(version)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup secrets");
+            sqlx::query("DELETE FROM platform_settings WHERE key = $1 AND version = $2")
+                .bind(key)
+                .bind(version)
+                .execute(&state.pools.main)
+                .await
+                .expect("cleanup settings");
+        }
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup user");
+        sqlx::query("DELETE FROM merchants WHERE id = $1")
+            .bind(merchant_id)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup merchant");
+    }
+
     /// The token allowlist is written by one statement; this pins the stored result: the request
     /// order, the flag, and the full replacement on update. The actor is an existing merchant admin
     /// so the audit row keeps a real actor and nothing has to be deleted afterwards.

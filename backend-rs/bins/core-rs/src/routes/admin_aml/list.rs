@@ -53,19 +53,31 @@ pub(super) fn build(
     })
 }
 
-/// Fetch the page rows of a built query.
-pub(super) async fn fetch_rows(
+/// Fetch the page rows together with the filtered total. The page carries `count(*) OVER ()`
+/// (`page_total`, computed before `LIMIT`/`OFFSET`), so a non-empty page costs one statement; only
+/// an out-of-range page (no rows) falls back to the count the TS handlers always issued.
+pub(super) async fn fetch_page_with_total(
     pool: &PgPool,
     built: &BuiltListQuery,
     table: &str,
     projection: &[&str],
-) -> Result<Vec<PgRow>, ApiError> {
-    let sql = built.select_sql(table, projection);
-    built
+) -> Result<(Vec<PgRow>, i64), ApiError> {
+    let sql = built.select_sql_with_total(table, projection);
+    let rows = built
         .bind_rows(&sql)
         .fetch_all(pool)
         .await
-        .map_err(crate::routes::common::database_error)
+        .map_err(crate::routes::common::database_error)?;
+    if let Some(total) = rows
+        .first()
+        .map(|row| sqlx::Row::try_get::<i64, _>(row, "page_total"))
+        .transpose()
+        .map_err(crate::routes::common::database_error)?
+    {
+        return Ok((rows, total));
+    }
+    let total = fetch_total(pool, built, table).await?;
+    Ok((rows, total))
 }
 
 /// Count every matching row. The TS AML handlers always issue the COUNT (they never use

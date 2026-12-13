@@ -60,7 +60,7 @@ use super::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::http::request_id;
 use crate::routes::admin_writes::aml::ensure_baseline_reporting_schemas;
 use crate::state::AppState;
-use list::{envelope, fetch_rows, fetch_total, request_map, CASES_TABLE, REPORTS_TABLE};
+use list::{envelope, fetch_page_with_total, fetch_total, request_map, CASES_TABLE, REPORTS_TABLE};
 use view::{
     age_hours, base64_decode, base64_encode, case_row, content_disposition, decimal_js,
     filing_adapter_row, get, iso_date, iso_naive, load_case_relations, load_matches,
@@ -610,7 +610,7 @@ async fn screenings_page(
         built.take = take;
         built.skip = 0;
     }
-    let rows = fetch_rows(
+    let (rows, total) = fetch_page_with_total(
         &state.pools.main,
         &built,
         "aml_screenings",
@@ -623,7 +623,6 @@ async fn screenings_page(
     }
     let ids: Vec<Uuid> = screenings.iter().map(|row| row.id).collect();
     let matches = load_matches(&state.pools.main, &ids).await?;
-    let total = fetch_total(&state.pools.main, &built, "aml_screenings").await?;
     let with_matches = screenings
         .iter()
         .map(|screening| {
@@ -909,7 +908,7 @@ async fn cases_page(
         built.take = take;
         built.skip = 0;
     }
-    let rows = fetch_rows(
+    let (rows, total) = fetch_page_with_total(
         &state.pools.main,
         &built,
         CASES_TABLE,
@@ -926,7 +925,6 @@ async fn cases_page(
         .map(|case| (case.subject_type.clone(), case.subject_id.clone()))
         .collect();
     let maps = load_subject_maps(&state.pools.main, &subjects).await?;
-    let total = fetch_total(&state.pools.main, &built, CASES_TABLE).await?;
     Ok((cases, relations, maps, total, built))
 }
 
@@ -1463,7 +1461,8 @@ async fn load_rules(
         built.skip = 0;
     }
     let sql = format!(
-        "SELECT {RULE_PROJECTION} FROM aml_rules {} ORDER BY {} LIMIT ${} OFFSET ${}",
+        "SELECT {RULE_PROJECTION}, count(*) OVER () AS page_total FROM aml_rules {} \
+         ORDER BY {} LIMIT ${} OFFSET ${}",
         built.where_sql,
         built.order_by_sql,
         built.binds.len() + 1,
@@ -1474,11 +1473,21 @@ async fn load_rules(
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
+    let page_total: Option<i64> = rows
+        .first()
+        .map(|row| {
+            sqlx::Row::try_get::<i64, _>(row, "page_total")
+                .map_err(crate::routes::common::database_error)
+        })
+        .transpose()?;
     let mut rules = Vec::with_capacity(rows.len());
     for row in &rows {
         rules.push(RuleDb::from_row(row)?);
     }
-    let total = fetch_total(&state.pools.main, &built, "aml_rules").await?;
+    let total = match page_total {
+        Some(total) => total,
+        None => fetch_total(&state.pools.main, &built, "aml_rules").await?,
+    };
     Ok((rules, total, built))
 }
 
@@ -2496,7 +2505,7 @@ async fn reports_page(
         built.take = take;
         built.skip = 0;
     }
-    let rows = fetch_rows(
+    let (rows, total) = fetch_page_with_total(
         &state.pools.main,
         &built,
         REPORTS_TABLE,
@@ -2507,7 +2516,6 @@ async fn reports_page(
     for row in &rows {
         reports.push(ReportDb::from_row(row)?);
     }
-    let total = fetch_total(&state.pools.main, &built, REPORTS_TABLE).await?;
     Ok((reports, total, built))
 }
 

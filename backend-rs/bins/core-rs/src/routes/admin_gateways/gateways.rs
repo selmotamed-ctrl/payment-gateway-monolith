@@ -205,18 +205,13 @@ async fn route_health_for(
 get_json!(list, gateway_list);
 async fn gateway_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &gateway_spec(), &gateway_columns())?;
-    let sql = built.select_sql(GATEWAY_FROM, GATEWAY_LIST_COLUMNS);
+    let sql = built.select_sql_with_total(GATEWAY_FROM, GATEWAY_LIST_COLUMNS);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(&state.pools.main)
         .await
         .map_err(common::database_error)?;
-    let total: i64 = built
-        .bind_count(&built.count_sql("gateways g"))
-        .fetch_one(&state.pools.main)
-        .await
-        .map(|row| row.get::<i64, _>(0))
-        .map_err(common::database_error)?;
+    let total = common::page_total_or_count(&built, &rows, &state.pools.main, "gateways g").await?;
 
     let ids: Vec<Uuid> = rows
         .iter()

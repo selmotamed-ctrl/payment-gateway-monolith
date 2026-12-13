@@ -706,6 +706,304 @@ mod tests {
         assert!(body["reconciliationMatchRate"].is_string());
     }
 
+    /// The settings secret carry-over writes all carried fields in one statement and all freshly
+    /// sealed fields in another; clears drop the field.
+    #[tokio::test]
+    async fn setting_secret_carry_over_writes_each_group_once() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let suffix = Uuid::now_v7().simple().to_string();
+        let key = format!("test.secret.settings.{suffix}");
+        let other = format!("test.secret.settings.{suffix}.other");
+        let connection = state.pools.main.acquire().await.expect("connection");
+        let mut tx = state.pools.main.begin().await.expect("transaction");
+        // Version 1 rows exist for both keys (the secrets table references them).
+        for setting_key in [key.as_str(), other.as_str()] {
+            sqlx::query(
+                "INSERT INTO platform_settings
+                   (id, updated_at, key, scope, value_json, version, source, effective_from)
+                 VALUES ($1, now(), $2, 'PLATFORM', '{}'::jsonb, 1, 'ADMIN', now())",
+            )
+            .bind(Uuid::now_v7())
+            .bind(setting_key)
+            .execute(&mut *tx)
+            .await
+            .expect("version one setting");
+        }
+        // Version 1 carries two sealed fields for the key (and one for an unrelated key).
+        for (field, key, version) in [
+            ("alpha", key.as_str(), 1_i32),
+            ("beta", key.as_str(), 1),
+            ("gamma", other.as_str(), 1),
+        ] {
+            sqlx::query(
+                "INSERT INTO platform_setting_secrets
+                   (id, updated_at, key, scope, version, field, ciphertext)
+                 VALUES ($1, now(), $2, 'PLATFORM', $3, $4, $5)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(key)
+            .bind(version)
+            .bind(field)
+            .bind(format!("sealed-{field}"))
+            .execute(&mut *tx)
+            .await
+            .expect("previous secret");
+        }
+        sqlx::query(
+            "INSERT INTO platform_settings
+               (id, updated_at, key, scope, value_json, version, source, effective_from)
+             VALUES ($1, now(), $2, 'PLATFORM', '{}'::jsonb, 2, 'ADMIN', now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(&key)
+        .execute(&mut *tx)
+        .await
+        .expect("version two setting");
+        let extracted = crate::routes::admin_writes::settings::ExtractedSecrets {
+            value_json: serde_json::Map::new(),
+            set: [("alpha".to_owned(), "new-alpha".to_owned())]
+                .into_iter()
+                .collect(),
+            clear: vec!["beta".to_owned()],
+        };
+        let sealer = crate::routes::admin_writes::settings::settings_vault(&state);
+        crate::routes::admin_writes::settings::persist_setting_secrets(
+            &mut tx,
+            &sealer,
+            &key,
+            "PLATFORM",
+            2,
+            Some(1),
+            &extracted,
+        )
+        .await
+        .expect("persist secrets");
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT field, ciphertext FROM platform_setting_secrets
+              WHERE key = $1 AND scope = 'PLATFORM' AND version = 2 ORDER BY field",
+        )
+        .bind(&key)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("version two secrets");
+        // `alpha` is re-sealed, `beta` is cleared, nothing else is carried.
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            vec!["alpha"]
+        );
+        assert_ne!(rows[0].1, "new-alpha", "the new value is sealed");
+        assert_ne!(rows[0].1, "sealed-alpha", "it is not the old ciphertext");
+        tx.rollback().await.expect("rollback");
+        drop(connection);
+    }
+
+    async fn restore_call(state: &AppState, actor: Uuid, body: serde_json::Value) -> (u16, Value) {
+        let bytes = serde_json::to_vec(&body).expect("serialize body");
+        let request = ntex::web::test::TestRequest::post()
+            .uri("/internal/admin/settings/restore-apply")
+            .header("content-type", "application/json")
+            .to_http_request();
+        let chunk = ntex::util::Bytes::from(bytes);
+        let stream = futures_util::stream::once(async move { Ok(chunk) });
+        let principal = pg_domain_auth::Principal {
+            kind: pg_domain_auth::PrincipalKind::Session,
+            user_id: Some(actor.to_string()),
+            role: Some("COMPLIANCE".to_owned()),
+            merchant_id: None,
+            application_id: None,
+            authorities: ["settings:write", "settings:read"]
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            scopes: Vec::new(),
+            token_id: None,
+            token_plane: None,
+            session_jti: None,
+            session_exp: None,
+            session_channel: Some(AuthChannel::Admin),
+            app_scope_ids: Vec::new(),
+        };
+        let response = crate::routes::admin_writes::settings::restore_apply(
+            state,
+            &request,
+            Some(&principal),
+            ntex::web::types::Payload(ntex::http::Payload::Stream(Box::pin(stream))),
+        )
+        .await;
+        let status = response.status().as_u16();
+        let body = ntex::web::test::read_body(response).await;
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(body.as_ref()).unwrap_or_default(),
+        )
+    }
+
+    /// `POST /settings/restore-apply` resolves all expected versions up front and writes the batch
+    /// with one insert; a stale expected version fails the whole restore without writing.
+    #[tokio::test]
+    async fn restore_apply_versions_every_key_in_one_batch() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let suffix = Uuid::now_v7().simple().to_string();
+        let keys = [
+            format!("test.restore.settings.{suffix}.a"),
+            format!("test.restore.settings.{suffix}.b"),
+        ];
+        for key in &keys {
+            sqlx::query(
+                "INSERT INTO platform_settings
+                   (id, updated_at, key, scope, value_json, version, source, effective_from)
+                 VALUES ($1, now(), $2, 'PLATFORM', '{}'::jsonb, 1, 'ADMIN', now())",
+            )
+            .bind(Uuid::now_v7())
+            .bind(key)
+            .execute(&state.pools.main)
+            .await
+            .expect("version one setting");
+        }
+        let restore_body = |expected: i64| {
+            serde_json::json!({
+                "confirm": true,
+                "reason": "restore apply test",
+                "checklist": [
+                    "BACKUP_REVIEWED",
+                    "INVALID_ENTRIES_CLEARED",
+                    "VERSION_CONFLICTS_REVIEWED",
+                    "RESTORE_SCOPE_CONFIRMED"
+                ],
+                "backup": {
+                    "settings": keys.iter().map(|key| serde_json::json!({
+                        "key": key,
+                        "scope": "PLATFORM",
+                        "valueJson": { "restored": true },
+                        "expectedCurrentVersion": expected,
+                    })).collect::<Vec<_>>()
+                }
+            })
+        };
+        // An existing staff user acts as the auditor, so its audit rows keep a real actor and the
+        // append-only audit table needs no cleanup.
+        let Some(actor) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM users WHERE merchant_id IS NULL AND status = 'ACTIVE'
+              ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .expect("actor lookup") else {
+            eprintln!("SKIP: no staff user to act as the auditor");
+            return;
+        };
+        let (status, body) = restore_call(&state, actor, restore_body(1)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["applied"], 2);
+        let stored: Vec<(String, i32, bool)> = sqlx::query_as(
+            "SELECT key, version, COALESCE((value_json->>'restored')::boolean, false)
+               FROM platform_settings WHERE key = ANY($1) ORDER BY key, version",
+        )
+        .bind(&keys)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("restored settings");
+        assert_eq!(stored.len(), 4);
+        assert!(stored.iter().filter(|row| row.1 == 2).all(|row| row.2));
+
+        // A stale expected version fails the whole restore and writes nothing.
+        let (status, body) = restore_call(&state, actor, restore_body(1)).await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["code"], "SETTING_VERSION_CONFLICT");
+        let versions: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM platform_settings WHERE key = ANY($1)",
+        )
+        .bind(&keys)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("version count");
+        assert_eq!(versions, 4, "no partial write");
+
+        sqlx::query("DELETE FROM platform_settings WHERE key = ANY($1)")
+            .bind(&keys)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup settings");
+    }
+
+    /// A bulk settings save resolves every key's latest version in one query and writes the batch
+    /// with one statement; a second save bumps both keys together.
+    #[tokio::test]
+    async fn bulk_settings_save_versions_every_key_in_one_batch() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let suffix = Uuid::now_v7().simple().to_string();
+        let keys = [
+            format!("test.bulk.settings.{suffix}.a"),
+            format!("test.bulk.settings.{suffix}.b"),
+        ];
+        let body = |version_hint: &str| crate::routes::admin_writes::settings::PutSettingsBody {
+            settings: keys
+                .iter()
+                .enumerate()
+                .map(
+                    |(index, key)| crate::routes::admin_writes::settings::SettingEntry {
+                        key: key.clone(),
+                        value_json: serde_json::json!({
+                            "index": index,
+                            "hint": version_hint,
+                        })
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                        effective_from: None,
+                    },
+                )
+                .collect(),
+            checklist: Vec::new(),
+            reason: Some("bulk settings test".to_owned()),
+        };
+        let first =
+            crate::routes::admin_writes::settings::settings_transaction(&state, &body("first"))
+                .await
+                .expect("first save");
+        assert_eq!(
+            first,
+            vec![(keys[0].clone(), 1), (keys[1].clone(), 1)],
+            "both keys start at version 1"
+        );
+        let second =
+            crate::routes::admin_writes::settings::settings_transaction(&state, &body("second"))
+                .await
+                .expect("second save");
+        assert_eq!(
+            second,
+            vec![(keys[0].clone(), 2), (keys[1].clone(), 2)],
+            "both keys advance together"
+        );
+        let stored: Vec<(String, i32, String, String)> = sqlx::query_as(
+            "SELECT key, version, source, value_json->>'hint' FROM platform_settings \
+              WHERE key = ANY($1) ORDER BY key, version",
+        )
+        .bind(&keys)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("stored settings");
+        assert_eq!(stored.len(), 4);
+        assert!(stored.iter().all(|row| row.2 == "ADMIN"));
+        assert_eq!(stored[0].0, keys[0]);
+        assert_eq!(stored[0].1, 1);
+        assert_eq!(stored[0].3, "first");
+        assert_eq!(stored[2].1, 1);
+        assert_eq!(stored[3].3, "second");
+
+        sqlx::query("DELETE FROM platform_settings WHERE key = ANY($1)")
+            .bind(&keys)
+            .execute(&state.pools.main)
+            .await
+            .expect("cleanup settings");
+    }
+
     #[tokio::test]
     async fn settings_list_masks_secrets_and_summary_counts_versions() {
         let Some(state) = state_or_skip().await else {

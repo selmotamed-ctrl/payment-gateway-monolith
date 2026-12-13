@@ -5381,7 +5381,7 @@ fn real_email(value: Option<&str>) -> Option<&str> {
 
 /// `KYB refresh policy` notification queue (`queueKybNotification`).
 #[allow(clippy::too_many_arguments)]
-async fn queue_kyb_notification(
+pub(crate) async fn queue_kyb_notification(
     state: &AppState,
     pool: &PgPool,
     merchant_id: Uuid,
@@ -5424,6 +5424,8 @@ async fn queue_kyb_notification(
     let email =
         real_email(recipient_email.as_deref()).or_else(|| real_email(merchant_email.as_deref()));
     let masked = mask_address(address.as_deref());
+    // One statement for the channel rows (in-app always, e-mail when there is a real address).
+    let mut rows: Vec<Value> = Vec::with_capacity(2);
     for channel in ["IN_APP", "EMAIL"] {
         if channel == "EMAIL" && email.is_none() {
             continue;
@@ -5437,25 +5439,33 @@ async fn queue_kyb_notification(
         } else {
             String::new()
         };
-        let _ = sqlx::query(
-            "INSERT INTO notifications (id, created_at, updated_at, event_id, recipient_user_id,
-                recipient_merchant_id, address_masked, address_ciphertext, template_code, channel, lang,
-                payload_json, status, attempts)
-             VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8::\"NotificationChannel\", 'EN', $9::jsonb, 'QUEUED', 0)
-             ON CONFLICT (event_id) DO NOTHING",
-        )
-        .bind(pg_types::new_v7())
-        .bind(&event_id)
-        .bind(recipient_id)
-        .bind(merchant_id)
-        .bind(&masked)
-        .bind(&ciphertext)
-        .bind(code)
-        .bind(channel)
-        .bind(&payload)
-        .execute(pool)
-        .await;
+        rows.push(json!({
+            "id": pg_types::new_v7(),
+            "event_id": event_id,
+            "recipient_user_id": recipient_id,
+            "address_masked": masked,
+            "address_ciphertext": ciphertext,
+            "template_code": code,
+            "channel": channel,
+            "payload_json": payload,
+        }));
     }
+    let _ = sqlx::query(
+        "INSERT INTO notifications (id, created_at, updated_at, event_id, recipient_user_id,
+            recipient_merchant_id, address_masked, address_ciphertext, template_code, channel, lang,
+            payload_json, status, attempts)
+         SELECT x.id::uuid, now(), now(), x.event_id, x.recipient_user_id::uuid, $1,
+                x.address_masked, x.address_ciphertext, x.template_code,
+                x.channel::\"NotificationChannel\", 'EN', x.payload_json, 'QUEUED', 0
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, event_id text, recipient_user_id text, address_masked text,
+                address_ciphertext text, template_code text, channel text, payload_json jsonb)
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(merchant_id)
+    .bind(Value::Array(rows))
+    .execute(pool)
+    .await;
     Ok(())
 }
 
@@ -6704,7 +6714,7 @@ async fn case_ids(body: &Value) -> Result<Vec<Uuid>, ApiError> {
     Ok(output)
 }
 
-async fn case_bulk_state_inner(
+pub(crate) async fn case_bulk_state_inner(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
@@ -6748,6 +6758,9 @@ async fn case_bulk_state_inner(
     let mut skipped = 0_i64;
     let now = now_utc();
     let mut tx = pool.begin().await.map_err(db_error)?;
+    // Validate the whole request first, then change every eligible case with one statement; the
+    // audit row and timeline event stay per case (they carry the from/to values).
+    let mut eligible: Vec<(Uuid, String, Option<Uuid>)> = Vec::new();
     for id in &ids {
         let Some((current, assignee)) = found.get(id) else {
             skipped += 1;
@@ -6764,13 +6777,22 @@ async fn case_bulk_state_inner(
             results.push(json!({"caseId": id.to_string(), "status": "SKIPPED", "reason": "ALREADY_IN_STATE"}));
             continue;
         }
-        sqlx::query("UPDATE operator_cases SET state = $2::\"OperatorCaseState\", updated_at = $3 WHERE id = $1")
-            .bind(id)
-            .bind(&state_next)
-            .bind(naive(now))
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
+        eligible.push((*id, current.clone(), *assignee));
+        results.push(json!({"caseId": id.to_string(), "status": "UPDATED"}));
+    }
+    if !eligible.is_empty() {
+        sqlx::query(
+            "UPDATE operator_cases SET state = $2::\"OperatorCaseState\", updated_at = $3
+              WHERE id = ANY($1)",
+        )
+        .bind(eligible.iter().map(|(id, _, _)| *id).collect::<Vec<_>>())
+        .bind(&state_next)
+        .bind(naive(now))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
+    for (id, current, assignee) in &eligible {
         audit(
             &mut tx,
             state,
@@ -6798,7 +6820,6 @@ async fn case_bulk_state_inner(
         )
         .await?;
         updated += 1;
-        results.push(json!({"caseId": id.to_string(), "status": "UPDATED"}));
     }
     tx.commit().await.map_err(db_error)?;
     Ok(common::json_ok(&json!({
@@ -6810,7 +6831,7 @@ async fn case_bulk_state_inner(
 }
 
 /// `POST /operator-cases/bulk-assign` (`admin.ts:12343`).
-async fn case_bulk_assign_inner(
+pub(crate) async fn case_bulk_assign_inner(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
@@ -6862,6 +6883,9 @@ async fn case_bulk_assign_inner(
     let mut skipped = 0_i64;
     let now = now_utc();
     let mut tx = pool.begin().await.map_err(db_error)?;
+    // Validate the whole request, assign every eligible case with one statement, then keep the
+    // audit row and timeline event per case (they carry the previous assignee).
+    let mut eligible: Vec<(Uuid, String, Option<Uuid>)> = Vec::new();
     for id in &ids {
         let Some((current, current_assignee)) = found.get(id) else {
             skipped += 1;
@@ -6873,15 +6897,22 @@ async fn case_bulk_assign_inner(
             results.push(json!({"caseId": id.to_string(), "status": "SKIPPED", "reason": "OPERATOR_CASE_NOT_EDITABLE"}));
             continue;
         }
+        eligible.push((*id, current.clone(), *current_assignee));
+        results.push(json!({"caseId": id.to_string(), "status": "ASSIGNED"}));
+    }
+    if !eligible.is_empty() {
         sqlx::query(
-            "UPDATE operator_cases SET assignee_user_id = $2, updated_at = $3 WHERE id = $1",
+            "UPDATE operator_cases SET assignee_user_id = $2, updated_at = $3
+              WHERE id = ANY($1)",
         )
-        .bind(id)
+        .bind(eligible.iter().map(|(id, _, _)| *id).collect::<Vec<_>>())
         .bind(assignee)
         .bind(naive(now))
         .execute(&mut *tx)
         .await
         .map_err(db_error)?;
+    }
+    for (id, current, current_assignee) in &eligible {
         audit(
             &mut tx,
             state,
@@ -6908,7 +6939,6 @@ async fn case_bulk_assign_inner(
         )
         .await?;
         assigned += 1;
-        results.push(json!({"caseId": id.to_string(), "status": "ASSIGNED"}));
     }
     tx.commit().await.map_err(db_error)?;
     Ok(common::json_ok(&json!({

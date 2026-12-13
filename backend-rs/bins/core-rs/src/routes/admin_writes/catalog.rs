@@ -1405,7 +1405,7 @@ async fn create_gateway_version_inner(
 // Gateway version clone
 // ---------------------------------------------------------------------------
 
-async fn clone_gateway_version_inner(
+pub(crate) async fn clone_gateway_version_inner(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
@@ -1544,78 +1544,73 @@ async fn clone_gateway_version_inner(
     .await
     .map_err(db)?;
     let mut profile_ids: std::collections::HashMap<Uuid, Uuid> = std::collections::HashMap::new();
+    // The cloned profiles are built first (ids in source order), then written once.
+    let mut profile_rows: Vec<Value> = Vec::with_capacity(profiles.len());
     for profile in &profiles {
         let old_id: Uuid = profile
             .try_get("id")
             .map_err(|_| ApiError::server_error())?;
         let new_profile_id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
-                                          purpose, algorithm, secret_key_ref, secret_key_encoding,
-                                          canonicalization_mode, template_string, included_fields,
-                                          excluded_fields, output_encoding)
-             VALUES ($1, now(), now(), $2, $3, $4::\"CryptoPurpose\", $5::\"CryptoAlgorithm\",
-                     $6, $7::\"SecretKeyEncoding\", $8::\"CanonicalizationMode\", $9, $10, $11,
-                     $12::\"OutputEncoding\")",
-        )
-        .bind(new_profile_id)
-        .bind(new_id)
-        .bind(
-            profile
+        profile_ids.insert(old_id, new_profile_id);
+        profile_rows.push(json!({
+            "id": new_profile_id.to_string(),
+            "name": profile
                 .try_get::<String, _>("name")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "purpose": profile
                 .try_get::<String, _>("purpose")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "algorithm": profile
                 .try_get::<String, _>("algorithm")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "secret_key_ref": profile
                 .try_get::<Option<String>, _>("secret_key_ref")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "secret_key_encoding": profile
                 .try_get::<String, _>("secret_key_encoding")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "canonicalization_mode": profile
                 .try_get::<String, _>("canonicalization_mode")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "template_string": profile
                 .try_get::<Option<String>, _>("template_string")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "included_fields": profile
                 .try_get::<Value, _>("included_fields")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "excluded_fields": profile
                 .try_get::<Value, _>("excluded_fields")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            profile
+            "output_encoding": profile
                 .try_get::<String, _>("output_encoding")
                 .map_err(|_| ApiError::server_error())?,
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        profile_ids.insert(old_id, new_profile_id);
+        }));
     }
+    sqlx::query(
+        "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
+                                      purpose, algorithm, secret_key_ref, secret_key_encoding,
+                                      canonicalization_mode, template_string, included_fields,
+                                      excluded_fields, output_encoding)
+         SELECT x.id::uuid, now(), now(), $1, x.name, x.purpose::\"CryptoPurpose\",
+                x.algorithm::\"CryptoAlgorithm\", x.secret_key_ref,
+                x.secret_key_encoding::\"SecretKeyEncoding\",
+                x.canonicalization_mode::\"CanonicalizationMode\", x.template_string,
+                COALESCE(x.included_fields, '[]'::jsonb), COALESCE(x.excluded_fields, '[]'::jsonb),
+                x.output_encoding::\"OutputEncoding\"
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, name text, purpose text, algorithm text, secret_key_ref text,
+                secret_key_encoding text, canonicalization_mode text, template_string text,
+                included_fields jsonb, excluded_fields jsonb, output_encoding text)",
+    )
+    .bind(new_id)
+    .bind(Value::Array(profile_rows))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
 
+    // The clone reads its children with one query per table and writes them with one statement
+    // per table: ids are generated in source order and the old→new maps are built before any
+    // write, so the nested references stay consistent.
     let flows = sqlx::query(
         "SELECT id, rail_id, sub_mode, phase::text AS phase
            FROM flows WHERE gateway_version_id = $1 ORDER BY created_at, id",
@@ -1624,178 +1619,213 @@ async fn clone_gateway_version_inner(
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
+    let mut flow_ids: std::collections::HashMap<Uuid, Uuid> = std::collections::HashMap::new();
+    let mut flow_rows: Vec<Value> = Vec::with_capacity(flows.len());
     for flow in &flows {
         let old_flow_id: Uuid = flow.try_get("id").map_err(|_| ApiError::server_error())?;
         let new_flow_id = pg_types::new_v7();
+        flow_ids.insert(old_flow_id, new_flow_id);
+        flow_rows.push(json!({
+            "id": new_flow_id.to_string(),
+            "rail_id": flow
+                .try_get::<Option<Uuid>, _>("rail_id")
+                .map_err(|_| ApiError::server_error())?
+                .map(|id| id.to_string()),
+            "sub_mode": flow
+                .try_get::<Option<String>, _>("sub_mode")
+                .map_err(|_| ApiError::server_error())?,
+            "phase": flow
+                .try_get::<String, _>("phase")
+                .map_err(|_| ApiError::server_error())?,
+        }));
+    }
+    let old_flow_ids: Vec<Uuid> = flow_ids.keys().copied().collect();
+    if !flow_rows.is_empty() {
         sqlx::query(
-            "INSERT INTO flows (id, created_at, updated_at, gateway_version_id, rail_id, sub_mode, phase)
-             VALUES ($1, now(), now(), $2, $3, $4, $5::\"FlowPhase\")",
+            "INSERT INTO flows (id, created_at, updated_at, gateway_version_id, rail_id, sub_mode,
+                                phase)
+             SELECT x.id::uuid, now(), now(), $1, x.rail_id::uuid, x.sub_mode,
+                    x.phase::\"FlowPhase\"
+               FROM jsonb_to_recordset($2::jsonb) AS x(
+                    id text, rail_id text, sub_mode text, phase text)",
         )
-        .bind(new_flow_id)
         .bind(new_id)
-        .bind(flow.try_get::<Option<Uuid>, _>("rail_id").map_err(|_| ApiError::server_error())?)
-        .bind(flow.try_get::<Option<String>, _>("sub_mode").map_err(|_| ApiError::server_error())?)
-        .bind(flow.try_get::<String, _>("phase").map_err(|_| ApiError::server_error())?)
+        .bind(Value::Array(flow_rows))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        let steps = sqlx::query(
-            "SELECT id, order_index, type::text AS type, method, url_template,
+    }
+
+    let steps = if old_flow_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            "SELECT id, flow_id, order_index, type::text AS type, method, url_template,
                     content_type::text AS content_type, xml_template, timeout_ms, success_check,
                     side_effect::text AS side_effect, retry_policy::text AS retry_policy,
                     idempotency_config, point_of_no_return
-               FROM flow_steps WHERE flow_id = $1 ORDER BY order_index",
+               FROM flow_steps WHERE flow_id = ANY($1) ORDER BY flow_id, order_index, id",
         )
-        .bind(old_flow_id)
+        .bind(&old_flow_ids)
         .fetch_all(&mut *tx)
         .await
+        .map_err(db)?
+    };
+    let mut step_ids: std::collections::HashMap<Uuid, Uuid> = std::collections::HashMap::new();
+    let mut step_rows: Vec<Value> = Vec::with_capacity(steps.len());
+    for step in &steps {
+        let old_step_id: Uuid = step.try_get("id").map_err(|_| ApiError::server_error())?;
+        let old_flow_id: Uuid = step
+            .try_get("flow_id")
+            .map_err(|_| ApiError::server_error())?;
+        let Some(new_flow_id) = flow_ids.get(&old_flow_id).copied() else {
+            continue;
+        };
+        let new_step_id = pg_types::new_v7();
+        step_ids.insert(old_step_id, new_step_id);
+        step_rows.push(json!({
+            "id": new_step_id.to_string(),
+            "flow_id": new_flow_id.to_string(),
+            "order_index": step.try_get::<i32, _>("order_index").map_err(|_| ApiError::server_error())?,
+            "type": step.try_get::<String, _>("type").map_err(|_| ApiError::server_error())?,
+            "method": step.try_get::<Option<String>, _>("method").map_err(|_| ApiError::server_error())?,
+            "url_template": step.try_get::<Option<String>, _>("url_template").map_err(|_| ApiError::server_error())?,
+            "content_type": step.try_get::<Option<String>, _>("content_type").map_err(|_| ApiError::server_error())?,
+            "xml_template": step.try_get::<Option<String>, _>("xml_template").map_err(|_| ApiError::server_error())?,
+            "timeout_ms": step.try_get::<Option<i32>, _>("timeout_ms").map_err(|_| ApiError::server_error())?,
+            "success_check": step.try_get::<Option<Value>, _>("success_check").map_err(|_| ApiError::server_error())?,
+            "side_effect": step.try_get::<String, _>("side_effect").map_err(|_| ApiError::server_error())?,
+            "retry_policy": step.try_get::<String, _>("retry_policy").map_err(|_| ApiError::server_error())?,
+            "idempotency_config": step.try_get::<Value, _>("idempotency_config").map_err(|_| ApiError::server_error())?,
+            "point_of_no_return": step.try_get::<bool, _>("point_of_no_return").map_err(|_| ApiError::server_error())?,
+        }));
+    }
+    let old_step_ids: Vec<Uuid> = step_ids.keys().copied().collect();
+    if !step_rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type,
+                                     method, url_template, content_type, xml_template,
+                                     timeout_ms, success_check, side_effect, retry_policy,
+                                     idempotency_config, point_of_no_return)
+             SELECT x.id::uuid, now(), now(), x.flow_id::uuid, x.order_index,
+                    x.type::\"FlowStepType\", x.method, x.url_template,
+                    x.content_type::\"ContentType\", x.xml_template, x.timeout_ms,
+                    x.success_check, x.side_effect::\"SideEffect\",
+                    x.retry_policy::\"RetryPolicy\", COALESCE(x.idempotency_config, '{}'::jsonb),
+                    x.point_of_no_return
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    id text, flow_id text, order_index integer, type text, method text,
+                    url_template text, content_type text, xml_template text, timeout_ms integer,
+                    success_check jsonb, side_effect text, retry_policy text,
+                    idempotency_config jsonb, point_of_no_return boolean)",
+        )
+        .bind(Value::Array(step_rows))
+        .execute(&mut *tx)
+        .await
         .map_err(db)?;
-        for step in &steps {
-            let old_step_id: Uuid = step.try_get("id").map_err(|_| ApiError::server_error())?;
-            let new_step_id = pg_types::new_v7();
-            sqlx::query(
-                "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type,
-                                         method, url_template, content_type, xml_template,
-                                         timeout_ms, success_check, side_effect, retry_policy,
-                                         idempotency_config, point_of_no_return)
-                 VALUES ($1, now(), now(), $2, $3, $4::\"FlowStepType\", $5, $6,
-                         $7::\"ContentType\", $8, $9, $10, $11::\"SideEffect\",
-                         $12::\"RetryPolicy\", $13, $14)",
-            )
-            .bind(new_step_id)
-            .bind(new_flow_id)
-            .bind(
-                step.try_get::<i32, _>("order_index")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<String, _>("type")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Option<String>, _>("method")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Option<String>, _>("url_template")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Option<String>, _>("content_type")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Option<String>, _>("xml_template")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Option<i32>, _>("timeout_ms")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Option<Value>, _>("success_check")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<String, _>("side_effect")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<String, _>("retry_policy")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<Value, _>("idempotency_config")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .bind(
-                step.try_get::<bool, _>("point_of_no_return")
-                    .map_err(|_| ApiError::server_error())?,
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+    }
 
-            let parameters = sqlx::query(
-                "SELECT place::text AS place, key, source::text AS source, selector,
-                        constant_value, crypto_profile_id, transforms
-                   FROM step_parameters WHERE step_id = $1 ORDER BY created_at, id",
-            )
-            .bind(old_step_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-            for parameter in &parameters {
-                let old_profile: Option<Uuid> = parameter
-                    .try_get("crypto_profile_id")
-                    .map_err(|_| ApiError::server_error())?;
-                let new_profile = old_profile.and_then(|id| profile_ids.get(&id).copied());
-                sqlx::query(
-                    "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
-                                                  source, selector, constant_value, crypto_profile_id,
-                                                  transforms)
-                     VALUES ($1, now(), now(), $2, $3::\"StepParameterPlace\", $4,
-                             $5::\"StepParameterSource\", $6, $7, $8, $9)",
-                )
-                .bind(pg_types::new_v7())
-                .bind(new_step_id)
-                .bind(parameter.try_get::<String, _>("place").map_err(|_| ApiError::server_error())?)
-                .bind(parameter.try_get::<String, _>("key").map_err(|_| ApiError::server_error())?)
-                .bind(parameter.try_get::<String, _>("source").map_err(|_| ApiError::server_error())?)
-                .bind(parameter.try_get::<Option<String>, _>("selector").map_err(|_| ApiError::server_error())?)
-                .bind(parameter.try_get::<Option<String>, _>("constant_value").map_err(|_| ApiError::server_error())?)
-                .bind(new_profile)
-                .bind(parameter.try_get::<Value, _>("transforms").map_err(|_| ApiError::server_error())?)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-            }
-            let outputs = sqlx::query(
-                "SELECT name, selector, transforms, store_as::text AS store_as, required
-                   FROM step_outputs WHERE step_id = $1 ORDER BY created_at, id",
-            )
-            .bind(old_step_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-            for output in &outputs {
-                sqlx::query(
-                    "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
-                                               transforms, store_as, required)
-                     VALUES ($1, now(), now(), $2, $3, $4, $5, $6::\"StepOutputStoreAs\", $7)",
-                )
-                .bind(pg_types::new_v7())
-                .bind(new_step_id)
-                .bind(
-                    output
-                        .try_get::<String, _>("name")
-                        .map_err(|_| ApiError::server_error())?,
-                )
-                .bind(
-                    output
-                        .try_get::<Option<String>, _>("selector")
-                        .map_err(|_| ApiError::server_error())?,
-                )
-                .bind(
-                    output
-                        .try_get::<Value, _>("transforms")
-                        .map_err(|_| ApiError::server_error())?,
-                )
-                .bind(
-                    output
-                        .try_get::<String, _>("store_as")
-                        .map_err(|_| ApiError::server_error())?,
-                )
-                .bind(
-                    output
-                        .try_get::<bool, _>("required")
-                        .map_err(|_| ApiError::server_error())?,
-                )
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-            }
-        }
+    let parameters = if old_step_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            "SELECT step_id, place::text AS place, key, source::text AS source, selector,
+                    constant_value, crypto_profile_id, transforms
+               FROM step_parameters WHERE step_id = ANY($1) ORDER BY step_id, created_at, id",
+        )
+        .bind(&old_step_ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?
+    };
+    let mut parameter_rows: Vec<Value> = Vec::with_capacity(parameters.len());
+    for parameter in &parameters {
+        let old_step_id: Uuid = parameter
+            .try_get("step_id")
+            .map_err(|_| ApiError::server_error())?;
+        let Some(new_step_id) = step_ids.get(&old_step_id).copied() else {
+            continue;
+        };
+        let old_profile: Option<Uuid> = parameter
+            .try_get("crypto_profile_id")
+            .map_err(|_| ApiError::server_error())?;
+        let new_profile = old_profile.and_then(|id| profile_ids.get(&id).copied());
+        parameter_rows.push(json!({
+            "id": pg_types::new_v7().to_string(),
+            "step_id": new_step_id.to_string(),
+            "place": parameter.try_get::<String, _>("place").map_err(|_| ApiError::server_error())?,
+            "key": parameter.try_get::<String, _>("key").map_err(|_| ApiError::server_error())?,
+            "source": parameter.try_get::<String, _>("source").map_err(|_| ApiError::server_error())?,
+            "selector": parameter.try_get::<Option<String>, _>("selector").map_err(|_| ApiError::server_error())?,
+            "constant_value": parameter.try_get::<Option<String>, _>("constant_value").map_err(|_| ApiError::server_error())?,
+            "crypto_profile_id": new_profile.map(|id| id.to_string()),
+            "transforms": parameter.try_get::<Value, _>("transforms").map_err(|_| ApiError::server_error())?,
+        }));
+    }
+    if !parameter_rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
+                                          source, selector, constant_value, crypto_profile_id,
+                                          transforms)
+             SELECT x.id::uuid, now(), now(), x.step_id::uuid,
+                    x.place::\"StepParameterPlace\", x.key, x.source::\"StepParameterSource\",
+                    x.selector, x.constant_value, x.crypto_profile_id::uuid,
+                    COALESCE(x.transforms, '[]'::jsonb)
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    id text, step_id text, place text, key text, source text, selector text,
+                    constant_value text, crypto_profile_id text, transforms jsonb)",
+        )
+        .bind(Value::Array(parameter_rows))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+
+    let outputs = if old_step_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            "SELECT step_id, name, selector, transforms, store_as::text AS store_as, required
+               FROM step_outputs WHERE step_id = ANY($1) ORDER BY step_id, created_at, id",
+        )
+        .bind(&old_step_ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?
+    };
+    let mut output_rows: Vec<Value> = Vec::with_capacity(outputs.len());
+    for output in &outputs {
+        let old_step_id: Uuid = output
+            .try_get("step_id")
+            .map_err(|_| ApiError::server_error())?;
+        let Some(new_step_id) = step_ids.get(&old_step_id).copied() else {
+            continue;
+        };
+        output_rows.push(json!({
+            "id": pg_types::new_v7().to_string(),
+            "step_id": new_step_id.to_string(),
+            "name": output.try_get::<String, _>("name").map_err(|_| ApiError::server_error())?,
+            "selector": output.try_get::<Option<String>, _>("selector").map_err(|_| ApiError::server_error())?,
+            "transforms": output.try_get::<Value, _>("transforms").map_err(|_| ApiError::server_error())?,
+            "store_as": output.try_get::<String, _>("store_as").map_err(|_| ApiError::server_error())?,
+            "required": output.try_get::<bool, _>("required").map_err(|_| ApiError::server_error())?,
+        }));
+    }
+    if !output_rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
+                                       transforms, store_as, required)
+             SELECT x.id::uuid, now(), now(), x.step_id::uuid, x.name, x.selector,
+                    COALESCE(x.transforms, '[]'::jsonb), x.store_as::\"StepOutputStoreAs\",
+                    x.required
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    id text, step_id text, name text, selector text, transforms jsonb,
+                    store_as text, required boolean)",
+        )
+        .bind(Value::Array(output_rows))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
     }
 
     sqlx::query(
@@ -1838,11 +1868,60 @@ async fn clone_gateway_version_inner(
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
+    let mut channel_rows: Vec<Value> = Vec::with_capacity(channels.len());
     for channel in &channels {
         let old_profile: Option<Uuid> = channel
             .try_get("crypto_profile_id")
             .map_err(|_| ApiError::server_error())?;
         let new_profile = old_profile.and_then(|id| profile_ids.get(&id).copied());
+        channel_rows.push(json!({
+            "id": pg_types::new_v7().to_string(),
+            "route_id": channel
+                .try_get::<Option<Uuid>, _>("route_id")
+                .map_err(|_| ApiError::server_error())?
+                .map(|id| id.to_string()),
+            "type": channel.try_get::<String, _>("type").map_err(|_| ApiError::server_error())?,
+            "path_token": Uuid::new_v4().simple().to_string(),
+            "crypto_profile_id": new_profile.map(|id| id.to_string()),
+            "verify_method": channel
+                .try_get::<String, _>("verify_method")
+                .map_err(|_| ApiError::server_error())?,
+            "signature_header": channel
+                .try_get::<Option<String>, _>("signature_header")
+                .map_err(|_| ApiError::server_error())?,
+            "timestamp_selector": channel
+                .try_get::<Option<String>, _>("timestamp_selector")
+                .map_err(|_| ApiError::server_error())?,
+            "timestamp_tolerance_sec": channel
+                .try_get::<i32, _>("timestamp_tolerance_sec")
+                .map_err(|_| ApiError::server_error())?,
+            "ip_allowlist": channel
+                .try_get::<Option<Value>, _>("ip_allowlist")
+                .map_err(|_| ApiError::server_error())?,
+            "body_format": channel
+                .try_get::<String, _>("body_format")
+                .map_err(|_| ApiError::server_error())?,
+            "correlation_selector": channel
+                .try_get::<Option<String>, _>("correlation_selector")
+                .map_err(|_| ApiError::server_error())?,
+            "dedupe_key_selector": channel
+                .try_get::<Option<String>, _>("dedupe_key_selector")
+                .map_err(|_| ApiError::server_error())?,
+            "event_map": channel
+                .try_get::<Value, _>("event_map")
+                .map_err(|_| ApiError::server_error())?,
+            "must_inquire": channel
+                .try_get::<bool, _>("must_inquire")
+                .map_err(|_| ApiError::server_error())?,
+            "ack_status": channel
+                .try_get::<i32, _>("ack_status")
+                .map_err(|_| ApiError::server_error())?,
+            "ack_body_template": channel
+                .try_get::<Option<String>, _>("ack_body_template")
+                .map_err(|_| ApiError::server_error())?,
+        }));
+    }
+    if !channel_rows.is_empty() {
         sqlx::query(
             "INSERT INTO confirmation_channels (id, created_at, updated_at, gateway_version_id,
                                                 route_id, type, path_token, crypto_profile_id,
@@ -1851,84 +1930,22 @@ async fn clone_gateway_version_inner(
                                                 ip_allowlist, body_format, correlation_selector,
                                                 dedupe_key_selector, event_map, must_inquire,
                                                 ack_status, ack_body_template)
-             VALUES ($1, now(), now(), $2, $3, $4::\"ConfirmationChannelType\", $5, $6,
-                     $7::\"VerifyMethod\", $8, $9, $10, $11, $12::\"BodyFormat\", $13, $14,
-                     $15, $16, $17, $18)",
+             SELECT x.id::uuid, now(), now(), $1, x.route_id::uuid,
+                    x.type::\"ConfirmationChannelType\", x.path_token,
+                    x.crypto_profile_id::uuid, x.verify_method::\"VerifyMethod\",
+                    x.signature_header, x.timestamp_selector, x.timestamp_tolerance_sec,
+                    x.ip_allowlist, x.body_format::\"BodyFormat\", x.correlation_selector,
+                    x.dedupe_key_selector, x.event_map, x.must_inquire, x.ack_status,
+                    x.ack_body_template
+               FROM jsonb_to_recordset($2::jsonb) AS x(
+                    id text, route_id text, type text, path_token text, crypto_profile_id text,
+                    verify_method text, signature_header text, timestamp_selector text,
+                    timestamp_tolerance_sec integer, ip_allowlist jsonb, body_format text,
+                    correlation_selector text, dedupe_key_selector text, event_map jsonb,
+                    must_inquire boolean, ack_status integer, ack_body_template text)",
         )
-        .bind(pg_types::new_v7())
         .bind(new_id)
-        .bind(
-            channel
-                .try_get::<Option<Uuid>, _>("route_id")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<String, _>("type")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(Uuid::new_v4().simple().to_string())
-        .bind(new_profile)
-        .bind(
-            channel
-                .try_get::<String, _>("verify_method")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Option<String>, _>("signature_header")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Option<String>, _>("timestamp_selector")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<i32, _>("timestamp_tolerance_sec")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Option<Value>, _>("ip_allowlist")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<String, _>("body_format")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Option<String>, _>("correlation_selector")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Option<String>, _>("dedupe_key_selector")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Value, _>("event_map")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<bool, _>("must_inquire")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<i32, _>("ack_status")
-                .map_err(|_| ApiError::server_error())?,
-        )
-        .bind(
-            channel
-                .try_get::<Option<String>, _>("ack_body_template")
-                .map_err(|_| ApiError::server_error())?,
-        )
+        .bind(Value::Array(channel_rows))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -2512,7 +2529,7 @@ async fn put_settings_inner(
 
 json_handler!(put_settings, put_settings_inner);
 
-async fn put_crypto_profiles_inner(
+pub(crate) async fn put_crypto_profiles_inner(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
@@ -2556,38 +2573,56 @@ async fn put_crypto_profiles_inner(
         .execute(&state.pools.main)
         .await
         .map_err(db)?;
-    let mut created = Vec::with_capacity(parsed.len());
-    for profile in &parsed {
-        let id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
-                                          purpose, algorithm, secret_key_ref, secret_key_encoding,
-                                          canonicalization_mode, template_string, included_fields,
-                                          excluded_fields, output_encoding)
-             VALUES ($1, now(), now(), $2, $3, $4::\"CryptoPurpose\", $5::\"CryptoAlgorithm\",
-                     $6, $7::\"SecretKeyEncoding\", $8::\"CanonicalizationMode\", $9, $10, $11,
-                     $12::\"OutputEncoding\")",
-        )
-        .bind(id)
-        .bind(vid)
-        .bind(profile["name"].as_str().unwrap_or_default())
-        .bind(profile["purpose"].as_str().unwrap_or_default())
-        .bind(profile["algorithm"].as_str().unwrap_or_default())
-        .bind(profile["secretKeyRef"].as_str())
-        .bind(profile["secretKeyEncoding"].as_str().unwrap_or("UTF8"))
-        .bind(profile["canonicalizationMode"].as_str().unwrap_or_default())
-        .bind(profile["templateString"].as_str())
-        .bind(profile["includedFields"].clone())
-        .bind(profile["excludedFields"].clone())
-        .bind(profile["outputEncoding"].as_str().unwrap_or("HEX_LOWER"))
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
-        created.push(json!({
-            "id": id.to_string(),
-            "name": profile["name"].clone(),
-        }));
-    }
+    // One statement for the whole replace, with the ids generated in request order so the
+    // response keeps its `{id, name}` pairs.
+    let created: Vec<(String, Value)> = parsed
+        .iter()
+        .map(|profile| (pg_types::new_v7().to_string(), profile["name"].clone()))
+        .collect();
+    let rows: Vec<Value> = parsed
+        .iter()
+        .zip(created.iter())
+        .map(|(profile, (id, _))| {
+            json!({
+                "id": id,
+                "name": profile["name"].clone(),
+                "purpose": profile["purpose"].clone(),
+                "algorithm": profile["algorithm"].clone(),
+                "secret_key_ref": profile["secretKeyRef"].clone(),
+                "secret_key_encoding": profile["secretKeyEncoding"].clone(),
+                "canonicalization_mode": profile["canonicalizationMode"].clone(),
+                "template_string": profile["templateString"].clone(),
+                "included_fields": profile["includedFields"].clone(),
+                "excluded_fields": profile["excludedFields"].clone(),
+                "output_encoding": profile["outputEncoding"].clone(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO crypto_profiles (id, created_at, updated_at, gateway_version_id, name,
+                                      purpose, algorithm, secret_key_ref, secret_key_encoding,
+                                      canonicalization_mode, template_string, included_fields,
+                                      excluded_fields, output_encoding)
+         SELECT x.id::uuid, now(), now(), $1, x.name, x.purpose::\"CryptoPurpose\",
+                x.algorithm::\"CryptoAlgorithm\", x.secret_key_ref,
+                x.secret_key_encoding::\"SecretKeyEncoding\",
+                x.canonicalization_mode::\"CanonicalizationMode\", x.template_string,
+                COALESCE(x.included_fields, '[]'::jsonb), COALESCE(x.excluded_fields, '[]'::jsonb),
+                x.output_encoding::\"OutputEncoding\"
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, name text, purpose text, algorithm text, secret_key_ref text,
+                secret_key_encoding text, canonicalization_mode text, template_string text,
+                included_fields jsonb, excluded_fields jsonb, output_encoding text)",
+    )
+    .bind(vid)
+    .bind(Value::Array(rows))
+    .execute(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let created: Vec<Value> = created
+        .into_iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
     Ok(common::json_ok(&json!({ "profiles": created })))
 }
 
@@ -2951,7 +2986,7 @@ fn validate_flow_transforms(flows: &[FlowInput]) -> Result<(), ApiError> {
     .with_details(Value::Array(details)))
 }
 
-async fn put_flows_inner(
+pub(crate) async fn put_flows_inner(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
@@ -2967,99 +3002,134 @@ async fn put_flows_inner(
         .execute(&state.pools.main)
         .await
         .map_err(db)?;
+    // Every row is built first (ids in request order), then each table is written once: a fully
+    // authored version used to cost one insert per flow, step, parameter and output.
     let mut created = Vec::with_capacity(flows.len());
+    let mut flow_rows: Vec<Value> = Vec::with_capacity(flows.len());
+    let mut step_rows: Vec<Value> = Vec::new();
+    let mut parameter_rows: Vec<Value> = Vec::new();
+    let mut output_rows: Vec<Value> = Vec::new();
     for flow in &flows {
-        let flow_id = pg_types::new_v7();
-        let row = sqlx::query(
-            "INSERT INTO flows (id, created_at, updated_at, gateway_version_id, rail_id, sub_mode, phase)
-             VALUES ($1, now(), now(), $2, $3::uuid, $4, $5::\"FlowPhase\")
-             RETURNING id, phase::text AS phase",
-        )
-        .bind(flow_id)
-        .bind(vid)
-        .bind(flow.rail_id.as_deref())
-        .bind(flow.sub_mode.as_deref())
-        .bind(flow.phase.as_str())
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(db)?;
+        let flow_id = pg_types::new_v7().to_string();
+        flow_rows.push(json!({
+            "id": flow_id,
+            "rail_id": flow.rail_id.clone(),
+            "sub_mode": flow.sub_mode.clone(),
+            "phase": flow.phase.clone(),
+        }));
+        created.push(json!({ "id": flow_id, "phase": flow.phase }));
         for (index, step) in flow.steps.iter().enumerate() {
-            let step_id = pg_types::new_v7();
-            sqlx::query(
-                "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type,
-                                         method, url_template, content_type, side_effect,
-                                         retry_policy, point_of_no_return, idempotency_config,
-                                         timeout_ms)
-                 VALUES ($1, now(), now(), $2, $3, $4::\"FlowStepType\", $5, $6,
-                         $7::\"ContentType\", $8::\"SideEffect\", $9::\"RetryPolicy\", $10, $11, $12)",
-            )
-            .bind(step_id)
-            .bind(flow_id)
-            .bind(i32::try_from(index).unwrap_or(0))
-            .bind(step.step_type.as_str())
-            .bind(step.method.as_deref())
-            .bind(step.url_template.as_deref())
-            .bind(content_type_enum(step.content_type.as_deref()))
-            .bind(step.side_effect.as_str())
-            .bind(step.retry_policy.as_str())
-            .bind(step.point_of_no_return)
-            .bind(step.idempotency_config.clone())
-            .bind(step.timeout_ms)
-            .execute(&state.pools.main)
-            .await
-            .map_err(db)?;
+            let step_id = pg_types::new_v7().to_string();
+            step_rows.push(json!({
+                "id": step_id,
+                "flow_id": flow_id,
+                "order_index": i32::try_from(index).unwrap_or(0),
+                "type": step.step_type.clone(),
+                "method": step.method.clone(),
+                "url_template": step.url_template.clone(),
+                "content_type": content_type_enum(step.content_type.as_deref()),
+                "side_effect": step.side_effect.clone(),
+                "retry_policy": step.retry_policy.clone(),
+                "point_of_no_return": step.point_of_no_return,
+                "idempotency_config": step.idempotency_config.clone(),
+                "timeout_ms": step.timeout_ms,
+            }));
             for parameter in &step.parameters {
-                let transforms = transforms_json(&parameter.transforms);
-                sqlx::query(
-                    "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
-                                                  source, selector, constant_value,
-                                                  crypto_profile_id, transforms)
-                     VALUES ($1, now(), now(), $2, $3::\"StepParameterPlace\", $4,
-                             $5::\"StepParameterSource\", $6, $7, $8::uuid, $9)",
-                )
-                .bind(pg_types::new_v7())
-                .bind(step_id)
-                .bind(parameter.place.as_str())
-                .bind(parameter.key.as_str())
-                .bind(parameter.source.as_str())
-                .bind(parameter.selector.as_deref())
-                .bind(parameter.constant_value.as_deref())
-                .bind(parameter.crypto_profile_id.as_deref())
-                .bind(transforms)
-                .execute(&state.pools.main)
-                .await
-                .map_err(db)?;
+                parameter_rows.push(json!({
+                    "id": pg_types::new_v7().to_string(),
+                    "step_id": step_id,
+                    "place": parameter.place.clone(),
+                    "key": parameter.key.clone(),
+                    "source": parameter.source.clone(),
+                    "selector": parameter.selector.clone(),
+                    "constant_value": parameter.constant_value.clone(),
+                    "crypto_profile_id": parameter.crypto_profile_id.clone(),
+                    "transforms": transforms_json(&parameter.transforms),
+                }));
             }
             for output in &step.outputs {
-                let transforms = transforms_json(&output.transforms);
-                sqlx::query(
-                    "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
-                                               transforms, store_as, required)
-                     VALUES ($1, now(), now(), $2, $3, $4, $5, $6::\"StepOutputStoreAs\", $7)",
-                )
-                .bind(pg_types::new_v7())
-                .bind(step_id)
-                .bind(output.name.as_str())
-                .bind(output.selector.as_deref())
-                .bind(transforms)
-                .bind(output.store_as.as_str())
-                .bind(output.required)
-                .execute(&state.pools.main)
-                .await
-                .map_err(db)?;
+                output_rows.push(json!({
+                    "id": pg_types::new_v7().to_string(),
+                    "step_id": step_id,
+                    "name": output.name.clone(),
+                    "selector": output.selector.clone(),
+                    "transforms": transforms_json(&output.transforms),
+                    "store_as": output.store_as.clone(),
+                    "required": output.required,
+                }));
             }
         }
-        created.push(json!({
-            "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
-            "phase": row.try_get::<String, _>("phase").map_err(|_| ApiError::server_error())?,
-        }));
+    }
+    sqlx::query(
+        "INSERT INTO flows (id, created_at, updated_at, gateway_version_id, rail_id, sub_mode, phase)
+         SELECT x.id::uuid, now(), now(), $1, x.rail_id::uuid, x.sub_mode, x.phase::\"FlowPhase\"
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, rail_id text, sub_mode text, phase text)",
+    )
+    .bind(vid)
+    .bind(Value::Array(flow_rows))
+    .execute(&state.pools.main)
+    .await
+    .map_err(db)?;
+    if !step_rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type, method,
+                                     url_template, content_type, side_effect, retry_policy,
+                                     point_of_no_return, idempotency_config, timeout_ms)
+             SELECT x.id::uuid, now(), now(), x.flow_id::uuid, x.order_index,
+                    x.type::\"FlowStepType\", x.method, x.url_template,
+                    x.content_type::\"ContentType\", x.side_effect::\"SideEffect\",
+                    x.retry_policy::\"RetryPolicy\", x.point_of_no_return,
+                    COALESCE(x.idempotency_config, '{}'::jsonb), x.timeout_ms
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    id text, flow_id text, order_index integer, type text, method text,
+                    url_template text, content_type text, side_effect text, retry_policy text,
+                    point_of_no_return boolean, idempotency_config jsonb, timeout_ms integer)",
+        )
+        .bind(Value::Array(step_rows))
+        .execute(&state.pools.main)
+        .await
+        .map_err(db)?;
+    }
+    if !parameter_rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key, source,
+                                          selector, constant_value, crypto_profile_id, transforms)
+             SELECT x.id::uuid, now(), now(), x.step_id::uuid,
+                    x.place::\"StepParameterPlace\", x.key, x.source::\"StepParameterSource\",
+                    x.selector, x.constant_value, x.crypto_profile_id::uuid,
+                    COALESCE(x.transforms, '[]'::jsonb)
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    id text, step_id text, place text, key text, source text, selector text,
+                    constant_value text, crypto_profile_id text, transforms jsonb)",
+        )
+        .bind(Value::Array(parameter_rows))
+        .execute(&state.pools.main)
+        .await
+        .map_err(db)?;
+    }
+    if !output_rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
+                                       transforms, store_as, required)
+             SELECT x.id::uuid, now(), now(), x.step_id::uuid, x.name, x.selector,
+                    COALESCE(x.transforms, '[]'::jsonb), x.store_as::\"StepOutputStoreAs\",
+                    x.required
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    id text, step_id text, name text, selector text, transforms jsonb,
+                    store_as text, required boolean)",
+        )
+        .bind(Value::Array(output_rows))
+        .execute(&state.pools.main)
+        .await
+        .map_err(db)?;
     }
     Ok(common::json_ok(&json!({ "flows": created })))
 }
 
 json_handler!(put_flows, put_flows_inner);
 
-async fn put_channels_inner(
+pub(crate) async fn put_channels_inner(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
@@ -3137,51 +3207,73 @@ async fn put_channels_inner(
         .execute(&state.pools.main)
         .await
         .map_err(db)?;
-    let mut created = Vec::with_capacity(parsed.len());
-    for channel in &parsed {
-        let id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO confirmation_channels (id, created_at, updated_at, gateway_version_id,
-                                                route_id, type, path_token, verify_method,
-                                                signature_header, timestamp_tolerance_sec,
-                                                ip_allowlist, body_format, correlation_selector,
-                                                dedupe_key_selector, must_inquire, ack_status,
-                                                ack_body_template, event_map)
-             VALUES ($1, now(), now(), $2, $3::uuid, $4::\"ConfirmationChannelType\", $5,
-                     $6::\"VerifyMethod\", $7, $8, $9, $10::\"BodyFormat\", $11, $12, $13, $14,
-                     $15, '{}'::jsonb)",
-        )
-        .bind(id)
-        .bind(vid)
-        .bind(channel["routeId"].as_str())
-        .bind(channel["type"].as_str().unwrap_or_default())
-        .bind(channel["pathToken"].as_str().unwrap_or_default())
-        .bind(channel["verifyMethod"].as_str().unwrap_or_default())
-        .bind(channel["signatureHeader"].as_str())
-        .bind(
-            i32::try_from(channel["timestampToleranceSec"].as_i64().unwrap_or(300)).unwrap_or(300),
-        )
-        .bind(channel["ipAllowlist"].clone())
-        .bind(channel["bodyFormat"].as_str().unwrap_or("JSON"))
-        .bind(channel["correlationSelector"].as_str())
-        .bind(channel["dedupeKeySelector"].as_str())
-        .bind(channel["mustInquire"].as_bool().unwrap_or(false))
-        .bind(i32::try_from(channel["ackStatus"].as_i64().unwrap_or(200)).unwrap_or(200))
-        .bind(channel["ackBodyTemplate"].as_str())
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
-        created.push(json!({
-            "id": id.to_string(),
-            "pathToken": channel["pathToken"].clone(),
-        }));
-    }
+    // One statement for the whole replace (one insert per channel before): the rows travel as
+    // JSON, the ids are generated in request order, and the return value keeps id + pathToken.
+    let created: Vec<(String, String)> = parsed
+        .iter()
+        .map(|channel| {
+            (
+                pg_types::new_v7().to_string(),
+                channel["pathToken"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    // `jsonb_to_recordset` maps keys literally, so the rows are rebuilt with the column names.
+    let rows: Vec<Value> = parsed
+        .iter()
+        .zip(created.iter())
+        .map(|(channel, (id, _))| {
+            json!({
+                "id": id,
+                "route_id": channel["routeId"].clone(),
+                "type": channel["type"].clone(),
+                "path_token": channel["pathToken"].clone(),
+                "verify_method": channel["verifyMethod"].clone(),
+                "signature_header": channel["signatureHeader"].clone(),
+                "timestamp_tolerance_sec": channel["timestampToleranceSec"].clone(),
+                "ip_allowlist": channel["ipAllowlist"].clone(),
+                "body_format": channel["bodyFormat"].clone(),
+                "correlation_selector": channel["correlationSelector"].clone(),
+                "dedupe_key_selector": channel["dedupeKeySelector"].clone(),
+                "must_inquire": channel["mustInquire"].clone(),
+                "ack_status": channel["ackStatus"].clone(),
+                "ack_body_template": channel["ackBodyTemplate"].clone(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO confirmation_channels
+             (id, created_at, updated_at, gateway_version_id, route_id, type, path_token,
+              verify_method, signature_header, timestamp_tolerance_sec, ip_allowlist, body_format,
+              correlation_selector, dedupe_key_selector, must_inquire, ack_status,
+              ack_body_template, event_map)
+         SELECT x.id::uuid, now(), now(), $1, x.route_id::uuid,
+                x.type::\"ConfirmationChannelType\", x.path_token,
+                x.verify_method::\"VerifyMethod\", x.signature_header,
+                x.timestamp_tolerance_sec, COALESCE(x.ip_allowlist, '[]'::jsonb),
+                x.body_format::\"BodyFormat\", x.correlation_selector, x.dedupe_key_selector,
+                x.must_inquire, x.ack_status, x.ack_body_template, '{}'::jsonb
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, route_id text, type text, path_token text, verify_method text,
+                signature_header text, timestamp_tolerance_sec integer, ip_allowlist jsonb,
+                body_format text, correlation_selector text, dedupe_key_selector text,
+                must_inquire boolean, ack_status integer, ack_body_template text)",
+    )
+    .bind(vid)
+    .bind(Value::Array(rows))
+    .execute(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let created: Vec<Value> = created
+        .into_iter()
+        .map(|(id, path_token)| json!({ "id": id, "pathToken": path_token }))
+        .collect();
     Ok(common::json_ok(&json!({ "channels": created })))
 }
 
 json_handler!(put_channels, put_channels_inner);
 
-async fn put_status_rules_inner(
+pub(crate) async fn put_status_rules_inner(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
@@ -3250,37 +3342,52 @@ async fn put_status_rules_inner(
         .execute(&state.pools.main)
         .await
         .map_err(db)?;
-    let mut created = Vec::with_capacity(parsed.len());
-    for (index, rule) in parsed.iter().enumerate() {
-        let id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO status_rules (id, created_at, updated_at, gateway_version_id, phase,
-                                       order_index, selector, op, value_json, canonical_status,
-                                       canonical_substatus, canonical_error)
-             VALUES ($1, now(), now(), $2, $3, $4, $5, $6::\"StatusRuleOp\", $7,
-                     $8::\"CanonicalStatus\", $9, $10)",
-        )
-        .bind(id)
-        .bind(vid)
-        .bind(rule.phase.as_str())
-        .bind(i32::try_from(index).unwrap_or(0))
-        .bind(rule.selector.as_str())
-        .bind(rule.op.as_str())
-        .bind(js_object(&rule.value))
-        .bind(rule.canonical_status.as_str())
-        .bind(rule.canonical_substatus.as_deref())
-        .bind(rule.canonical_error.as_deref())
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
-        created.push(json!({ "id": id.to_string() }));
-    }
+    // One statement for the whole replace; the order index is the request order.
+    let created: Vec<String> = parsed
+        .iter()
+        .map(|_| pg_types::new_v7().to_string())
+        .collect();
+    let rows: Vec<Value> = parsed
+        .iter()
+        .zip(created.iter())
+        .enumerate()
+        .map(|(index, (rule, id))| {
+            json!({
+                "id": id,
+                "phase": rule.phase.clone(),
+                "order_index": i32::try_from(index).unwrap_or(0),
+                "selector": rule.selector.clone(),
+                "op": rule.op.clone(),
+                "value_json": js_object(&rule.value),
+                "canonical_status": rule.canonical_status.clone(),
+                "canonical_substatus": rule.canonical_substatus.clone(),
+                "canonical_error": rule.canonical_error.clone(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO status_rules (id, created_at, updated_at, gateway_version_id, phase,
+                                   order_index, selector, op, value_json, canonical_status,
+                                   canonical_substatus, canonical_error)
+         SELECT x.id::uuid, now(), now(), $1, x.phase, x.order_index, x.selector,
+                x.op::\"StatusRuleOp\", x.value_json, x.canonical_status::\"CanonicalStatus\",
+                x.canonical_substatus, x.canonical_error
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, phase text, order_index integer, selector text, op text, value_json jsonb,
+                canonical_status text, canonical_substatus text, canonical_error text)",
+    )
+    .bind(vid)
+    .bind(Value::Array(rows))
+    .execute(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let created: Vec<Value> = created.into_iter().map(|id| json!({ "id": id })).collect();
     Ok(common::json_ok(&json!({ "rules": created })))
 }
 
 json_handler!(put_status_rules, put_status_rules_inner);
 
-async fn put_error_maps_inner(
+pub(crate) async fn put_error_maps_inner(
     state: &AppState,
     request: &HttpRequest,
     _principal: Option<&Principal>,
@@ -3339,33 +3446,49 @@ async fn put_error_maps_inner(
         .execute(&state.pools.main)
         .await
         .map_err(db)?;
-    let mut created = Vec::with_capacity(parsed.len());
-    for entry in &parsed {
-        let id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO error_maps (id, created_at, updated_at, gateway_version_id, gateway_code,
-                                     canonical_error, classification, retryable,
-                                     counts_toward_lockout, counts_toward_breaker,
-                                     customer_message_ar, customer_message_en, operator_hint)
-             VALUES ($1, now(), now(), $2, $3, $4, $5::\"ErrorClassification\", $6, $7, $8, $9,
-                     $10, $11)",
-        )
-        .bind(id)
-        .bind(vid)
-        .bind(entry.gateway_code.as_str())
-        .bind(entry.canonical_error.as_str())
-        .bind(entry.classification.as_str())
-        .bind(entry.retryable)
-        .bind(entry.counts_toward_lockout)
-        .bind(entry.counts_toward_breaker)
-        .bind(entry.customer_message_ar.as_deref())
-        .bind(entry.customer_message_en.as_deref())
-        .bind(entry.operator_hint.as_deref())
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
-        created.push(json!({ "id": id.to_string() }));
-    }
+    // One statement for the whole replace, with the ids generated in request order.
+    let created: Vec<String> = parsed
+        .iter()
+        .map(|_| pg_types::new_v7().to_string())
+        .collect();
+    let rows: Vec<Value> = parsed
+        .iter()
+        .zip(created.iter())
+        .map(|(entry, id)| {
+            json!({
+                "id": id,
+                "gateway_code": entry.gateway_code.clone(),
+                "canonical_error": entry.canonical_error.clone(),
+                "classification": entry.classification.clone(),
+                "retryable": entry.retryable,
+                "counts_toward_lockout": entry.counts_toward_lockout,
+                "counts_toward_breaker": entry.counts_toward_breaker,
+                "customer_message_ar": entry.customer_message_ar.clone(),
+                "customer_message_en": entry.customer_message_en.clone(),
+                "operator_hint": entry.operator_hint.clone(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO error_maps (id, created_at, updated_at, gateway_version_id, gateway_code,
+                                 canonical_error, classification, retryable,
+                                 counts_toward_lockout, counts_toward_breaker,
+                                 customer_message_ar, customer_message_en, operator_hint)
+         SELECT x.id::uuid, now(), now(), $1, x.gateway_code, x.canonical_error,
+                x.classification::\"ErrorClassification\", x.retryable,
+                x.counts_toward_lockout, x.counts_toward_breaker, x.customer_message_ar,
+                x.customer_message_en, x.operator_hint
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, gateway_code text, canonical_error text, classification text,
+                retryable boolean, counts_toward_lockout boolean, counts_toward_breaker boolean,
+                customer_message_ar text, customer_message_en text, operator_hint text)",
+    )
+    .bind(vid)
+    .bind(Value::Array(rows))
+    .execute(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let created: Vec<Value> = created.into_iter().map(|id| json!({ "id": id })).collect();
     Ok(common::json_ok(&json!({ "maps": created })))
 }
 
@@ -5568,7 +5691,7 @@ async fn release_storage_lock(
 
 json_handler!(patch_rail, patch_rail_inner);
 
-async fn put_rail_fields_inner(
+pub(crate) async fn put_rail_fields_inner(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
@@ -5672,42 +5795,63 @@ async fn put_rail_fields_inner(
         .execute(&state.pools.main)
         .await
         .map_err(db)?;
-    let mut created = Vec::with_capacity(parsed.len());
-    for field in &parsed {
-        let field_id = pg_types::new_v7();
-        sqlx::query(
-            "INSERT INTO rail_fields (id, created_at, updated_at, rail_id, key, type, checksum,
-                                      label_ar, label_en, placeholder_ar, placeholder_en, regex,
-                                      min_length, max_length, min_val, max_val, options_json,
-                                      required, order_index, sensitivity, normalizer)
-             VALUES ($1, now(), now(), $2, $3, $4::\"RailFieldType\", $5::\"ChecksumType\", $6, $7,
-                     $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                     $18::\"RailFieldSensitivity\", $19)",
-        )
-        .bind(field_id)
-        .bind(id)
-        .bind(field.key.as_str())
-        .bind(field.field_type.as_str())
-        .bind(field.checksum.as_str())
-        .bind(field.label_ar.as_str())
-        .bind(field.label_en.as_str())
-        .bind(field.placeholder_ar.as_deref())
-        .bind(field.placeholder_en.as_deref())
-        .bind(field.regex.as_deref())
-        .bind(field.min_length)
-        .bind(field.max_length)
-        .bind(field.min_val)
-        .bind(field.max_val)
-        .bind(field.options_json.as_ref())
-        .bind(field.required)
-        .bind(field.order_index)
-        .bind(field.sensitivity.as_str())
-        .bind(field.normalizer.as_ref())
-        .execute(&state.pools.main)
-        .await
-        .map_err(db)?;
-        created.push(json!({ "id": field_id.to_string(), "key": field.key.clone() }));
-    }
+    // One statement for the whole replace (one insert per field before); ids are generated in
+    // request order so the `{id, key}` response is unchanged.
+    let created: Vec<(String, String)> = parsed
+        .iter()
+        .map(|field| (pg_types::new_v7().to_string(), field.key.clone()))
+        .collect();
+    let rows: Vec<Value> = parsed
+        .iter()
+        .zip(created.iter())
+        .map(|(field, (field_id, _))| {
+            json!({
+                "id": field_id,
+                "key": field.key.clone(),
+                "type": field.field_type.clone(),
+                "checksum": field.checksum.clone(),
+                "label_ar": field.label_ar.clone(),
+                "label_en": field.label_en.clone(),
+                "placeholder_ar": field.placeholder_ar.clone(),
+                "placeholder_en": field.placeholder_en.clone(),
+                "regex": field.regex.clone(),
+                "min_length": field.min_length,
+                "max_length": field.max_length,
+                "min_val": field.min_val,
+                "max_val": field.max_val,
+                "options_json": field.options_json.clone(),
+                "required": field.required,
+                "order_index": field.order_index,
+                "sensitivity": field.sensitivity.clone(),
+                "normalizer": field.normalizer.clone(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO rail_fields (id, created_at, updated_at, rail_id, key, type, checksum,
+                                  label_ar, label_en, placeholder_ar, placeholder_en, regex,
+                                  min_length, max_length, min_val, max_val, options_json,
+                                  required, order_index, sensitivity, normalizer)
+         SELECT x.id::uuid, now(), now(), $1, x.key, x.type::\"RailFieldType\",
+                x.checksum::\"ChecksumType\", x.label_ar, x.label_en, x.placeholder_ar,
+                x.placeholder_en, x.regex, x.min_length, x.max_length, x.min_val, x.max_val,
+                x.options_json, x.required, x.order_index,
+                x.sensitivity::\"RailFieldSensitivity\", x.normalizer
+           FROM jsonb_to_recordset($2::jsonb) AS x(
+                id text, key text, type text, checksum text, label_ar text, label_en text,
+                placeholder_ar text, placeholder_en text, regex text, min_length integer,
+                max_length integer, min_val numeric, max_val numeric, options_json jsonb,
+                required boolean, order_index integer, sensitivity text, normalizer jsonb)",
+    )
+    .bind(id)
+    .bind(Value::Array(rows))
+    .execute(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let created: Vec<Value> = created
+        .into_iter()
+        .map(|(field_id, key)| json!({ "id": field_id, "key": key }))
+        .collect();
     let actor = AuditActor::from_request(principal, request)?;
     let mut connection = state.pools.main.acquire().await.map_err(db)?;
     let keys: Vec<Value> = parsed

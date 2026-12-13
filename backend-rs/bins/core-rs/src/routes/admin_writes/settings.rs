@@ -773,10 +773,33 @@ fn vault() -> Vault<EnvironmentKeyResolver> {
     Vault::new(EnvironmentKeyResolver::from_process_env())
 }
 
+/// The sealer for a settings write: the state's master key plus the process-level Vault v2
+/// settings, so a save seals exactly like the other write paths (and works under the test key).
+pub(crate) fn settings_vault(state: &AppState) -> Vault<EnvironmentKeyResolver> {
+    let mut env = std::collections::BTreeMap::new();
+    for key in [
+        pg_crypto::VAULT_V2_WRITE_ENABLED_ENV,
+        pg_crypto::VAULT_V2_ACTIVE_VERSIONS_ENV,
+        pg_crypto::VAULT_V2_BOUND_AAD_ENABLED_ENV,
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            env.insert(key.to_owned(), value);
+        }
+    }
+    if let Some(key) = state.config.master_key.clone() {
+        env.insert("KMS_MASTER_KEY".to_owned(), key);
+    }
+    if let Ok(value) = std::env::var("KMS_KEYS_JSON") {
+        env.insert("KMS_KEYS_JSON".to_owned(), value);
+    }
+    Vault::new(EnvironmentKeyResolver::from_map(env))
+}
+
 /// `persistSettingSecrets`: inherit the previous version's ciphertext, apply clears and seal new
 /// values. The secrets table is write-only; the ciphertext never leaves the database.
-async fn persist_setting_secrets(
+pub(crate) async fn persist_setting_secrets(
     connection: &mut PgConnection,
+    sealer: &Vault<EnvironmentKeyResolver>,
     key: &str,
     scope: &str,
     version: i32,
@@ -784,6 +807,9 @@ async fn persist_setting_secrets(
     extracted: &ExtractedSecrets,
 ) -> Result<(), ApiError> {
     let now = Utc::now().naive_utc();
+    // The carried-over fields and the newly sealed ones are written with one statement each
+    // (a settings version can carry several secret fields).
+    let mut carried: Vec<Value> = Vec::new();
     if let Some(previous_version) = previous_version {
         let rows = sqlx::query(
             "SELECT field, ciphertext FROM platform_setting_secrets
@@ -801,46 +827,59 @@ async fn persist_setting_secrets(
             if extracted.clear.contains(&field) || extracted.set.contains_key(&field) {
                 continue;
             }
-            sqlx::query(
-                "INSERT INTO platform_setting_secrets
-                   (id, created_at, updated_at, key, scope, version, field, ciphertext)
-                 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8)",
-            )
-            .bind(Uuid::now_v7())
-            .bind(now)
-            .bind(now)
-            .bind(key)
-            .bind(scope)
-            .bind(version)
-            .bind(&field)
-            .bind(&ciphertext)
-            .execute(&mut *connection)
-            .await
-            .map_err(database_error)?;
+            carried.push(json!({
+                "id": Uuid::now_v7().to_string(),
+                "field": field,
+                "ciphertext": ciphertext,
+            }));
         }
     }
+    if !carried.is_empty() {
+        sqlx::query(
+            "INSERT INTO platform_setting_secrets
+               (id, created_at, updated_at, key, scope, version, field, ciphertext)
+             SELECT x.id::uuid, $1, $1, $2, $3, $4, x.field, x.ciphertext
+               FROM jsonb_to_recordset($5::jsonb) AS x(
+                    id text, field text, ciphertext text)",
+        )
+        .bind(now)
+        .bind(key)
+        .bind(scope)
+        .bind(version)
+        .bind(Value::Array(carried))
+        .execute(&mut *connection)
+        .await
+        .map_err(database_error)?;
+    }
+    let mut sealed: Vec<Value> = Vec::with_capacity(extracted.set.len());
     for (field, plaintext) in &extracted.set {
-        let ciphertext = vault()
+        let ciphertext = sealer
             .encrypt_secret(plaintext, SETTING_SECRET_KEY_ID)
             .map_err(|error| {
                 tracing::error!(error = %error, "platform-setting secret could not be sealed");
                 ApiError::server_error()
             })?;
+        sealed.push(json!({
+            "id": Uuid::now_v7().to_string(),
+            "field": field,
+            "ciphertext": ciphertext,
+        }));
+    }
+    if !sealed.is_empty() {
         sqlx::query(
             "INSERT INTO platform_setting_secrets
                (id, created_at, updated_at, key, scope, version, field, ciphertext)
-             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8)
+             SELECT x.id::uuid, $1, $1, $2, $3, $4, x.field, x.ciphertext
+               FROM jsonb_to_recordset($5::jsonb) AS x(
+                    id text, field text, ciphertext text)
              ON CONFLICT (key, scope, version, field) DO UPDATE SET ciphertext = EXCLUDED.ciphertext,
                                                                    updated_at = EXCLUDED.updated_at",
         )
-        .bind(Uuid::now_v7())
-        .bind(now)
         .bind(now)
         .bind(key)
         .bind(scope)
         .bind(version)
-        .bind(field)
-        .bind(&ciphertext)
+        .bind(Value::Array(sealed))
         .execute(&mut *connection)
         .await
         .map_err(database_error)?;
@@ -1084,47 +1123,78 @@ pub fn put_settings<'a>(
     })
 }
 
-async fn settings_transaction(
+pub(crate) async fn settings_transaction(
     state: &AppState,
     parsed: &PutSettingsBody,
 ) -> Result<Vec<(String, i32)>, ApiError> {
     let now = Utc::now();
+    let sealer = settings_vault(state);
     let mut tx = state.pools.main.begin().await.map_err(database_error)?;
-    let mut written = Vec::with_capacity(parsed.settings.len());
-    for entry in &parsed.settings {
-        let latest: Option<i32> = sqlx::query_scalar(
-            "SELECT version FROM platform_settings
-              WHERE key = $1 AND scope = 'PLATFORM'
-              ORDER BY version DESC LIMIT 1",
+    // One query for every key's latest version, one insert for the whole batch (a settings save
+    // can carry many keys), then the per-key secret carry-over.
+    let keys: Vec<String> = parsed
+        .settings
+        .iter()
+        .map(|entry| entry.key.clone())
+        .collect();
+    let latest_versions: std::collections::HashMap<String, i32> = if keys.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        sqlx::query_as::<_, (String, i32)>(
+            "SELECT key, max(version) FROM platform_settings
+              WHERE key = ANY($1) AND scope = 'PLATFORM'
+              GROUP BY key",
         )
-        .bind(&entry.key)
-        .fetch_optional(&mut *tx)
+        .bind(&keys)
+        .fetch_all(&mut *tx)
         .await
-        .map_err(database_error)?;
+        .map_err(database_error)?
+        .into_iter()
+        .collect()
+    };
+    let mut written = Vec::with_capacity(parsed.settings.len());
+    let mut rows: Vec<Value> = Vec::with_capacity(parsed.settings.len());
+    let mut extracted_by_key: Vec<(String, i32, Option<i32>, ExtractedSecrets)> =
+        Vec::with_capacity(parsed.settings.len());
+    for entry in &parsed.settings {
+        let latest = latest_versions.get(&entry.key).copied();
         let version = latest.unwrap_or(0) + 1;
         let effective_from = match &entry.effective_from {
             None => now.naive_utc(),
             Some(raw) => parse_js_date(raw).ok_or_else(ApiError::server_error)?,
         };
         let extracted = extract_setting_secrets(&entry.key, &entry.value_json);
+        rows.push(json!({
+            "id": Uuid::now_v7().to_string(),
+            "key": entry.key,
+            "value_json": Value::Object(extracted.value_json.clone()),
+            "version": version,
+            "effective_from": effective_from,
+        }));
+        written.push((entry.key.clone(), version));
+        extracted_by_key.push((entry.key.clone(), version, latest, extracted));
+    }
+    if !rows.is_empty() {
         sqlx::query(
             "INSERT INTO platform_settings
                (id, created_at, updated_at, key, scope, value_json, version, source, effective_from)
-             VALUES ($1::uuid, $2, $3, $4, 'PLATFORM', $5::jsonb, $6, 'ADMIN', $7)",
+             SELECT x.id::uuid, $1, $1, x.key, 'PLATFORM', x.value_json, x.version, 'ADMIN',
+                    x.effective_from
+               FROM jsonb_to_recordset($2::jsonb) AS x(
+                    id text, key text, value_json jsonb, version integer,
+                    effective_from timestamp)",
         )
-        .bind(Uuid::now_v7())
         .bind(now.naive_utc())
-        .bind(now.naive_utc())
-        .bind(&entry.key)
-        .bind(Value::Object(extracted.value_json.clone()))
-        .bind(version)
-        .bind(effective_from)
+        .bind(Value::Array(rows))
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-        persist_setting_secrets(&mut tx, &entry.key, "PLATFORM", version, latest, &extracted)
-            .await?;
-        written.push((entry.key.clone(), version));
+    }
+    for (key, version, latest, extracted) in &extracted_by_key {
+        persist_setting_secrets(
+            &mut tx, &sealer, key, "PLATFORM", *version, *latest, extracted,
+        )
+        .await?;
     }
     tx.commit().await.map_err(database_error)?;
     // The worker notification pipeline caches the communication snapshot for up to 30 s;
@@ -2807,18 +2877,37 @@ pub fn restore_apply<'a>(
         let actor = audit_actor(principal, request)?;
         let now = Utc::now();
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+        // One query for every (key, scope) pair's latest version, then one insert for the batch;
+        // every expected version is validated before anything is written.
+        let pairs: Vec<Value> = parsed
+            .settings
+            .iter()
+            .map(|entry| json!({ "key": entry.key, "scope": entry.scope }))
+            .collect();
+        let latest_versions: std::collections::HashMap<(String, String), i32> =
+            sqlx::query_as::<_, (String, String, i32)>(
+                "SELECT s.key, s.scope, max(s.version) AS version
+                   FROM platform_settings s
+                   JOIN jsonb_to_recordset($1::jsonb) AS x(key text, scope text)
+                     ON s.key = x.key AND s.scope = x.scope
+                  GROUP BY s.key, s.scope",
+            )
+            .bind(Value::Array(pairs.clone()))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(database_error)?
+            .into_iter()
+            .map(|(key, scope, version)| ((key, scope), version))
+            .collect();
+        let sealer = settings_vault(state);
+        let mut rows: Vec<Value> = Vec::with_capacity(parsed.settings.len());
+        let mut extracted_by_entry: Vec<(String, String, i32, Option<i32>, ExtractedSecrets)> =
+            Vec::with_capacity(parsed.settings.len());
         let mut written: Vec<Value> = Vec::with_capacity(parsed.settings.len());
         for entry in &parsed.settings {
-            let latest: Option<i32> = sqlx::query_scalar(
-                "SELECT version FROM platform_settings
-                  WHERE key = $1 AND scope = $2
-                  ORDER BY version DESC LIMIT 1",
-            )
-            .bind(&entry.key)
-            .bind(&entry.scope)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?;
+            let latest = latest_versions
+                .get(&(entry.key.clone(), entry.scope.clone()))
+                .copied();
             let actual_version = i64::from(latest.unwrap_or(0));
             if actual_version != entry.expected_current_version {
                 return Err(ApiError::new(
@@ -2849,36 +2938,47 @@ pub fn restore_apply<'a>(
             };
             let version = latest.unwrap_or(0) + 1;
             let extracted = extract_setting_secrets(&entry.key, &entry.value_json);
-            sqlx::query(
-                "INSERT INTO platform_settings
-                   (id, created_at, updated_at, key, scope, value_json, version, source, effective_from)
-                 VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7, 'ADMIN', $8)",
-            )
-            .bind(Uuid::now_v7())
-            .bind(now.naive_utc())
-            .bind(now.naive_utc())
-            .bind(&entry.key)
-            .bind(&entry.scope)
-            .bind(Value::Object(extracted.value_json.clone()))
-            .bind(version)
-            .bind(effective_from)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
-            persist_setting_secrets(
-                &mut tx,
-                &entry.key,
-                &entry.scope,
+            rows.push(json!({
+                "id": Uuid::now_v7().to_string(),
+                "key": entry.key,
+                "scope": entry.scope,
+                "value_json": Value::Object(extracted.value_json.clone()),
+                "version": version,
+                "effective_from": effective_from,
+            }));
+            extracted_by_entry.push((
+                entry.key.clone(),
+                entry.scope.clone(),
                 version,
                 latest,
-                &extracted,
-            )
-            .await?;
+                extracted,
+            ));
             written.push(json!({
                 "key": entry.key,
                 "scope": entry.scope,
                 "version": version,
             }));
+        }
+        if !rows.is_empty() {
+            sqlx::query(
+                "INSERT INTO platform_settings
+                   (id, created_at, updated_at, key, scope, value_json, version, source,
+                    effective_from)
+                 SELECT x.id::uuid, $1, $1, x.key, x.scope, x.value_json, x.version, 'ADMIN',
+                        x.effective_from
+                   FROM jsonb_to_recordset($2::jsonb) AS x(
+                        id text, key text, scope text, value_json jsonb, version integer,
+                        effective_from timestamp)",
+            )
+            .bind(now.naive_utc())
+            .bind(Value::Array(rows))
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        }
+        for (key, scope, version, latest, extracted) in &extracted_by_entry {
+            persist_setting_secrets(&mut tx, &sealer, key, scope, *version, *latest, extracted)
+                .await?;
         }
         write_audit_on(
             &mut tx,

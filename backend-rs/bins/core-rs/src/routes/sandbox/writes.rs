@@ -3910,7 +3910,7 @@ pub fn webhook_test_ping<'a>(
     })
 }
 
-async fn webhook_test_ping_inner(
+pub(crate) async fn webhook_test_ping_inner(
     state: &AppState,
     request: &HttpRequest,
     principal_ref: Option<&Principal>,
@@ -3941,31 +3941,41 @@ async fn webhook_test_ping_inner(
     let now_naive = now.naive_utc();
     let created = now.to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut tx = state.pools.main.begin().await.map_err(database)?;
-    for endpoint_id in &endpoints {
-        let event_id = format!("evt_test_{}", Uuid::new_v4());
-        let body = json!({
-            "id": event_id,
-            "type": event,
-            "created": created,
-            "data": { "sandbox": true, "message": "Sandbox Studio test event" },
-        });
-        sqlx::query(
-            "INSERT INTO merchant_webhook_deliveries
-               (id, created_at, updated_at, endpoint_id, merchant_id, event_id, event_type, body,
-                status, next_attempt_at)
-             VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 'PENDING', $2)",
-        )
-        .bind(pg_types::new_v7())
-        .bind(now_naive)
-        .bind(endpoint_id)
-        .bind(merchant_id)
-        .bind(&event_id)
-        .bind(&event)
-        .bind(body.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(database)?;
-    }
+    // One statement for every endpoint (normally a handful, but the loop was one insert each).
+    let rows: Vec<Value> = endpoints
+        .iter()
+        .map(|endpoint_id| {
+            let event_id = format!("evt_test_{}", Uuid::new_v4());
+            json!({
+                "id": pg_types::new_v7(),
+                "endpoint_id": endpoint_id,
+                "event_id": event_id,
+                "event_type": event,
+                "body": json!({
+                    "id": event_id,
+                    "type": event,
+                    "created": created,
+                    "data": { "sandbox": true, "message": "Sandbox Studio test event" },
+                })
+                .to_string(),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO merchant_webhook_deliveries
+           (id, created_at, updated_at, endpoint_id, merchant_id, event_id, event_type, body,
+            status, next_attempt_at)
+         SELECT x.id::uuid, $1, $1, x.endpoint_id::uuid, $2, x.event_id, x.event_type, x.body,
+                'PENDING', $1
+           FROM jsonb_to_recordset($3::jsonb) AS x(
+                id text, endpoint_id text, event_id text, event_type text, body text)",
+    )
+    .bind(now_naive)
+    .bind(merchant_id)
+    .bind(Value::Array(rows))
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
     tx.commit().await.map_err(database)?;
     Ok(json_response(
         StatusCode::ACCEPTED,

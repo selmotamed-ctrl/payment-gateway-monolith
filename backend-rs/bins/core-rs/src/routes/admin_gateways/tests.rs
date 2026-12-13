@@ -16,7 +16,7 @@ use ntex::web::test::TestRequest;
 use ntex::web::types::Payload;
 use ntex::web::HttpResponse;
 use parking_lot::RwLock;
-use pg_domain_auth::{ExecutionPlane, Principal, PrincipalKind};
+use pg_domain_auth::{Channel, ExecutionPlane, Principal, PrincipalKind};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -53,6 +53,35 @@ async fn read(response: HttpResponse) -> (u16, Value) {
 
 async fn call(future: super::super::HandlerFuture<'_>) -> (u16, Value) {
     read(future.await).await
+}
+
+/// A PUT request carrying a JSON body (the inner handlers read the content type off the request).
+fn json_request(path: &str, body: &Value) -> ntex::web::HttpRequest {
+    let bytes = serde_json::to_vec(body).expect("serialize body");
+    let mut builder = TestRequest::put()
+        .uri(path)
+        .header("content-type", "application/json");
+    builder = builder.header("content-length", bytes.len());
+    builder.to_http_request()
+}
+
+/// A JSON-body payload for the inner handlers that take one directly.
+fn json_payload(body: &Value) -> Payload {
+    let bytes = serde_json::to_vec(body).expect("serialize payload");
+    let chunk = ntex::util::Bytes::from(bytes);
+    let stream = futures_util::stream::once(async move { Ok(chunk) });
+    Payload(ntex::http::Payload::Stream(Box::pin(stream)))
+}
+
+/// Read a handler result that is not wrapped in `HandlerFuture`.
+async fn read_result(result: Result<HttpResponse, crate::http::ApiError>) -> (u16, Value) {
+    match result {
+        Ok(response) => read(response).await,
+        Err(error) => (
+            error.status,
+            serde_json::from_str(&error.to_json()).unwrap_or(Value::Null),
+        ),
+    }
 }
 
 fn state_for(pool: &PgPool) -> AppState {
@@ -865,6 +894,876 @@ fn authority_guard_rejects_a_principal_without_the_route_authority() {
 // Gateways
 // ---------------------------------------------------------------------------------------------
 
+/// `PUT /internal/admin/gateway-versions/:id/channels` replaces the whole set with one statement;
+/// this pins the stored rows and the replace semantics.
+#[tokio::test]
+async fn put_channels_replaces_the_set_in_one_statement() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let version = fx.version(gateway, user, 1, "DRAFT").await;
+    // `confirmation_channels.path_token` is unique across the whole table, so the tokens carry the
+    // fixture suffix; the test removes its rows at the end (the fixture does not cover the table).
+    let first_token = format!("{suffix}-first");
+    let second_token = format!("{suffix}-second");
+    let only_token = format!("{suffix}-only");
+    let body = json!({
+        "channels": [
+            {
+                "type": "WEBHOOK",
+                "pathToken": first_token,
+                "verifyMethod": "HMAC_BODY",
+                "signatureHeader": "x-signature",
+                "bodyFormat": "JSON",
+                "mustInquire": false,
+                "timestampToleranceSec": 120,
+                "ipAllowlist": ["10.0.0.0/8"],
+                "ackStatus": 200
+            },
+            {
+                "type": "POLL",
+                "pathToken": second_token,
+                "verifyMethod": "NONE_PLUS_INQUIRY",
+                "bodyFormat": "FORM",
+                "mustInquire": true,
+                "ackStatus": 202
+            }
+        ]
+    });
+    let path = format!("/internal/admin/gateway-versions/{version}/channels");
+    let (status, response) = read_result(
+        super::super::admin_writes::catalog::put_channels_inner(
+            &state,
+            &json_request(&path, &body),
+            None,
+            json_payload(&body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    let created = response["channels"].as_array().expect("created channels");
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0]["pathToken"], first_token);
+    assert_eq!(created[1]["pathToken"], second_token);
+
+    let rows: Vec<(String, String, String, bool, String)> = sqlx::query_as(
+        "SELECT id::text, path_token, verify_method::text, must_inquire, body_format::text \
+           FROM confirmation_channels WHERE gateway_version_id = $1 ORDER BY created_at ASC, id ASC",
+    )
+    .bind(version)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored channels");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, created[0]["id"].as_str().unwrap());
+    assert_eq!(rows[0].1, first_token);
+    assert_eq!(rows[0].2, "HMAC_BODY");
+    assert!(!rows[0].3);
+    assert_eq!(rows[0].4, "JSON");
+    assert_eq!(rows[1].1, second_token);
+    assert!(rows[1].3);
+
+    // The second call replaces the set: the first path token is gone.
+    let single = json!({
+        "channels": [{
+            "type": "RETURN_URL",
+            "pathToken": only_token,
+            "verifyMethod": "NONE_PLUS_INQUIRY",
+            "bodyFormat": "XML",
+            "mustInquire": true
+        }]
+    });
+    let (status, replaced) = read_result(
+        super::super::admin_writes::catalog::put_channels_inner(
+            &state,
+            &json_request(&path, &single),
+            None,
+            json_payload(&single),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{replaced}");
+    let tokens: Vec<String> = sqlx::query_scalar(
+        "SELECT path_token FROM confirmation_channels WHERE gateway_version_id = $1",
+    )
+    .bind(version)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("replaced channels");
+    assert_eq!(tokens, vec![only_token.clone()]);
+
+    sqlx::query("DELETE FROM confirmation_channels WHERE gateway_version_id = $1")
+        .bind(version)
+        .execute(&fx.pool)
+        .await
+        .expect("cleanup channels");
+}
+
+/// `PUT /internal/admin/gateway-versions/:id/flows` writes flows, steps, parameters and outputs with
+/// one statement each; this pins the stored rows and the replace semantics.
+#[tokio::test]
+async fn put_flows_writes_each_table_once_and_replaces() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let version = fx.version(gateway, user, 1, "DRAFT").await;
+    let path = format!("/internal/admin/gateway-versions/{version}/flows");
+    let body = json!({
+        "flows": [{
+            "phase": "INITIATE",
+            "steps": [
+                {
+                    "type": "HTTP",
+                    "method": "POST",
+                    "urlTemplate": "https://example.test/charge",
+                    "contentType": "FORM",
+                    "sideEffect": "MOVES_MONEY",
+                    "retryPolicy": "NEVER",
+                    "pointOfNoReturn": false,
+                    "timeoutMs": 15000,
+                    "parameters": [
+                        {
+                            "place": "BODY",
+                            "key": "amount",
+                            "source": "ATTEMPT",
+                            "selector": "amount"
+                        },
+                        {
+                            "place": "HEADERS",
+                            "key": "x-key",
+                            "source": "CONSTANT",
+                            "constantValue": "abc"
+                        }
+                    ],
+                    "outputs": [
+                        {
+                            "name": "providerRef",
+                            "selector": "id",
+                            "storeAs": "PROVIDER_REF",
+                            "required": true
+                        }
+                    ]
+                },
+                {
+                    "type": "WAIT",
+                    "sideEffect": "READ_ONLY",
+                    "retryPolicy": "SAFE",
+                    "pointOfNoReturn": true
+                }
+            ]
+        }]
+    });
+    let (status, response) = read_result(
+        super::super::admin_writes::catalog::put_flows_inner(
+            &state,
+            &json_request(&path, &body),
+            None,
+            json_payload(&body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    let flow_id = response["flows"][0]["id"].as_str().expect("flow id");
+    assert_eq!(response["flows"][0]["phase"], "INITIATE");
+
+    let steps: Vec<(i32, String, String, String, bool, Option<i32>)> = sqlx::query_as(
+        "SELECT order_index, type::text, side_effect::text, retry_policy::text,
+                point_of_no_return, timeout_ms
+           FROM flow_steps WHERE flow_id = $1::uuid ORDER BY order_index",
+    )
+    .bind(flow_id)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored steps");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].0, 0);
+    assert_eq!(steps[0].1, "HTTP");
+    assert_eq!(steps[0].2, "MOVES_MONEY");
+    assert_eq!(steps[0].3, "NEVER");
+    assert!(!steps[0].4);
+    assert_eq!(steps[0].5, Some(15_000));
+    assert_eq!(steps[1].1, "WAIT");
+    assert!(steps[1].4);
+    assert_eq!(steps[1].5, None, "an omitted timeout stays null");
+
+    let parameters: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT place::text, key, source::text, constant_value FROM step_parameters \
+          WHERE step_id = (SELECT id FROM flow_steps WHERE flow_id = $1::uuid ORDER BY order_index LIMIT 1) \
+          ORDER BY key",
+    )
+    .bind(flow_id)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored parameters");
+    assert_eq!(parameters.len(), 2);
+    assert_eq!(parameters[0].0, "BODY");
+    assert_eq!(parameters[0].1, "amount");
+    assert_eq!(parameters[0].2, "ATTEMPT");
+    assert_eq!(parameters[0].3, None);
+    assert_eq!(parameters[1].0, "HEADERS");
+    assert_eq!(parameters[1].1, "x-key");
+    assert_eq!(parameters[1].2, "CONSTANT");
+    assert_eq!(parameters[1].3.as_deref(), Some("abc"));
+
+    let outputs: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT o.name, o.store_as::text, o.required FROM step_outputs o \
+           JOIN flow_steps s ON s.id = o.step_id WHERE s.flow_id = $1::uuid",
+    )
+    .bind(flow_id)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored outputs");
+    assert_eq!(
+        outputs,
+        vec![("providerRef".to_owned(), "PROVIDER_REF".to_owned(), true)]
+    );
+
+    // The second call replaces everything with a single step-less-free flow.
+    let replacement = json!({
+        "flows": [{ "phase": "VERIFY", "steps": [] }]
+    });
+    let (status, replaced) = read_result(
+        super::super::admin_writes::catalog::put_flows_inner(
+            &state,
+            &json_request(&path, &replacement),
+            None,
+            json_payload(&replacement),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{replaced}");
+    let phases: Vec<String> =
+        sqlx::query_scalar("SELECT phase::text FROM flows WHERE gateway_version_id = $1")
+            .bind(version)
+            .fetch_all(&fx.pool)
+            .await
+            .expect("replaced flows");
+    assert_eq!(phases, vec!["VERIFY".to_owned()]);
+    let steps_left: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM flow_steps WHERE flow_id = $1::uuid")
+            .bind(flow_id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("old steps removed");
+    assert_eq!(steps_left, 0);
+
+    // The fixture does not cover the flow tables; remove this version's rows (children cascade).
+    sqlx::query("DELETE FROM flows WHERE gateway_version_id = $1")
+        .bind(version)
+        .execute(&fx.pool)
+        .await
+        .expect("cleanup flows");
+}
+
+/// The three sibling replace endpoints (crypto profiles, status rules, error maps) each write their
+/// whole set with one statement; this pins the stored rows and the replace semantics.
+#[tokio::test]
+async fn catalog_replace_endpoints_write_each_set_once() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let version = fx.version(gateway, user, 1, "DRAFT").await;
+    use crate::routes::admin_writes::catalog;
+
+    // Crypto profiles: two profiles, defaults applied, then replaced by one.
+    let profiles_path = format!("/internal/admin/gateway-versions/{version}/crypto-profiles");
+    let profiles = json!({
+        "profiles": [
+            {
+                "name": "outbound",
+                "purpose": "OUTBOUND_SIGN",
+                "algorithm": "HMAC_SHA256",
+                "canonicalizationMode": "SORTED_KEY_VALUE_AMP",
+                "includedFields": ["amount", "currency"]
+            },
+            {
+                "name": "inbound",
+                "purpose": "INBOUND_VERIFY",
+                "algorithm": "SHA256",
+                "canonicalizationMode": "RAW_BODY",
+                "outputEncoding": "BASE64"
+            }
+        ]
+    });
+    let (status, body) = read_result(
+        catalog::put_crypto_profiles_inner(
+            &state,
+            &json_request(&profiles_path, &profiles),
+            None,
+            json_payload(&profiles),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["profiles"][0]["name"], "outbound");
+    let stored: Vec<(String, String, String, String, Vec<String>)> = sqlx::query_as(
+        "SELECT name, purpose::text, algorithm::text, output_encoding::text, \
+                ARRAY(SELECT jsonb_array_elements_text(included_fields)) \
+           FROM crypto_profiles WHERE gateway_version_id = $1 ORDER BY name",
+    )
+    .bind(version)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored profiles");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[1].0, "outbound");
+    assert_eq!(stored[1].1, "OUTBOUND_SIGN");
+    assert_eq!(stored[1].2, "HMAC_SHA256");
+    assert_eq!(stored[1].3, "HEX_LOWER", "the default output encoding");
+    assert_eq!(
+        stored[1].4,
+        vec!["amount".to_owned(), "currency".to_owned()]
+    );
+    let single = json!({
+        "profiles": [{
+            "name": "only",
+            "purpose": "INBOUND_VERIFY",
+            "algorithm": "SHA256",
+            "canonicalizationMode": "RAW_BODY"
+        }]
+    });
+    let (status, body) = read_result(
+        catalog::put_crypto_profiles_inner(
+            &state,
+            &json_request(&profiles_path, &single),
+            None,
+            json_payload(&single),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM crypto_profiles WHERE gateway_version_id = $1")
+            .bind(version)
+            .fetch_all(&fx.pool)
+            .await
+            .expect("replaced profiles");
+    assert_eq!(names, vec!["only".to_owned()]);
+
+    // Status rules: order follows the request, then replaced by one.
+    let rules_path = format!("/internal/admin/gateway-versions/{version}/status-rules");
+    let rules = json!({
+        "rules": [
+            {"phase": "VERIFY", "selector": "status", "op": "equals",
+             "value": "PAID", "canonicalStatus": "SUCCEEDED"},
+            {"phase": "VERIFY", "selector": "status", "op": "equals",
+             "value": "FAILED", "canonicalStatus": "FAILED",
+             "canonicalError": "GATEWAY_DECLINED"}
+        ]
+    });
+    let (status, body) = read_result(
+        catalog::put_status_rules_inner(
+            &state,
+            &json_request(&rules_path, &rules),
+            None,
+            json_payload(&rules),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let stored: Vec<(i32, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT order_index, canonical_status::text, op::text, canonical_error \
+           FROM status_rules WHERE gateway_version_id = $1 ORDER BY order_index",
+    )
+    .bind(version)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored rules");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].0, 0);
+    assert_eq!(stored[0].1, "SUCCEEDED");
+    assert_eq!(stored[0].2, "EQUALS");
+    assert_eq!(stored[1].1, "FAILED");
+    assert_eq!(stored[1].3.as_deref(), Some("GATEWAY_DECLINED"));
+
+    // Error maps: booleans default false, then replaced.
+    let maps_path = format!("/internal/admin/gateway-versions/{version}/error-maps");
+    let maps = json!({
+        "maps": [
+            {"gatewayCode": "OTP_WRONG", "canonicalError": "OTP_INVALID",
+             "classification": "RETRYABLE_OTP", "retryable": true,
+             "countsTowardLockout": true},
+            {"gatewayCode": "DECLINED", "canonicalError": "DECLINED",
+             "classification": "TERMINAL_DECLINE"}
+        ]
+    });
+    let (status, body) = read_result(
+        catalog::put_error_maps_inner(
+            &state,
+            &json_request(&maps_path, &maps),
+            None,
+            json_payload(&maps),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let stored: Vec<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT gateway_code, canonical_error, retryable, counts_toward_lockout \
+           FROM error_maps WHERE gateway_version_id = $1 ORDER BY gateway_code",
+    )
+    .bind(version)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored error maps");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[1].0, "OTP_WRONG");
+    assert!(stored[1].2);
+    assert!(stored[1].3);
+    let replacement = json!({
+        "maps": [{"gatewayCode": "ONLY", "canonicalError": "ONLY",
+                  "classification": "GATEWAY_FAULT"}]
+    });
+    let (status, body) = read_result(
+        catalog::put_error_maps_inner(
+            &state,
+            &json_request(&maps_path, &replacement),
+            None,
+            json_payload(&replacement),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let codes: Vec<String> =
+        sqlx::query_scalar("SELECT gateway_code FROM error_maps WHERE gateway_version_id = $1")
+            .bind(version)
+            .fetch_all(&fx.pool)
+            .await
+            .expect("replaced error maps");
+    assert_eq!(codes, vec!["ONLY".to_owned()]);
+
+    for table in ["crypto_profiles", "status_rules", "error_maps"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE gateway_version_id = $1"
+        )))
+        .bind(version)
+        .execute(&fx.pool)
+        .await
+        .expect("cleanup catalog rows");
+    }
+}
+
+/// A staff principal for the handlers that audit their actor.
+fn write_principal(user_id: Uuid) -> Principal {
+    Principal {
+        kind: PrincipalKind::Session,
+        user_id: Some(user_id.to_string()),
+        role: Some("COMPLIANCE".to_owned()),
+        merchant_id: None,
+        application_id: None,
+        authorities: ["gateway:write"]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
+        scopes: Vec::new(),
+        token_id: None,
+        token_plane: None,
+        session_jti: None,
+        session_exp: None,
+        session_channel: Some(Channel::Admin),
+        app_scope_ids: Vec::new(),
+    }
+}
+
+/// `PUT /internal/admin/rails/:id/fields` replaces the rail's fields with one statement; this pins
+/// the stored rows (order, typed columns, defaults) and the replace semantics.
+#[tokio::test]
+async fn put_rail_fields_writes_the_set_once_and_replaces() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let rail = fx
+        .rail(&suffix, "OTP_PULL", false, 1, Decimal::new(1, 0))
+        .await;
+    let user = fx.user().await;
+    let path = format!("/internal/admin/rails/{rail}/fields");
+    let body = json!({
+        "fields": [
+            {
+                "key": "phone",
+                "type": "phone",
+                "labelAr": "الهاتف",
+                "labelEn": "Phone",
+                "required": true,
+                "orderIndex": 0
+            },
+            {
+                "key": "otp",
+                "type": "otp",
+                "labelAr": "الرمز",
+                "labelEn": "OTP",
+                "required": false,
+                "orderIndex": 1,
+                "minLength": 4,
+                "maxLength": 6,
+                "sensitivity": "SENSITIVE"
+            }
+        ]
+    });
+    let (status, response) = read_result(
+        super::super::admin_writes::catalog::put_rail_fields_inner(
+            &state,
+            &json_request(&path, &body),
+            Some(&write_principal(user)),
+            json_payload(&body),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["fields"][0]["key"], "phone");
+
+    let stored: Vec<(String, String, String, bool, Option<i32>, String)> = sqlx::query_as(
+        "SELECT key, type::text, checksum::text, required, max_length, sensitivity::text \
+           FROM rail_fields WHERE rail_id = $1 ORDER BY order_index",
+    )
+    .bind(rail)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("stored fields");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].0, "phone");
+    assert_eq!(stored[0].1, "PHONE");
+    assert_eq!(stored[0].2, "NONE", "the default checksum");
+    assert!(stored[0].3);
+    assert_eq!(stored[1].0, "otp");
+    assert_eq!(stored[1].1, "OTP");
+    assert_eq!(stored[1].4, Some(6));
+    assert_eq!(stored[1].5, "SENSITIVE");
+
+    let replacement = json!({
+        "fields": [{
+            "key": "wallet",
+            "type": "wallet_id",
+            "labelAr": "المحفظة",
+            "labelEn": "Wallet",
+            "required": true,
+            "orderIndex": 0
+        }]
+    });
+    let (status, response) = read_result(
+        super::super::admin_writes::catalog::put_rail_fields_inner(
+            &state,
+            &json_request(&path, &replacement),
+            Some(&write_principal(user)),
+            json_payload(&replacement),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM rail_fields WHERE rail_id = $1")
+        .bind(rail)
+        .fetch_all(&fx.pool)
+        .await
+        .expect("replaced fields");
+    assert_eq!(keys, vec!["wallet".to_owned()]);
+    sqlx::query("DELETE FROM rail_fields WHERE rail_id = $1")
+        .bind(rail)
+        .execute(&fx.pool)
+        .await
+        .expect("cleanup rail fields");
+}
+
+/// Cloning a version copies the crypto profiles, flow steps (with their parameters and outputs) and
+/// confirmation channels while remapping every profile reference to the cloned profile; the step
+/// parameters and outputs are written one statement per table.
+#[tokio::test]
+async fn clone_version_remaps_crypto_profiles_and_copies_the_flow_tree() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let user = fx.user().await;
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let gateway = fx.gateway(&suffix, "DRAFT", "DIRECT").await;
+    let version = fx.version(gateway, user, 1, "DRAFT").await;
+    let rail = fx
+        .rail(&suffix, "OTP_PULL", false, 1, Decimal::new(1, 0))
+        .await;
+    let route = fx.route(rail, gateway, 1).await;
+
+    let profile = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO crypto_profiles
+           (id, gateway_version_id, name, purpose, algorithm, secret_key_ref, secret_key_encoding,
+            canonicalization_mode, template_string, included_fields, excluded_fields,
+            output_encoding)
+         VALUES ($1, $2, 'sig', 'OUTBOUND_SIGN', 'HMAC_SHA256', 'secret', 'UTF8',
+                 'SORTED_KEY_VALUE_AMP', NULL, '[]'::jsonb, '[]'::jsonb, 'HEX_LOWER')",
+    )
+    .bind(profile)
+    .bind(version)
+    .execute(&fx.pool)
+    .await
+    .expect("profile");
+    let flow = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO flows (id, gateway_version_id, rail_id, sub_mode, phase)
+         VALUES ($1, $2, $3, NULL, 'INITIATE')",
+    )
+    .bind(flow)
+    .bind(version)
+    .bind(rail)
+    .execute(&fx.pool)
+    .await
+    .expect("flow");
+    let step = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO flow_steps (id, flow_id, order_index, type, method, url_template, content_type,
+                                 side_effect, retry_policy, idempotency_config, point_of_no_return)
+         VALUES ($1, $2, 0, 'HTTP', 'POST', 'https://example.test/charge', 'APPLICATION_JSON',
+                 'MOVES_MONEY', 'NEVER', '{\"mode\":\"NONE\"}'::jsonb, false)",
+    )
+    .bind(step)
+    .bind(flow)
+    .execute(&fx.pool)
+    .await
+    .expect("step");
+    sqlx::query(
+        "INSERT INTO step_parameters (id, step_id, place, key, source, selector, crypto_profile_id,
+                                      transforms)
+         VALUES ($1, $2, 'BODY', 'signature', 'CRYPTO_SIGNATURE', NULL, $3, '[]'::jsonb)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(step)
+    .bind(profile)
+    .execute(&fx.pool)
+    .await
+    .expect("parameter");
+    sqlx::query(
+        "INSERT INTO step_outputs (id, step_id, name, selector, transforms, store_as, required)
+         VALUES ($1, $2, 'providerRef', 'id', '[]'::jsonb, 'PROVIDER_REF', true)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(step)
+    .execute(&fx.pool)
+    .await
+    .expect("output");
+    // A second flow with its own step and parameter exercises the flow/step id mapping.
+    let verify_flow = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO flows (id, gateway_version_id, rail_id, sub_mode, phase)
+         VALUES ($1, $2, $3, NULL, 'VERIFY')",
+    )
+    .bind(verify_flow)
+    .bind(version)
+    .bind(rail)
+    .execute(&fx.pool)
+    .await
+    .expect("second flow");
+    let verify_step = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO flow_steps (id, flow_id, order_index, type, method, url_template, content_type,
+                                 side_effect, retry_policy, idempotency_config, point_of_no_return)
+         VALUES ($1, $2, 0, 'HTTP', 'GET', 'https://example.test/inquire', 'APPLICATION_JSON',
+                 'READ_ONLY', 'SAFE', '{\"mode\":\"NONE\"}'::jsonb, true)",
+    )
+    .bind(verify_step)
+    .bind(verify_flow)
+    .execute(&fx.pool)
+    .await
+    .expect("second step");
+    sqlx::query(
+        "INSERT INTO step_parameters (id, step_id, place, key, source, selector, transforms)
+         VALUES ($1, $2, 'QUERY', 'reference', 'ATTEMPT', 'reference', '[]'::jsonb)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(verify_step)
+    .execute(&fx.pool)
+    .await
+    .expect("second parameter");
+    sqlx::query(
+        "INSERT INTO confirmation_channels
+           (id, gateway_version_id, route_id, type, path_token, crypto_profile_id, verify_method,
+            body_format, event_map, must_inquire)
+         VALUES ($1, $2, $3, 'WEBHOOK', $4, $5, 'HMAC_BODY', 'JSON', '{}'::jsonb, false)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(version)
+    .bind(route)
+    .bind(format!("clone-{suffix}"))
+    .bind(profile)
+    .execute(&fx.pool)
+    .await
+    .expect("channel");
+    sqlx::query(
+        "INSERT INTO confirmation_channels
+           (id, gateway_version_id, route_id, type, path_token, crypto_profile_id, verify_method,
+            body_format, event_map, must_inquire)
+         VALUES ($1, $2, $3, 'WEBHOOK', $4, $5, 'HMAC_BODY', 'JSON', '{}'::jsonb, false)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(version)
+    .bind(route)
+    .bind(format!("clone-{suffix}-two"))
+    .bind(profile)
+    .execute(&fx.pool)
+    .await
+    .expect("second channel");
+
+    let (status, body) = read_result(
+        super::super::admin_writes::catalog::clone_gateway_version_inner(
+            &state,
+            &json_request(
+                &format!("/internal/admin/gateway-versions/{version}/clone"),
+                &json!({}),
+            ),
+            Some(&write_principal(user)),
+            json_payload(&json!({})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let cloned = Uuid::parse_str(body["id"].as_str().expect("cloned version id")).expect("uuid");
+    assert_ne!(cloned, version);
+
+    let cloned_profile: Uuid = sqlx::query_scalar(
+        "SELECT id FROM crypto_profiles WHERE gateway_version_id = $1 AND name = 'sig'",
+    )
+    .bind(cloned)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("cloned profile");
+    assert_ne!(cloned_profile, profile, "the profile is re-created");
+    let parameter_profile: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.crypto_profile_id FROM step_parameters p
+           JOIN flow_steps s ON s.id = p.step_id JOIN flows f ON f.id = s.flow_id
+          WHERE f.gateway_version_id = $1 AND p.key = 'signature'",
+    )
+    .bind(cloned)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("cloned parameter");
+    assert_eq!(
+        parameter_profile,
+        Some(cloned_profile),
+        "remapped to the clone"
+    );
+    let channel_profile: Option<Uuid> = sqlx::query_scalar(
+        "SELECT crypto_profile_id FROM confirmation_channels WHERE gateway_version_id = $1",
+    )
+    .bind(cloned)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("cloned channel");
+    assert_eq!(
+        channel_profile,
+        Some(cloned_profile),
+        "remapped in the channel"
+    );
+    let cloned_flows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, phase::text FROM flows WHERE gateway_version_id = $1 ORDER BY phase",
+    )
+    .bind(cloned)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("cloned flows");
+    assert_eq!(cloned_flows.len(), 2, "both flows copied");
+    assert_eq!(cloned_flows[0].1, "INITIATE");
+    assert_eq!(cloned_flows[1].1, "VERIFY");
+    let cloned_steps: Vec<(Uuid, i32, bool)> = sqlx::query_as(
+        "SELECT flow_id, order_index, point_of_no_return FROM flow_steps \
+          WHERE flow_id = ANY($1) ORDER BY flow_id",
+    )
+    .bind(cloned_flows.iter().map(|row| row.0).collect::<Vec<_>>())
+    .fetch_all(&fx.pool)
+    .await
+    .expect("cloned steps");
+    assert_eq!(cloned_steps.len(), 2);
+    assert!(cloned_steps
+        .iter()
+        .all(|row| cloned_flows.iter().any(|flow| flow.0 == row.0)));
+    assert!(
+        cloned_steps.iter().any(|row| row.2),
+        "the VERIFY step keeps its flag"
+    );
+    let cloned_parameter_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT p.key FROM step_parameters p JOIN flow_steps s ON s.id = p.step_id \
+          WHERE s.flow_id = ANY($1) ORDER BY p.key",
+    )
+    .bind(cloned_flows.iter().map(|row| row.0).collect::<Vec<_>>())
+    .fetch_all(&fx.pool)
+    .await
+    .expect("cloned parameters");
+    assert_eq!(
+        cloned_parameter_keys,
+        vec!["reference".to_owned(), "signature".to_owned()]
+    );
+    let channel_tokens: Vec<String> = sqlx::query_scalar(
+        "SELECT path_token FROM confirmation_channels WHERE gateway_version_id = $1",
+    )
+    .bind(cloned)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("cloned channel tokens");
+    assert_eq!(channel_tokens.len(), 2, "both channels copied");
+    assert_ne!(
+        channel_tokens[0], channel_tokens[1],
+        "each clone gets its own path token"
+    );
+    let outputs: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT o.name, o.store_as::text, o.required FROM step_outputs o
+           JOIN flow_steps s ON s.id = o.step_id JOIN flows f ON f.id = s.flow_id
+          WHERE f.gateway_version_id = $1",
+    )
+    .bind(cloned)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("cloned outputs");
+    assert_eq!(
+        outputs,
+        vec![("providerRef".to_owned(), "PROVIDER_REF".to_owned(), true)]
+    );
+
+    // Children cascade with the versions; remove the clone and its source version's flow rows.
+    for id in [cloned, version] {
+        sqlx::query("DELETE FROM flows WHERE gateway_version_id = $1")
+            .bind(id)
+            .execute(&fx.pool)
+            .await
+            .expect("cleanup flows");
+        sqlx::query("DELETE FROM confirmation_channels WHERE gateway_version_id = $1")
+            .bind(id)
+            .execute(&fx.pool)
+            .await
+            .expect("cleanup channels");
+        sqlx::query("DELETE FROM crypto_profiles WHERE gateway_version_id = $1")
+            .bind(id)
+            .execute(&fx.pool)
+            .await
+            .expect("cleanup profiles");
+    }
+    sqlx::query("DELETE FROM gateway_versions WHERE id = $1")
+        .bind(cloned)
+        .execute(&fx.pool)
+        .await
+        .expect("cleanup clone");
+}
+
 #[tokio::test]
 async fn gateways_list_detail_versions_and_summary() {
     let Some(mut fx) = Fixture::connect().await else {
@@ -922,6 +1821,19 @@ async fn gateways_list_detail_versions_and_summary() {
         2,
         "both fixture gateways"
     );
+    // An out-of-range page keeps the filtered total (the count fallback) and returns no rows.
+    let (status, beyond) = call(super::gateways::list(
+        &state,
+        &request(&format!(
+            "/internal/admin/gateways?pageSize=50&search={suffix}&page=100000"
+        )),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{beyond}");
+    assert_eq!(beyond["total"].as_i64().unwrap_or(0), 2);
+    assert!(beyond["gateways"].as_array().is_some_and(Vec::is_empty));
     let row = body["gateways"]
         .as_array()
         .expect("gateways array")

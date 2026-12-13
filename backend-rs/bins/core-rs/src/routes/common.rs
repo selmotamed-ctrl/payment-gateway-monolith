@@ -213,6 +213,31 @@ pub fn money4(value: Option<Decimal>) -> String {
     pg_types::Money4(value.unwrap_or_default()).to_string()
 }
 
+/// Reads the filtered total a page carries from `count(*) OVER ()` (`page_total`, computed before
+/// `LIMIT`/`OFFSET`), falling back to the separate count statement only when the page has no rows
+/// (an out-of-range offset page). List readers that already use this keep one statement per
+/// non-empty page; `count_table` must reproduce the page's FROM (and therefore its WHERE).
+pub async fn page_total_or_count(
+    built: &pg_db::BuiltListQuery,
+    rows: &[sqlx::postgres::PgRow],
+    pool: &sqlx::PgPool,
+    count_table: &str,
+) -> Result<i64, ApiError> {
+    if let Some(total) = rows
+        .first()
+        .map(|row| sqlx::Row::try_get::<i64, _>(row, "page_total").map_err(database_error))
+        .transpose()?
+    {
+        return Ok(total);
+    }
+    built
+        .bind_count(&built.count_sql(count_table))
+        .fetch_one(pool)
+        .await
+        .map(|row| sqlx::Row::get::<i64, _>(&row, 0))
+        .map_err(database_error)
+}
+
 /// Map a sqlx failure to the TS error envelope.
 #[must_use]
 pub fn database_error(error: sqlx::Error) -> ApiError {

@@ -303,18 +303,13 @@ fn flatten(row: &sqlx::postgres::PgRow, now: NaiveDateTime) -> Result<Value, Api
 get_json!(list, inquiry_list);
 async fn inquiry_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &spec(), &columns())?;
-    let sql = built.select_sql(FROM, &[COLUMNS]);
+    let sql = built.select_sql_with_total(FROM, &[COLUMNS]);
     let rows = built
         .bind_rows(&sql)
         .fetch_all(&state.pools.main)
         .await
         .map_err(common::database_error)?;
-    let total: i64 = built
-        .bind_count(&built.count_sql(FROM))
-        .fetch_one(&state.pools.main)
-        .await
-        .map(|row| row.get::<i64, _>(0))
-        .map_err(common::database_error)?;
+    let total = common::page_total_or_count(&built, &rows, &state.pools.main, FROM).await?;
     let now = Utc::now().naive_utc();
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {

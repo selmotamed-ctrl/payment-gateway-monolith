@@ -2143,7 +2143,7 @@ async fn rails_still_holding(
     Ok(out)
 }
 
-async fn run_lock_reconcile(state: &AppState) -> Result<Value, ApiError> {
+pub(crate) async fn run_lock_reconcile(state: &AppState) -> Result<Value, ApiError> {
     let rows = sqlx::query(
         "SELECT object_id, holder_type, holder_id FROM storage_object_locks
           WHERE released_at IS NULL",
@@ -2176,60 +2176,67 @@ async fn run_lock_reconcile(state: &AppState) -> Result<Value, ApiError> {
             } else {
                 holders_exist(state, &holder_type, &holder_ids).await?
             };
-            for lock in batch {
-                if existing.contains(&lock.holder_id) {
-                    continue;
-                }
-                let mut tx = state.pools.main.begin().await.map_err(database_error)?;
-                sqlx::query(
-                    "UPDATE storage_object_locks
-                        SET released_at = now(), released_by_actor_id = 'lock-reconciler-worker',
-                            release_reason = 'HOLDER_ROW_MISSING_RECONCILED'
-                      WHERE object_id = $1 AND holder_type = $2 AND holder_id = $3
-                        AND released_at IS NULL",
-                )
-                .bind(lock.object_id)
-                .bind(&holder_type)
-                .bind(&lock.holder_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
-                let remaining: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM storage_object_locks
-                      WHERE object_id = $1 AND released_at IS NULL",
-                )
-                .bind(lock.object_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(database_error)?;
-                if remaining == 0 {
-                    let object = sqlx::query(
-                        "SELECT status::text AS status, retain_until FROM storage_objects WHERE id = $1",
-                    )
-                    .bind(lock.object_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(database_error)?;
-                    if let Some(object) = object {
-                        let status: String = object.try_get("status").map_err(database_error)?;
-                        if status != "PURGED" {
-                            let retain_until: Option<DateTime<Utc>> =
-                                object.try_get("retain_until").map_err(database_error)?;
-                            let eligible = gc_eligible_after_release(now, retain_until, grace_ms);
-                            sqlx::query(
-                                "UPDATE storage_objects SET gc_eligible_at = $2, updated_at = now() WHERE id = $1",
-                            )
-                            .bind(lock.object_id)
-                            .bind(eligible)
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(database_error)?;
-                        }
-                    }
-                }
-                tx.commit().await.map_err(database_error)?;
-                released += 1;
+            let stale: Vec<Value> = batch
+                .iter()
+                .filter(|lock| !existing.contains(&lock.holder_id))
+                .map(|lock| {
+                    json!({
+                        "object_id": lock.object_id.to_string(),
+                        "holder_id": lock.holder_id,
+                    })
+                })
+                .collect();
+            if stale.is_empty() {
+                continue;
             }
+            // One transaction for the whole batch: release every stale lock with one statement and
+            // stamp the GC window for the objects left with no lock, instead of one transaction and
+            // two statements per lock.
+            let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+            let updated = sqlx::query(
+                "UPDATE storage_object_locks l
+                    SET released_at = now(), released_by_actor_id = 'lock-reconciler-worker',
+                        release_reason = 'HOLDER_ROW_MISSING_RECONCILED'
+                   FROM jsonb_to_recordset($1::jsonb) AS x(object_id text, holder_id text)
+                  WHERE l.object_id = x.object_id::uuid AND l.holder_type = $2
+                    AND l.holder_id = x.holder_id AND l.released_at IS NULL",
+            )
+            .bind(Value::Array(stale))
+            .bind(&holder_type)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?
+            .rows_affected();
+            let object_ids: Vec<String> = batch
+                .iter()
+                .map(|lock| lock.object_id.to_string())
+                .collect();
+            sqlx::query(
+                "WITH free AS (
+                     SELECT o.id, o.retain_until
+                       FROM storage_objects o
+                      WHERE o.id = ANY($1::uuid[]) AND o.status <> 'PURGED'
+                        AND NOT EXISTS (SELECT 1 FROM storage_object_locks l
+                                         WHERE l.object_id = o.id AND l.released_at IS NULL)
+                 )
+                 UPDATE storage_objects s
+                    SET gc_eligible_at = GREATEST(COALESCE(f.retain_until, $2), $2),
+                        updated_at = now()
+                   FROM free f
+                  WHERE s.id = f.id",
+            )
+            .bind(
+                object_ids
+                    .iter()
+                    .filter_map(|id| Uuid::parse_str(id).ok())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(gc_eligible_after_release(now, None, grace_ms))
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            tx.commit().await.map_err(database_error)?;
+            released += i64::try_from(updated).unwrap_or(i64::MAX);
         }
     }
     Ok(json!({ "releasedDanglingLocks": released }))

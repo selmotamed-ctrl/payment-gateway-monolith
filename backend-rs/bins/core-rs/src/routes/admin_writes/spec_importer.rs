@@ -647,29 +647,43 @@ impl MaterializationStore for PgSpecStore<'_> {
             .execute(&mut **self.tx)
             .await
             .map_err(store_error)?;
+        // One statement for the whole replace: an imported rail can carry dozens of fields.
+        let mut payload = Vec::with_capacity(rows.len());
         for field in rows {
+            payload.push(json!({
+                "id": new_id(),
+                "key": field.key.clone(),
+                "type": field.field_type.clone(),
+                "label_ar": field.label_ar.clone(),
+                "label_en": field.label_en.clone(),
+                "placeholder_ar": field.placeholder_ar.clone(),
+                "placeholder_en": field.placeholder_en.clone(),
+                "required": field.required,
+                "regex": field.regex.clone(),
+                "min_length": field.min_length.map(|value| value as i32),
+                "max_length": field.max_length.map(|value| value as i32),
+                "sensitivity": field.sensitivity.clone(),
+                "options_json": field.options.as_ref().map(enum_json),
+                "order_index": i32::try_from(field.order_index).map_err(store_error)?,
+            }));
+        }
+        if !payload.is_empty() {
             sqlx::query(
                 "INSERT INTO rail_fields (id, created_at, updated_at, rail_id, key, type, label_ar,
                         label_en, placeholder_ar, placeholder_en, required, regex, min_length,
                         max_length, sensitivity, options_json, order_index)
-                 VALUES ($1, now(), now(), $2, $3, $4::\"RailFieldType\", $5, $6, $7, $8, $9, $10,
-                         $11, $12, $13::\"RailFieldSensitivity\", $14, $15)",
+                 SELECT x.id::uuid, now(), now(), $1, x.key, x.type::\"RailFieldType\", x.label_ar,
+                        x.label_en, x.placeholder_ar, x.placeholder_en, x.required, x.regex,
+                        x.min_length, x.max_length, x.sensitivity::\"RailFieldSensitivity\",
+                        x.options_json, x.order_index
+                   FROM jsonb_to_recordset($2::jsonb) AS x(
+                        id text, key text, type text, label_ar text, label_en text,
+                        placeholder_ar text, placeholder_en text, required boolean, regex text,
+                        min_length integer, max_length integer, sensitivity text,
+                        options_json jsonb, order_index integer)",
             )
-            .bind(new_id())
             .bind(rail_id)
-            .bind(&field.key)
-            .bind(&field.field_type)
-            .bind(&field.label_ar)
-            .bind(&field.label_en)
-            .bind(field.placeholder_ar.as_deref())
-            .bind(field.placeholder_en.as_deref())
-            .bind(field.required)
-            .bind(field.regex.as_deref())
-            .bind(field.min_length.map(|value| value as i32))
-            .bind(field.max_length.map(|value| value as i32))
-            .bind(&field.sensitivity)
-            .bind(field.options.as_ref().map(enum_json))
-            .bind(i32::try_from(field.order_index).map_err(store_error)?)
+            .bind(Value::Array(payload))
             .execute(&mut **self.tx)
             .await
             .map_err(store_error)?;
@@ -693,73 +707,108 @@ impl MaterializationStore for PgSpecStore<'_> {
         .await
         .map_err(store_error)?;
 
+        // The steps, their parameters and their outputs each go in with one statement: an
+        // imported flow can carry dozens of rows.
+        let mut step_payload: Vec<Value> = Vec::with_capacity(row.steps.len());
+        let mut parameter_payload: Vec<Value> = Vec::new();
+        let mut output_payload: Vec<Value> = Vec::new();
         for step in &row.steps {
-            let step_id: Uuid = sqlx::query_scalar(
+            let step_id = new_id();
+            step_payload.push(json!({
+                "id": step_id,
+                "flow_id": flow_id,
+                "order_index": step.order_index,
+                "type": step.step_type.clone(),
+                "method": step.method.clone(),
+                "url_template": step.url_template.clone(),
+                "content_type": step.content_type.clone(),
+                "xml_template": step.xml_template.clone(),
+                "timeout_ms": step.timeout_ms.map(|value| value as i32),
+                "success_check": step.success_check.as_ref().map(enum_json),
+                "side_effect": step.side_effect.clone(),
+                "retry_policy": step.retry_policy.clone(),
+                "idempotency_config": enum_json(&step.idempotency_config),
+                "point_of_no_return": step.point_of_no_return,
+            }));
+            for parameter in &step.parameters {
+                parameter_payload.push(json!({
+                    "id": new_id(),
+                    "step_id": step_id,
+                    "place": parameter.place.clone(),
+                    "key": parameter.key.clone(),
+                    "source": parameter.source.clone(),
+                    "selector": parameter.selector.clone(),
+                    "constant_value": parameter.constant_value.clone(),
+                    "crypto_profile_id": parameter.crypto_profile_id.map(|id| id.to_string()),
+                    "transforms": enum_json(&parameter.transforms),
+                }));
+            }
+            for output in &step.outputs {
+                output_payload.push(json!({
+                    "id": new_id(),
+                    "step_id": step_id,
+                    "name": output.name.clone(),
+                    "selector": output.selector.clone(),
+                    "transforms": enum_json(&output.transforms),
+                    "store_as": output.store_as.clone(),
+                    "required": output.required,
+                }));
+            }
+        }
+        if !step_payload.is_empty() {
+            sqlx::query(
                 "INSERT INTO flow_steps (id, created_at, updated_at, flow_id, order_index, type,
                         method, url_template, content_type, xml_template, timeout_ms, success_check,
                         side_effect, retry_policy, idempotency_config, point_of_no_return)
-                 VALUES ($1, now(), now(), $2, $3, $4::\"FlowStepType\", $5, $6,
-                         $7::\"ContentType\", $8, $9, $10, $11::\"SideEffect\",
-                         $12::\"RetryPolicy\", $13, $14)
-                 RETURNING id",
+                 SELECT x.id::uuid, now(), now(), x.flow_id::uuid, x.order_index,
+                        x.type::\"FlowStepType\", x.method, x.url_template,
+                        x.content_type::\"ContentType\", x.xml_template, x.timeout_ms,
+                        x.success_check, x.side_effect::\"SideEffect\",
+                        x.retry_policy::\"RetryPolicy\", COALESCE(x.idempotency_config, '{}'::jsonb),
+                        x.point_of_no_return
+                   FROM jsonb_to_recordset($1::jsonb) AS x(
+                        id text, flow_id text, order_index integer, type text, method text,
+                        url_template text, content_type text, xml_template text, timeout_ms integer,
+                        success_check jsonb, side_effect text, retry_policy text,
+                        idempotency_config jsonb, point_of_no_return boolean)",
             )
-            .bind(new_id())
-            .bind(flow_id)
-            .bind(step.order_index)
-            .bind(&step.step_type)
-            .bind(step.method.as_deref())
-            .bind(step.url_template.as_deref())
-            .bind(step.content_type.as_deref())
-            .bind(step.xml_template.as_deref())
-            .bind(step.timeout_ms.map(|value| value as i32))
-            .bind(step.success_check.as_ref().map(enum_json))
-            .bind(&step.side_effect)
-            .bind(&step.retry_policy)
-            .bind(enum_json(&step.idempotency_config))
-            .bind(step.point_of_no_return)
-            .fetch_one(&mut **self.tx)
+            .bind(Value::Array(step_payload))
+            .execute(&mut **self.tx)
             .await
             .map_err(store_error)?;
-
-            for parameter in &step.parameters {
-                sqlx::query(
-                    "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
-                            source, selector, constant_value, crypto_profile_id, transforms)
-                     VALUES ($1, now(), now(), $2, $3::\"StepParameterPlace\", $4,
-                             $5::\"StepParameterSource\", $6, $7, $8, $9)",
-                )
-                .bind(new_id())
-                .bind(step_id)
-                .bind(&parameter.place)
-                .bind(&parameter.key)
-                .bind(&parameter.source)
-                .bind(parameter.selector.as_deref())
-                .bind(parameter.constant_value.as_deref())
-                .bind(parameter.crypto_profile_id)
-                .bind(enum_json(&parameter.transforms))
-                .execute(&mut **self.tx)
-                .await
-                .map_err(store_error)?;
-            }
-
-            for output in &step.outputs {
-                sqlx::query(
-                    "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
-                            transforms, store_as, required)
-                     VALUES ($1, now(), now(), $2, $3, $4, $5,
-                             $6::\"StepOutputStoreAs\", $7)",
-                )
-                .bind(new_id())
-                .bind(step_id)
-                .bind(&output.name)
-                .bind(output.selector.as_deref())
-                .bind(enum_json(&output.transforms))
-                .bind(&output.store_as)
-                .bind(output.required)
-                .execute(&mut **self.tx)
-                .await
-                .map_err(store_error)?;
-            }
+        }
+        if !parameter_payload.is_empty() {
+            sqlx::query(
+                "INSERT INTO step_parameters (id, created_at, updated_at, step_id, place, key,
+                        source, selector, constant_value, crypto_profile_id, transforms)
+                 SELECT x.id::uuid, now(), now(), x.step_id::uuid,
+                        x.place::\"StepParameterPlace\", x.key,
+                        x.source::\"StepParameterSource\", x.selector, x.constant_value,
+                        x.crypto_profile_id::uuid, COALESCE(x.transforms, '[]'::jsonb)
+                   FROM jsonb_to_recordset($1::jsonb) AS x(
+                        id text, step_id text, place text, key text, source text, selector text,
+                        constant_value text, crypto_profile_id text, transforms jsonb)",
+            )
+            .bind(Value::Array(parameter_payload))
+            .execute(&mut **self.tx)
+            .await
+            .map_err(store_error)?;
+        }
+        if !output_payload.is_empty() {
+            sqlx::query(
+                "INSERT INTO step_outputs (id, created_at, updated_at, step_id, name, selector,
+                        transforms, store_as, required)
+                 SELECT x.id::uuid, now(), now(), x.step_id::uuid, x.name, x.selector,
+                        COALESCE(x.transforms, '[]'::jsonb),
+                        x.store_as::\"StepOutputStoreAs\", x.required
+                   FROM jsonb_to_recordset($1::jsonb) AS x(
+                        id text, step_id text, name text, selector text, transforms jsonb,
+                        store_as text, required boolean)",
+            )
+            .bind(Value::Array(output_payload))
+            .execute(&mut **self.tx)
+            .await
+            .map_err(store_error)?;
         }
         Ok(())
     }
@@ -1198,6 +1247,7 @@ async fn read_body_or_empty(request: &HttpRequest, payload: Payload) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pg_spec_importer::materializer::{NewFlowStep, NewStepOutput, NewStepParameter};
     use pg_spec_importer::ImportMode;
 
     #[test]
@@ -1228,6 +1278,137 @@ mod tests {
     fn the_risk_class_mapping_matches_the_prisma_enum() {
         assert_eq!(risk_class("NORMAL"), "NORMAL");
         assert_eq!(risk_class("HIGH"), "HIGH_RISK");
+    }
+
+    /// The imported flow's steps, parameters and outputs each go in with one statement (a spec can
+    /// carry dozens of rows); this pins the stored tree on a rolled-back transaction.
+    #[tokio::test]
+    async fn create_flow_writes_the_step_tree_in_one_statement_each() {
+        let url = std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| {
+                "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test".to_owned()
+            });
+        let Ok(pool) = sqlx::PgPool::connect(&url).await else {
+            eprintln!("SKIP: PostgreSQL is unreachable at {url}");
+            return;
+        };
+        let version: Option<Uuid> = sqlx::query_scalar("SELECT id FROM gateway_versions LIMIT 1")
+            .fetch_optional(&pool)
+            .await
+            .expect("gateway version");
+        let rail: Option<Uuid> = sqlx::query_scalar("SELECT id FROM rails LIMIT 1")
+            .fetch_optional(&pool)
+            .await
+            .expect("rail");
+        let (Some(version), Some(rail)) = (version, rail) else {
+            eprintln!("SKIP: no gateway version or rail to import into");
+            return;
+        };
+        let mut tx = pool.begin().await.expect("transaction");
+        let flow = NewFlow {
+            gateway_version_id: version,
+            rail_id: rail,
+            sub_mode: Some("IMPORT_TEST".to_owned()),
+            phase: "INITIATE".to_owned(),
+            steps: vec![
+                NewFlowStep {
+                    order_index: 0,
+                    step_type: "HTTP".to_owned(),
+                    method: Some("POST".to_owned()),
+                    url_template: Some("https://example.test/charge".to_owned()),
+                    content_type: Some("APPLICATION_JSON".to_owned()),
+                    xml_template: None,
+                    timeout_ms: Some(15_000),
+                    success_check: None,
+                    side_effect: "MOVES_MONEY".to_owned(),
+                    retry_policy: "NEVER".to_owned(),
+                    point_of_no_return: false,
+                    idempotency_config: json!({ "mode": "NONE" }),
+                    parameters: vec![NewStepParameter {
+                        place: "BODY".to_owned(),
+                        key: "amount".to_owned(),
+                        source: "ATTEMPT".to_owned(),
+                        selector: Some("amount".to_owned()),
+                        constant_value: None,
+                        crypto_profile_id: None,
+                        transforms: json!([]),
+                    }],
+                    outputs: vec![NewStepOutput {
+                        name: "providerRef".to_owned(),
+                        selector: Some("id".to_owned()),
+                        transforms: json!([]),
+                        store_as: "PROVIDER_REF".to_owned(),
+                        required: true,
+                    }],
+                },
+                NewFlowStep {
+                    order_index: 1,
+                    step_type: "WAIT".to_owned(),
+                    method: None,
+                    url_template: None,
+                    content_type: None,
+                    xml_template: None,
+                    timeout_ms: None,
+                    success_check: None,
+                    side_effect: "READ_ONLY".to_owned(),
+                    retry_policy: "SAFE".to_owned(),
+                    point_of_no_return: true,
+                    idempotency_config: json!({ "mode": "NONE" }),
+                    parameters: Vec::new(),
+                    outputs: Vec::new(),
+                },
+            ],
+        };
+        {
+            let mut store = PgSpecStore { tx: &mut tx };
+            store.create_flow(&flow).await.expect("create flow");
+        }
+        let flow_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM flows WHERE gateway_version_id = $1 AND sub_mode = 'IMPORT_TEST'",
+        )
+        .bind(version)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("imported flow");
+        let steps: Vec<(i32, String, String, Option<i32>, bool)> = sqlx::query_as(
+            "SELECT order_index, type::text, retry_policy::text, timeout_ms, point_of_no_return \
+               FROM flow_steps WHERE flow_id = $1 ORDER BY order_index",
+        )
+        .bind(flow_id)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("imported steps");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].0, 0);
+        assert_eq!(steps[0].1, "HTTP");
+        assert_eq!(steps[0].2, "NEVER");
+        assert_eq!(steps[0].3, Some(15_000));
+        assert!(!steps[0].4);
+        assert_eq!(steps[1].1, "WAIT");
+        assert!(steps[1].4);
+        let parameters: Vec<(String, String)> = sqlx::query_as(
+            "SELECT place::text, source::text FROM step_parameters \
+              WHERE step_id = (SELECT id FROM flow_steps WHERE flow_id = $1 AND order_index = 0)",
+        )
+        .bind(flow_id)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("imported parameters");
+        assert_eq!(parameters, vec![("BODY".to_owned(), "ATTEMPT".to_owned())]);
+        let outputs: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT o.name, o.store_as::text, o.required FROM step_outputs o \
+               JOIN flow_steps s ON s.id = o.step_id WHERE s.flow_id = $1",
+        )
+        .bind(flow_id)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("imported outputs");
+        assert_eq!(
+            outputs,
+            vec![("providerRef".to_owned(), "PROVIDER_REF".to_owned(), true)]
+        );
+        tx.rollback().await.expect("rollback");
     }
 
     #[test]

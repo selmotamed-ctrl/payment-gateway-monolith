@@ -1712,6 +1712,7 @@ fn password_reset_handler<'a>(
 async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, ApiError> {
     let body = parse_password_reset(body.as_ref(), 12)?;
     let user_id = reset_password_with_code(
+        state,
         &state.pools.main,
         &body.email,
         &body.code,
@@ -1846,6 +1847,7 @@ async fn change_password(
     .await
     .map_err(crate::routes::common::database_error)?;
     let _ = crate::routes::merchant::auth_writes::queue_password_changed_notice(
+        state,
         &mut conn,
         &state.pools.main,
         &user,

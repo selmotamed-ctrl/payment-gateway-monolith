@@ -1084,6 +1084,301 @@ async fn operator_case_and_dispute_details_answer_and_404() {
     assert_eq!(response.body["code"], "DISPUTE_NOT_FOUND");
 }
 
+/// The bulk state change updates every eligible case with one statement while keeping one audit row
+/// and one timeline event per changed case.
+#[tokio::test]
+async fn bulk_case_state_updates_eligible_cases_once() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let Some(actor) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE merchant_id IS NULL AND status = 'ACTIVE'
+          ORDER BY created_at ASC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("actor lookup") else {
+        eprintln!("SKIP: no staff user to act as the auditor");
+        return;
+    };
+    let principal = principal(&["case:write", "operator:write"]);
+    let suffix = Uuid::now_v7().simple().to_string();
+    let mut case_ids = Vec::new();
+    for (index, case_state) in ["OPEN", "OPEN", "RESOLVED"].into_iter().enumerate() {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO operator_cases
+               (id, created_at, updated_at, kind, priority, state, sla_due_at, resolution_notes)
+             VALUES ($1, now(), now(), 'MANUAL_REVIEW', 'P2', $2::\"OperatorCaseState\",
+                     now() + interval '24 hours', $3)",
+        )
+        .bind(id)
+        .bind(case_state)
+        .bind(format!("bulk-state {suffix} #{index}"))
+        .execute(&state.pools.main)
+        .await
+        .expect("insert operator case");
+        case_ids.push(id);
+    }
+    let missing = Uuid::now_v7();
+    let body = json!({
+        "caseIds": case_ids
+            .iter()
+            .map(|id| id.to_string())
+            .chain(std::iter::once(missing.to_string()))
+            .collect::<Vec<_>>(),
+        "state": "IN_PROGRESS",
+        "reason": "bulk state test",
+        "checklist": [
+            "CASE_SCOPE_CONFIRMED",
+            "STATE_IMPACT_REVIEWED",
+            "SLA_IMPACT_REVIEWED",
+            "NOTIFICATION_PLANNED"
+        ],
+    });
+    let request = ntex::web::test::TestRequest::post()
+        .uri("/internal/admin/operator-cases/bulk-state")
+        .header("content-type", "application/json")
+        .to_http_request();
+    let bytes = serde_json::to_vec(&body).expect("serialize body");
+    let chunk = ntex::util::Bytes::from(bytes);
+    let stream = futures_util::stream::once(async move { Ok(chunk) });
+    let mut principal = principal;
+    principal.user_id = Some(actor.to_string());
+    let response = crate::routes::admin_writes::ops::case_bulk_state_inner(
+        &state,
+        &request,
+        Some(&principal),
+        ntex::web::types::Payload(ntex::http::Payload::Stream(Box::pin(stream))),
+    )
+    .await
+    .expect("bulk state");
+    let status = response.status().as_u16();
+    let payload = ntex::web::test::read_body(response).await;
+    let body: Value = serde_json::from_slice(payload.as_ref()).expect("json");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["requested"], 4);
+    assert_eq!(body["updated"], 2, "{body}");
+    assert_eq!(body["skipped"], 2, "{body}");
+    let results = body["results"].as_array().expect("results");
+    assert!(results
+        .iter()
+        .any(|row| row["reason"] == "OPERATOR_CASE_NOT_FOUND"));
+    assert!(results
+        .iter()
+        .any(|row| row["reason"] == "OPERATOR_CASE_NOT_EDITABLE"));
+
+    let states: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, state::text FROM operator_cases WHERE id = ANY($1) ORDER BY id")
+            .bind(&case_ids)
+            .fetch_all(&state.pools.main)
+            .await
+            .expect("case states");
+    let in_progress = states
+        .iter()
+        .filter(|(_, value)| value == "IN_PROGRESS")
+        .count();
+    assert_eq!(in_progress, 2, "{states:?}");
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM operator_case_events
+          WHERE case_id = ANY($1) AND event_type::text = 'ACKNOWLEDGED'",
+    )
+    .bind(&case_ids)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("case events");
+    assert_eq!(events, 2, "one timeline event per changed case");
+
+    // `operator_case_events` is append-only, so the cases and their timeline rows stay in the
+    // scratch database (the same convention as the other case tests); nothing is left half-written.
+}
+
+/// The bulk assign changes every eligible case with one statement and keeps one audit row and
+/// timeline event per assigned case.
+#[tokio::test]
+async fn bulk_case_assign_updates_eligible_cases_once() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    // An existing staff user is both the auditor and the assignee, so the append-only audit and
+    // timeline rows keep real references and no cleanup is required.
+    let Some(assignee) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE merchant_id IS NULL AND status = 'ACTIVE'
+          ORDER BY created_at ASC LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .expect("assignee lookup") else {
+        eprintln!("SKIP: no staff user to assign the cases to");
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let mut case_ids = Vec::new();
+    for (index, case_state) in ["OPEN", "IN_PROGRESS", "PENDING_CHECKER"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO operator_cases
+               (id, created_at, updated_at, kind, priority, state, sla_due_at, resolution_notes)
+             VALUES ($1, now(), now(), 'MANUAL_REVIEW', 'P3', $2::\"OperatorCaseState\",
+                     now() + interval '24 hours', $3)",
+        )
+        .bind(id)
+        .bind(case_state)
+        .bind(format!("bulk-assign {suffix} #{index}"))
+        .execute(&state.pools.main)
+        .await
+        .expect("insert operator case");
+        case_ids.push(id);
+    }
+    let body = json!({
+        "caseIds": case_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        "assigneeUserId": assignee.to_string(),
+        "reason": "bulk assign test",
+        "checklist": [
+            "ASSIGNEE_VERIFIED",
+            "WORKLOAD_REVIEWED",
+            "NOTIFICATION_PLANNED",
+            "CASE_SCOPE_CONFIRMED"
+        ],
+    });
+    let request = ntex::web::test::TestRequest::post()
+        .uri("/internal/admin/operator-cases/bulk-assign")
+        .header("content-type", "application/json")
+        .to_http_request();
+    let bytes = serde_json::to_vec(&body).expect("serialize body");
+    let chunk = ntex::util::Bytes::from(bytes);
+    let stream = futures_util::stream::once(async move { Ok(chunk) });
+    let mut principal = principal(&["case:write", "operator:write"]);
+    principal.user_id = Some(assignee.to_string());
+    let response = crate::routes::admin_writes::ops::case_bulk_assign_inner(
+        &state,
+        &request,
+        Some(&principal),
+        ntex::web::types::Payload(ntex::http::Payload::Stream(Box::pin(stream))),
+    )
+    .await
+    .expect("bulk assign");
+    let status = response.status().as_u16();
+    let payload = ntex::web::test::read_body(response).await;
+    let body: Value = serde_json::from_slice(payload.as_ref()).expect("json");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["requested"], 3);
+    assert_eq!(body["assigned"], 2, "{body}");
+    assert_eq!(body["skipped"], 1, "{body}");
+    assert!(body["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .any(|row| row["reason"] == "OPERATOR_CASE_NOT_EDITABLE"));
+
+    let assigned: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, assignee_user_id FROM operator_cases WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(&case_ids)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("assignees");
+    let with_assignee = assigned
+        .iter()
+        .filter(|(_, value)| value == &Some(assignee))
+        .count();
+    assert_eq!(with_assignee, 2, "{assigned:?}");
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM operator_case_events
+          WHERE case_id = ANY($1) AND event_type::text = 'ASSIGNED'",
+    )
+    .bind(&case_ids)
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("assign events");
+    assert_eq!(events, 2, "one timeline event per assigned case");
+
+    // The append-only timeline and the audit trail keep the rows, as in the other case tests.
+}
+
+/// The KYB refresh notification queues its in-app and e-mail rows with one statement, and a repeat
+/// with the same event key is a no-op.
+#[tokio::test]
+async fn kyb_refresh_notification_writes_both_channels_once() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let merchant_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let suffix = Uuid::now_v7().simple().to_string();
+    let email = format!("kyb-notice-{suffix}@example.test");
+    sqlx::query(
+        "INSERT INTO merchants (id, updated_at, legal_name, trade_name, status, kyb_status,
+                                onboarding_channel, country, contact_email, negative_balance_ceiling)
+         VALUES ($1, now(), $2, $2, 'ACTIVE', 'VERIFIED', 'SELF_SERVICE', 'LY', $3, 0)",
+    )
+    .bind(merchant_id)
+    .bind(format!("KYB notice fixture {suffix}"))
+    .bind(&email)
+    .execute(&state.pools.main)
+    .await
+    .expect("merchant");
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, authorities_map, status, merchant_id)
+         VALUES ($1, now(), $2, 'MERCHANT_ADMIN', '[]'::jsonb, 'ACTIVE', $3)",
+    )
+    .bind(user_id)
+    .bind(&email)
+    .bind(merchant_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("merchant admin");
+    let event_key = format!("kybnotice-{suffix}");
+    for _ in 0..2 {
+        crate::routes::admin_writes::ops::queue_kyb_notification(
+            &state,
+            &state.pools.main,
+            merchant_id,
+            "KYB_REFRESH_REQUESTED",
+            json!({ "reason": "annual review" }),
+            &event_key,
+        )
+        .await
+        .expect("queue notification");
+    }
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT channel::text, lang::text, address_masked, address_ciphertext \
+           FROM notifications WHERE recipient_merchant_id = $1 ORDER BY channel",
+    )
+    .bind(merchant_id)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("notifications");
+    assert_eq!(rows.len(), 2, "one row per channel, the repeat is a no-op");
+    let channels: Vec<&str> = rows.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(channels, vec!["EMAIL", "IN_APP"]);
+    assert!(rows.iter().all(|row| row.1 == "EN"));
+    assert!(rows
+        .iter()
+        .all(|row| row.2.starts_with("ky") && row.2.contains("***@")));
+    let email_row = rows.iter().find(|row| row.0 == "EMAIL").expect("email row");
+    assert!(!email_row.3.is_empty(), "the e-mail address is sealed");
+
+    sqlx::query("DELETE FROM notifications WHERE recipient_merchant_id = $1")
+        .bind(merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup notifications");
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup user");
+    sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup merchant");
+}
+
 #[tokio::test]
 async fn finance_and_reconciliation_details_answer() {
     let Some(state) = state_or_skip().await else {

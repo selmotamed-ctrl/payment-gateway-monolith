@@ -396,6 +396,110 @@ async fn another_merchants_wallet_is_a_404_but_its_own_wallet_reads() {
     remove_fixture(&state, &fixture).await;
 }
 
+/// `POST /internal/sandbox/merchant/webhooks/test-ping` writes one delivery per active endpoint
+/// with one statement; this pins the stored rows.
+#[tokio::test]
+async fn webhook_test_ping_writes_one_delivery_per_endpoint() {
+    use ntex::web::types::Payload;
+    let Some(state) = state_or_skip(ExecutionPlane::Sandbox).await else {
+        return;
+    };
+    let Some(fixture) = create_fixture(&state, "ping").await else {
+        return;
+    };
+    let endpoint_ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (index, endpoint_id) in endpoint_ids.iter().enumerate() {
+        let result = sqlx::query(
+            "INSERT INTO merchant_webhook_endpoints
+               (id, created_at, updated_at, merchant_id, url, secret_ciphertext, status,
+                description, events)
+             VALUES ($1, now(), now(), $2, $3, 'sealed',
+                     'ACTIVE'::\"MerchantWebhookEndpointStatus\", $4, $5::jsonb)",
+        )
+        .bind(endpoint_id)
+        .bind(fixture.merchant_id)
+        .bind(format!("https://example.test/hook-{index}"))
+        .bind(format!("sandbox ping endpoint {index}"))
+        .bind(serde_json::json!(["payment.succeeded"]))
+        .execute(&state.pools.main)
+        .await;
+        if result.is_err() {
+            eprintln!("skip: merchant_webhook_endpoints fixture is unavailable here");
+            return;
+        }
+    }
+    let principal = merchant_principal(fixture.merchant_id);
+    let request = ntex::web::test::TestRequest::post()
+        .uri("/internal/sandbox/merchant/webhooks/test-ping")
+        .header("content-type", "application/json")
+        .to_http_request();
+    let chunk = ntex::util::Bytes::from(br#"{"event":"payment.succeeded"}"#.to_vec());
+    let stream = futures_util::stream::once(async move { Ok(chunk) });
+    let result = super::writes::webhook_test_ping_inner(
+        &state,
+        &request,
+        Some(&principal),
+        Payload(ntex::http::Payload::Stream(Box::pin(stream))),
+    )
+    .await;
+    let (status, response) = match result {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let body = ntex::web::test::read_body(response).await;
+            let bytes: &[u8] = body.as_ref();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(bytes).unwrap_or_default(),
+            )
+        }
+        Err(error) => (
+            error.status,
+            serde_json::from_str(&error.to_json()).unwrap_or_default(),
+        ),
+    };
+    assert_eq!(status, 202, "{response}");
+    assert_eq!(response["endpoints"], 2);
+    let deliveries: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT endpoint_id, event_type, status::text FROM merchant_webhook_deliveries
+          WHERE merchant_id = $1 ORDER BY endpoint_id",
+    )
+    .bind(fixture.merchant_id)
+    .fetch_all(&state.pools.main)
+    .await
+    .expect("deliveries");
+    assert_eq!(deliveries.len(), 2);
+    assert_eq!(deliveries[0].1, "payment.succeeded");
+    assert_eq!(deliveries[0].2, "PENDING");
+    assert!(endpoint_ids.contains(&deliveries[0].0));
+    assert!(endpoint_ids.contains(&deliveries[1].0));
+
+    sqlx::query("DELETE FROM merchant_webhook_deliveries WHERE merchant_id = $1")
+        .bind(fixture.merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup deliveries");
+    sqlx::query("DELETE FROM merchant_webhook_endpoints WHERE merchant_id = $1")
+        .bind(fixture.merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup endpoints");
+    sqlx::query("DELETE FROM wallets WHERE id = $1")
+        .bind(fixture.wallet_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup wallet");
+    sqlx::query("DELETE FROM gl_accounts WHERE id = $1")
+        .bind(fixture.gl_account_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup gl account");
+    sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(fixture.merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("cleanup merchant");
+}
+
 #[tokio::test]
 async fn a_staff_principal_must_name_the_sandbox_merchant() {
     let Some(state) = state_or_skip(ExecutionPlane::Sandbox).await else {

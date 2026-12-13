@@ -1150,6 +1150,14 @@ fn explicit_disabled(row: Option<&SettingRow>) -> bool {
 pub(crate) async fn load_communication_config(
     pool: &PgPool,
 ) -> Result<CommunicationConfig, ApiError> {
+    load_communication_config_with(pool, vault()).await
+}
+
+/// [`load_communication_config`] with an explicit sealer for the sealed setting secrets.
+pub(crate) async fn load_communication_config_with(
+    pool: &PgPool,
+    sealer: &Vault<EnvironmentKeyResolver>,
+) -> Result<CommunicationConfig, ApiError> {
     let keys: Vec<String> = COMMUNICATION_SETTING_KEYS
         .iter()
         .map(|key| (*key).to_owned())
@@ -1223,7 +1231,7 @@ pub(crate) async fn load_communication_config(
             if setting.version != version {
                 continue;
             }
-            let Ok(plaintext) = vault().decrypt_secret(&ciphertext) else {
+            let Ok(plaintext) = sealer.decrypt_secret(&ciphertext) else {
                 continue;
             };
             let fields = secrets.entry(key).or_default();
@@ -1721,6 +1729,28 @@ pub(crate) fn vault() -> &'static Vault<EnvironmentKeyResolver> {
     })
 }
 
+/// The sealer for a request: the state's master key plus the process-level Vault v2 settings,
+/// so a notification seals exactly like the other write paths (and a test key works).
+pub(crate) fn state_vault(state: &AppState) -> Vault<EnvironmentKeyResolver> {
+    let mut map = BTreeMap::new();
+    for key in [
+        pg_crypto::vault::VAULT_V2_WRITE_ENABLED_ENV,
+        pg_crypto::vault::VAULT_V2_ACTIVE_VERSIONS_ENV,
+        pg_crypto::vault::VAULT_V2_BOUND_AAD_ENABLED_ENV,
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            map.insert(key.to_owned(), value);
+        }
+    }
+    if let Some(key) = state.config.master_key.clone() {
+        map.insert("KMS_MASTER_KEY".to_owned(), key);
+    }
+    if let Ok(value) = std::env::var("KMS_KEYS_JSON") {
+        map.insert("KMS_KEYS_JSON".to_owned(), value);
+    }
+    Vault::new(EnvironmentKeyResolver::from_map(map))
+}
+
 fn seal_secret(plaintext: &str, key_id: &str) -> Result<String, ApiError> {
     vault()
         .encrypt_secret(plaintext, key_id)
@@ -1740,7 +1770,16 @@ fn seal_notification_secret(
     notification_id: Uuid,
     column: &str,
 ) -> Result<String, ApiError> {
-    let vault = vault();
+    seal_notification_secret_with(vault(), plaintext, key_id, notification_id, column)
+}
+
+fn seal_notification_secret_with(
+    vault: &Vault<EnvironmentKeyResolver>,
+    plaintext: &str,
+    key_id: &str,
+    notification_id: Uuid,
+    column: &str,
+) -> Result<String, ApiError> {
     if !vault.bound_aad_enabled() {
         return vault
             .encrypt_secret(plaintext, key_id)
@@ -2635,6 +2674,7 @@ pub(crate) async fn request_password_reset(
 
 /// `resetPasswordWithCode` plus the best-effort `PASSWORD_CHANGED` notice.
 pub(crate) async fn reset_password_with_code(
+    state: &AppState,
     pool: &PgPool,
     email: &str,
     code: &str,
@@ -2693,18 +2733,23 @@ pub(crate) async fn reset_password_with_code(
     .await
     .map_err(crate::routes::common::database_error)?;
     // The notice is best effort; a failure must not undo the reset.
-    let _ = queue_password_changed_notice(&mut connection, pool, &user, channel, now).await;
+    let _ = queue_password_changed_notice(state, &mut connection, pool, &user, channel, now).await;
     Ok(user.id)
 }
 
 pub(crate) async fn queue_password_changed_notice(
+    state: &AppState,
     connection: &mut PgConnection,
     pool: &PgPool,
     user: &AuthUser,
     channel: AuthChannel,
     now: DateTime<Utc>,
 ) -> Result<(), ApiError> {
-    let config = load_communication_config(pool).await?;
+    // Both channel rows go in with one statement (the e-mail and SMS addresses are sealed with
+    // the row's id as AAD when that mode is on), and the communication config's sealed secrets are
+    // opened with the same state-keyed vault.
+    let sealer = state_vault(state);
+    let config = load_communication_config_with(pool, &sealer).await?;
     let delivery = resolve_otp_delivery(
         &config,
         Some(&user.email),
@@ -2712,6 +2757,12 @@ pub(crate) async fn queue_password_changed_notice(
         channel,
         MfaPurpose::PasswordReset,
     );
+    let payload = json!({
+        "changedAt": iso_utc(now),
+        "platformName": "Payment Gateway",
+        "noticeNonce": hex_lower(&random_bytes()[..6]),
+    });
+    let mut rows: Vec<Value> = Vec::with_capacity(delivery.channels.len());
     for otp_channel in &delivery.channels {
         let (channel_str, address, masked) = match *otp_channel {
             "EMAIL" => (
@@ -2730,7 +2781,8 @@ pub(crate) async fn queue_password_changed_notice(
             continue;
         }
         let notification_id = pg_types::new_v7();
-        let sealed = seal_notification_secret(
+        let sealed = seal_notification_secret_with(
+            &sealer,
             &address,
             NOTIFICATION_ADDRESS_VAULT_KEY_ID,
             notification_id,
@@ -2741,28 +2793,34 @@ pub(crate) async fn queue_password_changed_notice(
             user.id,
             now.timestamp_millis()
         );
+        rows.push(json!({
+            "id": notification_id.to_string(),
+            "event_id": event_id.chars().take(191).collect::<String>(),
+            "channel": channel_str,
+            "payload_json": payload,
+            "address_ciphertext": sealed,
+            "address_masked": masked,
+        }));
+    }
+    if !rows.is_empty() {
         sqlx::query(
             "INSERT INTO notifications
                (id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
                 template_code, channel, lang, payload_json, address_ciphertext, address_masked,
                 status, attempts)
-             VALUES ($1, $2, $2, $3, $4, $5, 'PASSWORD_CHANGED', $6::\"NotificationChannel\",
-                     'EN'::\"NotificationLang\", $7::jsonb, $8, $9, 'QUEUED'::\"NotificationStatus\", 0)
+             SELECT x.id::uuid, $1, $1, x.event_id, $2, $3, 'PASSWORD_CHANGED',
+                    x.channel::\"NotificationChannel\", 'EN'::\"NotificationLang\",
+                    x.payload_json, x.address_ciphertext, x.address_masked,
+                    'QUEUED'::\"NotificationStatus\", 0
+               FROM jsonb_to_recordset($4::jsonb) AS x(
+                    id text, event_id text, channel text, payload_json jsonb,
+                    address_ciphertext text, address_masked text)
              ON CONFLICT (event_id) DO NOTHING",
         )
-        .bind(notification_id)
         .bind(now.naive_utc())
-        .bind(event_id.chars().take(191).collect::<String>())
         .bind(user.id)
         .bind(user.merchant_id)
-        .bind(channel_str)
-        .bind(json!({
-            "changedAt": iso_utc(now),
-            "platformName": "Payment Gateway",
-            "noticeNonce": hex_lower(&random_bytes()[..6]),
-        }))
-        .bind(sealed)
-        .bind(masked)
+        .bind(Value::Array(rows))
         .execute(&mut *connection)
         .await
         .map_err(crate::routes::common::database_error)?;
@@ -4456,6 +4514,7 @@ async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, 
         ));
     }
     let user_id = reset_password_with_code(
+        state,
         &state.pools.main,
         &body.email,
         &body.code,

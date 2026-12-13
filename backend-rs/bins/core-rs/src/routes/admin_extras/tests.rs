@@ -332,6 +332,76 @@ pub(crate) static STORAGE_ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
 /* ---------------------------------------------------------------- inbound */
 
+/// The lock reconciler releases every dangling lock in a batch with one statement and stamps the
+/// freed objects' GC window, instead of a transaction and two statements per lock.
+#[tokio::test]
+async fn lock_reconcile_releases_dangling_locks_and_stamps_gc() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let object_id = Uuid::new_v4();
+    let holder_id = Uuid::new_v4();
+    let storage_key = format!("lock-reconcile-test/{object_id}.bin");
+    sqlx::query(
+        "INSERT INTO storage_objects
+            (id, bucket, namespace, storage_key, status, sha256_hex, byte_size,
+             chunk_size_bytes, chunk_count, detected_mime_type, original_filename,
+             kek_key_version, wrapped_dek, dek_nonce, stream_nonce_prefix,
+             uploaded_by_actor_type, uploaded_by_actor_id, required_authority,
+             confidentiality_tier, metadata, staging_expires_at, activated_at, created_at,
+             updated_at)
+         VALUES ($1, 'HOT', 'SYSTEM_BRAND_ASSETS', $2, 'ACTIVE', $3, 1, 1048576, 1,
+                 'image/png', 'reconcile.png', 1, 'wrapped', 'nonce', 'prefix', 'ADMIN',
+                 'lock-reconcile-test', 'system:assets:read', 'PUBLIC_BRAND', '{}'::jsonb,
+                 now(), now(), now(), now())",
+    )
+    .bind(object_id)
+    .bind(&storage_key)
+    .bind("a".repeat(64))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert storage object");
+    sqlx::query(
+        "INSERT INTO storage_object_locks
+            (object_id, holder_type, holder_id, acquired_by_actor_id, acquired_reason)
+         VALUES ($1, 'CATALOG_ASSET', $2, 'lock-reconcile-test', 'TEST_DANGLING_LOCK')",
+    )
+    .bind(object_id)
+    .bind(holder_id.to_string())
+    .execute(&state.pools.main)
+    .await
+    .expect("insert lock");
+
+    let result = super::writes::run_lock_reconcile(&state)
+        .await
+        .expect("lock reconcile");
+    assert!(
+        result["releasedDanglingLocks"].as_i64().unwrap_or_default() >= 1,
+        "{result}"
+    );
+
+    let (released, reason): (Option<chrono::DateTime<chrono::Utc>>, Option<String>) =
+        sqlx::query_as(
+            "SELECT released_at, release_reason FROM storage_object_locks WHERE object_id = $1",
+        )
+        .bind(object_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("released lock");
+    assert!(released.is_some(), "the dangling lock is released");
+    assert_eq!(reason.as_deref(), Some("HOLDER_ROW_MISSING_RECONCILED"));
+    let eligible: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT gc_eligible_at FROM storage_objects WHERE id = $1")
+            .bind(object_id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("object gc window");
+    assert!(eligible.is_some(), "the freed object gets a GC window");
+
+    // `storage_object_locks` is append-only (the trigger refuses DELETE), so the released lock and
+    // its object stay in the scratch database; the guard is exactly what the reconciler relies on.
+}
+
 #[tokio::test]
 async fn inbound_events_list_and_detail_redact_the_raw_body() {
     let Some(state) = state_or_skip().await else {

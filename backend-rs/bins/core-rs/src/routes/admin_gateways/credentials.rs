@@ -97,7 +97,9 @@ const FROM: &str = "credential_sets c LEFT JOIN gateways g ON g.id = c.gateway_i
 get_json!(list, credential_list);
 async fn credential_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &spec(), &columns())?;
-    let sql = built.select_sql(
+    // The page carries its filtered total, so a non-empty page costs one statement; only an
+    // empty offset page runs the count.
+    let sql = built.select_sql_with_total(
         FROM,
         &[
             "c.id",
@@ -117,12 +119,7 @@ async fn credential_list(state: &AppState, request: &HttpRequest) -> Result<Valu
         .fetch_all(&state.pools.main)
         .await
         .map_err(common::database_error)?;
-    let total: i64 = built
-        .bind_count(&built.count_sql(FROM))
-        .fetch_one(&state.pools.main)
-        .await
-        .map(|row| sqlx::Row::get::<i64, _>(&row, 0))
-        .map_err(common::database_error)?;
+    let total = common::page_total_or_count(&built, &rows, &state.pools.main, FROM).await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
         let gateway_code = col_opt_text(row, "gateway_code")?;

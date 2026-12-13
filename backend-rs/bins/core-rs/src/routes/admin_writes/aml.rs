@@ -6439,73 +6439,118 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
             .map_err(crate::routes::common::database_error)?;
         existing.push((seed_key, id));
     }
-    for seed in seeds {
-        let mut schema_id: Option<Uuid> = existing
+    // Missing seeds are inserted with one statement and their default bindings with another;
+    // the returned ids feed the bindings, and a seed lost to a concurrent caller is read back.
+    let now = now_naive();
+    let missing: Vec<&pg_compliance::baseline_schemas::BaselineSchemaSeed> = seeds
+        .iter()
+        .filter(|seed| !existing.iter().any(|(key, _)| key == &seed.seed_key))
+        .collect();
+    if !missing.is_empty() {
+        let rows: Vec<Value> = missing
             .iter()
-            .find(|(key, _)| key == &seed.seed_key)
-            .map(|(_, id)| *id);
-        if schema_id.is_none() {
-            let definition_sha256 = pg_crypto::sha256_hex(seed.definition_text.as_bytes());
-            let mapping_sha256 =
-                pg_crypto::sha256_hex(pg_types::js_object_order_string(&seed.mapping).as_bytes());
-            schema_id = sqlx::query_scalar(
-                "INSERT INTO regulatory_report_schemas \
-                 (id, created_at, updated_at, authority, report_type, report_code, format, \
-                  schema_code, name, version, revision, status, definition_text, \
-                  definition_sha256, mapping_sha256, compiled_definition_json, \
-                  mapping_blueprint_json, seed_key) \
-                 VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, \
-                         $6::text::\"ReportOutputFormat\", $7, $8, $9, 1, \
-                         $10::text::\"RegulatorySchemaStatus\", $11, $12, $13, $14::jsonb, \
-                         $15::jsonb, $16) \
-                 ON CONFLICT DO NOTHING RETURNING id",
-            )
-            .bind(pg_types::new_v7())
-            .bind(now_naive())
-            .bind(&seed.authority)
-            .bind(&seed.report_type)
-            .bind(&seed.report_code)
-            .bind(&seed.format)
-            .bind(&seed.schema_code)
-            .bind(&seed.name)
-            .bind(seed.version)
-            .bind(&seed.status)
-            .bind(&seed.definition_text)
-            .bind(&definition_sha256)
-            .bind(&mapping_sha256)
-            .bind(&seed.compiled)
-            .bind(&seed.mapping)
-            .bind(&seed.seed_key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(crate::routes::common::database_error)?;
-            if schema_id.is_none() {
-                schema_id = sqlx::query_scalar(
-                    "SELECT id FROM regulatory_report_schemas WHERE seed_key = $1",
-                )
+            .map(|seed| {
+                json!({
+                    "id": pg_types::new_v7().to_string(),
+                    "authority": seed.authority,
+                    "report_type": seed.report_type,
+                    "report_code": seed.report_code,
+                    "format": seed.format,
+                    "schema_code": seed.schema_code,
+                    "name": seed.name,
+                    "version": seed.version,
+                    "status": seed.status,
+                    "definition_text": seed.definition_text,
+                    "definition_sha256": pg_crypto::sha256_hex(seed.definition_text.as_bytes()),
+                    "mapping_sha256": pg_crypto::sha256_hex(
+                        pg_types::js_object_order_string(&seed.mapping).as_bytes(),
+                    ),
+                    "compiled_definition_json": seed.compiled,
+                    "mapping_blueprint_json": seed.mapping,
+                    "seed_key": seed.seed_key,
+                })
+            })
+            .collect();
+        let inserted = sqlx::query(
+            "INSERT INTO regulatory_report_schemas \
+             (id, created_at, updated_at, authority, report_type, report_code, format, \
+              schema_code, name, version, revision, status, definition_text, \
+              definition_sha256, mapping_sha256, compiled_definition_json, \
+              mapping_blueprint_json, seed_key) \
+             SELECT x.id::uuid, $1, $1, x.authority, x.report_type::text::\"ReportingType\", \
+                    x.report_code, x.format::text::\"ReportOutputFormat\", x.schema_code, x.name, \
+                    x.version, 1, x.status::text::\"RegulatorySchemaStatus\", x.definition_text, \
+                    x.definition_sha256, x.mapping_sha256, x.compiled_definition_json, \
+                    x.mapping_blueprint_json, x.seed_key \
+               FROM jsonb_to_recordset($2::jsonb) AS x( \
+                    id text, authority text, report_type text, report_code text, format text, \
+                    schema_code text, name text, version integer, status text, \
+                    definition_text text, definition_sha256 text, mapping_sha256 text, \
+                    compiled_definition_json jsonb, mapping_blueprint_json jsonb, seed_key text) \
+             ON CONFLICT DO NOTHING RETURNING id, seed_key",
+        )
+        .bind(now)
+        .bind(Value::Array(rows))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        for row in &inserted {
+            let seed_key: String = row
+                .try_get("seed_key")
+                .map_err(crate::routes::common::database_error)?;
+            let id: Uuid = row
+                .try_get("id")
+                .map_err(crate::routes::common::database_error)?;
+            existing.push((seed_key, id));
+        }
+    }
+    for seed in &seeds {
+        if existing.iter().any(|(key, _)| key == &seed.seed_key) {
+            continue;
+        }
+        // A concurrent caller won the insert: read its row back (the advisory lock makes this
+        // unreachable within one cluster, but the fallback keeps the contract)
+        let found: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM regulatory_report_schemas WHERE seed_key = $1")
                 .bind(&seed.seed_key)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(crate::routes::common::database_error)?;
-            }
-        }
-        let Some(schema_id) = schema_id else {
+        let Some(found) = found else {
             return Err(ApiError::server_error());
         };
+        existing.push((seed.seed_key.clone(), found));
+    }
+    let bindings: Vec<Value> = seeds
+        .iter()
+        .filter_map(|seed| {
+            let schema_id = existing
+                .iter()
+                .find(|(key, _)| key == &seed.seed_key)
+                .map(|(_, id)| *id)?;
+            Some(json!({
+                "id": pg_types::new_v7().to_string(),
+                "authority": seed.authority,
+                "report_type": seed.report_type,
+                "report_code": seed.report_code,
+                "format": seed.format,
+                "schema_id": schema_id.to_string(),
+            }))
+        })
+        .collect();
+    if !bindings.is_empty() {
         sqlx::query(
             "INSERT INTO regulatory_schema_default_bindings \
              (id, created_at, updated_at, authority, report_type, report_code, format, schema_id) \
-             VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, \
-                     $6::text::\"ReportOutputFormat\", $7::uuid) \
+             SELECT x.id::uuid, $1, $1, x.authority, x.report_type::text::\"ReportingType\", \
+                    x.report_code, x.format::text::\"ReportOutputFormat\", x.schema_id::uuid \
+               FROM jsonb_to_recordset($2::jsonb) AS x( \
+                    id text, authority text, report_type text, report_code text, format text, \
+                    schema_id text) \
              ON CONFLICT (authority, report_type, report_code, format) DO NOTHING",
         )
-        .bind(pg_types::new_v7())
-        .bind(now_naive())
-        .bind(&seed.authority)
-        .bind(&seed.report_type)
-        .bind(&seed.report_code)
-        .bind(&seed.format)
-        .bind(schema_id)
+        .bind(now)
+        .bind(Value::Array(bindings))
         .execute(&mut *tx)
         .await
         .map_err(crate::routes::common::database_error)?;
