@@ -2,6 +2,7 @@
 
 deploy/*/
 **/test-results
+**/reports2
 **/node_modules
 **/dist
 # local all-in-one deployment
