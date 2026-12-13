@@ -6568,7 +6568,7 @@ Report execution, saves, publishes, chrome set-default/reconcile-defaults and me
 
 <a id="coreobject-storage"></a>
 
-> **Part ID:** `core.object-storage` · **Status:** `implemented` · **Last verified:** 2026-12-12 · **Verified against:** `final-audit-2026-12-02`
+> **Part ID:** `core.object-storage` · **Status:** `implemented` · **Last verified:** 2026-12-13 · **Verified against:** `final-audit-2026-12-02`
 
 # Shared Object & Asset Storage Engine
 
@@ -6730,6 +6730,7 @@ Implemented end to end. Deviations:
 
 ## 13. Change history
 
+- 2026-12-13 — v3opt 03: `run_gc_batch` now excludes objects with an unreleased holder lock in the candidate query (before the `LIMIT 100`), so a page of held objects cannot starve an eligible object; the per-candidate lock count was removed. The transaction still re-locks the object row and re-reads status, legal hold, retention, staging/GC eligibility and the live lock count before writing `gc_claim_token`, so a holder added while GC waits still prevents the claim.
 - 2026-11-12 — v36 object and asset storage engine.
 - 2026-11-13 — Hardening pass: GC claims, access-log append-only, fail-closed storage, raw-body budgets, per-consumer certificates.
 - 2026-11-25 — GC lock/claim/legal-hold accuracy remediation.

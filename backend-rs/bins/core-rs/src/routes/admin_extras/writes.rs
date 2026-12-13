@@ -1625,6 +1625,8 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
                 gc_claim_token, staging_expires_at, gc_eligible_at, retain_until
            FROM storage_objects
           WHERE legal_hold = false AND gc_claim_token IS NULL
+            AND NOT EXISTS (SELECT 1 FROM storage_object_locks l
+                             WHERE l.object_id = storage_objects.id AND l.released_at IS NULL)
             AND ((status IN ('STAGING'::\"StorageObjectStatus\",
                              'QUARANTINE_PENDING_AV'::\"StorageObjectStatus\",
                              'QUARANTINE_REJECTED'::\"StorageObjectStatus\")
@@ -1642,16 +1644,6 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
         let id: Uuid = candidate.try_get("id").map_err(database_error)?;
         let bucket: String = candidate.try_get("bucket").map_err(database_error)?;
         let storage_key: String = candidate.try_get("storage_key").map_err(database_error)?;
-        let locks: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM storage_object_locks WHERE object_id = $1 AND released_at IS NULL",
-        )
-        .bind(id)
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-        if locks > 0 {
-            continue;
-        }
         let claim = Uuid::new_v4();
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;
         let _ = sqlx::query("SELECT id FROM storage_objects WHERE id = $1 FOR UPDATE")
