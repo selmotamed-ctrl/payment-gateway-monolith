@@ -461,15 +461,22 @@ get_json!(health, route_health);
 async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let id = uuid_param(request, "id", 1)?;
     let route = sqlx::query(
-        "SELECT id, rail_id, gateway_id, health_state::text AS health_state,
-                health_computed_state::text AS health_computed_state, health_computed_reason,
-                health_computed_at, health_override_state::text AS health_override_state,
-                health_override_reason, health_override_set_at, health_override_set_by,
-                health_override_expires_at, health_override_approval_id, health_reason,
-                health_changed_at, health_consecutive_failures, health_probe_successes,
-                health_probe_failures, health_last_probe_at, health_next_probe_at
-           FROM rail_routes
-          WHERE id = $1",
+        "SELECT rr.id, rr.rail_id, rr.gateway_id, rr.health_state::text AS health_state,
+                rr.health_computed_state::text AS health_computed_state,
+                rr.health_computed_reason, rr.health_computed_at,
+                rr.health_override_state::text AS health_override_state,
+                rr.health_override_reason, rr.health_override_set_at, rr.health_override_set_by,
+                rr.health_override_expires_at, rr.health_override_approval_id, rr.health_reason,
+                rr.health_changed_at, rr.health_consecutive_failures, rr.health_probe_successes,
+                rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
+                r.code AS rail_code, r.name_en AS rail_name_en,
+                g.code AS gateway_code, g.name AS gateway_name,
+                u.email AS override_set_by_email
+           FROM rail_routes rr
+           LEFT JOIN rails r ON r.id = rr.rail_id
+           LEFT JOIN gateways g ON g.id = rr.gateway_id
+           LEFT JOIN users u ON u.id = rr.health_override_set_by
+          WHERE rr.id = $1",
     )
     .bind(id)
     .fetch_optional(&state.pools.main)
@@ -477,32 +484,13 @@ async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, 
     .map_err(common::database_error)?
     .ok_or_else(|| not_found("ROUTE_NOT_FOUND", "The route does not exist"))?;
 
-    let rail_id = col_uuid(&route, "rail_id")?;
-    let gateway_id = col_uuid(&route, "gateway_id")?;
-    let rail = sqlx::query("SELECT code, name_en FROM rails WHERE id = $1")
-        .bind(Uuid::parse_str(&rail_id).unwrap_or_default())
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(common::database_error)?
-        .ok_or_else(ApiError::server_error)?;
-    let gateway = sqlx::query("SELECT code, name FROM gateways WHERE id = $1")
-        .bind(Uuid::parse_str(&gateway_id).unwrap_or_default())
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(common::database_error)?
-        .ok_or_else(ApiError::server_error)?;
-
     let override_set_by = col_opt_uuid(&route, "health_override_set_by")?;
+    // The TS include asks for `{ email, name }`; `users` has no `name` column, so the email is the
+    // only usable label (documented deviation).
     let override_set_by_name = match &override_set_by {
-        // The TS include asks for `{ email, name }`; `users` has no `name` column, so the email is
-        // the only usable label (documented deviation).
-        Some(user_id) => sqlx::query("SELECT email FROM users WHERE id = $1")
-            .bind(Uuid::parse_str(user_id).unwrap_or_default())
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(common::database_error)?
-            .and_then(|row| col_opt_text(&row, "email").ok().flatten())
-            .map_or(Value::Null, Value::String),
+        Some(_) => {
+            col_opt_text(&route, "override_set_by_email")?.map_or(Value::Null, Value::String)
+        }
         None => Value::Null,
     };
 
@@ -652,18 +640,18 @@ async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, 
         (
             "rail",
             object(vec![
-                ("code", Value::String(col_text(&rail, "code")?)),
+                ("code", Value::String(col_text(&route, "rail_code")?)),
                 (
                     "name",
-                    col_opt_text(&rail, "name_en")?.map_or(Value::Null, Value::String),
+                    col_opt_text(&route, "rail_name_en")?.map_or(Value::Null, Value::String),
                 ),
             ]),
         ),
         (
             "gateway",
             object(vec![
-                ("code", Value::String(col_text(&gateway, "code")?)),
-                ("name", Value::String(col_text(&gateway, "name")?)),
+                ("code", Value::String(col_text(&route, "gateway_code")?)),
+                ("name", Value::String(col_text(&route, "gateway_name")?)),
             ]),
         ),
         (

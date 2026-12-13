@@ -659,6 +659,7 @@ Verified 2026-12-02: 653 routes; schema 48; 5,301 tests passed / 3 skipped / 0 f
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 07: the route health detail (`GET /internal/admin/routes/:id/health`) now reads the rail code/name, gateway code/name and override-setter e-mail in the route SELECT with `LEFT JOIN`s instead of 2-3 dependent lookups. A missing required label fails closed through `col_text`; a null rail name (defensive, the column is NOT NULL) and an absent setter map to JSON null; samples/probes/events queries are unchanged.
 - 2026-12-14 — v3opt 06: `GET /internal/admin/routes/summary/export` now reuses `admin_gateways::route_health::route_summary` instead of a second implementation in `admin_extras` that fetched every route and recomputed effective health in Rust. The shared summary already groups status, effective health (unexpired override wins) and rail/gateway pairs in SQL; the export keeps its checklist, authorization and `ROUTE_SUMMARY_EXPORTED` audit, and `with_exported_at`.
 - 2026-12-13 — v3opt 02: the `api_token_double_check_happy_path_and_failures` shell test now polls `access_tokens.last_used_at` for up to one second instead of racing the authenticator's spawned touch; the assertion and the negative cases are unchanged.
 - 2026-11-03: Initial canonical core API part written against the TypeScript tree.
