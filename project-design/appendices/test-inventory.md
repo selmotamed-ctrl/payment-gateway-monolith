@@ -555,7 +555,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml.rs` | 10024 | 30 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml_context.rs` | 916 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/catalog.rs` | 9321 | 22 |
-| `backend-rs/bins/core-rs/src/routes/admin_writes/finance.rs` | 5189 | 17 |
+| `backend-rs/bins/core-rs/src/routes/admin_writes/finance.rs` | 5161 | 17 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/merchants.rs` | 5095 | 17 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/ops.rs` | 9485 | 20 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/settings.rs` | 3052 | 11 |

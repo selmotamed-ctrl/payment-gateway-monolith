@@ -2004,7 +2004,7 @@ async fn bind_object(
             || av_scan_status == "CLEAN"
             || av_scan_status == "NOT_REQUIRED");
     if should_promote {
-        promote_object(conn, object_id).await?;
+        promote_object(conn, object_id, &row).await?;
     } else if status == "STAGING" {
         sqlx::query(
             "UPDATE storage_objects SET status = 'QUARANTINE_PENDING_AV', gc_eligible_at = NULL,
@@ -2026,23 +2026,11 @@ async fn bind_object(
 }
 
 /// `promoteInTx`: ACTIVE, the first activation stamped once, retention = max(policy, lock floors).
-async fn promote_object(conn: &mut PgConnection, object_id: Uuid) -> Result<(), ApiError> {
-    let row = sqlx::query(
-        "SELECT namespace::text AS namespace, status::text AS status, gc_claim_token,
-                activated_at, retain_until
-         FROM storage_objects WHERE id = $1::uuid",
-    )
-    .bind(object_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(database_error)?
-    .ok_or_else(|| {
-        ApiError::new(
-            404,
-            "STORAGE_OBJECT_NOT_FOUND",
-            format!("StorageObject {object_id} not found"),
-        )
-    })?;
+async fn promote_object(
+    conn: &mut PgConnection,
+    object_id: Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> Result<(), ApiError> {
     let namespace_raw: String = row.try_get("namespace").map_err(database_error)?;
     let status: String = row.try_get("status").map_err(database_error)?;
     let gc_claim: Option<Uuid> = row.try_get("gc_claim_token").map_err(database_error)?;
@@ -2071,21 +2059,6 @@ async fn promote_object(conn: &mut PgConnection, object_id: Uuid) -> Result<(), 
             format!("Object {object_id} is being collected"),
         ));
     }
-    let lock_count: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM storage_object_locks
-         WHERE object_id = $1::uuid AND released_at IS NULL",
-    )
-    .bind(object_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(database_error)?;
-    if lock_count == 0 {
-        return Err(ApiError::new(
-            409,
-            "STORAGE_OBJECT_HOLDER_REQUIRED",
-            format!("Object {object_id} cannot be activated without a domain-record lock"),
-        ));
-    }
     let namespace = namespace_by_name(&namespace_raw).ok_or_else(|| {
         ApiError::new(
             500,
@@ -2099,36 +2072,35 @@ async fn promote_object(conn: &mut PgConnection, object_id: Uuid) -> Result<(), 
     } else {
         Some(now + Duration::days(namespace.policy().default_retention_days))
     };
-    let mut max_retain = default_retain_until;
-    if let Some(existing) = retain_until {
-        if max_retain.is_none_or(|current| existing > current) {
-            max_retain = Some(existing);
-        }
-    }
-    let floors: Vec<Option<DateTime<Utc>>> = sqlx::query_scalar(
-        "SELECT retention_floor_until FROM storage_object_locks
-         WHERE object_id = $1::uuid AND released_at IS NULL",
-    )
-    .bind(object_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(database_error)?;
-    for floor in floors.into_iter().flatten() {
-        if max_retain.is_none_or(|current| floor > current) {
-            max_retain = Some(floor);
-        }
-    }
-    sqlx::query(
-        "UPDATE storage_objects SET status = 'ACTIVE', activated_at = COALESCE(activated_at, $2),
-                retain_until = $3, gc_eligible_at = NULL, updated_at = now()
-         WHERE id = $1::uuid",
+    // One statement promotes the object and computes the retention floor from the active locks:
+    // `GREATEST` ignores NULLs, so `max(retain_until, default, max(floor))` is the same choice
+    // the Rust loop made, and the `EXISTS` guard turns "no active lock" into zero rows affected
+    // (the caller maps that to the holder-required 409).
+    let promoted = sqlx::query(
+        "UPDATE storage_objects o
+            SET status = 'ACTIVE', activated_at = COALESCE(o.activated_at, $2),
+                retain_until = GREATEST(o.retain_until, $3,
+                    (SELECT max(l.retention_floor_until) FROM storage_object_locks l
+                      WHERE l.object_id = o.id AND l.released_at IS NULL)),
+                gc_eligible_at = NULL, updated_at = now()
+          WHERE o.id = $1::uuid
+            AND EXISTS (SELECT 1 FROM storage_object_locks l
+                         WHERE l.object_id = o.id AND l.released_at IS NULL)",
     )
     .bind(object_id)
     .bind(now)
-    .bind(max_retain)
+    .bind(default_retain_until)
     .execute(&mut *conn)
     .await
-    .map_err(database_error)?;
+    .map_err(database_error)?
+    .rows_affected();
+    if promoted == 0 {
+        return Err(ApiError::new(
+            409,
+            "STORAGE_OBJECT_HOLDER_REQUIRED",
+            format!("Object {object_id} cannot be activated without a domain-record lock"),
+        ));
+    }
     Ok(())
 }
 
