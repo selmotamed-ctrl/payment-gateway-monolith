@@ -298,7 +298,10 @@ async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
 }
 
 get_json!(summary, route_summary);
-async fn route_summary(state: &AppState, _request: &HttpRequest) -> Result<Value, ApiError> {
+pub(crate) async fn route_summary(
+    state: &AppState,
+    _request: &HttpRequest,
+) -> Result<Value, ApiError> {
     let status_rows = sqlx::query(
         "SELECT status::text AS key, count(*) AS count FROM rail_routes GROUP BY status",
     )

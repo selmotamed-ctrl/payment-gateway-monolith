@@ -968,93 +968,14 @@ pub(crate) async fn routes_export(
     ]))
 }
 
-async fn route_summary(state: &AppState) -> Result<Value, ApiError> {
-    let by_status = count_by(
-        state,
-        "SELECT status::text AS key, count(*) AS count FROM rail_routes GROUP BY status",
-    )
-    .await?;
-    let rows = sqlx::query(
-        "SELECT health_state::text AS health_state, health_computed_state::text AS health_computed_state,
-                health_override_state::text AS health_override_state,
-                health_override_expires_at
-           FROM rail_routes",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-    let now = Utc::now();
-    let mut by_health: Map<String, Value> = Map::new();
-    for row in &rows {
-        let mut value = Map::new();
-        value.insert(
-            "healthState".to_owned(),
-            Value::String(col_text(row, "health_state")?),
-        );
-        value.insert(
-            "healthComputedState".to_owned(),
-            Value::String(col_text(row, "health_computed_state")?),
-        );
-        value.insert(
-            "healthOverrideState".to_owned(),
-            col_opt_text(row, "health_override_state")?.map_or(Value::Null, Value::String),
-        );
-        value.insert("healthOverrideExpiresAt".to_owned(), {
-            let expires: Option<NaiveDateTime> = row
-                .try_get("health_override_expires_at")
-                .map_err(database_error)?;
-            expires.map_or(Value::Null, |value| {
-                Value::String(date_iso(value.and_utc()))
-            })
-        });
-        let health = effective_health(&value, now);
-        let entry = by_health.get(&health).and_then(Value::as_i64).unwrap_or(0);
-        by_health.insert(health, Value::from(entry + 1));
-    }
-    let pair_rows =
-        sqlx::query("SELECT rail_id, gateway_id FROM rail_routes GROUP BY rail_id, gateway_id")
-            .fetch_all(&state.pools.main)
-            .await
-            .map_err(database_error)?;
-    let total: i64 = sqlx::query("SELECT count(*) FROM rail_routes")
-        .fetch_one(&state.pools.main)
-        .await
-        .map_err(database_error)?
-        .get(0);
-    Ok(object(vec![
-        ("total", Value::from(total)),
-        ("byStatus", Value::Object(by_status.clone())),
-        ("byHealth", Value::Object(by_health.clone())),
-        ("railGatewayPairs", Value::from(pair_rows.len())),
-        (
-            "active",
-            by_status.get("ACTIVE").cloned().unwrap_or(Value::from(0)),
-        ),
-        (
-            "paused",
-            by_status.get("PAUSED").cloned().unwrap_or(Value::from(0)),
-        ),
-        (
-            "draining",
-            by_status.get("DRAINING").cloned().unwrap_or(Value::from(0)),
-        ),
-        (
-            "openBreaker",
-            by_health
-                .get("OPEN_BREAKER")
-                .cloned()
-                .unwrap_or(Value::from(0)),
-        ),
-    ]))
-}
-
 /// `GET /internal/admin/routes/summary/export` (`admin.ts:16432`).
 pub(crate) async fn routes_summary_export(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    let summary = route_summary(state).await?;
+    let summary =
+        crate::routes::admin_gateways::route_health::route_summary(state, request).await?;
     let allowed = [
         "ROUTE_SCOPE_VERIFIED",
         "STATUS_HEALTH_REVIEWED",
