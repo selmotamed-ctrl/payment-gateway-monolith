@@ -1893,26 +1893,23 @@ async fn report_schema_detail_impl(
             "The reporting schema does not exist",
         )
     })?;
-    let default_bindings: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM regulatory_schema_default_bindings WHERE schema_id = $1",
+    // One statement for the three usage counters.
+    let usage = sqlx::query(
+        "SELECT
+            (SELECT count(*)::bigint FROM regulatory_schema_default_bindings
+              WHERE schema_id = $1) AS default_bindings,
+            (SELECT count(*)::bigint FROM regulatory_rule_schema_bindings
+              WHERE schema_id = $1) AS rule_bindings,
+            (SELECT count(*)::bigint FROM regulatory_report_outputs
+              WHERE schema_id = $1) AS outputs",
     )
     .bind(schema.id)
     .fetch_one(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let rule_bindings: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM regulatory_rule_schema_bindings WHERE schema_id = $1",
-    )
-    .bind(schema.id)
-    .fetch_one(&state.pools.main)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    let outputs: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM regulatory_report_outputs WHERE schema_id = $1")
-            .bind(schema.id)
-            .fetch_one(&state.pools.main)
-            .await
-            .map_err(crate::routes::common::database_error)?;
+    let default_bindings: i64 = get(&usage, "default_bindings")?;
+    let rule_bindings: i64 = get(&usage, "rule_bindings")?;
+    let outputs: i64 = get(&usage, "outputs")?;
     let approval = match schema.approval_request_id {
         None => Value::Null,
         Some(approval_id) => {

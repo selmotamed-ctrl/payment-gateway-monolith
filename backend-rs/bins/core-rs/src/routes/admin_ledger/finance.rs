@@ -162,46 +162,76 @@ async fn profitability_snapshot(
     let currency = resolve_reporting_currency(parsed.currency.as_deref());
     let pool = &state.pools.main;
 
-    let attempts = if let Some(until) = until {
-        sqlx::query(
-            "SELECT status::text AS status, total_charged_amount::text AS volume,
-                    platform_commission_amount::text AS commission,
-                    net_merchant_amount::text AS net_merchant,
-                    gateway_fee_amount::text AS gateway_fee, created_at,
-                    rail_id::text AS rail_id, route_id::text AS route_id
-             FROM payment_attempts
-             WHERE currency = $1::char(3) AND created_at >= $2 AND created_at <= $3",
-        )
-        .bind(&currency)
-        .bind(since.naive_utc())
-        .bind(until.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    } else {
-        sqlx::query(
-            "SELECT status::text AS status, total_charged_amount::text AS volume,
-                    platform_commission_amount::text AS commission,
-                    net_merchant_amount::text AS net_merchant,
-                    gateway_fee_amount::text AS gateway_fee, created_at,
-                    rail_id::text AS rail_id, route_id::text AS route_id
-             FROM payment_attempts
-             WHERE currency = $1::char(3) AND created_at >= $2",
-        )
-        .bind(&currency)
-        .bind(since.naive_utc())
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?
-    };
+    // Aggregate before joining reference tables. One snapshot supplies both totals and all
+    // three breakdowns, without sending one row per attempt to the application.
+    let buckets = sqlx::query(
+        "WITH daily AS (
+            SELECT created_at::date AS day, rail_id, route_id, count(*) AS successes,
+                   SUM(total_charged_amount) AS volume,
+                   SUM(platform_commission_amount) AS gross,
+                   COALESCE(SUM(gateway_fee_amount), 0) AS cost,
+                   SUM(net_merchant_amount) AS net_merchant
+              FROM payment_attempts
+             WHERE currency = $1::char(3) AND status = 'SUCCEEDED' AND created_at >= $2
+               AND ($3::timestamp IS NULL OR created_at <= $3)
+             GROUP BY created_at::date, rail_id, route_id
+         )
+         SELECT daily.*, COALESCE(r.code, 'unknown') AS rail_code,
+                COALESCE(g.code, rr.gateway_id::text, 'unknown') AS gateway_code
+           FROM daily
+           LEFT JOIN rails r ON r.id = daily.rail_id
+           LEFT JOIN rail_routes rr ON rr.id = daily.route_id
+           LEFT JOIN gateways g ON g.id = rr.gateway_id",
+    )
+    .bind(&currency)
+    .bind(since.naive_utc())
+    .bind(until.map(|value| value.naive_utc()))
+    .fetch_all(pool)
+    .await
+    .map_err(sqlx_error)?;
 
+    let mut gross_volume = Decimal::ZERO;
+    let mut gross_commission = Decimal::ZERO;
+    let mut net_merchant = Decimal::ZERO;
+    let mut gateway_cost_period = Decimal::ZERO;
+    let mut by_rail = HashMap::<String, ProfitBucket>::new();
+    let mut by_day = HashMap::<String, ProfitBucket>::new();
+    let mut by_gateway = HashMap::<String, ProfitBucket>::new();
+    let mut succeeded_attempts = 0_usize;
+    for row in buckets {
+        let count: i64 = row.try_get("successes").map_err(sqlx_error)?;
+        succeeded_attempts += usize::try_from(count).map_err(|_| ApiError::server_error())?;
+        let volume: Decimal = row.try_get("volume").map_err(sqlx_error)?;
+        let gross: Decimal = row.try_get("gross").map_err(sqlx_error)?;
+        let cost: Decimal = row.try_get("cost").map_err(sqlx_error)?;
+        gross_volume += volume;
+        gross_commission += gross;
+        gateway_cost_period += cost;
+        net_merchant += row
+            .try_get::<Decimal, _>("net_merchant")
+            .map_err(sqlx_error)?;
+
+        let day: chrono::NaiveDate = row.try_get("day").map_err(sqlx_error)?;
+        let rail = row.try_get("rail_code").map_err(sqlx_error)?;
+        let gateway = row.try_get("gateway_code").map_err(sqlx_error)?;
+        for bucket in [
+            by_rail.entry(rail).or_default(),
+            by_day.entry(day.to_string()).or_default(),
+            by_gateway.entry(gateway).or_default(),
+        ] {
+            bucket.volume += volume;
+            bucket.gross += gross;
+            bucket.cost += cost;
+        }
+    }
+
+    // The cross-currency projection intentionally includes all statuses.
     let currency_rows = if let Some(until) = until {
         sqlx::query(
             "SELECT currency::text AS currency,
                     SUM(total_charged_amount)::text AS volume,
                     SUM(platform_commission_amount)::text AS commission,
-                    SUM(gateway_fee_amount)::text AS gateway_fee,
-                    SUM(net_merchant_amount)::text AS net_merchant
+                    SUM(gateway_fee_amount)::text AS gateway_fee
              FROM payment_attempts WHERE created_at >= $1 AND created_at <= $2
              GROUP BY currency ORDER BY currency",
         )
@@ -215,8 +245,7 @@ async fn profitability_snapshot(
             "SELECT currency::text AS currency,
                     SUM(total_charged_amount)::text AS volume,
                     SUM(platform_commission_amount)::text AS commission,
-                    SUM(gateway_fee_amount)::text AS gateway_fee,
-                    SUM(net_merchant_amount)::text AS net_merchant
+                    SUM(gateway_fee_amount)::text AS gateway_fee
              FROM payment_attempts WHERE created_at >= $1
              GROUP BY currency ORDER BY currency",
         )
@@ -225,107 +254,6 @@ async fn profitability_snapshot(
         .await
         .map_err(sqlx_error)?
     };
-
-    let rail_rows = sqlx::query("SELECT id::text AS id, code FROM rails")
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let mut rail_codes = HashMap::with_capacity(rail_rows.len());
-    for row in &rail_rows {
-        rail_codes.insert(
-            row.try_get::<String, _>("id").map_err(sqlx_error)?,
-            row.try_get::<String, _>("code").map_err(sqlx_error)?,
-        );
-    }
-    let route_rows =
-        sqlx::query("SELECT id::text AS id, gateway_id::text AS gateway_id FROM rail_routes")
-            .fetch_all(pool)
-            .await
-            .map_err(sqlx_error)?;
-    let mut route_gateways = HashMap::with_capacity(route_rows.len());
-    for row in &route_rows {
-        route_gateways.insert(
-            row.try_get::<String, _>("id").map_err(sqlx_error)?,
-            row.try_get::<String, _>("gateway_id").map_err(sqlx_error)?,
-        );
-    }
-    let gateway_rows = sqlx::query("SELECT id::text AS id, code FROM gateways")
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?;
-    let mut gateway_codes = HashMap::with_capacity(gateway_rows.len());
-    for row in &gateway_rows {
-        gateway_codes.insert(
-            row.try_get::<String, _>("id").map_err(sqlx_error)?,
-            row.try_get::<String, _>("code").map_err(sqlx_error)?,
-        );
-    }
-
-    let mut gross_volume = Decimal::ZERO;
-    let mut gross_commission = Decimal::ZERO;
-    let mut net_merchant = Decimal::ZERO;
-    let mut gateway_cost_period = Decimal::ZERO;
-    let mut by_rail: HashMap<String, ProfitBucket> = HashMap::new();
-    let mut by_day: HashMap<String, ProfitBucket> = HashMap::new();
-    let mut by_gateway: HashMap<String, ProfitBucket> = HashMap::new();
-    let mut succeeded_attempts = 0_usize;
-    for attempt in &attempts {
-        if attempt.try_get::<String, _>("status").map_err(sqlx_error)? != "SUCCEEDED" {
-            continue;
-        }
-        succeeded_attempts += 1;
-        let volume = money_dec(&attempt.try_get::<String, _>("volume").map_err(sqlx_error)?);
-        let commission = money_dec(
-            &attempt
-                .try_get::<String, _>("commission")
-                .map_err(sqlx_error)?,
-        );
-        let cost = attempt
-            .try_get::<Option<String>, _>("gateway_fee")
-            .map_err(sqlx_error)?
-            .map_or(Decimal::ZERO, |value| money_dec(&value));
-        let net = money_dec(
-            &attempt
-                .try_get::<String, _>("net_merchant")
-                .map_err(sqlx_error)?,
-        );
-        gross_volume += volume;
-        gross_commission += commission;
-        net_merchant += net;
-        gateway_cost_period += cost;
-
-        let rail_id: String = attempt.try_get("rail_id").map_err(sqlx_error)?;
-        let rail_code = rail_codes
-            .get(&rail_id)
-            .cloned()
-            .unwrap_or_else(|| "unknown".to_owned());
-        let rail = by_rail.entry(rail_code).or_default();
-        rail.volume += volume;
-        rail.gross += commission;
-        rail.cost += cost;
-
-        let created_at: chrono::NaiveDateTime =
-            attempt.try_get("created_at").map_err(sqlx_error)?;
-        let day = created_at.format("%Y-%m-%d").to_string();
-        let day_bucket = by_day.entry(day).or_default();
-        day_bucket.volume += volume;
-        day_bucket.gross += commission;
-        day_bucket.cost += cost;
-
-        let route_id: String = attempt.try_get("route_id").map_err(sqlx_error)?;
-        let gateway_id = route_gateways
-            .get(&route_id)
-            .cloned()
-            .unwrap_or_else(|| "unknown".to_owned());
-        let gateway_code = gateway_codes
-            .get(&gateway_id)
-            .cloned()
-            .unwrap_or(gateway_id);
-        let gateway = by_gateway.entry(gateway_code).or_default();
-        gateway.volume += volume;
-        gateway.gross += commission;
-        gateway.cost += cost;
-    }
 
     // `loadLedgerBalances(currency)` followed by `naturalBalance` on the grouped value.
     let live = load_live_balances(pool, None).await?;

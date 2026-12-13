@@ -1228,6 +1228,22 @@ async fn gateway_version_detail_projection_matches_the_wizard_contract() {
     assert_eq!(body["costModel"]["flatFee"], "0.5000");
     assert_eq!(body["statementMapping"]["format"], "CSV");
 
+    sqlx::query("DELETE FROM gateway_settings WHERE gateway_version_id = $1")
+        .bind(version)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let (status, defaults) = call(super::versions::detail(
+        &state,
+        &request(&format!("/internal/admin/gateway-versions/{version}")),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(defaults["amountPipeline"]["scale"], 1);
+    assert_eq!(defaults["otpResendMaxAttempts"], 3);
+
     let (status, missing) = call(super::versions::detail(
         &state,
         &request(&random_path("/internal/admin/gateway-versions")),
@@ -1265,11 +1281,6 @@ async fn gateway_version_detail_projection_matches_the_wizard_contract() {
         .await
         .ok();
     sqlx::query("DELETE FROM crypto_profiles WHERE gateway_version_id = $1")
-        .bind(version)
-        .execute(&fx.pool)
-        .await
-        .ok();
-    sqlx::query("DELETE FROM gateway_settings WHERE gateway_version_id = $1")
         .bind(version)
         .execute(&fx.pool)
         .await

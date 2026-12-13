@@ -33,9 +33,14 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         "SELECT v.id, v.gateway_id, v.version_number, v.state::text AS state, v.rollback_version_id,
                 g.code, g.name, g.operator, g.country::text AS country, g.aliases,
                 g.kind::text AS kind, g.verification_state::text AS verification_state,
-                g.risk_class::text AS risk_class
+                g.risk_class::text AS risk_class,
+                COALESCE(gs.amount_scale, 1) AS amount_scale,
+                COALESCE(gs.amount_precision, 3) AS amount_precision,
+                COALESCE(gs.amount_rounding, 'NONE') AS amount_rounding,
+                COALESCE(gs.otp_resend_max_attempts, 3) AS otp_resend_max_attempts
            FROM gateway_versions v
            JOIN gateways g ON g.id = v.gateway_id
+           LEFT JOIN gateway_settings gs ON gs.gateway_version_id = v.id
           WHERE v.id = $1",
     )
     .bind(id)
@@ -48,7 +53,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
             "The gateway version does not exist",
         )
     })?;
-    let gateway_id = col_uuid(&version, "gateway_id")?;
+    let gateway_id: Uuid = version.try_get("gateway_id").map_err(common::database_error)?;
 
     let environments = sqlx::query(
         "SELECT env::text AS env, base_urls, allowed_hosts, inbound_ip_allowlist, enabled
@@ -68,15 +73,6 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     )
     .bind(id)
     .fetch_all(&state.pools.main)
-    .await
-    .map_err(common::database_error)?;
-    let setting = sqlx::query(
-        "SELECT amount_scale, amount_precision, amount_rounding, otp_resend_max_attempts
-           FROM gateway_settings
-          WHERE gateway_version_id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.pools.main)
     .await
     .map_err(common::database_error)?;
     let crypto_profiles = sqlx::query(
@@ -162,7 +158,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
           WHERE gateway_id = $1
           ORDER BY created_at ASC, id ASC",
     )
-    .bind(Uuid::parse_str(&gateway_id).unwrap_or_default())
+    .bind(gateway_id)
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
@@ -177,7 +173,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
           WHERE rr.gateway_id = $1
           ORDER BY rr.priority DESC, rr.id ASC",
     )
-    .bind(Uuid::parse_str(&gateway_id).unwrap_or_default())
+    .bind(gateway_id)
     .fetch_all(&state.pools.main)
     .await
     .map_err(common::database_error)?;
@@ -870,15 +866,10 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         }
     }
 
-    let (scale, precision, rounding, otp_resend_max_attempts) = match &setting {
-        Some(row) => (
-            col_i32(row, "amount_scale")?,
-            col_i32(row, "amount_precision")?,
-            col_text(row, "amount_rounding")?,
-            col_i32(row, "otp_resend_max_attempts")?,
-        ),
-        None => (1, 3, "NONE".to_owned(), 3),
-    };
+    let scale = col_i32(&version, "amount_scale")?;
+    let precision = col_i32(&version, "amount_precision")?;
+    let rounding = col_text(&version, "amount_rounding")?;
+    let otp_resend_max_attempts = col_i32(&version, "otp_resend_max_attempts")?;
     let cost_value = |key: &str| {
         cost_model
             .get(key)

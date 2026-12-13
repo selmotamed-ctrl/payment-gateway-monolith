@@ -162,8 +162,14 @@ async fn merchant_and_user_hits_are_ranked_with_their_scores() {
 
     // Without `merchant:read` the merchant provider is silently skipped.
     let user_only = principal(user, "COMPLIANCE", &["security:read"]);
-    let (status, body) = call_search(&state, Some(&user_only), &json!({ "query": token })).await;
+    let (status, body) = call_search(
+        &state,
+        Some(&user_only),
+        &json!({ "query": token, "types": ["user", "merchant"] }),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["partial"], false);
     assert_eq!(providers(&body), vec!["user"]);
 
     cleanup(&state, Some(merchant), user).await;

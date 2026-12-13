@@ -6418,13 +6418,19 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
     .execute(&mut *tx)
     .await
     .map_err(crate::routes::common::database_error)?;
-    for seed in pg_compliance::baseline_schemas::seeds() {
-        let mut schema_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM regulatory_report_schemas WHERE seed_key = $1")
-                .bind(&seed.seed_key)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(crate::routes::common::database_error)?;
+    let seeds = pg_compliance::baseline_schemas::seeds();
+    let keys: Vec<_> = seeds.iter().map(|seed| seed.seed_key.as_str()).collect();
+    let existing: std::collections::HashMap<String, Uuid> = sqlx::query_as(
+        "SELECT seed_key, id FROM regulatory_report_schemas WHERE seed_key = ANY($1::text[])",
+    )
+    .bind(keys)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?
+    .into_iter()
+    .collect();
+    for seed in seeds {
+        let mut schema_id = existing.get(&seed.seed_key).copied();
         if schema_id.is_none() {
             let definition_sha256 = pg_crypto::sha256_hex(seed.definition_text.as_bytes());
             let mapping_sha256 =

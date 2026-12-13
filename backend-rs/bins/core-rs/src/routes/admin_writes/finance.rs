@@ -4670,11 +4670,12 @@ async fn delete_asset(
 ) -> Result<(u16, Value), ApiError> {
     let actor = AuditActor::from_request(principal, request)?;
     let id = id_param(request, "ASSET_NOT_FOUND", "The asset does not exist")?;
+    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
     let row = sqlx::query(
-        "SELECT id, name, mime::text AS mime, storage_object_id FROM assets WHERE id = $1::uuid",
+        "SELECT name, mime::text AS mime, storage_object_id FROM assets WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(&state.pools.main)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?
     .ok_or_else(|| ApiError::new(404, "ASSET_NOT_FOUND", "The asset does not exist"))?;
@@ -4683,7 +4684,6 @@ async fn delete_asset(
     let storage_object_id: Option<Uuid> =
         row.try_get("storage_object_id").map_err(database_error)?;
 
-    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
     if let Some(object_id) = storage_object_id {
         let rail_lock: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM storage_object_locks
@@ -4718,10 +4718,8 @@ async fn delete_asset(
         )
         .await?;
     }
-    tx.commit().await.map_err(database_error)?;
-    let mut audit = state.pools.main.begin().await.map_err(database_error)?;
     write_audit_on(
-        &mut audit,
+        &mut tx,
         &actor,
         audit_enabled(state),
         "ASSET_DELETED",
@@ -4731,7 +4729,7 @@ async fn delete_asset(
         json!({}),
     )
     .await?;
-    audit.commit().await.map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
     Ok((200, json!({ "id": id, "deleted": true })))
 }
 

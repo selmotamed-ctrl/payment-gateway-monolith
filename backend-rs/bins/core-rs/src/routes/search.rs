@@ -16,7 +16,7 @@
 //! and sliced independently (`rankAndSliceCandidates`), a group is emitted only when it has at
 //! least one item, and the group order is the registry execution order.
 //!
-//! Remaining deviation (dependency, not a stub): providers run sequentially against the main pool.
+//! Authorized providers run concurrently against the main pool, with a per-request limit.
 //! The TS `Promise.allSettled` runs them through `readThroughReplica`; the Rust `Pools` type has no
 //! replica router yet (P3-T02). A provider error still marks `partial` and is logged, exactly like
 //! the TS `allSettled` rejection path. The audit provider reads `audit_log` through the main pool
@@ -363,6 +363,7 @@ async fn search_inner(
     {
         providers::set_arabic_fts_enabled(enabled);
     }
+    let mut runnable = Vec::new();
     for provider in pg_search::all_ordered() {
         if let Some(allowed) = &allowed {
             if !allowed.contains(provider) {
@@ -381,7 +382,23 @@ async fn search_inner(
             }
             continue;
         }
-        match providers::run(&state.pools.main, *provider, &parsed, actor, take).await {
+        runnable.push(provider);
+    }
+
+    // Refill slots as queries finish, then restore registry order before ranking.
+    use futures_util::StreamExt;
+    const PROVIDER_CONCURRENCY: usize = 6;
+    let queries = runnable.into_iter().enumerate().map(|(index, provider)| {
+        let query = providers::run(&state.pools.main, *provider, &parsed, actor, take);
+        async move { (index, provider, query.await) }
+    });
+    let mut outcomes = futures_util::stream::iter(queries)
+        .buffer_unordered(PROVIDER_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    outcomes.sort_unstable_by_key(|(index, ..)| *index);
+    for (_, provider, result) in outcomes {
+        match result {
             Ok(found) => {
                 let (ranked, truncated) =
                     pg_search::rank_and_slice(&parsed, &found, parsed_body.limit as usize);

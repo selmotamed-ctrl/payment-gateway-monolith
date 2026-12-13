@@ -1051,6 +1051,62 @@ async fn finance_dashboards_return_the_expected_shapes() {
     assert!(body["byRail"].is_array());
     assert!(body["byDay"].is_array());
     assert!(body["byGateway"].is_array());
+    // The grouped aggregates must equal direct SQL for the same 30-day window.
+    let direct_totals: (
+        i64,
+        rust_decimal::Decimal,
+        rust_decimal::Decimal,
+        rust_decimal::Decimal,
+    ) = sqlx::query_as(
+        "SELECT count(*)::bigint,
+                    COALESCE(SUM(total_charged_amount), 0),
+                    COALESCE(SUM(platform_commission_amount), 0),
+                    COALESCE(SUM(gateway_fee_amount), 0)
+               FROM payment_attempts
+              WHERE status::text = 'SUCCEEDED' AND currency = 'LYD'
+                AND created_at >= $1",
+    )
+    .bind(
+        body["windowStart"]
+            .as_str()
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.naive_utc())
+            .expect("profitability window start"),
+    )
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("direct profitability totals");
+    assert_eq!(body["succeededAttempts"], json!(direct_totals.0));
+    assert_eq!(
+        body["grossVolume"].as_str(),
+        Some(pg_types::Money4(direct_totals.1).to_string().as_str())
+    );
+    assert_eq!(
+        body["grossCommissionRevenue"].as_str(),
+        Some(pg_types::Money4(direct_totals.2).to_string().as_str())
+    );
+    assert_eq!(
+        body["gatewayCostPeriod"].as_str(),
+        Some(pg_types::Money4(direct_totals.3).to_string().as_str())
+    );
+    // Every bucket dimension partitions the same gross volume.
+    for key in ["byRail", "byDay", "byGateway"] {
+        let sum: rust_decimal::Decimal = body[key]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        row["volume"]
+                            .as_str()
+                            .unwrap()
+                            .parse::<rust_decimal::Decimal>()
+                            .unwrap()
+                    })
+                    .sum()
+            })
+            .unwrap_or_default();
+        assert_eq!(sum, direct_totals.1, "{key} volume sum");
+    }
 
     let empty = call(
         &state,

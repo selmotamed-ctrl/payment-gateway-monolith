@@ -493,7 +493,7 @@ async fn asset_content_decrypts_the_shared_vault() {
     .await
     .expect("insert asset");
 
-    let Some(actor) = insert_user(&state, &["gateway:read"]).await else {
+    let Some(actor) = insert_user(&state, &["gateway:read", "gateway:write"]).await else {
         eprintln!("SKIP: could not create the actor");
         return;
     };
@@ -541,16 +541,48 @@ async fn asset_content_decrypts_the_shared_vault() {
     .unwrap_or(0);
     assert_eq!(access_logged, 1);
 
+    // Two callers racing to remove one asset must not both record a successful deletion.
+    let delete = || {
+        let request = test::TestRequest::default()
+            .method(Method::from_bytes(b"DELETE").expect("method"))
+            .uri(&format!("/internal/admin/assets/{asset_id}"))
+            .header("authorization", format!("Bearer {token}"))
+            .to_http_request();
+        crate::app::dispatch(
+            state.clone(),
+            request,
+            ntex::web::types::Payload(ntex::http::Payload::None),
+        )
+    };
+    let (first, second) = tokio::join!(delete(), delete());
+    let mut statuses = [first.status().as_u16(), second.status().as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 404]);
+    let released: bool = sqlx::query_scalar(
+        "SELECT released_at IS NOT NULL FROM storage_object_locks
+          WHERE object_id = $1 AND holder_type = 'CATALOG_ASSET' AND holder_id = $2",
+    )
+    .bind(object_id)
+    .bind(asset_id.to_string())
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("catalog lock");
+    assert!(released);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'ASSET_DELETED' AND entity_id = $1",
+    )
+    .bind(asset_id.to_string())
+    .fetch_one(&state.pools.main)
+    .await
+    .expect("asset deletion audit");
+    assert_eq!(audited, 1);
+
     let _ = sqlx::query("DELETE FROM storage_object_access_logs WHERE object_id = $1")
         .bind(object_id)
         .execute(&state.pools.main)
         .await;
     let _ = sqlx::query("DELETE FROM storage_object_locks WHERE object_id = $1")
         .bind(object_id)
-        .execute(&state.pools.main)
-        .await;
-    let _ = sqlx::query("DELETE FROM assets WHERE id = $1")
-        .bind(asset_id)
         .execute(&state.pools.main)
         .await;
     let _ = sqlx::query("DELETE FROM storage_objects WHERE id = $1")
