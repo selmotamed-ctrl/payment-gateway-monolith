@@ -362,17 +362,15 @@ pub async fn access_tokens_summary_value(pool: &PgPool) -> Result<Value, ApiErro
                 count(*) FILTER (
                     WHERE revoked_at IS NULL AND expires_at <= $1
                 )::bigint AS expired,
-                count(*) FILTER (WHERE ip_whitelist_enabled)::bigint AS ip_restricted
+                count(*) FILTER (WHERE ip_whitelist_enabled)::bigint AS ip_restricted,
+                (SELECT count(*)::bigint FROM access_token_ips) AS ip_cidrs
          FROM access_tokens",
     )
     .bind(now)
     .fetch_one(pool)
     .await
     .map_err(common::database_error)?;
-    let ip_cidrs: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM access_token_ips")
-        .fetch_one(pool)
-        .await
-        .map_err(common::database_error)?;
+    let ip_cidrs: i64 = common::i64_of(&row, "ip_cidrs")?;
     Ok(json!({
         "total": common::i64_of(&row, "total")?,
         "active": common::i64_of(&row, "active")?,

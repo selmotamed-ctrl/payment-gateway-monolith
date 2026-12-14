@@ -515,7 +515,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/common.rs` | 623 | 6 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/db_tests.rs` | 812 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/merchants.rs` | 1339 | 2 |
-| `backend-rs/bins/core-rs/src/routes/admin_commerce/summaries.rs` | 902 | 7 |
+| `backend-rs/bins/core-rs/src/routes/admin_commerce/summaries.rs` | 900 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/transactions.rs` | 1092 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/wallets.rs` | 689 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce.rs` | 453 | 4 |
