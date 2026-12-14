@@ -3898,6 +3898,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 14: the admin merchant lifecycle (six rows: 3 codes × IN_APP/EMAIL, EN) and KYB (twenty rows) notification helpers share an `ensure_templates` batch that inserts all rows with one `jsonb_to_recordset` statement on the caller's connection (`ON CONFLICT DO NOTHING` unchanged). The swallow-and-return behaviour on a seeding failure is preserved.
 - 2026-12-14 — v3opt 13: merchant KYB notifications ensure the twenty code-owned templates (five codes × IN_APP/EMAIL × EN/AR) with one pooled connection and one `jsonb_to_recordset` statement (`ON CONFLICT DO NOTHING` unchanged) before recipient reads; the connection is released before the merchant/user lookups, so no pool lease is held during them.
 - 2026-12-14 — v3opt 11: `ensure_baseline_reporting_schemas` collects the resolved default bindings and inserts them with one `jsonb_to_recordset` statement (`ON CONFLICT ... DO NOTHING` unchanged) instead of one insert per seed. Schema inserts, hash computation and the transaction-scoped advisory lock are unchanged; a binding failure still rolls the whole transaction back.
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
