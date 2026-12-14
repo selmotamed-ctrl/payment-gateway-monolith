@@ -519,7 +519,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/transactions.rs` | 1092 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce/wallets.rs` | 689 | 2 |
 | `backend-rs/bins/core-rs/src/routes/admin_commerce.rs` | 453 | 4 |
-| `backend-rs/bins/core-rs/src/routes/admin_evolution.rs` | 2732 | 5 |
+| `backend-rs/bins/core-rs/src/routes/admin_evolution.rs` | 2770 | 5 |
 | `backend-rs/bins/core-rs/src/routes/admin_extras/tests.rs` | 1027 | 12 |
 | `backend-rs/bins/core-rs/src/routes/admin_extras/writes.rs` | 2365 | 7 |
 | `backend-rs/bins/core-rs/src/routes/admin_gateways/tests.rs` | 2182 | 9 |

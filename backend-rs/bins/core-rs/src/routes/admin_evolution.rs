@@ -376,27 +376,78 @@ where
     }
 }
 
+const FLAG_DEFAULTS: &[(&str, &str, bool)] = &[
+    (
+        "async_inbound_v2",
+        "Queue inbound callbacks asynchronously with HTTP 202 acknowledgment",
+        false,
+    ),
+    (
+        "sse_ring_buffer_v2",
+        "Enable 15-minute Last-Event-ID ring buffer replay on checkout SSE",
+        true,
+    ),
+    (
+        "api_tokens_v2_default",
+        "Allow v2 HMAC API tokens with public_id lookup and event:read scope",
+        true,
+    ),
+    (
+        "arabic_fts_search",
+        "Enable Arabic diacritic & alef normalization in global search",
+        true,
+    ),
+];
+
 /// Idempotently seed built-in `config_definitions`, `worker_controls`, and default Evolution
 /// `feature_flags`, `retry_policies`, and `sla_policies` on demand.
 async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
     let registry = ConfigRegistry::builtin();
-    for def in registry.definitions() {
-        let scopes: Vec<String> = def.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-        let sensitivity = match def.sensitivity {
-            pg_config::ConfigSensitivity::Public => "public",
-            pg_config::ConfigSensitivity::Internal => "internal",
-            pg_config::ConfigSensitivity::Secret => "secret",
-        };
-        let reload_mode = match def.reload_mode {
-            pg_config::ConfigReloadMode::Live => "live",
-            pg_config::ConfigReloadMode::Restart => "restart",
-        };
-        let labels = json!({ "en": def.label_en, "ar": def.label_ar });
+    // One statement for every registry definition (one upsert per definition before). The rows
+    // are JSON, so a single `jsonb_to_recordset` binds them all and the conflict clause is
+    // unchanged.
+    let definitions: Vec<Value> = registry
+        .definitions()
+        .into_iter()
+        .map(|def| {
+            let scopes: Vec<String> = def.scopes.iter().map(|s| s.as_str().to_owned()).collect();
+            let sensitivity = match def.sensitivity {
+                pg_config::ConfigSensitivity::Public => "public",
+                pg_config::ConfigSensitivity::Internal => "internal",
+                pg_config::ConfigSensitivity::Secret => "secret",
+            };
+            let reload_mode = match def.reload_mode {
+                pg_config::ConfigReloadMode::Live => "live",
+                pg_config::ConfigReloadMode::Restart => "restart",
+            };
+            json!({
+                "key": def.key.as_str(),
+                "schema_json": def.schema_json,
+                "scopes": scopes,
+                "default_json": def.default_json,
+                "sensitivity": sensitivity,
+                "requires_approval": def.requires_approval.as_deref(),
+                "reload_mode": reload_mode,
+                "owner_team": def.owner_team.as_str(),
+                "labels_json": { "en": def.label_en, "ar": def.label_ar },
+                "definition_version": def.definition_version,
+            })
+        })
+        .collect();
+    if !definitions.is_empty() {
         sqlx::query(
             "INSERT INTO config_definitions (
                 key, schema_json, scopes, default_json, sensitivity, requires_approval,
                 reload_mode, owner_team, labels_json, definition_version
-             ) VALUES ($1, $2::jsonb, $3, $4::jsonb, $5, $6, $7, $8, $9::jsonb, $10)
+             )
+             SELECT key, COALESCE(schema_json, 'null'::jsonb), scopes,
+                    COALESCE(default_json, 'null'::jsonb), sensitivity, requires_approval,
+                    reload_mode, owner_team, labels_json, definition_version
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    key text, schema_json jsonb, scopes text[], default_json jsonb,
+                    sensitivity text, requires_approval text, reload_mode text, owner_team text,
+                    labels_json jsonb, definition_version integer)
+              ORDER BY key
              ON CONFLICT (key) DO UPDATE SET
                 schema_json = EXCLUDED.schema_json,
                 scopes = EXCLUDED.scopes,
@@ -407,16 +458,7 @@ async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
                 owner_team = EXCLUDED.owner_team,
                 labels_json = EXCLUDED.labels_json",
         )
-        .bind(def.key.as_str())
-        .bind(def.schema_json.clone())
-        .bind(&scopes)
-        .bind(def.default_json.clone())
-        .bind(sensitivity)
-        .bind(def.requires_approval.as_deref())
-        .bind(reload_mode)
-        .bind(def.owner_team.as_str())
-        .bind(labels)
-        .bind(def.definition_version)
+        .bind(Value::Array(definitions))
         .execute(pool)
         .await
         .map_err(database_error)?;
@@ -448,51 +490,47 @@ async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
             .map_err(database_error)?;
     }
 
-    for (name, interval_ms, batch_size, concurrency) in WORKER_DEFAULTS {
+    // One statement for the default worker rows (one upsert per worker before).
+    if !WORKER_DEFAULTS.is_empty() {
+        let workers: Vec<Value> = WORKER_DEFAULTS
+            .iter()
+            .map(|(name, interval_ms, batch_size, concurrency)| {
+                json!({
+                    "name": name,
+                    "interval_ms": interval_ms,
+                    "batch_size": batch_size,
+                    "concurrency": concurrency,
+                })
+            })
+            .collect();
         sqlx::query(
-            "INSERT INTO worker_controls (name, enabled, interval_ms, batch_size, concurrency, dry_run, version)
-             VALUES ($1, true, $2, $3, $4, false, 1)
+            "INSERT INTO worker_controls
+                 (name, enabled, interval_ms, batch_size, concurrency, dry_run, version)
+             SELECT name, true, interval_ms, batch_size, concurrency, false, 1
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    name text, interval_ms integer, batch_size integer, concurrency integer)
              ON CONFLICT (name) DO NOTHING",
         )
-        .bind(*name)
-        .bind(*interval_ms)
-        .bind(*batch_size)
-        .bind(*concurrency)
+        .bind(Value::Array(workers))
         .execute(pool)
         .await
         .map_err(database_error)?;
     }
 
-    for (key, desc, enabled) in [
-        (
-            "async_inbound_v2",
-            "Queue inbound callbacks asynchronously with HTTP 202 acknowledgment",
-            false,
-        ),
-        (
-            "sse_ring_buffer_v2",
-            "Enable 15-minute Last-Event-ID ring buffer replay on checkout SSE",
-            true,
-        ),
-        (
-            "api_tokens_v2_default",
-            "Allow v2 HMAC API tokens with public_id lookup and event:read scope",
-            true,
-        ),
-        (
-            "arabic_fts_search",
-            "Enable Arabic diacritic & alef normalization in global search",
-            true,
-        ),
-    ] {
+    // One statement for the default feature flags (one upsert per flag before).
+    let defaults: Vec<Value> = FLAG_DEFAULTS
+        .iter()
+        .map(|(key, desc, enabled)| json!({ "key": key, "description": desc, "enabled": enabled }))
+        .collect();
+    if !defaults.is_empty() {
         sqlx::query(
             "INSERT INTO feature_flags (key, description, enabled, rules_json, version)
-             VALUES ($1, $2, $3, '{}'::jsonb, 1)
+             SELECT key, description, enabled, '{}'::jsonb, 1
+               FROM jsonb_to_recordset($1::jsonb) AS x(
+                    key text, description text, enabled boolean)
              ON CONFLICT (key) DO NOTHING",
         )
-        .bind(key)
-        .bind(desc)
-        .bind(enabled)
+        .bind(Value::Array(defaults))
         .execute(pool)
         .await
         .map_err(database_error)?;

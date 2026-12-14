@@ -1020,7 +1020,7 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 
 <a id="platformruntime"></a>
 
-> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-07 · **Verified against:** `campaign-v2-r1-2026-12-07`
+> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `campaign-v2-r1-2026-12-07`
 
 # Runtime and Configuration
 
@@ -1400,6 +1400,7 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 10: `ensure_evolution_seeded` batches the on-demand defaults: registry `config_definitions` (one `jsonb_to_recordset` upsert, `COALESCE(...,'null')` so a missing schema/default stays JSON null), `worker_controls` (`ON CONFLICT DO NOTHING`, operator edits win) and the four built-in `feature_flags` (`ON CONFLICT DO NOTHING`) each take one statement instead of one per row. The legacy worker-slug migration and the retry/SLA policy statements are unchanged.
 - 2026-11-03: Initial canonical runtime/config part written against `5a24f6f+working-tree`.
 - 2026-11-05: Security config keys (scanner, uploads, proxy trust, limiters).
 - 2026-11-08: Pool wait budgets, raw SQL ledger switch, admin upload limits.
