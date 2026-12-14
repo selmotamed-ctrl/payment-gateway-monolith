@@ -660,6 +660,44 @@ pub async fn enqueue_attempt_terminal_outbox(
     Ok(())
 }
 
+/// Ensure the three lifecycle templates (in-app and e-mail, English) in one statement.
+async fn ensure_lifecycle_templates(
+    connection: &mut PgConnection,
+    now: DateTime<Utc>,
+) -> Result<(), GovExecError> {
+    // Every lifecycle template row travels as JSON through one `jsonb_to_recordset` insert (a
+    // statement per row before); the conflict clause is unchanged.
+    let rows: Vec<Value> = LIFECYCLE_TEMPLATES
+        .iter()
+        .flat_map(|(code, subject, body)| {
+            ["IN_APP", "EMAIL"].map(move |channel| {
+                serde_json::json!({
+                    "id": pg_types::new_v7().to_string(),
+                    "code": code,
+                    "channel": channel,
+                    "subject": if channel == "EMAIL" { Some(*subject) } else { None },
+                    "body": body,
+                })
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO notification_templates (id, created_at, updated_at, code, channel, lang,
+                                             subject_template, body_template,
+                                             confidentiality_class, version, active)
+         SELECT r.id, $2, $2, r.code, r.channel::\"NotificationChannel\", 'EN', r.subject, r.body,
+                'MERCHANT'::\"ConfidentialityClass\", 1, true
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, code text, channel text, subject text, body text)
+         ON CONFLICT (code, channel, lang, version) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .bind(now.naive_utc())
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
 /// `queueMerchantLifecycleNotification` (`lib/merchantOps.ts:218-280`).
 pub async fn queue_merchant_lifecycle_notification(
     connection: &mut PgConnection,
@@ -709,31 +747,7 @@ pub async fn queue_merchant_lifecycle_notification(
         .filter(|value| is_real_email(value))
         .or_else(|| merchant_email.clone().filter(|value| is_real_email(value)));
 
-    for (template_code, subject, body) in LIFECYCLE_TEMPLATES {
-        for channel in ["IN_APP", "EMAIL"] {
-            sqlx::query(
-                "INSERT INTO notification_templates (id, created_at, updated_at, code, channel, lang,
-                                                     subject_template, body_template,
-                                                     confidentiality_class, version, active)
-                 VALUES ($1::uuid, $2, $3, $4, $5::\"NotificationChannel\", 'EN', $6, $7,
-                         'MERCHANT', 1, true)
-                 ON CONFLICT (code, channel, lang, version) DO NOTHING",
-            )
-            .bind(pg_types::new_v7())
-            .bind(now.naive_utc())
-            .bind(now.naive_utc())
-            .bind(template_code)
-            .bind(channel)
-            .bind(if channel == "EMAIL" {
-                Some(*subject)
-            } else {
-                None
-            })
-            .bind(*body)
-            .execute(&mut *connection)
-            .await?;
-        }
-    }
+    ensure_lifecycle_templates(connection, now).await?;
 
     for (template_code, _subject, _body) in LIFECYCLE_TEMPLATES {
         for channel in ["IN_APP", "EMAIL"] {
