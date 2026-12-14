@@ -3,7 +3,7 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-10
+last_verified: 2026-12-14
 verified_against: access-roles-direct-authorities-2026-12-10
 code:
   - backend-rs/crates/pg-domain-gov/src/**
@@ -351,6 +351,7 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 11: `ensure_baseline_reporting_schemas` collects the resolved default bindings and inserts them with one `jsonb_to_recordset` statement (`ON CONFLICT ... DO NOTHING` unchanged) instead of one insert per seed. Schema inserts, hash computation and the transaction-scoped advisory lock are unchanged; a binding failure still rolls the whole transaction back.
 - 2026-11-03: Initial canonical governance part written against the TypeScript tree.
 - 2026-12-10: Added `ACCESS_ROLE` (`28` executable approval subjects in `SECURITY`) and fixed RBAC-only `USER` approvals in `pg-gov-exec::commerce` (`roleIds` / `directAuthorities` / `deniedAuthorities` execute cleanly without requiring legacy column updates, enforce self-change check before RBAC writes, and record RBAC before/after audit snapshots).
 - 2026-12-02: Rewritten for the Rust implementation: 27 executable subjects including Evolution/platform-setting/cash-out, domain checker roles, daily AML monitoring, format-aware reporting/filing, incidents and the tipping-off guard. Retired the stale "missing APPLICATION/CASHOUT_REQUEST/PLATFORM_SETTING handlers" and "no daily monitoring" claims.

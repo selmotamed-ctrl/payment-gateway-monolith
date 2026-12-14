@@ -552,7 +552,7 @@
 | `backend-rs/bins/core-rs/src/routes/admin_system/users.rs` | 1387 | 4 |
 | `backend-rs/bins/core-rs/src/routes/admin_system/writes.rs` | 1198 | 6 |
 | `backend-rs/bins/core-rs/src/routes/admin_system.rs` | 1347 | 12 |
-| `backend-rs/bins/core-rs/src/routes/admin_writes/aml.rs` | 10024 | 30 |
+| `backend-rs/bins/core-rs/src/routes/admin_writes/aml.rs` | 10033 | 30 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/aml_context.rs` | 916 | 9 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/catalog.rs` | 9321 | 22 |
 | `backend-rs/bins/core-rs/src/routes/admin_writes/finance.rs` | 5161 | 17 |

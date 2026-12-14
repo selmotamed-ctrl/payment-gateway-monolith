@@ -6429,6 +6429,7 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
     .map_err(crate::routes::common::database_error)?
     .into_iter()
     .collect();
+    let mut bindings = Vec::with_capacity(seeds.len());
     for seed in seeds {
         let mut schema_id = existing.get(&seed.seed_key).copied();
         if schema_id.is_none() {
@@ -6479,20 +6480,28 @@ pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(
         let Some(schema_id) = schema_id else {
             return Err(ApiError::server_error());
         };
+        bindings.push(json!({
+            "id": pg_types::new_v7().to_string(),
+            "authority": seed.authority,
+            "report_type": seed.report_type,
+            "report_code": seed.report_code,
+            "format": seed.format,
+            "schema_id": schema_id.to_string(),
+        }));
+    }
+    if !bindings.is_empty() {
         sqlx::query(
             "INSERT INTO regulatory_schema_default_bindings \
              (id, created_at, updated_at, authority, report_type, report_code, format, schema_id) \
-             VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, \
-                     $6::text::\"ReportOutputFormat\", $7::uuid) \
+             SELECT x.id::uuid, $1, $1, x.authority, x.report_type::text::\"ReportingType\", \
+                    x.report_code, x.format::text::\"ReportOutputFormat\", x.schema_id::uuid \
+               FROM jsonb_to_recordset($2::jsonb) AS x( \
+                    id text, authority text, report_type text, report_code text, format text, \
+                    schema_id text) \
              ON CONFLICT (authority, report_type, report_code, format) DO NOTHING",
         )
-        .bind(pg_types::new_v7())
         .bind(now_naive())
-        .bind(&seed.authority)
-        .bind(&seed.report_type)
-        .bind(&seed.report_code)
-        .bind(&seed.format)
-        .bind(schema_id)
+        .bind(Value::Array(bindings))
         .execute(&mut *tx)
         .await
         .map_err(crate::routes::common::database_error)?;
