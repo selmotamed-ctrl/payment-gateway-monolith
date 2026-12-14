@@ -433,6 +433,7 @@ The finalization run executed `cargo nextest run --workspace` against PostgreSQL
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 12: `ensure_communication_templates` inserts all sixteen auth templates (four codes × EMAIL/SMS × EN/AR) with one `jsonb_to_recordset` statement instead of one insert per row; `ON CONFLICT DO NOTHING` is unchanged, so a second or concurrent seeding and an operator-edited row are preserved.
 - 2026-12-14 — v3opt 10: `ensure_evolution_seeded` batches the on-demand defaults: registry `config_definitions` (one `jsonb_to_recordset` upsert, `COALESCE(...,'null')` so a missing schema/default stays JSON null), `worker_controls` (`ON CONFLICT DO NOTHING`, operator edits win) and the four built-in `feature_flags` (`ON CONFLICT DO NOTHING`) each take one statement instead of one per row. The legacy worker-slug migration and the retry/SLA policy statements are unchanged.
 - 2026-11-03: Initial canonical runtime/config part written against `5a24f6f+working-tree`.
 - 2026-11-05: Security config keys (scanner, uploads, proxy trust, limiters).

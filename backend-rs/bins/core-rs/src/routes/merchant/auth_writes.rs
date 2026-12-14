@@ -2052,27 +2052,39 @@ pub(crate) async fn ensure_communication_templates(
     connection: &mut PgConnection,
     now: DateTime<Utc>,
 ) -> Result<(), ApiError> {
-    for (code, channel, subject, en, ar) in AUTH_TEMPLATES {
-        for (lang, body) in [("EN", en), ("AR", ar)] {
-            let sql = format!(
-                "INSERT INTO notification_templates
-                   (id, created_at, updated_at, code, channel, lang, subject_template, body_template,
-                    confidentiality_class, version, active)
-                 VALUES ($1, $2, $2, $3, '{channel}'::\"NotificationChannel\",
-                         '{lang}'::\"NotificationLang\", $4, $5, 'INTERNAL'::\"ConfidentialityClass\", 1, TRUE)
-                 ON CONFLICT (code, channel, lang, version) DO NOTHING"
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(pg_types::new_v7())
-                .bind(now.naive_utc())
-                .bind(code)
-                .bind(subject)
-                .bind(body)
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::routes::common::database_error)?;
-        }
-    }
+    // One statement for all sixteen rows (an insert per language before): the rows travel as
+    // JSON through `jsonb_to_recordset` and the conflict clause is unchanged.
+    let rows: Vec<Value> = AUTH_TEMPLATES
+        .iter()
+        .flat_map(|(code, channel, subject, en, ar)| {
+            [("EN", *en), ("AR", *ar)].map(move |(lang, body)| {
+                json!({
+                    "id": pg_types::new_v7().to_string(),
+                    "code": code,
+                    "channel": channel,
+                    "lang": lang,
+                    "subject": subject,
+                    "body": body,
+                })
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO notification_templates
+           (id, created_at, updated_at, code, channel, lang, subject_template, body_template,
+            confidentiality_class, version, active)
+         SELECT r.id, $2, $2, r.code, r.channel::\"NotificationChannel\",
+                r.lang::\"NotificationLang\", r.subject, r.body,
+                'INTERNAL'::\"ConfidentialityClass\", 1, TRUE
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, code text, channel text, lang text, subject text, body text)
+         ON CONFLICT (code, channel, lang, version) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .bind(now.naive_utc())
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::routes::common::database_error)?;
     Ok(())
 }
 

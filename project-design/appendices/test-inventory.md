@@ -577,7 +577,7 @@
 | `backend-rs/bins/core-rs/src/routes/fake_rails_control.rs` | 838 | 4 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account.rs` | 2461 | 6 |
 | `backend-rs/bins/core-rs/src/routes/merchant/account_writes.rs` | 5105 | 16 |
-| `backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs` | 6396 | 23 |
+| `backend-rs/bins/core-rs/src/routes/merchant/auth_writes.rs` | 6408 | 23 |
 | `backend-rs/bins/core-rs/src/routes/merchant/commerce.rs` | 2029 | 5 |
 | `backend-rs/bins/core-rs/src/routes/merchant/commerce_writes.rs` | 5421 | 17 |
 | `backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs` | 430 | 2 |
