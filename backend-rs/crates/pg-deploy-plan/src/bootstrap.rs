@@ -393,11 +393,11 @@ pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch
     // PgBouncer/Redis/object storage/backup definitely come back after the reset.
     script.push_str(
         "markers=/var/lib/pgctl/state/provision\n\
-         rm -f $markers/postgres/node-*/roles-databases.check $markers/postgres/node-*/verify-*.check $markers/postgres/node-*/apply-cluster.check 2>/dev/null || true\n\
-         rm -f $markers/pgbouncer/node-*/apply-pgbouncer.check $markers/pgbouncer/node-*/verify-*.check 2>/dev/null || true\n\
-         rm -f $markers/redis/node-*/apply-redis.check $markers/redis/node-*/verify-ping.check 2>/dev/null || true\n\
-         rm -f $markers/object-storage/node-*/apply-daemon.check $markers/object-storage/node-*/verify-*.check 2>/dev/null || true\n\
-         rm -f $markers/backup-daemon/node-*/service.check $markers/backup-daemon/node-*/verify-*.check 2>/dev/null || true\n\
+         rm -f $markers/postgres/*/roles-databases.check $markers/postgres/*/verify-*.check $markers/postgres/*/apply-cluster.check 2>/dev/null || true\n\
+         rm -f $markers/pgbouncer/*/apply-pgbouncer.check $markers/pgbouncer/*/verify-*.check 2>/dev/null || true\n\
+         rm -f $markers/redis/*/apply-redis.check $markers/redis/*/verify-ping.check 2>/dev/null || true\n\
+         rm -f $markers/object-storage/*/apply-daemon.check $markers/object-storage/*/verify-*.check 2>/dev/null || true\n\
+         rm -f $markers/backup-daemon/*/service.check $markers/backup-daemon/*/verify-*.check 2>/dev/null || true\n\
          rm -rf $markers/audit-log 2>/dev/null || true\n",
     );
     script
@@ -496,7 +496,9 @@ mod tests {
         assert!(reset.contains("apply-pgbouncer.check"));
         assert!(reset.contains("apply-redis.check"));
         assert!(reset.contains("apply-daemon.check"));
-        assert!(reset.contains("backup-daemon/node-*/service.check"));
+        assert!(reset.contains("backup-daemon/*/service.check"));
+        assert!(reset.contains("object-storage/*/apply-daemon.check"));
+        assert!(!reset.contains("node-*/"));
         assert!(reset.contains("rm -rf $markers/audit-log"));
         assert!(!reset.contains("rm -rf /var/lib/pgctl/state/provision"));
     }

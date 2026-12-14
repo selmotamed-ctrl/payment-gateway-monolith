@@ -100,21 +100,7 @@ if [ -z "${PGCTL_BIN}" ]; then
   fi
 fi
 
-# A deployment file may disable the nftables stage for hosts whose kernel lacks conntrack
-# support (`FIREWALL_ENABLED="false"`). Translate that single-file setting into the pgctl flag;
-# an explicit --skip-firewall on the command line wins.
-FIREWALL_ARG=()
-HAS_SKIP_FIREWALL=0
-for _arg in "$@"; do
-  if [ "${_arg}" = "--skip-firewall" ]; then HAS_SKIP_FIREWALL=1; fi
-done
-FIREWALL_SETTING="$(sed -nE 's/^FIREWALL_ENABLED="?([A-Za-z0-9]+)"?.*$/\1/p' "${ENV_FILE}" | tail -n 1)"
-case "$(printf '%s' "${FIREWALL_SETTING}" | tr '[:upper:]' '[:lower:]')" in
-  0|false|no|off)
-    if [ "${HAS_SKIP_FIREWALL}" -eq 0 ]; then
-      FIREWALL_ARG+=(--skip-firewall)
-    fi
-    ;;
-esac
-
-exec "${PGCTL_BIN}" up "${FILE_FLAG}" "${ENV_FILE}" --repo-root "${REPO_ROOT}" "$@" "${FIREWALL_ARG[@]}"
+# `FIREWALL_ENABLED=false` in the file is read by pgctl itself
+# (`[network].firewall_enabled`); the launcher must not translate it into
+# `--skip-firewall`, which is a guarded break-glass flag.
+exec "${PGCTL_BIN}" up "${FILE_FLAG}" "${ENV_FILE}" --repo-root "${REPO_ROOT}" "$@"
