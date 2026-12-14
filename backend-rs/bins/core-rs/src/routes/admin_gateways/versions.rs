@@ -53,7 +53,9 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
             "The gateway version does not exist",
         )
     })?;
-    let gateway_id: Uuid = version.try_get("gateway_id").map_err(common::database_error)?;
+    let gateway_id: Uuid = version
+        .try_get("gateway_id")
+        .map_err(common::database_error)?;
 
     let environments = sqlx::query(
         "SELECT env::text AS env, base_urls, allowed_hosts, inbound_ip_allowlist, enabled

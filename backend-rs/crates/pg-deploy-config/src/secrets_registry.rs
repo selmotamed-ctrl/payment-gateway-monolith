@@ -45,6 +45,10 @@ pub enum SecretId {
     PgSuperuserPassword,
     PatroniRestapiPassword,
     DeploySudoPassword,
+    DeployStateBackupPassphrase,
+    DeployStateGdriveServiceAccountJson,
+    DeployStateGdriveOauthClientSecret,
+    DeployStateGdriveOauthRefreshToken,
 }
 
 impl SecretId {
@@ -85,6 +89,10 @@ impl SecretId {
             Self::PgSuperuserPassword => "pg_superuser_password",
             Self::PatroniRestapiPassword => "patroni_restapi_password",
             Self::DeploySudoPassword => "deploy_sudo_password",
+            Self::DeployStateBackupPassphrase => "deploy_state_backup_passphrase",
+            Self::DeployStateGdriveServiceAccountJson => "deploy_state_gdrive_service_account_json",
+            Self::DeployStateGdriveOauthClientSecret => "deploy_state_gdrive_oauth_client_secret",
+            Self::DeployStateGdriveOauthRefreshToken => "deploy_state_gdrive_oauth_refresh_token",
         }
     }
 

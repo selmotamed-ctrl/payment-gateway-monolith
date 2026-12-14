@@ -132,6 +132,7 @@ pub fn evaluate_preflight(
     }
 
     check_required_secrets(loaded, &mut findings);
+    check_state_backup_preflight(loaded, probe_hosts, &mut findings);
 
     if probe_hosts && !loaded.config.hosts.is_empty() {
         let kh_path = loaded
@@ -167,6 +168,7 @@ pub fn evaluate_preflight(
 
             // `pgctl up --accept-new-host-keys` applies to preflight as well; otherwise a clean
             // runner with an empty known_hosts store would fail before any stage could connect.
+            let has_sudo_pw = sudo_pw.is_some();
             let policy =
                 host_key_policy_override.unwrap_or(loaded.config.deployment.known_hosts_policy);
             let mut runner = match RemoteRunner::connect_with_policy(
@@ -194,14 +196,29 @@ pub fn evaluate_preflight(
 
             // Verify passwordless or stdin sudo works before making assumptions
             if let Err(e) = runner.run_privileged_checked("true", Duration::from_secs(15)) {
+                let code = if !has_sudo_pw {
+                    "SUDO_PASSWORD_REQUIRED"
+                } else {
+                    "SUDO_FAILED"
+                };
+                let message = if !has_sudo_pw {
+                    crate::agent_guard::format_input_required(
+                        code,
+                        &host.name,
+                        &redact::redact_line(&format!("sudo verification failed (no sudo password supplied): {e}")),
+                        "DEPLOY_SUDO_PASSWORD (or *_SUDO_PASSWORD / PGCTL_SUDO_PASSWORD) in your 0600 deploy.env",
+                    )
+                } else {
+                    redact::redact_line(&format!("sudo verification failed: {e}"))
+                };
                 findings.push(PreflightFinding {
                     phase: "P0",
                     severity: PreflightSeverity::Error,
-                    code: "SUDO_FAILED",
+                    code,
                     host: host.name.clone(),
-                    message: redact::redact_line(&format!("sudo verification failed: {e}")),
+                    message,
                     remediation: Some(
-                        "Configure NOPASSWD sudo or supply PGCTL_SUDO_PASSWORD / *_SUDO_PASSWORD"
+                        "Configure NOPASSWD sudo or supply PGCTL_SUDO_PASSWORD / DEPLOY_SUDO_PASSWORD"
                             .to_owned(),
                     ),
                 });
@@ -274,6 +291,98 @@ pub fn evaluate_preflight(
     }
 }
 
+/// Check local state-backup directory, Service Account file permissions, and live Google Drive
+/// folder reachability during preflight.
+fn check_state_backup_preflight(
+    loaded: &LoadedDeployment,
+    probe_gdrive: bool,
+    findings: &mut Vec<PreflightFinding>,
+) {
+    if !loaded.config.state_backup.enabled {
+        return;
+    }
+    let local_dir = crate::state_backup::resolve_local_backup_dir(loaded);
+    if let Err(e) = std::fs::create_dir_all(&local_dir).and_then(|_| {
+        crate::state_backup::bundle::set_dir_mode_0700(&local_dir).map_err(std::io::Error::other)
+    }) {
+        findings.push(PreflightFinding {
+            phase: "P3",
+            severity: PreflightSeverity::Error,
+            code: "STATE_BACKUP_LOCAL_DIR_UNWRITABLE",
+            host: "control".to_owned(),
+            message: format!(
+                "cannot prepare local state backup dir {}: {e}",
+                local_dir.display()
+            ),
+            remediation: Some(
+                "Set DEPLOY_STATE_BACKUP_LOCAL_DIR to a writable 0700 path".to_owned(),
+            ),
+        });
+        return;
+    }
+
+    let gdrive_cfg = &loaded.config.state_backup.gdrive;
+    let client = match crate::state_backup::gdrive::GdriveClient::from_config(
+        gdrive_cfg,
+        &loaded.secrets,
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            findings.push(PreflightFinding {
+                phase: "P3",
+                severity: PreflightSeverity::Error,
+                code: "STATE_BACKUP_GDRIVE_AUTH_INCOMPLETE",
+                host: "control".to_owned(),
+                message: crate::redact::redact_line(&e),
+                remediation: Some("Configure Google Drive OAuth (`pgctl state gdrive-auth`) or Service Account JSON".to_owned()),
+            });
+            return;
+        }
+    };
+
+    if probe_gdrive {
+        if let Some(folder_id) = gdrive_cfg
+            .folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let res = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    rt.block_on(async {
+                        tokio::time::timeout(
+                            Duration::from_secs(15),
+                            client.verify_folder(folder_id),
+                        )
+                        .await
+                        .map_err(|_| "timed out verifying Google Drive folder (15s)".to_owned())?
+                    })
+                });
+            if let Err(e) = res {
+                findings.push(PreflightFinding {
+                    phase: "P3",
+                    severity: PreflightSeverity::Error,
+                    code: "STATE_BACKUP_GDRIVE_UNREACHABLE",
+                    host: "control".to_owned(),
+                    message: crate::agent_guard::format_input_required(
+                        "STATE_BACKUP_GDRIVE_UNREACHABLE",
+                        "state_backup.gdrive",
+                        &crate::redact::redact_line(&e),
+                        "valid Google Drive credentials and folder access",
+                    ),
+                    remediation: Some(
+                        "Check DEPLOY_STATE_GDRIVE_FOLDER_ID and OAuth/Service Account permissions"
+                            .to_owned(),
+                    ),
+                });
+            }
+        }
+    }
+}
+
 /// Read the internal CA installed for one service on a target host.
 pub(crate) fn read_remote_ca(runner: &mut RemoteRunner, service: &str) -> Option<String> {
     let path = format!("/etc/pg/credentials/{service}/internal-ca.crt");
@@ -343,7 +452,7 @@ pub fn check_pki_identity(
                 "target already has an internal CA (sha256 {remote_id}) but the control host has none; a deploy would rotate it and break existing certificates"
             ),
             remediation: Some(
-                "restore the matching PKI (set TLS_PKI_DIR to the directory holding internal-ca.crt) or run `pgctl up ... --rotate-certs` to rotate intentionally"
+                "restore the matching PKI from your state backup (`pgctl state list` then `pgctl state restore --from-gdrive --latest` or `--bundle <path>`, or set TLS_PKI_DIR); only use `pgctl up ... --rotate-certs` if the backup CA is genuinely lost"
                     .to_owned(),
             ),
         }];
@@ -358,7 +467,7 @@ pub fn check_pki_identity(
             "target internal CA (sha256 {remote_id}) does not match the control host (sha256 {local_id}); a deploy would replace every certificate"
         ),
         remediation: Some(
-            "restore the matching PKI (set TLS_PKI_DIR to the directory holding internal-ca.crt) or run `pgctl up ... --rotate-certs` to rotate intentionally"
+            "restore the matching PKI from your state backup (`pgctl state list` then `pgctl state restore --from-gdrive --latest` or `--bundle <path>`, or set TLS_PKI_DIR); only use `pgctl up ... --rotate-certs` if the backup CA is genuinely lost"
                 .to_owned(),
         ),
     }]
@@ -733,6 +842,7 @@ mod tests {
         );
         env.insert("MERCHANT_SSL_MODE".to_owned(), "self_signed".to_owned());
         env.insert("CHECKOUT_SSL_MODE".to_owned(), "self_signed".to_owned());
+        env.insert("DEPLOY_STATE_BACKUP_ENABLED".to_owned(), "false".to_owned());
         let compiled = compile_env(&env);
         let secrets = compiled
             .secrets

@@ -58,7 +58,7 @@ Best when deploying everything onto **one server** (or `127.0.0.1`). Just set `D
 DEPLOY_NAME=pg-staging-01
 DEPLOY_ENV=staging                      # production | staging | development | test
 DEPLOY_MODE=auto                        # auto detects fresh vs update vs scale-out
-AUTO_GENERATE_MISSING_SECRETS=true      # auto-creates CSPRNG secrets in .pgctl-state/<name>/secrets.age
+AUTO_GENERATE_MISSING_SECRETS=true      # auto-creates CSPRNG secrets in .pgctl-state/<name>/secrets.age (forbidden in production)
 SSH_KNOWN_HOSTS_POLICY=tofu             # tofu pins first key; strict recommended in production
 RESOURCE_PROFILE=auto                   # auto | compact | balanced | performance
 
@@ -331,6 +331,10 @@ pgctl destroy --file deploy/deploy.env --confirm-destroy <deploy-name>
     https://<backup-host>:4090/v1/drills/run
   ```
 - **Recovering from a bad migration**: Migrations are strictly forward-only. Restore a clean point-in-time snapshot (`latest` or `targetTime`) to a fresh PostgreSQL 18 cluster via `backup-daemon-rs`, verify the drill checks pass, and repoint PgBouncer/endpoints.
+- **Control-host state backup & disaster recovery (`pgctl state`)**:
+  - `DEPLOY_STATE_BACKUP_ENABLED=true` is default-on across all environments and non-bypassable in production (`AUTO_GENERATE_MISSING_SECRETS=true` is also hard-forbidden in production).
+  - Every `pgctl up` seals `deploy.hydrated.env`, `pki/`, `known_hosts`, and `.pgctl-state/` into an `age`-encrypted `.tar.zst.age` bundle (`DEPLOY_STATE_BACKUP_PASSPHRASE`), writes it locally (`0600`), mirrors it to Google Drive (OAuth 2.0 via `pgctl state gdrive-auth` or Service Account JSON), and runs an 8-point scratch restore drill (**Stage 6b**) plus a live `backup-daemon-rs` full backup + scratch drill on `update` runs (**Stage 6c**).
+  - To recover a lost control host: `pgctl state restore --env deploy/deploy.env --from-gdrive --latest`.
 
 ---
 

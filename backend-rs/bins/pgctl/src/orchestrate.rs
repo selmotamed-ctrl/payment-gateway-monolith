@@ -94,6 +94,8 @@ fn run_fingerprint(config: &PgctlConfig, source_sha256: Option<&str>, args: &UpA
         "fast_no_auto_scope": args.no_auto_scope,
         "fast_include_infra": args.fast_include_infra,
         "fast_with_seed": args.with_seed,
+        "skip_state_backup": args.skip_state_backup,
+        "skip_pre_deploy_drill": args.skip_pre_deploy_drill,
     });
     util::sha256_bytes(payload.to_string().as_bytes())
 }
@@ -328,6 +330,18 @@ fn print_subreport(verbose: bool, label: &str, report: &Report) {
         if !line.trim().is_empty() {
             eprintln!("[{label}] {line}");
         }
+    }
+}
+
+/// Short portal key used by the upload loop and the fast marker (`admin`, `merchant`,
+/// `checkout`, `fake-rails`). Auto-scope stores the directory names (`admin-front`, ...).
+fn portal_short_name(dir: &str) -> &str {
+    match dir {
+        "admin-front" => "admin",
+        "merchant-front" => "merchant",
+        "checkout-front" => "checkout",
+        "fake-rails-front" => "fake-rails",
+        other => other,
     }
 }
 
@@ -639,12 +653,14 @@ fn fast_upload_host(
             .upload_file_streamed(local_tar, &remote_tar, 0o644, 1024 * 1024)
             .map_err(|error| format!("stream portal {short} -> {}: {error}", host.name))?;
         let release_dir = format!("{remote_dir}/releases/{release_id}");
+        let unpack_dir = format!("{release_dir}/{short}-front/dist");
         let script = fast_deploy::portal_unpack_script(
             &release_dir,
+            &unpack_dir,
             &remote_tar,
             local_sha.as_deref(),
             &current_link,
-            &format!("{remote_dir}/releases/*/"),
+            &format!("{remote_dir}/releases"),
             keep_releases.saturating_add(1),
         );
         runner
@@ -765,10 +781,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     // -------------------------------------------------------------------------
     // Stage 1: Load & Validate source (.env or pgctl.toml)
     // -------------------------------------------------------------------------
-    let loaded = match load_deployment_source(cli, args.file.as_deref(), args.secrets.as_deref()) {
-        Ok(loaded) => loaded,
-        Err(err) => return err.into_report(),
-    };
+    let mut loaded =
+        match load_deployment_source(cli, args.file.as_deref(), args.secrets.as_deref()) {
+            Ok(loaded) => loaded,
+            Err(err) => return err.into_report(),
+        };
 
     if loaded.problems.iter().any(|p| p.is_error()) {
         return Report {
@@ -782,8 +799,8 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         };
     }
 
-    // Hard production refusal: `--fast` is strictly forbidden for production environments. There
-    // is deliberately no `--i-know-what-i-am-doing` bypass.
+    // Hard production refusal: `--fast`, `--skip-state-backup`, and `--skip-pre-deploy-drill`
+    // are strictly forbidden in production (no `--i-know-what-i-am-doing` bypass).
     if args.fast && loaded.config.deployment.environment.is_production() {
         return Report {
             exit: EXIT_PRECONDITION,
@@ -793,6 +810,45 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .to_owned(),
             ],
         };
+    }
+    if loaded.config.is_production()
+        && (args.skip_state_backup || !loaded.config.state_backup.enabled)
+    {
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: Vec::new(),
+            stderr: vec![
+                "--skip-state-backup / DEPLOY_STATE_BACKUP_ENABLED=false is strictly forbidden for production environments; a verified local + Google Drive state backup and restore drill is mandatory before every production deploy"
+                    .to_owned(),
+            ],
+        };
+    }
+    if loaded.config.is_production() && args.skip_pre_deploy_drill {
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: Vec::new(),
+            stderr: vec![
+                "--skip-pre-deploy-drill is strictly forbidden for production environments"
+                    .to_owned(),
+            ],
+        };
+    }
+    if let Err(err) =
+        crate::agent_guard::check_agent_bypass_flags(args, loaded.config.is_production())
+    {
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: Vec::new(),
+            stderr: vec![err],
+        };
+    }
+    if args.skip_state_backup {
+        loaded.config.state_backup.enabled = false;
+        push_log!(
+            log_lines,
+            cli.verbose,
+            "  WARN [STATE_BACKUP_SKIPPED_NON_PROD] state backup and bundle restore drill skipped via --skip-state-backup".to_owned()
+        );
     }
 
     if let Err(err) = loaded.persist_generated_secrets() {
@@ -1545,6 +1601,29 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     }
     stage_done!("release package");
 
+    // -------------------------------------------------------------------------
+    // Stage 6b: Control-Host State Backup, Google Drive Mirror & Bundle Drill
+    // -------------------------------------------------------------------------
+    if loaded.config.state_backup.enabled {
+        if let Err(err) = run_stage_6b_state_backup(
+            &loaded,
+            &known_hosts_path,
+            &release_id,
+            &commit,
+            args.fast,
+            args.dry_run,
+            cli.verbose,
+            &mut log_lines,
+        ) {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: log_lines,
+                stderr: vec![err],
+            };
+        }
+    }
+    stage_done!("state backup & bundle drill");
+
     if args.dry_run {
         log_lines
             .push("[7-16/16] dry-run mode enabled: stopping before remote mutations".to_owned());
@@ -1559,6 +1638,94 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         );
         return Report::ok(log_lines);
     }
+
+    // -------------------------------------------------------------------------
+    // Stage 6c: Pre-Deploy Live Server Backup & Scratch Restore Drill (update)
+    // -------------------------------------------------------------------------
+    let mut pre_deploy_backup_passed = false;
+    if storage_mode_str == "update"
+        && loaded.config.services.backup.enabled
+        && loaded.config.state_backup.require_server_drill_on_update
+        && !args.fast
+        && !args.skip_pre_deploy_drill
+    {
+        if let Some(backup_host) = loaded
+            .config
+            .hosts
+            .iter()
+            .find(|h| h.roles.contains(&Role::Backup) && host_selected(&args.nodes, &h.name))
+        {
+            let mut b_runner = match connect_host(
+                backup_host,
+                &mut known_hosts,
+                Some(secrets_ref),
+                sudo_env_ref,
+                effective_policy,
+            ) {
+                Ok(r) => r,
+                Err(err) => {
+                    return Report {
+                        exit: EXIT_PRECONDITION,
+                        stdout: log_lines,
+                        stderr: vec![format!("Stage 6c backup-host connect: {err}")],
+                    };
+                }
+            };
+            if crate::state_backup::server_drill::is_daemon_active(&mut b_runner) {
+                let backup_addr = if backup_host.private_ip.trim().is_empty() {
+                    backup_host.address.trim()
+                } else {
+                    backup_host.private_ip.trim()
+                };
+                let outcome = crate::state_backup::server_drill::run_full_backup_and_drill(
+                    &mut b_runner,
+                    &loaded.config,
+                    &plan_data,
+                    backup_addr,
+                    &format!("pre-deploy-{}", util::sanitize_component(&release_id)),
+                );
+                let _ = b_runner.close();
+                match outcome {
+                    Ok(ok) => {
+                        pre_deploy_backup_passed = true;
+                        push_log!(
+                            log_lines,
+                            cli.verbose,
+                            format!(
+                                "[6c/16] pre-deploy server full backup ({}) & scratch restore drill ({}) PASSED",
+                                ok.backup_job_id, ok.drill_id
+                            )
+                        );
+                    }
+                    Err(err) => {
+                        return Report {
+                            exit: EXIT_PRECONDITION,
+                            stdout: log_lines,
+                            stderr: vec![err],
+                        };
+                    }
+                }
+            } else {
+                let _ = b_runner.close();
+                if loaded.config.is_production() {
+                    return Report {
+                        exit: EXIT_PRECONDITION,
+                        stdout: log_lines,
+                        stderr: vec![
+                            "[PRE_DEPLOY_BACKUP_DAEMON_UNHEALTHY] pg-backup-daemon is not active on the backup host during a production update; restore daemon health before deploying"
+                                .to_owned(),
+                        ],
+                    };
+                }
+                push_log!(
+                    log_lines,
+                    cli.verbose,
+                    "[6c/16] pg-backup-daemon not yet active (non-prod); server drill deferred until Stage 12".to_owned()
+                );
+            }
+        }
+    }
+    stage_done!("pre-deploy server drill");
 
     let selected_hosts: Vec<&Host> = loaded
         .config
@@ -1735,7 +1902,16 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         &known_hosts_path,
         &loaded.state_root,
     );
-    if want_tier(&args.only, &["firewall"])
+    let firewall_disabled = args.skip_firewall || !loaded.config.network.firewall_enabled;
+    if firewall_disabled && loaded.config.is_production() && !args.i_know_what_i_am_doing {
+        return Report::failure(
+            "skipping the firewall is refused in production without --i-know-what-i-am-doing"
+                .to_owned(),
+        );
+    }
+    if !args.skip_firewall
+        && loaded.config.network.firewall_enabled
+        && want_tier(&args.only, &["firewall"])
         && !should_skip(&cp, effective_resume, "firewall")
         && !infra_unchanged
     {
@@ -1756,7 +1932,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     push_log!(
         log_lines,
         cli.verbose,
-        "[7/16] host bootstrap, sysctl & nftables firewall stage checked".to_owned()
+        if args.skip_firewall || !loaded.config.network.firewall_enabled {
+            "[7/16] host bootstrap & sysctl checked (firewall disabled)".to_owned()
+        } else {
+            "[7/16] host bootstrap, sysctl & nftables firewall stage checked".to_owned()
+        }
     );
     stage_done!("bootstrap & pre-wipe");
 
@@ -1817,11 +1997,21 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 // portals selected by auto-scope so an unchanged portal is never re-uploaded.
                 let portals_to_package: BTreeSet<&str> = if args.fast {
                     match fast_scope_state.as_ref() {
-                        Some(scope) => scope.portals.iter().map(String::as_str).collect(),
-                        None => enabled_portals.iter().copied().collect(),
+                        Some(scope) => scope
+                            .portals
+                            .iter()
+                            .map(|portal| portal_short_name(portal))
+                            .collect(),
+                        None => enabled_portals
+                            .iter()
+                            .map(|portal| portal_short_name(portal))
+                            .collect(),
                     }
                 } else {
-                    enabled_portals.iter().copied().collect()
+                    enabled_portals
+                        .iter()
+                        .map(|portal| portal_short_name(portal))
+                        .collect()
                 };
                 for (short, dir_name, kind) in [
                     (
@@ -1892,8 +2082,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .collect(),
             };
             let changed_portals: BTreeSet<String> = match fast_scope_state.as_ref() {
-                Some(scope) => scope.portals.iter().cloned().collect(),
-                None => portal_dirs.iter().cloned().collect(),
+                Some(scope) => scope
+                    .portals
+                    .iter()
+                    .map(|portal| portal_short_name(portal).to_owned())
+                    .collect(),
+                None => portal_dirs
+                    .iter()
+                    .map(|portal| portal_short_name(portal).to_owned())
+                    .collect(),
             };
             let core_probe_missing_db_assets = loaded.config.hosts.iter().any(|host| {
                 host.roles.contains(&Role::Core)
@@ -2449,7 +2646,11 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             // Pre-migration safety backup trigger on the backup host when updating. A non-
             // production `--fast` deploy deliberately skips it (the plan's fast path), and the
             // engine refuses fast on production.
-            if storage_mode_str == "update" && loaded.config.services.backup.enabled && !args.fast {
+            if storage_mode_str == "update"
+                && loaded.config.services.backup.enabled
+                && !args.fast
+                && !pre_deploy_backup_passed
+            {
                 if let Some(backup_host) = loaded
                     .config
                     .hosts
@@ -3157,7 +3358,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                 let creds = "/etc/pg/credentials/pg-core-back";
                 synth_env.push((
                     "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
-                    format!("{creds}/ca-chain.crt"),
+                    format!("{creds}/internal-ca.crt"),
                 ));
                 synth_env.push((
                     "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH".to_owned(),
@@ -3221,6 +3422,9 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     " --years-span {}",
                     shell_quote(seed.years_span.trim())
                 ));
+            }
+            if seed.finalize_existing {
+                command.push_str(" --finalize-existing");
             }
             let effective_fr_base = if loaded.config.services.fake_rails.enabled {
                 // The synthetic seed talks to the emulator's own API, not the public browser vhost:
@@ -3437,8 +3641,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .collect(),
             };
             let changed_portals: BTreeSet<String> = match fast_scope_state.as_ref() {
-                Some(scope) => scope.portals.iter().cloned().collect(),
-                None => portal_dirs.iter().cloned().collect(),
+                Some(scope) => scope
+                    .portals
+                    .iter()
+                    .map(|portal| portal_short_name(portal).to_owned())
+                    .collect(),
+                None => portal_dirs
+                    .iter()
+                    .map(|portal| portal_short_name(portal).to_owned())
+                    .collect(),
             };
             let core_changed = changed_bins.contains("core-rs");
             let sandbox_core_changed = match fast_scope_state.as_ref() {
@@ -4302,9 +4513,186 @@ pub fn run_destroy(cli: &Cli, args: &DestroyArgs) -> Report {
     Report::ok(lines)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_stage_6b_state_backup(
+    loaded: &LoadedDeployment,
+    known_hosts_path: &Path,
+    release_id: &str,
+    commit: &str,
+    is_fast: bool,
+    dry_run: bool,
+    verbose: bool,
+    log_lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let state_fp = crate::state_backup::compute_state_fingerprint(loaded, known_hosts_path);
+    if is_fast && !dry_run {
+        if let Some(receipt) =
+            crate::state_backup::try_reuse_fast_receipt(loaded, &state_fp, util::now_unix())
+        {
+            if verbose {
+                let msg = format!(
+                    "[6b/16] state backup receipt valid & unchanged (fast reuse: gdrive={})",
+                    receipt.gdrive_file_id
+                );
+                eprintln!("{msg}");
+                log_lines.push(msg);
+            } else {
+                log_lines.push(format!(
+                    "[6b/16] state backup receipt valid & unchanged (fast reuse: gdrive={})",
+                    receipt.gdrive_file_id
+                ));
+            }
+            return Ok(());
+        }
+    }
+
+    let passphrase = crate::state_backup::resolve_passphrase(loaded)?;
+    let sealed = crate::state_backup::bundle::build_and_seal_bundle(
+        loaded,
+        known_hosts_path,
+        &passphrase,
+        &crate::state_backup::bundle::BundleBuildOptions {
+            release_id: release_id.to_owned(),
+            git_commit: commit.to_owned(),
+            git_tag: None,
+            git_dirty: false,
+            scrypt_work_factor: crate::state_backup::bundle::DEFAULT_SCRYPT_WORK_FACTOR,
+        },
+    )?;
+
+    if dry_run {
+        let drill = crate::state_backup::drill::run_bundle_restore_drill(
+            &sealed.ciphertext,
+            Some(&sealed.bundle_sha256),
+            &passphrase,
+            Some(loaded),
+        )?;
+        let msg = format!(
+            "[6b/16] dry-run state backup & local restore drill PASSED ({} checks; Google Drive upload skipped)",
+            drill.checks.len()
+        );
+        if verbose {
+            eprintln!("{msg}");
+        }
+        log_lines.push(msg);
+        return Ok(());
+    }
+
+    let local_dir = crate::state_backup::resolve_local_backup_dir(loaded);
+    std::fs::create_dir_all(&local_dir)
+        .and_then(|_| {
+            crate::state_backup::bundle::set_dir_mode_0700(&local_dir)
+                .map_err(std::io::Error::other)
+        })
+        .map_err(|e| {
+            format!(
+                "prepare local state backup dir {}: {e}",
+                local_dir.display()
+            )
+        })?;
+    let bundle_filename = format!("{}.tar.zst.age", sealed.manifest.bundle_id);
+    let local_path = local_dir.join(&bundle_filename);
+    util::write_atomic(&local_path, &sealed.ciphertext, 0o600)
+        .map_err(|e| format!("write {}: {e}", local_path.display()))?;
+
+    let folder_id = loaded
+        .config
+        .state_backup
+        .gdrive
+        .folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            crate::agent_guard::format_input_required(
+                "STATE_BACKUP_GDRIVE_FOLDER_REQUIRED",
+                "state_backup.gdrive.folder_id",
+                "DEPLOY_STATE_GDRIVE_FOLDER_ID is missing",
+                "DEPLOY_STATE_GDRIVE_FOLDER_ID in deploy.env",
+            )
+        })?;
+    let gdrive = crate::state_backup::gdrive::GdriveClient::from_config(
+        &loaded.config.state_backup.gdrive,
+        &loaded.secrets,
+    )?;
+
+    let mut props = BTreeMap::new();
+    props.insert("pgctl_bundle".to_owned(), "1".to_owned());
+    props.insert("format_version".to_owned(), "1".to_owned());
+    props.insert(
+        "deploy_name".to_owned(),
+        loaded.config.deployment.name.clone(),
+    );
+    props.insert(
+        "environment".to_owned(),
+        loaded.config.deployment.environment.as_str().to_owned(),
+    );
+    props.insert("git_commit".to_owned(), commit.to_owned());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("create async runtime: {e}"))?;
+    let uploaded = rt.block_on(gdrive.upload_bundle(
+        folder_id,
+        &bundle_filename,
+        &sealed.ciphertext,
+        &sealed.bundle_sha256,
+        &props,
+    ))?;
+    let downloaded = rt.block_on(gdrive.download_bundle(&uploaded.id))?;
+    let drill = crate::state_backup::drill::run_bundle_restore_drill(
+        &downloaded,
+        Some(&sealed.bundle_sha256),
+        &passphrase,
+        Some(loaded),
+    )?;
+
+    let receipt = crate::state_backup::StateBackupReceipt {
+        format_version: 1,
+        bundle_id: sealed.manifest.bundle_id.clone(),
+        deployment_name: loaded.config.deployment.name.clone(),
+        environment: loaded.config.deployment.environment.as_str().to_owned(),
+        drilled_at_unix: util::now_unix(),
+        state_fingerprint_sha256: state_fp,
+        bundle_sha256: sealed.bundle_sha256.clone(),
+        size_bytes: sealed.ciphertext.len() as u64,
+        local_bundle_path: local_path.display().to_string(),
+        gdrive_file_id: uploaded.id.clone(),
+        gdrive_folder_id: folder_id.to_owned(),
+        drill_passed: drill.passed,
+        pki_ca_sha256: drill.restored_pki_ca_sha256.clone(),
+    };
+    crate::state_backup::save_receipt(loaded, &local_dir, &receipt)?;
+    crate::state_backup::prune_local_bundles(
+        &local_dir,
+        loaded.config.state_backup.local_retention_count as usize,
+        &sealed.manifest.bundle_id,
+    );
+    let _ = rt.block_on(gdrive.prune_old_bundles(
+        folder_id,
+        &loaded.config.deployment.name,
+        loaded.config.state_backup.gdrive.retention_count as usize,
+        &uploaded.id,
+    ));
+
+    let msg = format!(
+        "[6b/16] state backup & Google Drive round-trip drill PASSED (bundle={}, gdrive={}, {} checks)",
+        sealed.manifest.bundle_id,
+        uploaded.id,
+        drill.checks.len()
+    );
+    if verbose {
+        eprintln!("{msg}");
+    }
+    log_lines.push(msg);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     #[test]
     fn destroy_is_refused_in_production_before_ssh() {
@@ -4389,7 +4777,7 @@ mod tests {
         let env_path = dir.path().join("deploy.env");
         std::fs::write(
             &env_path,
-            "DEPLOY_NAME=demo-box\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=127.0.0.1\nDEPLOY_SSH_USER=root\nMERCHANT_SSL_MODE=self_signed\nCHECKOUT_SSL_MODE=self_signed\nAUTO_GENERATE_MISSING_SECRETS=true\n",
+            "DEPLOY_NAME=demo-box\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=127.0.0.1\nDEPLOY_SSH_USER=root\nMERCHANT_SSL_MODE=self_signed\nCHECKOUT_SSL_MODE=self_signed\nAUTO_GENERATE_MISSING_SECRETS=true\nDEPLOY_STATE_BACKUP_ENABLED=false\n",
         )
         .expect("write env");
 
@@ -4429,7 +4817,11 @@ mod tests {
              REDIS_PASSWORD=K9#vF4$gH7jD3!aS6qP\n\
              KMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n\
              OBJECT_STORAGE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
-             BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n",
+             BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n\
+             DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
+             DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
+             DEPLOY_STATE_GDRIVE_AUTH_MODE=service_account\n\
+             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n",
         );
         std::fs::write(&prod_env, prod_body).expect("write prod env");
         let prod_cli = Cli {
@@ -4442,34 +4834,40 @@ mod tests {
         let ff_report = run_up(
             &prod_cli,
             &UpArgs {
-                skip_preflight: true,
+                offline: true,
                 force_fresh: true,
                 dry_run: true,
                 ..UpArgs::default()
             },
         );
         assert_eq!(ff_report.exit, EXIT_PRECONDITION, "{ff_report:?}");
-        assert!(ff_report.stderr[0].contains("--i-know-what-i-am-doing"));
+        assert!(
+            ff_report.stderr[0].contains("--i-know-what-i-am-doing")
+                || ff_report.stderr[0].contains("AGENT_BYPASS_FORBIDDEN"),
+            "{ff_report:?}"
+        );
 
         // Production without a verified backup needs the explicit safety acknowledgement.
         let backup_report = run_up(
             &prod_cli,
             &UpArgs {
-                skip_preflight: true,
+                offline: true,
                 allow_migration_without_backup: true,
                 dry_run: true,
                 ..UpArgs::default()
             },
         );
         assert_eq!(backup_report.exit, EXIT_PRECONDITION, "{backup_report:?}");
-        assert!(backup_report.stderr[0].contains("--allow-migration-without-backup"));
+        assert!(
+            backup_report.stderr[0].contains("--allow-migration-without-backup"),
+            "{backup_report:?}"
+        );
 
         // --fresh with an --only that omits storage/migrate is refused before build/PKI.
         let only_report = run_up(
             &cli,
             &UpArgs {
                 offline: true,
-                skip_preflight: true,
                 fresh: true,
                 dry_run: true,
                 only: vec!["admin".to_owned()],
@@ -4478,6 +4876,15 @@ mod tests {
         );
         assert_eq!(only_report.exit, EXIT_PRECONDITION, "{only_report:?}");
         assert!(only_report.stderr[0].contains("fresh/force-fresh"));
+    }
+
+    #[test]
+    fn portal_scope_names_normalise_to_upload_keys() {
+        assert_eq!(portal_short_name("admin-front"), "admin");
+        assert_eq!(portal_short_name("merchant-front"), "merchant");
+        assert_eq!(portal_short_name("checkout-front"), "checkout");
+        assert_eq!(portal_short_name("fake-rails-front"), "fake-rails");
+        assert_eq!(portal_short_name("admin"), "admin");
     }
 
     #[test]
@@ -4620,7 +5027,11 @@ mod tests {
              REDIS_PASSWORD=K9#vF4$gH7jD3!aS6qP\n\
              KMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n\
              OBJECT_STORAGE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
-             BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n",
+             BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n\
+             DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
+             DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
+             DEPLOY_STATE_GDRIVE_AUTH_MODE=service_account\n\
+             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n",
         );
         std::fs::write(&env_path, body).expect("write prod env");
         let cli = Cli {
@@ -4680,5 +5091,56 @@ mod tests {
         assert_ne!(regular, fast);
         assert_ne!(fast, fast_no_scope);
         assert_ne!(fast, fast_seed);
+    }
+
+    #[test]
+    fn production_refuses_skip_state_backup_and_skip_pre_deploy_drill_even_with_override() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env_path = dir.path().join("deploy.env");
+        let mut body =
+            pg_deploy_config::generate_env_template(pg_deploy_config::EnvPreset::ProductionHa);
+        body.push_str(
+            "\nADMIN_DOMAIN=admin.example.com\n\
+             OBSERVABILITY_ENABLED=false\n\
+             PG_DB_PASSWORD=V9#kL2!mQ8xR4$pW7nZ\n\
+             PG_APP_PASSWORD=B7$tY5!hN9cK2@vM4qX\n\
+             PG_WORKER_PASSWORD=D4@wE8#rT6uJ3%fH9sA\n\
+             PG_REPLICATION_PASSWORD=G2%jP9*lZ5nX7^cV4bM\n\
+             AUDIT_DB_PASSWORD=H8^nB3&kM6vC2!xQ9zW\n\
+             LOG_DB_PASSWORD=J5!mN7@pL4kR8#sT2wE\n\
+             REDIS_PASSWORD=K9#vF4$gH7jD3!aS6qP\n\
+             KMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n\
+             OBJECT_STORAGE_KEK_KEYRING=v1:a4c9e2f71b83d6059e3f4a7c8b2d1e6f0a5c8b7d9e3f2a1c4b6d8e0f1a2c3b4d\n\
+             BACKUP_ENCRYPTION_KEY_HEX=7d3e9a1c5b8f2046e7d3c9a1b5f802461a9c3e7d5b2f8046c3e1a9d7f5b20486\n\
+             DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
+             DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
+             DEPLOY_STATE_GDRIVE_AUTH_MODE=service_account\n\
+             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n",
+        );
+        std::fs::write(&env_path, body).expect("write env");
+
+        let cli = Cli::try_parse_from(["pgctl", "--env", env_path.to_str().unwrap(), "version"])
+            .expect("cli");
+        let r1 = run_up(
+            &cli,
+            &UpArgs {
+                skip_state_backup: true,
+                i_know_what_i_am_doing: true,
+                human_approved_override: Some("override".to_owned()),
+                ..UpArgs::default()
+            },
+        );
+        assert_eq!(r1.exit, EXIT_PRECONDITION);
+
+        let r2 = run_up(
+            &cli,
+            &UpArgs {
+                skip_pre_deploy_drill: true,
+                i_know_what_i_am_doing: true,
+                human_approved_override: Some("override".to_owned()),
+                ..UpArgs::default()
+            },
+        );
+        assert_eq!(r2.exit, EXIT_PRECONDITION);
     }
 }

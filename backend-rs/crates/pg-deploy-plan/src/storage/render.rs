@@ -97,7 +97,7 @@ pub fn postgres_conf(
         memory.maintenance_work_mem
     ));
     text.push_str(&format!(
-        "io_method = '{io_method}'\nsynchronous_commit = {}\nwal_level = replica\nwal_compression = {wal_compression}\n",
+        "io_method = '{io_method}'\nsynchronous_commit = {}\nwal_level = replica\nwal_compression = {wal_compression}\nsummarize_wal = on\n",
         settings.synchronous_commit.as_str()
     ));
     text.push_str(&format!(
@@ -1268,6 +1268,7 @@ mod tests {
         assert!(text.contains("work_mem = 32MB"));
         assert!(text.contains("io_method = 'worker'"));
         assert!(text.contains("wal_compression = lz4"));
+        assert!(text.contains("summarize_wal = on"));
         assert!(text.contains("max_slot_wal_keep_size = '64GB'"));
         assert!(text.contains("idle_in_transaction_session_timeout = '60s'"));
         assert!(text.contains("synchronous_standby_names = 'ANY 1 (replica_1)'"));

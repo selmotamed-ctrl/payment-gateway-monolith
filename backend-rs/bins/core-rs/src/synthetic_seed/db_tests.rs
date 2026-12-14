@@ -300,6 +300,7 @@ fn options(namespace: &str, seed_key: &str) -> SyntheticSeedOptions {
         verbose: false,
         plaintext: false,
         reset_marker: false,
+        finalize_existing: false,
     }
 }
 

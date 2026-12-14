@@ -546,7 +546,8 @@ mod tests {
 
     #[test]
     fn the_public_api_composes() {
-        let config = example();
+        let mut config = example();
+        config.state_backup.enabled = false;
         let desired = plan(&config);
         assert!(!desired.services.is_empty());
         let units: Vec<String> = desired.services.iter().map(render_systemd_unit).collect();

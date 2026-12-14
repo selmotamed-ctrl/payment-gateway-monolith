@@ -3,7 +3,7 @@ id: deploy.engine-audit
 title: Deployment Engine Audit and Optimization
 status: partial
 confidence: medium
-last_verified: 2026-12-10
+last_verified: 2026-12-14
 verified_against: quick-mode-and-fast-deploy-engine-2026-12-10
 code:
   - backend-rs/bins/pgctl/src/**
@@ -13,6 +13,7 @@ code:
   - .github/workflows/fresh.yml
 design_sources:
   - design/03-deployment/smart_env_driven_deployment_engine_v3_plan.md
+  - design/03-deployment/deployment_env_backup_and_restore_drill_plan.md
   - design/14-rust-port/07_deploy_engine_v2.md
   - design/14-rust-port/10_retiring_typescript_backend.md
 tests:
@@ -228,6 +229,15 @@ Remaining:
 - Structured stage/timing output with a machine-readable run summary.
 - Capture the failing step's stdout/stderr and the exact remote path/command in the error.
 - Keep a redacted deploy transcript per run for post-mortems.
+
+### Phase 6 — mandatory control-host state backup & pre-deploy restore drills (`D-22`)
+
+Implemented on 2026-12-14 per `design/03-deployment/deployment_env_backup_and_restore_drill_plan.md`:
+
+- Default-on `[state_backup]` (`DEPLOY_STATE_BACKUP_ENABLED=true`) across development, test, staging, and production, with non-bypassable enforcement and a multi-layer hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production.
+- Identical `age::scrypt` passphrase-encrypted `.tar.zst.age` bundle written locally (`0600`) and mirrored to Google Drive API v3 (supporting both Service Account JSON and OAuth 2.0 refresh tokens via `pgctl state gdrive-auth`).
+- Mandatory Stage 6b Google Drive round-trip download + 8-point scratch restore drill (verifying manifest hashes, `AgeStore`, critical data keys, and `pgctl pki verify`) and Stage 6c pre-deploy `backup-daemon-rs` full backup + scratch restore drill before remote host mutations, plus `pgctl state` disaster-recovery CLI and 24 h receipt reuse for `pgctl up --fast`.
+- Dual-layer anti-bypass missing-input contract ("Ask, Never Over-Pass"): `pgctl` emits `[INPUT_REQUIRED]` + `ACTION_FOR_AGENT: STOP IMMEDIATELY` on missing sudo passwords, Google Drive credentials, passphrases, SSH keys, or PKI CAs and refuses `--skip-*` / `--rotate-certs` / `--allow-migration-without-backup` inside AI agent sessions (`AGENT_BYPASS_FORBIDDEN`), paired with strict `AGENTS.md` and `.opencode/**` rules.
 
 ## 6. Performance targets
 

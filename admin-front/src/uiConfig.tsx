@@ -5,7 +5,6 @@ import { api } from "@/state/api";
 import { copyToClipboard } from "@/utils/common";
 import { showConfirm } from "@/utils/confirm";
 import { extractApiError } from "@/utils/errors/extractor";
-import { xlsxUIPipeline } from "@/utils/xlsx";
 
 /** Host services the shared design system needs from the admin portal. */
 export const createUiConfig = (router: any): PgUiConfig => ({
@@ -27,6 +26,7 @@ export const createUiConfig = (router: any): PgUiConfig => ({
     navigate: (to) => router?.push?.(to),
     helpButton: () => <ContextHelpButton />,
     exportXlsx: async ({ headers, data, title }) => {
+        const { xlsxUIPipeline } = await import("@/utils/xlsx");
         const translated = (headers ?? [])
             .filter((header) => !!header.value)
             .map((header) => ({

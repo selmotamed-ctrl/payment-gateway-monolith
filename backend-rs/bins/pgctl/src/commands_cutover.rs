@@ -1034,6 +1034,7 @@ mod tests {
         let path = dir.join("pgctl.toml");
         let mut config = config();
         config.tls.pki_dir = dir.join("missing-pki").display().to_string();
+        config.state_backup.enabled = false;
         std::fs::write(&path, toml::to_string_pretty(&config).expect("toml")).expect("config");
         path
     }

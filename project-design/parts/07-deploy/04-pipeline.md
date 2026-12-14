@@ -3,13 +3,16 @@ id: deploy.pipeline
 title: Deployment Pipeline
 status: implemented
 confidence: high
-last_verified: 2026-12-10
-verified_against: quick-mode-and-fast-deploy-engine-2026-12-10
+last_verified: 2026-12-14
+verified_against: landing-performance-and-gzip-2026-12-14
 code:
   - backend-rs/Cargo.toml
   - backend-rs/bins/pgctl/src/service_uat.rs
   - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/cli.rs
+  - backend-rs/bins/pgctl/src/agent_guard.rs
+  - backend-rs/bins/pgctl/src/commands_state.rs
+  - backend-rs/bins/pgctl/src/state_backup/**
   - backend-rs/bins/pgctl/src/orchestrate.rs
   - backend-rs/bins/pgctl/src/preflight.rs
   - backend-rs/bins/pgctl/src/build.rs
@@ -33,6 +36,7 @@ code:
   - backend-rs/crates/pg-deploy-plan/src/systemd.rs
   - backend-rs/crates/pg-deploy-plan/src/service_env.rs
   - backend-rs/crates/pg-deploy-plan/src/portal.rs
+  - backend-rs/crates/pg-deploy-plan/src/nginx.rs
   - backend-rs/crates/pg-deploy-plan/src/mode.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/render.rs
   - backend-rs/crates/pg-deploy-plan/src/resources.rs
@@ -197,7 +201,7 @@ What changes versus the regular 16-stage run:
 | Launcher | rebuilds `pgctl --release` every run | skips the rebuild when `target/release/pgctl` is newer than every control-plane source (`PGCTL_REBUILD_CLI=1` forces it) |
 | Preflight | full P0–P3 SSH telemetry/port scan | cached telemetry (24 h) plus one pooled SSH probe per host covering connectivity, remote state and the CA fingerprint; the CA identity guard always runs |
 | Rust build | all enabled release binaries | changed binaries only (`git diff <last-fast-sha>..HEAD` + `git status --porcelain -uall`, reverse workspace dependencies via `cargo metadata`), `[profile.fast-deploy]` under `target/fast-deploy/`, incremental, no LTO/strip |
-| Portals | sequential minified `bun run build` (`vue-tsc`) | changed portals only in parallel `bun run build:fast` (unminified Vite); mode-keyed build cache (`<dir>.fast.sha256` vs `<dir>.release.sha256`); optional overlap with the Rust build when `PGCTL_BUILD_CONCURRENT=1` and memory allows |
+| Portals | sequential minified `bun run build` (`vue-tsc`) | changed portals only in parallel `bun run build:fast` (unminified Vite); mode-keyed build cache (`<dir>.fast.sha256` vs `<dir>.release.sha256`); uploaded to `<remote_dir>/releases/<release>/<portal>-front/dist` with the `current` symlink exactly like the regular pipeline; optional overlap with the Rust build when `PGCTL_BUILD_CONCURRENT=1` and memory allows |
 | PKI | `pki init`/`pki issue` check | skipped when the CA and every inventory leaf are valid for more than 7 days |
 | Release package | all binaries + SBOM in one `zstd -19` archive | bypassed; hard-link unchanged binaries with `cp -aln` and stream only changed `zstd -1 -T0` files through the chunked, SHA-256-verified uploader |
 | Infra/storage/firewall/nginx | always converged | skipped when the serialized config + deployment-source hash matches `.pgctl-state/<name>/infra.sha256` (force with `--fast-include-infra` or an explicit `--only`) |
@@ -218,6 +222,7 @@ Auto-scope details:
 - `backend-rs/db/**` marks migrations dirty and selects `core-rs`;
 - `backend-rs/crates/pg-deploy-plan`, `pg-deploy-config` and `backend-rs/bins/pgctl/**` re-converge infrastructure (units/nginx/storage) and refresh every enabled portal because they render deploy-time artifacts;
 - `packages/ui/**` or a root `bun.lock`/`package.json` rebuilds every enabled portal;
+- fast auto-scope records portal **directory** names (`admin-front`, ...); `pgctl` normalizes them to the upload keys (`admin`, `merchant`, `checkout`, `fake-rails`) before packaging and uploading. The fast unpack writes `<remote_dir>/releases/<release>/<portal>-front/dist`, flips `current` to the release directory and prunes via a quoted releases path with the wildcard outside the quotes. Before this fix the name mismatch silently skipped the upload and the path mismatch served nothing (404) after a manual static root was removed (fixed 2026-12-14);
 - `uat-studio/**` rebuilds UAT only when UAT is enabled;
 - `deploy/**`, `pgctl.toml` or a root `.env` marks the infrastructure hash dirty;
 - an explicit `--only` disables auto-scoping; `--no-auto-scope` forces every enabled role.
@@ -349,7 +354,7 @@ The update path is backed by the daemon, not a second logical dump: it POSTs `/v
 | `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
 | `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
 
-Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
+Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. `SYNTHETIC_SEED_FINALIZE_EXISTING=true` (or `core-rs seed synthetic --finalize-existing`) verifies a graph written by an interrupted seed, removes orphan attempt groups and records the completed-run marker instead of layering a second history; see `core.seeder` §3.7/§3.11. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
 
 ### 3.7 Sandbox sync
 
@@ -432,6 +437,7 @@ Both are manual; CI runs the unit and plan tests, not the machines.
 | `--fast` | Fast development deploy (`[profile.fast-deploy]`, changed-target auto-scope, delta upload, parallel restart, smoke verify). Refused on production and with `--fresh`/`--force-fresh`/`--rotate-certs`/`--mode fresh`; requires a bootstrapped host. |
 | `--no-auto-scope` | With `--fast`: build/deploy all enabled tiers instead of the changed-target scope. |
 | `--fast-include-infra` | With `--fast`: still run bootstrap/firewall/storage/aux/nginx convergence. |
+| `--skip-firewall` | Skip the nftables stage (host kernel without `nf_conntrack_netlink`, or an externally managed firewall). `FIREWALL_ENABLED=false` in the document selects the same behaviour without a CLI flag; production still requires `--i-know-what-i-am-doing`. |
 | `--with-seed` | With `--fast`: run the idempotent base/admin/dev/Fake Rails/sandbox seeding. |
 | `--fast-build` / `PGCTL_BUILD_FAST=1` | Legacy thin-LTO release build (unchanged; distinct from `--fast`). |
 
@@ -585,4 +591,6 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-05: **manual GitHub Actions fresh deploy.** Added `.github/workflows/fresh.yml` (`Fresh deploy`, `workflow_dispatch` only): it writes `deploy/deploy.env` from the `DEPLOY_ENV` secret and `~/.ssh/deploy_key` from the `SSH_KEY` secret (both 0600, CRLF/BOM stripped, key validated with `ssh-keygen -y`), installs Rust 1.100.1, Bun 1.4.5 and `zstd`, caches Bun installs, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio`, and runs `./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes --skip-build` with prebuilt binaries. Optional `skip_preflight` / `skip_watch` inputs map to the corresponding `pgctl up` flags; a `fresh-deploy` concurrency group serialises destructive runs; an `if: always()` step removes the SSH key, env file, state store and host pins; secrets are never echoed. The production `--i-know-what-i-am-doing` guard is unchanged.
 - 2026-12-05: **first fully successful hosted fresh run.** Run `47543618338` on `76f03d58` finished 14/14 in 1671 s. The stack had 14,885 synthetic attempts, all Live/Sandbox cores/edges/Fake Rails healthy, public admin/merchant/checkout 200, admin login 200, and the backup overview healthy with a full 43.6 MB backup PASSED (local repository + shared object vault). The run exposed and fixed four generated-config defects: PgBouncer needs plaintext credentials for the PostgreSQL SCRAM handshake; the pooled owner rule must be `verify-ca` like the app rule; the Redis ACL verification must read the ACL file instead of `ACL LIST`; and the co-located backup daemon needs loopback PostgreSQL plus `pg_hba` replication lines for its local WAL stream.
 - 2026-12-10: **role/authority release deployment hardening.** Verified `v0.1.0-21ce9a0e-dirty` to the single-host test server with `--update --rotate-certs` after preserving the generated DB/KMS/Redis/KEK/backup secrets from the target and rotating the explicit app credentials plus the internal CA/leaves. Fixed two generated-script defects exposed by the run: `redis_apply_script` now restarts Redis before the TLS `CONFIG SET` and wraps every `redis-cli` probe in `timeout` (the old order hung against the previous leaf during `--rotate-certs`), and `release::build` makes the staging tree traversable (`0755` directories, world-readable files) before creating the archive (extracted releases were `0754`, causing `203/EXEC` for `pg-object-storage-daemon` and other service users). Result: 16/16 fleet verify, all four portals 200, admin/UAT/Fake Rails old passwords 401 and new passwords 200, catalog 54 authorities/10 groups, 7 system roles, reverse lookup 200.
-- 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`. Without them the core refused the seeded Fake Rails base URLs (`Only HTTPS URLs are allowed`), all routes stayed `OPEN_BREAKER` and the checkout had no visible rails even though Fake Rails itself was healthy. Together with the Fake Rails `GET /rails/<gateway>` 200 probe and the executor's `allowed_hosts: None` Fake Rails scoping, this restored the live checkout to 9 visible rails and a successful end-to-end payment. A `service_env` unit test covers the HTTP test case and the host list.
+- 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_IN_SECURE_HTTP=true` -> `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`.
+- 2026-12-14 (portal transfer compression): the generated admin-LAN, merchant-public, checkout-public, LAN-portal and Fake Rails vhosts now render `gzip on`, `gzip_vary`, `gzip_proxied any`, level 5 and explicit JS/JSON/SVG/CSS/WASM/XML types. `text/event-stream` is deliberately absent so SSE stays unbuffered and uncompressed. Before this the merchant landing transferred 1.94 MB of JS and 510 KB of CSS uncompressed; the initial merchant set now transfers roughly 290 KB gzip JS/CSS plus 100 KB WOFF2 (cold slow-4G + 4× CPU LCP 3.34 s). `nginx::tests::content_vhosts_compress_assets_and_never_compress_sse` covers all content vhosts.
+- 2026-12-14 (`D-22` mandatory control-host state backup, Google Drive mirror, pre-deploy restore drills & agent anti-bypass lock): added `pgctl/src/state_backup/` (`bundle.rs` deterministic `.tar.zst` + `age::scrypt`, `gdrive.rs` dual Service Account RS256 / OAuth 2.0 Drive API v3 client, `gdrive_auth.rs` PKCE loopback auth, `drill.rs` 8-point scratch restore drill, `server_drill.rs` live `backup-daemon-rs` pre-deploy drill), `pgctl state {gdrive-auth,backup,drill,list,restore}`, Stage 6b (control-host bundle upload + Drive download + 8-point drill; `--fast` reuses `<24h` verified receipt on unchanged fingerprint) and Stage 6c (pre-deploy `backup-daemon-rs` full backup + scratch drill on `update`), hard production refusals for `--skip-state-backup`, `DEPLOY_STATE_BACKUP_ENABLED=false`, `--skip-pre-deploy-drill`, and `AUTO_GENERATE_MISSING_SECRETS=true`, plus `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN` in `agent_guard.rs` and `.github/workflows/fresh.yml` `restore_state_from_gdrive`.

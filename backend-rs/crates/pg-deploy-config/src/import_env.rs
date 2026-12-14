@@ -210,6 +210,57 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("SYNTHETIC_SEED_PROFILE", "seed.profile"),
     ("AGE_FILE", "secrets.age_file"),
     ("SYSTEMD_CREDENTIALS", "secrets.systemd_credentials"),
+    ("DEPLOY_STATE_BACKUP_ENABLED", "state_backup.enabled"),
+    ("DEPLOY_STATE_BACKUP_LOCAL_DIR", "state_backup.local_dir"),
+    (
+        "DEPLOY_STATE_BACKUP_LOCAL_RETENTION_COUNT",
+        "state_backup.local_retention_count",
+    ),
+    ("DEPLOY_STATE_BACKUP_PASSPHRASE", "state_backup.passphrase"),
+    (
+        "DEPLOY_STATE_REQUIRE_SERVER_DRILL",
+        "state_backup.require_server_drill_on_update",
+    ),
+    (
+        "DEPLOY_STATE_FAST_REUSE_MAX_AGE_HOURS",
+        "state_backup.fast_reuse_max_age_hours",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_AUTH_MODE",
+        "state_backup.gdrive.auth_mode",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_FOLDER_ID",
+        "state_backup.gdrive.folder_id",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_RETENTION_COUNT",
+        "state_backup.gdrive.retention_count",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH",
+        "state_backup.gdrive.service_account_json_path",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON",
+        "state_backup.gdrive.service_account_json",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_ID",
+        "state_backup.gdrive.oauth_client_id",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET",
+        "state_backup.gdrive.oauth_client_secret",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN",
+        "state_backup.gdrive.oauth_refresh_token",
+    ),
+    (
+        "DEPLOY_STATE_GDRIVE_ENDPOINT_OVERRIDE",
+        "state_backup.gdrive.endpoint_override",
+    ),
     // Typed sites, runtime and storage settings (formerly `[extra]`; DEV-026 follow-up).
     ("ROLLING_BATCH_SIZE", "deployment.rolling_batch_size"),
     ("BUN_VERSION", "deployment.bun_version"),
@@ -435,7 +486,9 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("PLATFORM_ALERT_EMAIL", "communication.platform_alert_email"),
     ("PLATFORM_ALERT_SMS", "communication.platform_alert_sms"),
     ("SANDBOX_REMOTE_DIR", "sandbox.remote_dir"),
+    ("FIREWALL_ENABLED", "network.firewall_enabled"),
     ("SEED_FAKE_RAILS_BLUEPRINTS", "seed.fake_rails_blueprints"),
+    ("SYNTHETIC_SEED_FINALIZE_EXISTING", "seed.finalize_existing"),
     ("SYNTHETIC_SEED_KEY", "seed.key"),
     ("SYNTHETIC_YEARS_SPAN", "seed.years_span"),
     // Per-tier SSH settings attached to the generated `hosts[]` entries.
@@ -672,7 +725,7 @@ pub fn import_env_detailed(env: &BTreeMap<String, String>) -> ImportOutcome {
     import_core_runtime(&mut reader, &mut config, &mut problems, &mut extracted);
     import_communication(&mut reader, &mut config, &mut problems, &mut extracted);
     import_tls(&mut reader, &mut config, &mut problems);
-    import_network(&mut reader, &mut config);
+    import_network(&mut reader, &mut config, &mut problems);
     import_secrets(&mut reader, &mut config, &mut problems);
     import_database(&mut reader, &mut config, &mut problems, &mut extracted);
     import_audit_and_log(&mut reader, &mut config, &mut problems, &mut extracted);
@@ -684,6 +737,7 @@ pub fn import_env_detailed(env: &BTreeMap<String, String>) -> ImportOutcome {
     import_auxiliary(&mut reader, &mut config, &mut problems, &mut extracted);
     import_hosts(&mut reader, &mut config, &mut problems, &mut extracted);
     import_sandbox_and_seed(&mut reader, &mut config, &mut problems);
+    import_state_backup(&mut reader, &mut config, &mut problems, &mut extracted);
 
     // Every remaining key either becomes a non-secret fallback or a reported secret name.
     for (key, value) in env {
@@ -963,6 +1017,12 @@ pub fn is_secret_key(key: &str) -> bool {
         "SMTP_PASSWORD",
         "SMS_WEBHOOK_SECRET",
         "GOOGLE_CLIENT_SECRET",
+        "DEPLOY_STATE_BACKUP_PASSPHRASE",
+        "DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON",
+        "DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET",
+        "DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN",
+        "GOOGLE_DRIVE_API_KEY",
+        "DEPLOY_STATE_GDRIVE_API_KEY",
     ];
     if EXPLICIT.contains(&upper.as_str()) {
         return true;
@@ -1613,7 +1673,14 @@ fn import_tls(
     }
 }
 
-fn import_network(reader: &mut Reader<'_>, config: &mut PgctlConfig) {
+fn import_network(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+) {
+    if let Some(value) = take_bool(reader, "FIREWALL_ENABLED", problems) {
+        config.network.firewall_enabled = value;
+    }
     if let Some(value) = reader.raw("LAN_ALLOWED_CIDRS") {
         config.network.lan_allowlist = split_list(&value);
     }
@@ -2834,6 +2901,9 @@ fn import_sandbox_and_seed(
     if let Some(value) = take_bool(reader, "SEED_FAKE_RAILS_BLUEPRINTS", problems) {
         config.seed.fake_rails_blueprints = value;
     }
+    if let Some(value) = take_bool(reader, "SYNTHETIC_SEED_FINALIZE_EXISTING", problems) {
+        config.seed.finalize_existing = value;
+    }
     if let Some(value) = reader.raw("SYNTHETIC_SEED_KEY") {
         config.seed.key = value;
     }
@@ -2854,6 +2924,112 @@ fn import_sandbox_and_seed(
                 config.seed.profile
             }
         };
+    }
+}
+
+fn extract_gdrive_folder_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after) = trimmed.split("/folders/").nth(1) {
+        return after
+            .split(['?', '/', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn import_state_backup(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
+) {
+    for api_key_name in ["GOOGLE_DRIVE_API_KEY", "DEPLOY_STATE_GDRIVE_API_KEY"] {
+        if let Some(val) = reader.raw(api_key_name) {
+            if !val.trim().is_empty() {
+                extracted.push(api_key_name.to_owned());
+                problems.push(ConfigProblem::error(
+                    codes::STATE_BACKUP_GDRIVE_PUBLIC_API_KEY_UNSUPPORTED,
+                    format!("state_backup.gdrive.{api_key_name}"),
+                    "Google Drive API v3 does not allow private file uploads with a public API key (AIza...). Configure OAuth 2.0 via 'pgctl state gdrive-auth --env <path>' (personal Google Drive) or set DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH (Service Account + Shared Drive).",
+                ));
+            }
+        }
+    }
+    if let Some(value) = take_bool(reader, "DEPLOY_STATE_BACKUP_ENABLED", problems) {
+        config.state_backup.enabled = value;
+    }
+    if let Some(value) = reader.raw("DEPLOY_STATE_BACKUP_LOCAL_DIR") {
+        config.state_backup.local_dir = Some(value);
+    }
+    if let Some(value) = take_u32(
+        reader,
+        "DEPLOY_STATE_BACKUP_LOCAL_RETENTION_COUNT",
+        problems,
+    ) {
+        config.state_backup.local_retention_count = value;
+    }
+    if let Some(reference) = take_secret(reader, "DEPLOY_STATE_BACKUP_PASSPHRASE", extracted) {
+        config.state_backup.passphrase = Some(reference);
+    }
+    if let Some(value) = take_bool(reader, "DEPLOY_STATE_REQUIRE_SERVER_DRILL", problems) {
+        config.state_backup.require_server_drill_on_update = value;
+    }
+    if let Some(value) = take_u32(reader, "DEPLOY_STATE_FAST_REUSE_MAX_AGE_HOURS", problems) {
+        config.state_backup.fast_reuse_max_age_hours = value;
+    }
+    if let Some(value) = reader.raw("DEPLOY_STATE_GDRIVE_AUTH_MODE") {
+        config.state_backup.gdrive.auth_mode = match value.to_ascii_lowercase().as_str() {
+            "auto" => crate::model::GdriveAuthMode::Auto,
+            "service-account" | "service_account" | "sa" => {
+                crate::model::GdriveAuthMode::ServiceAccount
+            }
+            "oauth-refresh-token" | "oauth_refresh_token" | "oauth" | "oauth2" => {
+                crate::model::GdriveAuthMode::OauthRefreshToken
+            }
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "DEPLOY_STATE_GDRIVE_AUTH_MODE",
+                    format!("'{other}' must be auto, service-account, or oauth-refresh-token"),
+                ));
+                config.state_backup.gdrive.auth_mode
+            }
+        };
+    }
+    if let Some(value) = reader.raw("DEPLOY_STATE_GDRIVE_FOLDER_ID") {
+        config.state_backup.gdrive.folder_id = Some(extract_gdrive_folder_id(&value));
+    }
+    if let Some(value) = take_u32(reader, "DEPLOY_STATE_GDRIVE_RETENTION_COUNT", problems) {
+        config.state_backup.gdrive.retention_count = value;
+    }
+    if let Some(value) = reader.raw("DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH") {
+        config.state_backup.gdrive.service_account_json_path = Some(value);
+    }
+    if let Some(reference) = take_secret(
+        reader,
+        "DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON",
+        extracted,
+    ) {
+        config.state_backup.gdrive.service_account_json = Some(reference);
+    }
+    if let Some(value) = reader.raw("DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_ID") {
+        config.state_backup.gdrive.oauth_client_id = Some(value);
+    }
+    if let Some(reference) =
+        take_secret(reader, "DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET", extracted)
+    {
+        config.state_backup.gdrive.oauth_client_secret = Some(reference);
+    }
+    if let Some(reference) =
+        take_secret(reader, "DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN", extracted)
+    {
+        config.state_backup.gdrive.oauth_refresh_token = Some(reference);
+    }
+    if let Some(value) = reader.raw("DEPLOY_STATE_GDRIVE_ENDPOINT_OVERRIDE") {
+        config.state_backup.gdrive.endpoint_override = Some(value);
     }
 }
 
@@ -3440,7 +3616,7 @@ pub fn compile_env(env: &BTreeMap<String, String>) -> CompiledEnv {
         }
     }
 
-    if config.deployment.auto_generate_missing_secrets {
+    if config.deployment.auto_generate_missing_secrets && !config.is_production() {
         let ensure = |slot: &mut Option<String>,
                       key: &str,
                       value_fn: fn() -> String,
@@ -3614,6 +3790,17 @@ REDIS_TLS=true
 ADMIN_BOOTSTRAP_EMAIL=admin@gateway.local
 ADMIN_CREATE_DEV_USERS=true
 UAT_STUDIO_ENABLED=true
+
+# Mandatory Control-Host State Backup & Google Drive Mirror (default-on in dev, staging & prod)
+DEPLOY_STATE_BACKUP_ENABLED=true
+DEPLOY_STATE_BACKUP_PASSPHRASE=
+DEPLOY_STATE_GDRIVE_FOLDER_ID=
+# Auth option A (personal Google Drive — run `pgctl state gdrive-auth --env deploy/deploy.env`):
+# DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_ID=
+# DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET=
+# DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN=
+# Auth option B (headless / CI / Workspace Shared Drive):
+# DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH=~/.config/pgctl/gdrive-sa.json
 "
         .to_owned(),
         EnvPreset::Staging => "\
@@ -3646,6 +3833,15 @@ CHECKOUT_DOMAIN=staging-pay.example.com
 MERCHANT_SSL_MODE=certbot
 CHECKOUT_SSL_MODE=certbot
 CERTBOT_STAGING=true
+
+# Mandatory Control-Host State Backup & Google Drive Mirror (default-on)
+DEPLOY_STATE_BACKUP_ENABLED=true
+DEPLOY_STATE_BACKUP_PASSPHRASE=
+DEPLOY_STATE_GDRIVE_FOLDER_ID=
+# DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_ID=
+# DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET=
+# DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN=
+# DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH=~/.config/pgctl/gdrive-sa.json
 "
         .to_owned(),
         EnvPreset::ProductionHa => "\
@@ -3696,6 +3892,17 @@ TRUSTED_PROXY_CIDRS=10.10.2.0/24
 # REDIS_PASSWORD=...
 # OBJECT_STORAGE_KEK_KEYRING=...
 # BACKUP_ENCRYPTION_KEY_HEX=...
+
+# Mandatory Control-Host State Backup & Google Drive Mirror (non-bypassable in production)
+DEPLOY_STATE_BACKUP_ENABLED=true
+DEPLOY_STATE_REQUIRE_SERVER_DRILL=true
+# DEPLOY_STATE_BACKUP_PASSPHRASE=...
+# DEPLOY_STATE_GDRIVE_FOLDER_ID=...
+# DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH=~/.config/pgctl/gdrive-sa.json
+# Or OAuth 2.0 via `pgctl state gdrive-auth --env deploy/deploy.env`:
+# DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_ID=...
+# DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET=...
+# DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN=...
 "
         .to_owned(),
     }
@@ -3975,6 +4182,20 @@ EMPTY=
                 );
             }
         }
+    }
+
+    #[test]
+    fn firewall_can_be_disabled_from_the_env() {
+        let parsed = parse_env_source("FIREWALL_ENABLED=false\n");
+        let outcome = import_env_detailed(&parsed);
+        assert!(!outcome.config.network.firewall_enabled);
+        assert!(
+            !outcome.unmapped.iter().any(|key| key == "FIREWALL_ENABLED"),
+            "{:?}",
+            outcome.unmapped
+        );
+        let enabled = import_env_detailed(&parse_env_source(""));
+        assert!(enabled.config.network.firewall_enabled);
     }
 
     #[test]
@@ -4644,5 +4865,64 @@ EMPTY=
         let parsed = parse_env_source(&example_source());
         let problems = validate(&import_env(&parsed));
         assert!(!crate::problem::has_errors(&problems), "{problems:?}");
+    }
+
+    #[test]
+    fn production_env_never_auto_generates_secrets_and_default_templates_enable_state_backup() {
+        let compiled = compile_env(&env(&[
+            ("DEPLOY_ENV", "production"),
+            ("DEPLOY_TARGET_HOST", "10.0.1.10"),
+            ("AUTO_GENERATE_MISSING_SECRETS", "true"),
+        ]));
+        assert!(compiled.generated_secrets.is_empty());
+        assert!(!compiled.secrets.contains_key("kms_master_key"));
+        assert!(compiled
+            .problems
+            .iter()
+            .any(|p| p.code == codes::PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS));
+        assert!(compiled
+            .problems
+            .iter()
+            .any(|p| p.code == codes::PRODUCTION_DATA_KEY_REQUIRED));
+
+        // Even in development, state backup is enabled by default and passphrase is never auto-minted.
+        let dev_template = generate_env_template(EnvPreset::SingleServer);
+        assert!(dev_template.contains("DEPLOY_STATE_BACKUP_ENABLED=true"));
+        let dev_compiled = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("AUTO_GENERATE_MISSING_SECRETS", "true"),
+        ]));
+        assert!(dev_compiled.config.state_backup.enabled);
+        assert!(!dev_compiled
+            .generated_secrets
+            .contains(&"deploy_state_backup_passphrase".to_owned()));
+        assert!(dev_compiled
+            .problems
+            .iter()
+            .any(|p| p.code == codes::STATE_BACKUP_PASSPHRASE_REQUIRED));
+    }
+
+    #[test]
+    fn google_drive_public_api_key_is_rejected_without_echoing_value() {
+        let compiled = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("GOOGLE_DRIVE_API_KEY", "AIzaSySecretKeyNeverEcho1234567890"),
+            (
+                "DEPLOY_STATE_GDRIVE_FOLDER_ID",
+                "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345?usp=sharing",
+            ),
+        ]));
+        assert_eq!(
+            compiled.config.state_backup.gdrive.folder_id.as_deref(),
+            Some("1AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+        );
+        assert!(compiled
+            .problems
+            .iter()
+            .any(|p| p.code == codes::STATE_BACKUP_GDRIVE_PUBLIC_API_KEY_UNSUPPORTED));
+        for p in &compiled.problems {
+            assert!(!p.message.contains("AIzaSySecretKeyNeverEcho1234567890"));
+        }
     }
 }

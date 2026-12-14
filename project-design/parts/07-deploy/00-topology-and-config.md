@@ -3,7 +3,7 @@ id: deploy.topology
 title: Deploy Topology and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-04
+last_verified: 2026-12-14
 verified_against: rust-deploy-engine-pgctl-v3+working-tree
 code:
   - backend-rs/crates/pg-deploy-config/src/model.rs
@@ -324,3 +324,4 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).
 - 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth + tracks, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
 - 2026-12-04 (deploy-engine hardening): `config_load::load_from_env` resolves default PKI directories without explicit `TLS_PKI_DIR` across sibling `<env_dir>/pki`, writable existing `/etc/pg/pki`, or `<state_root>/pki`; `config_load::resolve_sudo_password` resolves secret-backed `host.sudo_password` consistently across `orchestrate`, `commands_verify`, `commands_ops`, `commands_firewall`, and `deploy_remote`; `core-rs admin dev-users` binds `DEV_USERS_ALLOW_PRODUCTION`.
+- 2026-12-14 (`D-22` control-host state backup & production secret ban): added `[state_backup]` / `[state_backup.gdrive]` (`DEPLOY_STATE_BACKUP_*`, `DEPLOY_STATE_GDRIVE_*`, default `enabled = true` in all environments including development), `SecretId` entries for `DeployStateBackupPassphrase` and Google Drive Service Account / OAuth 2.0 secrets, passphrase entropy and `AIza...` public API key rejection, and hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production (`PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS`, `PRODUCTION_DATA_KEY_REQUIRED`).

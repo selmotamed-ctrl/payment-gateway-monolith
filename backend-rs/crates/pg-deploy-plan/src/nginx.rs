@@ -1512,6 +1512,23 @@ fn write_upstream_and_rate_zone(
     let _ = writeln!(out);
 }
 
+/// Compression for the static portal bundles and JSON/API responses.
+///
+/// Portal `dist/` files ship unminified sizes to Nginx; without these directives a landing page
+/// transferred ~2 MB of JS/CSS. `text/event-stream` is deliberately absent so SSE is never
+/// buffered or compressed.
+fn write_gzip_directives(out: &mut String) {
+    let _ = writeln!(out, "    gzip on;");
+    let _ = writeln!(out, "    gzip_vary on;");
+    let _ = writeln!(out, "    gzip_proxied any;");
+    let _ = writeln!(out, "    gzip_comp_level 5;");
+    let _ = writeln!(out, "    gzip_min_length 1024;");
+    let _ = writeln!(
+        out,
+        "    gzip_types application/javascript application/json application/manifest+json application/wasm application/xml application/xhtml+xml image/svg+xml text/css text/javascript text/plain text/xml;"
+    );
+}
+
 fn write_tls_directives(
     out: &mut String,
     cert_path: &str,
@@ -1704,6 +1721,7 @@ fn render_admin_lan_vhost(input: &AdminVhostInput<'_>) -> String {
     let _ = writeln!(out, "    server_tokens off;");
     let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
     let _ = writeln!(out, "    limit_req_status 429;");
+    write_gzip_directives(&mut out);
     let _ = writeln!(out);
     if input.public_http_port.is_some() {
         let _ = writeln!(
@@ -1829,6 +1847,7 @@ fn render_public_portal_vhost(input: &PublicVhostInput<'_>) -> String {
     let _ = writeln!(out, "    server_tokens off;");
     let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
     let _ = writeln!(out, "    limit_req_status 429;");
+    write_gzip_directives(&mut out);
     let _ = writeln!(out);
 
     if input.ssl {
@@ -1931,6 +1950,7 @@ fn render_lan_portal_vhost(input: &LanPortalVhostInput<'_>) -> String {
     let _ = writeln!(out, "    server_tokens off;");
     let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
     let _ = writeln!(out, "    limit_req_status 429;");
+    write_gzip_directives(&mut out);
     let _ = writeln!(out);
     write_allow_rules(&mut out, input.lan_allow_cidrs);
     let _ = writeln!(out);
@@ -2022,6 +2042,7 @@ fn render_fake_rails_vhost(input: &FakeRailsVhostInput<'_>) -> String {
     let _ = writeln!(out, "    server_tokens off;");
     let _ = writeln!(out, "    limit_req zone={zone} burst={burst} nodelay;");
     let _ = writeln!(out, "    limit_req_status 429;");
+    write_gzip_directives(&mut out);
     let _ = writeln!(out);
     let _ = writeln!(out, "    # Network allowlist (FAKE_RAILS_ALLOWED_CIDRS).");
     write_allow_rules(&mut out, input.allowed_cidrs);
@@ -2798,6 +2819,36 @@ mod tests {
         assert!(checkout
             .rendered_config
             .contains("proxy_read_timeout 300s;"));
+    }
+
+    #[test]
+    fn content_vhosts_compress_assets_and_never_compress_sse() {
+        let config = full_production_config();
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        for kind in [
+            NginxSiteKind::AdminLan,
+            NginxSiteKind::MerchantPublic,
+            NginxSiteKind::CheckoutPublic,
+        ] {
+            let site = plan.site(kind).expect("content vhost");
+            assert!(site.rendered_config.contains("gzip on;"), "{kind:?}");
+            assert!(site.rendered_config.contains("gzip_vary on;"), "{kind:?}");
+            assert!(
+                site.rendered_config
+                    .contains("gzip_types application/javascript"),
+                "{kind:?}"
+            );
+            assert!(
+                !site.rendered_config.contains("text/event-stream"),
+                "{kind:?} must never buffer or compress SSE"
+            );
+        }
+        let rails_plan = plan_nginx(&dev_config_with_fake_rails(), ProvisionMode::Update);
+        let rails = rails_plan
+            .site(NginxSiteKind::FakeRails)
+            .expect("fake-rails site");
+        assert!(rails.rendered_config.contains("gzip on;"));
+        assert!(!rails.rendered_config.contains("text/event-stream"));
     }
 
     #[test]

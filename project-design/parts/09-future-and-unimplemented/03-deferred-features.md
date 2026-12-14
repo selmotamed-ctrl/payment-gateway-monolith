@@ -3,13 +3,14 @@ id: future.deferred
 title: Deferred and Partial Features
 status: deferred
 confidence: medium
-last_verified: 2026-12-12
-verified_against: 2d3be466 (D-21 visual baseline; D-01–D-20 retain the F1–F5 review)
+last_verified: 2026-12-14
+verified_against: 2d3be466 + deployment_env_backup_and_restore_drill_plan (D-22)
 code:
   - packages/ui/src
   - backend-rs/crates/pg-config/src
   - backend-rs/crates/pg-deploy-config/src
   - backend-rs/crates/pg-deploy-plan/src
+  - backend-rs/bins/pgctl/src
   - backend-rs/crates/pg-ledger/src
   - backend-rs/crates/pg-egress/src
   - backend-rs/bins/core-rs/src/routes/merchant
@@ -19,6 +20,7 @@ code:
 design_sources:
   - design/00-process/blueprint-management.md#5-documentation-corrections-backlog
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md
+  - design/03-deployment/deployment_env_backup_and_restore_drill_plan.md
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md
   - design/06-ui/dark_first_portal_comfort_plan.md
   - design/14-rust-port/09_task_catalog.md
@@ -31,6 +33,7 @@ tests:
   - backend-rs/bins/core-rs/tests
 gaps:
   - D-21 is a proposed dark-first redesign. Its concept images and target measurements are not implemented UI.
+  - D-22 (`design/03-deployment/deployment_env_backup_and_restore_drill_plan.md`) is implemented: mandatory control-host `.tar.zst.age` local + Google Drive state backup, Stage 6b/6c pre-deploy restore drills, production ban on `AUTO_GENERATE_MISSING_SECRETS=true`, `pgctl state` CLI, and `[INPUT_REQUIRED]`/`AGENT_BYPASS_FORBIDDEN` agent guard.
   - This register is not a commitment or a schedule; it records current implementation gaps.
   - Some items are code gaps, some are documentation gaps, and some are intentional deferrals.
   - The voucher and smart-AI voucher halves have dedicated future parts and are only cross-referenced here; the admin guide v2 is implemented and lives under `03-admin-front/06-guide-v2.md`.
@@ -79,6 +82,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-19 | Merchant/checkout IDOR and schema fuzz | `partial` | Checkout zero-trust matrix, merchant security/sandbox forwarding, admin strict schemas and authority tests | Add explicit cross-tenant IDOR and Zod/JSON-schema fuzz matrices if new surfaces appear |
 | D-20 | Backup/audit retention | `implemented (targeted)` | `RetentionWorker` (ledger excluded), audit shipper retention, object GC/trash retention and backup retention policies | Define a single retention matrix per data class and test purge dry-runs |
 | D-21 | Dark-first portal comfort | `deferred` | At 1440 × 900 the first mocked Admin Users row starts at y=1173. The proposed view fits six full rows. | Follow `design/06-ui/dark_first_portal_comfort_plan.md` §6: verify first-viewport tasks, contrast, EN/AR, light/dark, guarded actions and sustained-use comfort. |
+| D-22 | Mandatory control-host deployment state backup, Google Drive mirror & pre-deploy restore drill | `implemented` | `pg-deploy-config` + `pgctl state_backup` + `agent_guard` + `orchestrate` Stage 6b/6c + `AGENTS.md`/`.opencode/**` + `.github/workflows/fresh.yml` + Guide/UAT docs | Default-on `[state_backup]` (`age::scrypt` `.tar.zst.age` local + Google Drive API v3 Service Account/OAuth 2.0), Stage 6b round-trip Drive drill + Stage 6c `backup-daemon-rs` scratch drill, hard production ban on `AUTO_GENERATE_MISSING_SECRETS=true`, `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN`, `--fast` 24h receipt reuse, and `pgctl state` CLI. |
 
 ## 4. Detail on the material gaps
 
@@ -118,6 +122,7 @@ The seeder covers a documented subset with safety gates and a post-seed audit. A
 | D-15 | `backend-rs/bins/core-rs/src/synthetic_seed/**` |
 | D-16/D-17/D-19 | `backend-rs/crates/**/tests`, `tests/**`, edge suites |
 | D-21 | `packages/ui/src`, `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front` |
+| D-22 | `backend-rs/crates/pg-deploy-config/src/**`, `backend-rs/bins/pgctl/src/**`, `deploy/deploy.env.example`, `.github/workflows/fresh.yml` |
 
 ## 6. Operational usage
 
@@ -141,7 +146,7 @@ cargo test -p pg-ledger
 
 ### Implemented (with targeted scope)
 
-D-02, D-04, D-05, D-06, D-08, D-12, D-13, D-14, D-20.
+D-02, D-04, D-05, D-06, D-08, D-12, D-13, D-14, D-20, D-22.
 
 ### Partial
 
@@ -205,3 +210,4 @@ No test currently verifies a production restore, an hourly Redis policy, every F
 
 - 2026-11-03: initial deferred/partial register.
 - 2026-12-02: rewritten for the Rust tree; Google OIDC, keyset pagination, CQRS and storage TLS marked implemented; test-suite items marked historical; voucher and restore/scheduling gaps retained.
+- 2026-12-14: added D-22 referencing `design/03-deployment/deployment_env_backup_and_restore_drill_plan.md` (mandatory local + Google Drive passphrase-encrypted control-host state bundle, dual OAuth 2.0 Drive client, two-leg pre-deploy restore drill, default-on in development and non-bypassable in production).

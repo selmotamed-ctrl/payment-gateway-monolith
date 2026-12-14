@@ -43,15 +43,15 @@ html[dir="rtl"] .pgl-progress {
   background: transparent;
   pointer-events: auto;
   transition: background-color var(--pgl-dur-3) var(--pgl-ease), border-color var(--pgl-dur-3) var(--pgl-ease),
-    box-shadow var(--pgl-dur-3) var(--pgl-ease), backdrop-filter var(--pgl-dur-3);
+    box-shadow var(--pgl-dur-3) var(--pgl-ease);
 }
 
 .pgl-header[data-scrolled] .pgl-header__inner {
-  background: var(--pgl-glass);
+  /* A fixed backdrop-filter over the animated hero forces a full-screen backdrop
+     root on every scroll/paint. Keep the glass tint with a more opaque surface. */
+  background: color-mix(in srgb, var(--pgl-card-solid) 92%, transparent);
   border-color: var(--pgl-line);
   box-shadow: var(--pgl-shadow-md);
-  -webkit-backdrop-filter: blur(18px) saturate(1.6);
-  backdrop-filter: blur(18px) saturate(1.6);
 }
 
 .pgl-brand-link {
@@ -253,9 +253,9 @@ html[dir="rtl"] .pgl-brand__name {
   width: min(62vmax, 980px);
   aspect-ratio: 1;
   border-radius: 50%;
-  filter: blur(76px);
+  /* The radial-gradient is already soft; a 76px filter promoted three 980px
+     layers and held the whole page at ~15 FPS on software/low-end GPUs. */
   opacity: 0.8;
-  will-change: transform;
 }
 
 .pgl-aurora--a {
@@ -320,8 +320,6 @@ html[dir="rtl"] .pgl-brand__name {
   background:
     linear-gradient(var(--pgl-glass), var(--pgl-glass)) padding-box,
     linear-gradient(110deg, color-mix(in srgb, var(--pgl-blue) 60%, transparent), color-mix(in srgb, var(--pgl-violet) 50%, transparent), color-mix(in srgb, var(--pgl-teal) 55%, transparent)) border-box;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
   box-shadow: var(--pgl-shadow-sm);
   font-size: 0.82rem;
   font-weight: 600;
@@ -429,7 +427,6 @@ html:not([dir="rtl"]) .pgl-h1__line--accent .pgl-h1__em .pgl-word {
   background:
     radial-gradient(60% 50% at 30% 30%, var(--pgl-glow-a), transparent 70%),
     radial-gradient(50% 50% at 75% 70%, var(--pgl-glow-b), transparent 70%);
-  filter: blur(50px);
   opacity: 0.85;
   pointer-events: none;
 }
@@ -447,9 +444,7 @@ html:not([dir="rtl"]) .pgl-h1__line--accent .pgl-h1__em .pgl-word {
   overflow: hidden;
   border: 1px solid var(--pgl-line);
   border-radius: 26px;
-  background: var(--pgl-card);
-  -webkit-backdrop-filter: blur(22px) saturate(1.5);
-  backdrop-filter: blur(22px) saturate(1.5);
+  background: color-mix(in srgb, var(--pgl-card-solid) 94%, transparent);
   box-shadow: var(--pgl-shadow-lg);
   transition: box-shadow 700ms var(--pgl-ease), border-color 700ms var(--pgl-ease);
 }
@@ -981,9 +976,7 @@ html[dir="rtl"] .pgl-push-card {
   padding: 8px 13px;
   border: 1px solid var(--pgl-line);
   border-radius: 14px;
-  background: var(--pgl-glass);
-  -webkit-backdrop-filter: blur(14px) saturate(1.5);
-  backdrop-filter: blur(14px) saturate(1.5);
+  background: color-mix(in srgb, var(--pgl-glass) 86%, var(--pgl-card-solid));
   box-shadow: var(--pgl-shadow-md);
   font-size: 0.78rem;
   font-weight: 620;

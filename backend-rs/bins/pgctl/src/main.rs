@@ -11,6 +11,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod agent_guard;
 mod build;
 mod cli;
 mod commands;
@@ -22,6 +23,7 @@ mod commands_ops;
 mod commands_provision;
 mod commands_release;
 mod commands_secrets;
+mod commands_state;
 mod commands_stress;
 mod commands_verify;
 mod config_load;
@@ -49,6 +51,7 @@ mod service_observability;
 mod service_uat;
 mod ssh;
 mod state;
+mod state_backup;
 mod stress;
 mod util;
 mod watch;

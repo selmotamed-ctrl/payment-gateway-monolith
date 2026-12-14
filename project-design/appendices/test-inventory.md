@@ -54,27 +54,27 @@
 | `backend-rs/crates/pg-db/tests/golden_cursor.rs` | 128 | 2 |
 | `backend-rs/crates/pg-db/tests/live_pg.rs` | 650 | 9 |
 | `backend-rs/crates/pg-db/tests/require_live_services.rs` | 46 | 1 |
-| `backend-rs/crates/pg-deploy-config/src/import_env.rs` | 4649 | 25 |
-| `backend-rs/crates/pg-deploy-config/src/lib.rs` | 257 | 5 |
-| `backend-rs/crates/pg-deploy-config/src/model.rs` | 2765 | 13 |
+| `backend-rs/crates/pg-deploy-config/src/import_env.rs` | 4929 | 28 |
+| `backend-rs/crates/pg-deploy-config/src/lib.rs` | 259 | 5 |
+| `backend-rs/crates/pg-deploy-config/src/model.rs` | 2879 | 13 |
 | `backend-rs/crates/pg-deploy-config/src/ports.rs` | 180 | 3 |
-| `backend-rs/crates/pg-deploy-config/src/problem.rs` | 284 | 3 |
+| `backend-rs/crates/pg-deploy-config/src/problem.rs` | 303 | 3 |
 | `backend-rs/crates/pg-deploy-config/src/schema.rs` | 76 | 3 |
-| `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 196 | 1 |
-| `backend-rs/crates/pg-deploy-config/src/validate.rs` | 4218 | 50 |
+| `backend-rs/crates/pg-deploy-config/src/secrets_registry.rs` | 204 | 1 |
+| `backend-rs/crates/pg-deploy-config/src/validate.rs` | 4525 | 52 |
 | `backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs` | 1788 | 22 |
 | `backend-rs/crates/pg-deploy-plan/src/bootstrap.rs` | 528 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/diff.rs` | 786 | 14 |
 | `backend-rs/crates/pg-deploy-plan/src/fake_rails.rs` | 100 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/firewall.rs` | 784 | 8 |
-| `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 569 | 6 |
+| `backend-rs/crates/pg-deploy-plan/src/lib.rs` | 570 | 6 |
 | `backend-rs/crates/pg-deploy-plan/src/metrics.rs` | 266 | 5 |
 | `backend-rs/crates/pg-deploy-plan/src/minio.rs` | 1823 | 12 |
 | `backend-rs/crates/pg-deploy-plan/src/mode.rs` | 277 | 1 |
-| `backend-rs/crates/pg-deploy-plan/src/nginx.rs` | 3291 | 18 |
+| `backend-rs/crates/pg-deploy-plan/src/nginx.rs` | 3342 | 19 |
 | `backend-rs/crates/pg-deploy-plan/src/object_storage.rs` | 2513 | 23 |
 | `backend-rs/crates/pg-deploy-plan/src/observability.rs` | 3031 | 27 |
-| `backend-rs/crates/pg-deploy-plan/src/plan.rs` | 1473 | 16 |
+| `backend-rs/crates/pg-deploy-plan/src/plan.rs` | 1474 | 16 |
 | `backend-rs/crates/pg-deploy-plan/src/portal.rs` | 150 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/resources.rs` | 519 | 2 |
 | `backend-rs/crates/pg-deploy-plan/src/route.rs` | 341 | 4 |
@@ -83,12 +83,12 @@
 | `backend-rs/crates/pg-deploy-plan/src/storage/clamav.rs` | 235 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/mod.rs` | 294 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/model.rs` | 760 | 4 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/patroni.rs` | 1912 | 9 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/patroni.rs` | 1914 | 9 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/pgbouncer.rs` | 389 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/postgres.rs` | 1154 | 7 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redact.rs` | 140 | 4 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/redis.rs` | 918 | 6 |
-| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1504 | 11 |
+| `backend-rs/crates/pg-deploy-plan/src/storage/render.rs` | 1505 | 11 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/settings.rs` | 1531 | 3 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/steps.rs` | 266 | 1 |
 | `backend-rs/crates/pg-deploy-plan/src/storage/tests.rs` | 491 | 15 |
@@ -621,11 +621,11 @@
 | `backend-rs/bins/core-rs/src/synthetic_seed/audit.rs` | 671 | 3 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/builders.rs` | 1014 | 8 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/catalog.rs` | 380 | 2 |
-| `backend-rs/bins/core-rs/src/synthetic_seed/cli.rs` | 756 | 11 |
-| `backend-rs/bins/core-rs/src/synthetic_seed/config.rs` | 505 | 5 |
+| `backend-rs/bins/core-rs/src/synthetic_seed/cli.rs` | 761 | 11 |
+| `backend-rs/bins/core-rs/src/synthetic_seed/config.rs` | 516 | 5 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/context.rs` | 878 | 3 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/dataset.rs` | 574 | 3 |
-| `backend-rs/bins/core-rs/src/synthetic_seed/db_tests.rs` | 592 | 1 |
+| `backend-rs/bins/core-rs/src/synthetic_seed/db_tests.rs` | 593 | 1 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/enrich.rs` | 481 | 2 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/generators/g01_admin.rs` | 472 | 3 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/generators/g02_merchants.rs` | 2003 | 2 |
@@ -645,7 +645,7 @@
 | `backend-rs/bins/core-rs/src/synthetic_seed/objstore.rs` | 610 | 3 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/prng.rs` | 228 | 6 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/registry.rs` | 220 | 3 |
-| `backend-rs/bins/core-rs/src/synthetic_seed/runner.rs` | 611 | 2 |
+| `backend-rs/bins/core-rs/src/synthetic_seed/runner.rs` | 776 | 2 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/safety.rs` | 209 | 2 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/sync.rs` | 703 | 4 |
 | `backend-rs/bins/core-rs/src/synthetic_seed/timeline.rs` | 357 | 6 |
@@ -725,20 +725,21 @@
 | `backend-rs/bins/pg-bench/src/report.rs` | 1340 | 5 |
 | `backend-rs/bins/pg-bench/src/sampler.rs` | 443 | 4 |
 | `backend-rs/bins/pg-bench/src/ssh.rs` | 263 | 2 |
+| `backend-rs/bins/pgctl/src/agent_guard.rs` | 145 | 2 |
 | `backend-rs/bins/pgctl/src/build.rs` | 924 | 9 |
-| `backend-rs/bins/pgctl/src/cli.rs` | 1581 | 3 |
-| `backend-rs/bins/pgctl/src/commands.rs` | 1027 | 16 |
-| `backend-rs/bins/pgctl/src/commands_cutover.rs` | 1199 | 8 |
+| `backend-rs/bins/pgctl/src/cli.rs` | 1730 | 3 |
+| `backend-rs/bins/pgctl/src/commands.rs` | 1031 | 16 |
+| `backend-rs/bins/pgctl/src/commands_cutover.rs` | 1200 | 8 |
 | `backend-rs/bins/pgctl/src/commands_firewall.rs` | 642 | 5 |
 | `backend-rs/bins/pgctl/src/commands_lab.rs` | 885 | 4 |
-| `backend-rs/bins/pgctl/src/commands_local.rs` | 4853 | 20 |
+| `backend-rs/bins/pgctl/src/commands_local.rs` | 4857 | 20 |
 | `backend-rs/bins/pgctl/src/commands_ops.rs` | 1895 | 16 |
 | `backend-rs/bins/pgctl/src/commands_provision.rs` | 1746 | 13 |
 | `backend-rs/bins/pgctl/src/commands_release.rs` | 1462 | 8 |
 | `backend-rs/bins/pgctl/src/commands_secrets.rs` | 750 | 5 |
 | `backend-rs/bins/pgctl/src/commands_stress.rs` | 434 | 6 |
 | `backend-rs/bins/pgctl/src/commands_verify.rs` | 761 | 2 |
-| `backend-rs/bins/pgctl/src/config_load.rs` | 563 | 3 |
+| `backend-rs/bins/pgctl/src/config_load.rs` | 587 | 3 |
 | `backend-rs/bins/pgctl/src/credential_upload.rs` | 930 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/exec.rs` | 1940 | 10 |
 | `backend-rs/bins/pgctl/src/cutover/plan.rs` | 1167 | 7 |
@@ -746,7 +747,7 @@
 | `backend-rs/bins/pgctl/src/cutover/state.rs` | 568 | 5 |
 | `backend-rs/bins/pgctl/src/cutover.rs` | 340 | 4 |
 | `backend-rs/bins/pgctl/src/db_urls.rs` | 659 | 5 |
-| `backend-rs/bins/pgctl/src/fast_deploy.rs` | 897 | 13 |
+| `backend-rs/bins/pgctl/src/fast_deploy.rs` | 902 | 13 |
 | `backend-rs/bins/pgctl/src/fast_scope.rs` | 809 | 14 |
 | `backend-rs/bins/pgctl/src/lab/bootstrap.rs` | 1279 | 8 |
 | `backend-rs/bins/pgctl/src/lab/gates.rs` | 1688 | 9 |
@@ -756,7 +757,7 @@
 | `backend-rs/bins/pgctl/src/lab/report.rs` | 625 | 4 |
 | `backend-rs/bins/pgctl/src/lab/run.rs` | 948 | 4 |
 | `backend-rs/bins/pgctl/src/lab/secrets.rs` | 450 | 5 |
-| `backend-rs/bins/pgctl/src/orchestrate.rs` | 4685 | 10 |
+| `backend-rs/bins/pgctl/src/orchestrate.rs` | 5147 | 12 |
 | `backend-rs/bins/pgctl/src/pki/catalog.rs` | 1040 | 9 |
 | `backend-rs/bins/pgctl/src/pki/commands.rs` | 1822 | 13 |
 | `backend-rs/bins/pgctl/src/pki/inventory.rs` | 676 | 4 |
@@ -765,7 +766,7 @@
 | `backend-rs/bins/pgctl/src/pki/storage.rs` | 993 | 8 |
 | `backend-rs/bins/pgctl/src/pki/timeutil.rs` | 101 | 3 |
 | `backend-rs/bins/pgctl/src/pki/verify.rs` | 1134 | 14 |
-| `backend-rs/bins/pgctl/src/preflight.rs` | 844 | 3 |
+| `backend-rs/bins/pgctl/src/preflight.rs` | 954 | 3 |
 | `backend-rs/bins/pgctl/src/provision_exec.rs` | 1349 | 14 |
 | `backend-rs/bins/pgctl/src/redact.rs` | 174 | 5 |
 | `backend-rs/bins/pgctl/src/release/build.rs` | 668 | 4 |
@@ -782,10 +783,12 @@
 | `backend-rs/bins/pgctl/src/service_observability.rs` | 1506 | 6 |
 | `backend-rs/bins/pgctl/src/service_uat.rs` | 607 | 5 |
 | `backend-rs/bins/pgctl/src/ssh/local.rs` | 181 | 4 |
-| `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1108 | 9 |
+| `backend-rs/bins/pgctl/src/ssh/mod.rs` | 1112 | 9 |
 | `backend-rs/bins/pgctl/src/ssh/pool.rs` | 166 | 3 |
 | `backend-rs/bins/pgctl/src/ssh/transport.rs` | 227 | 1 |
 | `backend-rs/bins/pgctl/src/state.rs` | 234 | 3 |
+| `backend-rs/bins/pgctl/src/state_backup/bundle.rs` | 661 | 1 |
+| `backend-rs/bins/pgctl/src/state_backup/gdrive.rs` | 1044 | 1 |
 | `backend-rs/bins/pgctl/src/stress/context.rs` | 1371 | 10 |
 | `backend-rs/bins/pgctl/src/stress/env.rs` | 204 | 3 |
 | `backend-rs/bins/pgctl/src/stress/guard.rs` | 210 | 5 |
@@ -972,11 +975,11 @@
 | `tests/unit/commerce-owners-revalidation.test.ts` | 103 | 12 |
 | `tests/unit/commission-tiers.test.ts` | 67 | 5 |
 | `tests/unit/dark-overlay-colors.test.ts` | 16 | 1 |
-| `tests/unit/deploy-launcher.test.ts` | 39 | 4 |
+| `tests/unit/deploy-launcher.test.ts` | 51 | 5 |
 | `tests/unit/dispute-evidence.test.ts` | 101 | 7 |
 | `tests/unit/drawer-single-column.test.ts` | 44 | 2 |
 | `tests/unit/evolution-contracts.test.ts` | 284 | 8 |
-| `tests/unit/fresh-deploy-workflow.test.ts` | 105 | 11 |
+| `tests/unit/fresh-deploy-workflow.test.ts` | 111 | 12 |
 | `tests/unit/frontend-contracts.test.ts` | 140 | 6 |
 | `tests/unit/frontend-security-admin.test.ts` | 188 | 21 |
 | `tests/unit/frontend-security-checkout.test.ts` | 335 | 42 |
@@ -992,6 +995,7 @@
 | `tests/unit/i18n-catalogue.test.ts` | 82 | 2 |
 | `tests/unit/json-diff-model.test.ts` | 182 | 20 |
 | `tests/unit/lab-draft-store.test.ts` | 51 | 4 |
+| `tests/unit/landing-performance.test.ts` | 50 | 4 |
 | `tests/unit/ledger-ops-ledger.test.ts` | 154 | 15 |
 | `tests/unit/ledger-ops-operations.test.ts` | 313 | 25 |
 | `tests/unit/merchant-contracts.test.ts` | 175 | 8 |
@@ -1007,5 +1011,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **1002**
-- Total literal test declarations: **6566**
+- Total files: **1006**
+- Total literal test declarations: **6584**

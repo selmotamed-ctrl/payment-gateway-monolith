@@ -1083,6 +1083,7 @@ fn patroni_parameters(settings: &StorageSettings) -> Vec<(&'static str, String)>
             yaml_string(postgres.synchronous_commit.as_str()),
         ),
         ("wal_level", yaml_string("replica")),
+        ("summarize_wal", yaml_string("on")),
         (
             "wal_compression",
             yaml_string(if postgres.wal_compression {
@@ -1481,7 +1482,8 @@ mod tests {
     }
 
     fn plan_for(nodes: usize, ha: super::super::settings::HaMode) -> ProvisionPlan {
-        let config = config(nodes);
+        let mut config = config(nodes);
+        config.state_backup.enabled = false;
         let storage_overrides = overrides(ha);
         super::super::plan_storage(
             &config,

@@ -79,6 +79,10 @@ pub const SECRET_FIELDS: &[&str] = &[
     "storage.audit.writer_password",
     "storage.log.owner_password",
     "storage.log.writer_password",
+    "state_backup.passphrase",
+    "state_backup.gdrive.service_account_json",
+    "state_backup.gdrive.oauth_client_secret",
+    "state_backup.gdrive.oauth_refresh_token",
 ];
 
 /// True when a value is a reference into the encrypted store (`secret:<name>`).
@@ -595,6 +599,7 @@ pub fn validate(config: &PgctlConfig) -> Vec<ConfigProblem> {
     check_admin_exposure(config, &mut problems);
     check_observability(config, &mut problems);
     check_auxiliary_tiers(config, &mut problems);
+    check_state_backup(config, &mut problems);
     check_secret_references(config, &mut problems);
     check_watch_and_ssh(config, &mut problems);
     problems.extend(audit_topology(config));
@@ -1494,6 +1499,37 @@ fn check_production_guards(config: &PgctlConfig, problems: &mut Vec<ConfigProble
                 codes::REDIS_TLS_REQUIRED_IN_PRODUCTION,
                 "redis.tls",
                 "must be true in production (chapter 7 §9: Redis/Valkey is TLS-only with ACL users)",
+            ));
+        }
+        if config.deployment.auto_generate_missing_secrets {
+            problems.push(ConfigProblem::error(
+                codes::PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS,
+                "deployment.auto_generate_missing_secrets",
+                "AUTO_GENERATE_MISSING_SECRETS=true is strictly forbidden in production; declare all data keys and service credentials explicitly in deploy.env or secrets.age so a fresh control host can never silently mint new keys",
+            ));
+        }
+        if config.services.core.enabled && config.services.core.kms_master_key.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::PRODUCTION_DATA_KEY_REQUIRED,
+                "services.core.kms_master_key",
+                "KMS_MASTER_KEY is required in production (missing data keys cannot be auto-generated)",
+            ));
+        }
+        if config.services.core.enabled
+            && config.services.core.session_signing_v2_enabled
+            && config.services.core.session_signing_ed25519_seed.is_none()
+        {
+            problems.push(ConfigProblem::error(
+                codes::PRODUCTION_DATA_KEY_REQUIRED,
+                "services.core.session_signing_ed25519_seed",
+                "SESSION_SIGNING_ED25519_SEED is required in production when SESSION_SIGNING_V2_ENABLED=true",
+            ));
+        }
+        if config.backup_active() && config.backup.encryption_key.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::PRODUCTION_DATA_KEY_REQUIRED,
+                "backup.encryption_key",
+                "BACKUP_ENCRYPTION_KEY_HEX is required in production when backup is enabled",
             ));
         }
     }
@@ -3005,6 +3041,22 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             "storage.log.writer_password",
             config.storage.log.writer_password.as_ref(),
         ),
+        (
+            "state_backup.passphrase",
+            config.state_backup.passphrase.as_ref(),
+        ),
+        (
+            "state_backup.gdrive.service_account_json",
+            config.state_backup.gdrive.service_account_json.as_ref(),
+        ),
+        (
+            "state_backup.gdrive.oauth_client_secret",
+            config.state_backup.gdrive.oauth_client_secret.as_ref(),
+        ),
+        (
+            "state_backup.gdrive.oauth_refresh_token",
+            config.state_backup.gdrive.oauth_refresh_token.as_ref(),
+        ),
     ];
     values.retain(|(_, value)| value.is_some());
     for (path, value) in values {
@@ -3014,6 +3066,165 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
                     codes::SECRET_REFERENCE_INVALID,
                     path,
                     "must be a reference (secret:<name>); secrets are never stored in pgctl.toml",
+                ));
+            }
+        }
+    }
+}
+
+fn is_valid_gdrive_folder_id(value: &str) -> bool {
+    let trimmed = value.trim();
+    (10..=128).contains(&trimmed.len())
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn looks_like_google_public_api_key(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.starts_with("AIza")
+        && trimmed.len() >= 30
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn check_state_backup(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let sb = &config.state_backup;
+    if config.is_production() && !sb.enabled {
+        problems.push(ConfigProblem::error(
+            codes::PRODUCTION_REQUIRES_STATE_BACKUP,
+            "state_backup.enabled",
+            "production requires state_backup.enabled = true (mandatory local + Google Drive encrypted state backup and pre-deploy restore drill)",
+        ));
+    }
+    if config.is_production() && config.backup_active() && !sb.require_server_drill_on_update {
+        problems.push(ConfigProblem::error(
+            codes::PRODUCTION_REQUIRES_SERVER_DRILL,
+            "state_backup.require_server_drill_on_update",
+            "production requires state_backup.require_server_drill_on_update = true when backup is enabled",
+        ));
+    }
+    if config.is_production() && sb.gdrive.endpoint_override.is_some() {
+        problems.push(ConfigProblem::error(
+            codes::STATE_BACKUP_ENDPOINT_OVERRIDE_FORBIDDEN,
+            "state_backup.gdrive.endpoint_override",
+            "endpoint_override is strictly forbidden in production",
+        ));
+    }
+    if sb.local_retention_count == 0 {
+        problems.push(ConfigProblem::error(
+            codes::STATE_BACKUP_RETENTION_INVALID,
+            "state_backup.local_retention_count",
+            "must be at least 1",
+        ));
+    }
+    if sb.fast_reuse_max_age_hours > 168 {
+        problems.push(ConfigProblem::error(
+            codes::STATE_BACKUP_RETENTION_INVALID,
+            "state_backup.fast_reuse_max_age_hours",
+            "must be 0..=168 hours",
+        ));
+    }
+    if !sb.enabled {
+        return;
+    }
+
+    match sb.passphrase.as_deref().map(str::trim) {
+        None | Some("") => {
+            problems.push(ConfigProblem::error(
+                codes::STATE_BACKUP_PASSPHRASE_REQUIRED,
+                "state_backup.passphrase",
+                "DEPLOY_STATE_BACKUP_PASSPHRASE (secret:deploy_state_backup_passphrase) is required when state_backup.enabled = true",
+            ));
+        }
+        Some(value) if !is_secret_reference(value) => {
+            problems.push(ConfigProblem::error(
+                codes::STATE_BACKUP_PASSPHRASE_MUST_BE_REFERENCE,
+                "state_backup.passphrase",
+                "must be a secret:<name> reference (never store the passphrase literal in pgctl.toml)",
+            ));
+        }
+        Some(_) => {}
+    }
+
+    let gdrive = &sb.gdrive;
+    match gdrive.folder_id.as_deref().map(str::trim) {
+        None | Some("") => {
+            problems.push(ConfigProblem::error(
+                codes::STATE_BACKUP_GDRIVE_FOLDER_REQUIRED,
+                "state_backup.gdrive.folder_id",
+                "DEPLOY_STATE_GDRIVE_FOLDER_ID is required when state_backup.enabled = true",
+            ));
+        }
+        Some(id) if !is_valid_gdrive_folder_id(id) => {
+            problems.push(ConfigProblem::error(
+                codes::STATE_BACKUP_GDRIVE_FOLDER_REQUIRED,
+                "state_backup.gdrive.folder_id",
+                "must be a Google Drive folder ID (10-128 alphanumeric/'_'/'-' characters)",
+            ));
+        }
+        Some(_) => {}
+    }
+
+    let has_sa = gdrive
+        .service_account_json_path
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty())
+        || gdrive
+            .service_account_json
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty());
+    let has_oauth_id = gdrive
+        .oauth_client_id
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    let has_oauth_secret = gdrive
+        .oauth_client_secret
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    let has_oauth_token = gdrive
+        .oauth_refresh_token
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    let has_oauth_complete = has_oauth_id && has_oauth_secret && has_oauth_token;
+    let has_oauth_partial = has_oauth_id || has_oauth_secret || has_oauth_token;
+
+    match gdrive.auth_mode {
+        crate::model::GdriveAuthMode::ServiceAccount => {
+            if !has_sa {
+                problems.push(ConfigProblem::error(
+                    codes::STATE_BACKUP_GDRIVE_AUTH_INCOMPLETE,
+                    "state_backup.gdrive",
+                    "auth_mode=service-account requires DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_PATH or DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON",
+                ));
+            }
+        }
+        crate::model::GdriveAuthMode::OauthRefreshToken => {
+            if !has_oauth_complete {
+                problems.push(ConfigProblem::error(
+                    codes::STATE_BACKUP_GDRIVE_AUTH_INCOMPLETE,
+                    "state_backup.gdrive",
+                    "auth_mode=oauth-refresh-token requires DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_ID, DEPLOY_STATE_GDRIVE_OAUTH_CLIENT_SECRET, and DEPLOY_STATE_GDRIVE_OAUTH_REFRESH_TOKEN (run `pgctl state gdrive-auth`)",
+                ));
+            }
+        }
+        crate::model::GdriveAuthMode::Auto => {
+            if !has_sa && !has_oauth_complete {
+                problems.push(ConfigProblem::error(
+                    codes::STATE_BACKUP_GDRIVE_AUTH_INCOMPLETE,
+                    "state_backup.gdrive",
+                    if has_oauth_partial {
+                        "incomplete OAuth 2.0 Google Drive credentials: set CLIENT_ID, CLIENT_SECRET, and REFRESH_TOKEN (or run `pgctl state gdrive-auth`)"
+                    } else {
+                        "Google Drive credentials are required: configure Service Account JSON or run `pgctl state gdrive-auth` for OAuth 2.0"
+                    },
+                ));
+            } else if has_sa && has_oauth_complete {
+                problems.push(ConfigProblem::warning(
+                    codes::STATE_BACKUP_GDRIVE_AUTH_AMBIGUOUS,
+                    "state_backup.gdrive.auth_mode",
+                    "both Service Account and OAuth refresh token are configured with auth_mode=auto; Service Account will be used unless auth_mode is set explicitly",
                 ));
             }
         }
@@ -3302,6 +3513,60 @@ pub fn validate_secrets(
             }
         }
     }
+    if config.state_backup.enabled {
+        if let Some(ref_str) = config.state_backup.passphrase.as_deref() {
+            let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
+            match crate::secrets_registry::lookup_secret(secrets, key) {
+                None => {
+                    problems.push(ConfigProblem::error(
+                        codes::STATE_BACKUP_PASSPHRASE_REQUIRED,
+                        "secrets.state_backup.passphrase",
+                        "DEPLOY_STATE_BACKUP_PASSPHRASE is not present in the secret store",
+                    ));
+                }
+                Some(val) => {
+                    let trimmed = val.trim();
+                    let char_len = trimmed.chars().count();
+                    let distinct: std::collections::BTreeSet<char> = trimmed.chars().collect();
+                    if char_len < 16 || distinct.len() < 8 || weak_secret_reason(trimmed).is_some()
+                    {
+                        problems.push(ConfigProblem::error(
+                            codes::STATE_BACKUP_PASSPHRASE_WEAK,
+                            "secrets.state_backup.passphrase",
+                            "state backup passphrase must be at least 16 characters with >= 8 distinct characters and no placeholder words",
+                        ));
+                    }
+                }
+            }
+        }
+        for (path, reference) in [
+            (
+                "state_backup.gdrive.oauth_client_secret",
+                config.state_backup.gdrive.oauth_client_secret.as_deref(),
+            ),
+            (
+                "state_backup.gdrive.oauth_refresh_token",
+                config.state_backup.gdrive.oauth_refresh_token.as_deref(),
+            ),
+            (
+                "state_backup.gdrive.service_account_json",
+                config.state_backup.gdrive.service_account_json.as_deref(),
+            ),
+        ] {
+            if let Some(ref_str) = reference {
+                let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
+                if let Some(val) = crate::secrets_registry::lookup_secret(secrets, key) {
+                    if looks_like_google_public_api_key(val) {
+                        problems.push(ConfigProblem::error(
+                            codes::STATE_BACKUP_GDRIVE_PUBLIC_API_KEY_UNSUPPORTED,
+                            format!("secrets.{path}"),
+                            "Google Drive API v3 does not allow private file uploads with a public API key (AIza...); use OAuth 2.0 (`pgctl state gdrive-auth`) or a Service Account JSON key",
+                        ));
+                    }
+                }
+            }
+        }
+    }
     problems
 }
 
@@ -3340,6 +3605,10 @@ mod tests {
         ];
         config.services.edges.merchant.public_host = Some("merchant.example.ly".to_owned());
         config.services.edges.checkout.public_host = Some("pay.example.ly".to_owned());
+        config.state_backup.passphrase = Some("secret:deploy_state_backup_passphrase".to_owned());
+        config.state_backup.gdrive.folder_id = Some("1AbCdEfGhIjKlMnOpQrStUvWxYz012345".to_owned());
+        config.state_backup.gdrive.service_account_json =
+            Some("secret:deploy_state_gdrive_service_account_json".to_owned());
         config
     }
 
@@ -4213,5 +4482,43 @@ mod tests {
         for value in ["", "1Up", "has space", "has-dash", "a.b"] {
             assert!(!is_prometheus_alert_name(value), "{value}");
         }
+    }
+
+    #[test]
+    fn production_forbids_auto_generate_missing_secrets_and_state_backup_disable() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.services.fake_rails.enabled = false;
+        config.deployment.auto_generate_missing_secrets = true;
+        config.state_backup.enabled = false;
+        config.state_backup.require_server_drill_on_update = false;
+        config.services.backup.enabled = true;
+        config.state_backup.gdrive.endpoint_override = Some("http://127.0.0.1:8080".to_owned());
+        let found = codes(&config);
+        assert!(found.contains(&codes::PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS));
+        assert!(found.contains(&codes::PRODUCTION_DATA_KEY_REQUIRED));
+        assert!(found.contains(&codes::PRODUCTION_REQUIRES_STATE_BACKUP));
+        assert!(found.contains(&codes::PRODUCTION_REQUIRES_SERVER_DRILL));
+        assert!(found.contains(&codes::STATE_BACKUP_ENDPOINT_OVERRIDE_FORBIDDEN));
+    }
+
+    #[test]
+    fn state_backup_rejects_public_api_keys_and_weak_passphrases() {
+        let config = base();
+        let mut secrets = BTreeMap::new();
+        secrets.insert(
+            "deploy_state_backup_passphrase".to_owned(),
+            "short".to_owned(),
+        );
+        secrets.insert(
+            "deploy_state_gdrive_service_account_json".to_owned(),
+            "AIzaSyDummyPublicApiKey1234567890123456".to_owned(),
+        );
+        let found: Vec<&'static str> = validate_secrets(&config, &secrets)
+            .into_iter()
+            .map(|p| p.code)
+            .collect();
+        assert!(found.contains(&codes::STATE_BACKUP_PASSPHRASE_WEAK));
+        assert!(found.contains(&codes::STATE_BACKUP_GDRIVE_PUBLIC_API_KEY_UNSUPPORTED));
     }
 }

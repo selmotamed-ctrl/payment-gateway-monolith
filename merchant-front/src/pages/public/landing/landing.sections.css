@@ -203,8 +203,6 @@ html[dir="rtl"] .pgl-flow__runner {
   background:
     radial-gradient(90% 70% at 100% 0%, color-mix(in srgb, var(--tint) 9%, transparent), transparent 60%),
     var(--pgl-card);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
   box-shadow: var(--pgl-shadow-sm);
   overflow: hidden;
   isolation: isolate;
@@ -596,7 +594,6 @@ html[dir="rtl"] .pgl-pos__live {
     radial-gradient(40% 50% at 18% 40%, rgba(64, 104, 255, 0.4), transparent 70%),
     radial-gradient(36% 46% at 82% 60%, rgba(130, 90, 255, 0.34), transparent 70%),
     radial-gradient(30% 40% at 52% 90%, rgba(20, 200, 180, 0.22), transparent 70%);
-  filter: blur(30px);
 }
 
 .pgl-stats::after {
@@ -736,7 +733,6 @@ html[dir="rtl"] .pgl-pos__live {
   inset: 12% 8% -14%;
   z-index: -2;
   background: radial-gradient(60% 60% at 50% 50%, color-mix(in srgb, var(--pgl-violet) 45%, transparent), transparent 70%);
-  filter: blur(46px);
   opacity: 0.55;
 }
 
@@ -1106,7 +1102,6 @@ html[dir="rtl"] .pgl-pos__live {
     radial-gradient(34% 44% at 15% 20%, rgba(64, 104, 255, 0.55), transparent 70%),
     radial-gradient(32% 42% at 88% 30%, rgba(130, 90, 255, 0.5), transparent 70%),
     radial-gradient(40% 40% at 50% 110%, rgba(20, 200, 180, 0.4), transparent 70%);
-  filter: blur(26px);
 }
 
 .pgl-final__inner::after {

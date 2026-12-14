@@ -11,6 +11,9 @@
 #
 # The workflow restores this archive into the same directory before every deploy. Without it, an
 # ephemeral runner would generate a new CA and invalidate the target's existing certificates.
+#
+# Note: For full control-host disaster recovery (deploy.env + PKI + known_hosts + state), prefer
+# `pgctl state backup --env deploy/deploy.env` and `pgctl state restore --env deploy/deploy.env --from-gdrive --latest`.
 set -euo pipefail
 
 usage() {

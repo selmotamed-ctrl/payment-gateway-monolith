@@ -286,6 +286,10 @@ pub struct SyntheticSeedOptions {
     /// the seeder try again (useful after an operator manually removed the rows). It is the
     /// documented "reset" counterpart of the idempotent "skip" marker.
     pub reset_marker: bool,
+    /// When a previous run wrote rows but never recorded its completion marker, verify the
+    /// database-level invariants, remove orphan attempt groups and record the marker instead of
+    /// generating a second history (which would violate the link foreign key).
+    pub finalize_existing: bool,
 }
 
 impl SyntheticSeedOptions {
@@ -304,6 +308,7 @@ impl SyntheticSeedOptions {
             verbose: false,
             plaintext: false,
             reset_marker: false,
+            finalize_existing: false,
         }
     }
 
@@ -351,6 +356,12 @@ impl SyntheticSeedOptions {
             verbose: env("SYNTHETIC_SEED_VERBOSE").as_deref() == Some("true"),
             plaintext,
             reset_marker: false,
+            finalize_existing: matches!(
+                env("SYNTHETIC_SEED_FINALIZE_EXISTING")
+                    .map(|value| value.trim().to_ascii_lowercase())
+                    .as_deref(),
+                Some("1" | "true" | "yes" | "on")
+            ),
         })
     }
 

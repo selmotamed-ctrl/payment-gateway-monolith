@@ -3370,7 +3370,7 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 
 ## Synthetic Seeder
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-14
 
 ## 1. Purpose and scope
 
@@ -3445,7 +3445,7 @@ The gate does not inspect `DATABASE_URL`, the database host name or the presence
 | STANDARD | 250 | 65,000 | 120,000 | 95,000 | 2,900 | 900 | 3.5 |
 | STRESS | 1,200 | 280,000 | 500,000 | 400,000 | 11,500 | 4,000 | 4.0 |
 
-Every volume field drives generation directly. `yearsSpan` is used by the timeline; the value must be a number in (0, 10]. `--dry-run` validates the options, schema version, marker and safety layers 1–4 and writes nothing. `--reset-marker` deletes only the completed-run marker before the skip check (never generated rows). `--plaintext` stores derived sensitive columns in clear text for a lab without a Vault key; it is refused when `NODE_ENV=production` and the safety gate still applies. Per-volume flags (`--merchants`, `--attempts`, …) are a Rust lab addition; any explicit flag makes the whole volume table explicit.
+Every volume field drives generation directly. `yearsSpan` is used by the timeline; the value must be a number in (0, 10]. `--dry-run` validates the options, schema version, marker and safety layers 1–4 and writes nothing. `--reset-marker` deletes only the completed-run marker before the skip check (never generated rows). `--finalize-existing` verifies a history that was written by an interrupted run but never marked complete: it removes orphan attempt groups (a group with no attempt is never valid), checks the database ledger/referential invariants and records the marker with the database counts instead of generating a second history. `--plaintext` stores derived sensitive columns in clear text for a lab without a Vault key; it is refused when `NODE_ENV=production` and the safety gate still applies. Per-volume flags (`--merchants`, `--attempts`, …) are a Rust lab addition; any explicit flag makes the whole volume table explicit.
 
 ### 3.3 Context and ID factory
 
@@ -3512,7 +3512,7 @@ Each model is written in 250-row `INSERT … VALUES` chunks with `ON CONFLICT DO
 
 The credential reference set is filtered by the target database plane: `load_references` reads `system_execution_plane.plane` and selects only `credential_sets.env = plane`. Without that filter `pick_route` could choose an 8% SANDBOX credential while seeding the LIVE database and the attempt insert would trip `SANDBOX_FENCE_VIOLATION`.
 
-The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
+The writer is not a transaction. A failure partway through leaves the previous chunks committed; the completed-run marker is written only at the end. Re-running the generator on such a database is **not safe**: the id sequence shifts with the wall clock, the new links collide on their unique key while their child attempt groups reference the new ids, and the run fails `attempt_groups_link_id_fkey` (observed 2026-12-14). The seeder now detects rows carrying its deterministic id prefix and refuses a second history unless `--finalize-existing` is set; that path removes orphan attempt groups, verifies the ledger/referential invariants and records the marker from the database counts. A genuinely partial graph still needs a database reset. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
 
 **The system drafting principal.** The running core creates the non-human maker `system-drafter@payment-gateway.internal` (`ensureSystemAutomationUser`) as soon as a worker drafts a chargeback, report or ledger alert, and PostgreSQL assigns its UUID. The seeder MUST reuse that id: `runSyntheticSeeder` calls `ensureSystemAutomationUser` before `createContext` (so `loadReferences` sees the row) and `g01_admin` takes the id from the references instead of the id factory. Generating a second id for the same unique e-mail made the `users` chunk skip the row and left approvals violating `approval_requests_maker_user_id_fkey` (found 2026-11-27 on a fresh deploy whose workers booted before step 12). The constants live in `pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL` and `pg_workers::cases`, so DB-free generator tests do not import the env-bound governance module.
 
@@ -3559,7 +3559,7 @@ Unlike the base generators, this enrichment uses the real Vault and object-stora
 - key `synthetic.seed.completed:<seedKey>`;
 - value includes seed key, namespace, profile, years span, completion time and optional attempt/journal/drift counts.
 
-`runSyntheticSeeder` checks `find_completed_seed_run` before the safety gate. A completed key is skipped with a message. `find_other_completed_seed_run` also skips, with an explanatory message, when a completed run exists under a *different* key in the same namespace: generated rows carry key-independent unique values (e-mails), so a second history cannot be layered. Keep the existing key or reset the database to reseed. A failed or interrupted run never writes the marker. `record_completed_seed_run` upserts version 1.
+`runSyntheticSeeder` checks `find_completed_seed_run` before the safety gate. A completed key is skipped with a message. `find_other_completed_seed_run` also skips, with an explanatory message, when a completed run exists under a *different* key in the same namespace: generated rows carry key-independent unique values (e-mails), so a second history cannot be layered. Keep the existing key or reset the database to reseed. A failed or interrupted run never writes the marker; a retry detects the existing rows and either refuses (default) or runs the `--finalize-existing` recovery path (orphan-group cleanup, database invariants, marker from DB counts). `record_completed_seed_run` upserts version 1.
 
 ### 3.12 Post-seed audit
 
@@ -3661,7 +3661,7 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 - Choose `COMPACT` for a laptop, `STANDARD` for a shared test host and `STRESS` only with enough disk, memory and time. The deploy step allows up to one hour.
 - Use a new `SYNTHETIC_SEED_KEY` for every intentionally distinct history. Reusing a key is a no-op; changing the key does not clean the previous synthetic rows.
 - Run `core-rs seed synthetic` (or the deploy). Watch the phase timings and the final audit line. A nonzero drift, unbalanced entries, succeeded-without-ledger count or slot violation aborts before the completion marker.
-- If Fake Rails sync fails after the database write, fix the emulator and rerun with the same key. The marker is absent, so the seeder retries; existing ids are skipped.
+- If Fake Rails sync or the object-storage enrichment fails after the database write, fix the dependency and rerun with `--finalize-existing` (or set `SYNTHETIC_SEED_FINALIZE_EXISTING=true` in the deployment document). The graph is already written; the seeder verifies it, removes any orphan attempt groups left by a retry, and records the marker. Without that flag it refuses to layer a second history.
 - To rebuild cleanly, recreate the database and rerun the baseline seed, the Fake Rails bridge and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
 - Do not run the seeder against a production database or a non-Fake-Rails gateway set.
 - To give the Sandbox plane a copy of operator-customised reference data, use `pgctl sandbox sync` (Live → Sandbox, audited and plane-fenced). The seeder is for synthetic operational history, not for copying live reference configuration.
@@ -3679,7 +3679,7 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 - Vault/object-storage KYB and reconciliation-statement enrichment.
 - Completed-run registry in `platform_settings`.
 - In-memory and post-seed invariant audits.
-- CLI with dry-run, reset-marker, plaintext, skip-sync and lab volume overrides.
+- CLI with dry-run, reset-marker, finalize-existing, plaintext, skip-sync and lab volume overrides.
 - Deploy config import (profile/key/span flags) and safety validation.
 - Live COMPACT and STANDARD runs (STANDARD: 1.4M rows, 119k attempts, 535k journal lines, drift 0).
 

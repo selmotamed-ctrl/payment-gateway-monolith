@@ -114,7 +114,9 @@
   --pgl-font-body: "PGL Inter", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --pgl-font-display: "PGL Geist", "PGL Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --pgl-font-serif: "PGL Serif", "Instrument Serif", Georgia, "Times New Roman", serif;
-  --pgl-font-mono: var(--pg-font-mono, "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
+  /* Small chips/references only: the system mono stack avoids loading four
+     JetBrains Mono weights (~86 KB) on the public page. */
+  --pgl-font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
 
   /* The app shell is a flex container; with `overflow-x: clip` a flex child's automatic
      minimum height is 0, so without `flex: none` this root shrinks to one viewport and
@@ -542,7 +544,6 @@ html[dir="rtl"] .pgl-root .pgl-btn-primary.v-btn:hover::after {
   border: 1px solid var(--pgl-line-strong);
   background: var(--pgl-card);
   color: var(--pgl-ink);
-  backdrop-filter: blur(10px);
 }
 
 .pgl-root .pgl-btn-secondary.v-btn:hover {

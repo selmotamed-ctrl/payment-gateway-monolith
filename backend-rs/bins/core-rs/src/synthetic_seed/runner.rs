@@ -26,11 +26,14 @@ use rust_decimal::Decimal;
 use sqlx::{PgPool, Row as SqlRow};
 
 use crate::synthetic_seed::audit::{audit_in_memory, post_seed_audit};
-use crate::synthetic_seed::config::{volume_summary, SyntheticProfile, SyntheticSeedOptions};
+use crate::synthetic_seed::config::{
+    volume_summary, SyntheticProfile, SyntheticSeedConfig, SyntheticSeedOptions,
+};
 use crate::synthetic_seed::context::{truncate_millis, SeederContext};
 use crate::synthetic_seed::enrich::{self, KybEnrichmentReport};
 use crate::synthetic_seed::error::SyntheticSeedError;
 use crate::synthetic_seed::generators;
+use crate::synthetic_seed::ids::IdFactory;
 use crate::synthetic_seed::registry::{
     find_completed_seed_run, find_other_completed_seed_run, record_completed_seed_run,
     reset_completed_seed_run,
@@ -251,6 +254,142 @@ impl SyntheticSeedPlan {
     }
 }
 
+/// Counts the rows that carry this seed's deterministic id prefix.
+async fn existing_synthetic_counts(
+    pool: &PgPool,
+    prefix: &str,
+) -> Result<(u64, u64, u64), SyntheticSeedError> {
+    let pattern = format!("{prefix}%");
+    let row = sqlx::query(
+        r#"SELECT
+             (SELECT count(*) FROM payment_links WHERE id::text LIKE $1)::bigint AS links,
+             (SELECT count(*) FROM payment_attempts WHERE id::text LIKE $1)::bigint AS attempts,
+             (SELECT count(*) FROM journal_entries WHERE id::text LIKE $1)::bigint AS entries"#,
+    )
+    .bind(&pattern)
+    .fetch_one(pool)
+    .await?;
+    let links: i64 = row.try_get("links")?;
+    let attempts: i64 = row.try_get("attempts")?;
+    let entries: i64 = row.try_get("entries")?;
+    Ok((
+        links.max(0) as u64,
+        attempts.max(0) as u64,
+        entries.max(0) as u64,
+    ))
+}
+
+/// Verifies an existing, interrupted synthetic history and records its completion marker.
+///
+/// A previous run can fail after the bulk write (for example while staging reconciliation
+/// statements) and leave a complete graph without the marker. Re-running the generator would
+/// layer a second history whose deterministic-but-shifted link ids conflict with the existing
+/// rows and fail `attempt_groups_link_id_fkey`. This path removes orphan attempt groups created
+/// by such a retry (a group with no attempt is never valid), checks the database-level ledger and
+/// referential invariants, then records the marker with the database counts.
+async fn finalize_existing(
+    pool: &PgPool,
+    config: &SyntheticSeedConfig,
+    options: &SyntheticSeedOptions,
+) -> Result<SyntheticSeedSummary, SyntheticSeedError> {
+    let prefix = IdFactory::new(&config.namespace, &config.seed_key)
+        .prefix()
+        .to_owned();
+    let pattern = format!("{prefix}%");
+
+    let removed = sqlx::query(
+        r#"DELETE FROM attempt_groups g
+           WHERE g.id::text LIKE $1
+             AND NOT EXISTS (SELECT 1 FROM payment_attempts a WHERE a.attempt_group_id = g.id)"#,
+    )
+    .bind(&pattern)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let drift: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(CASE direction WHEN 'DEBIT' THEN amount ELSE -amount END), 0)::numeric(18,4) FROM journal_lines",
+    )
+    .fetch_one(pool)
+    .await?;
+    let unbalanced: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM (
+             SELECT entry_id FROM journal_lines GROUP BY entry_id
+             HAVING SUM(CASE direction WHEN 'DEBIT' THEN amount ELSE -amount END) <> 0) t"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let succeeded_without_ledger: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM payment_attempts WHERE id::text LIKE $1 AND status = 'SUCCEEDED' AND ledger_entry_id IS NULL",
+    )
+    .bind(&pattern)
+    .fetch_one(pool)
+    .await?;
+    let broken_groups: i64 = sqlx::query_scalar(
+        r#"SELECT count(*)::bigint FROM attempt_groups g
+           LEFT JOIN payment_links l ON l.id = g.link_id
+           WHERE g.id::text LIKE $1 AND l.id IS NULL"#,
+    )
+    .bind(&pattern)
+    .fetch_one(pool)
+    .await?;
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM payment_attempts WHERE id::text LIKE $1")
+            .bind(&pattern)
+            .fetch_one(pool)
+            .await?;
+    let journal_lines: i64 = sqlx::query_scalar(
+        r#"SELECT count(*)::bigint FROM journal_lines l
+           JOIN journal_entries e ON e.id = l.entry_id
+           WHERE e.id::text LIKE $1"#,
+    )
+    .bind(&pattern)
+    .fetch_one(pool)
+    .await?;
+
+    if drift != Decimal::ZERO
+        || unbalanced != 0
+        || succeeded_without_ledger != 0
+        || broken_groups != 0
+    {
+        return Err(SyntheticSeedError::Audit(format!(
+            "existing synthetic history is not safe to finalize: drift={drift} unbalanced={unbalanced} succeededWithoutLedger={succeeded_without_ledger} attemptGroupsWithoutLink={broken_groups}"
+        )));
+    }
+
+    let drift_text = if drift == Decimal::ZERO {
+        "0.0000".to_string()
+    } else {
+        drift.to_string()
+    };
+    record_completed_seed_run(
+        pool,
+        config,
+        attempts.max(0) as u64,
+        journal_lines.max(0) as u64,
+        &drift_text,
+    )
+    .await?;
+
+    let mut summary = SyntheticSeedSummary::skipped(
+        options,
+        format!(
+            "verified and finalized the existing synthetic history for namespace '{}' ({} attempts, {} journal lines, {} orphan attempt groups removed)",
+            config.namespace,
+            attempts.max(0),
+            journal_lines.max(0),
+            removed
+        ),
+        Some(attempts.max(0) as u64),
+        Some(journal_lines.max(0) as u64),
+        Some(drift_text),
+    );
+    summary
+        .counts
+        .insert("orphanAttemptGroupsRemoved".to_string(), removed);
+    Ok(summary)
+}
+
 /// Validates a run without writing anything (`--dry-run`).
 ///
 /// The order mirrors [`run`]: options, schema version, marker, layers 1-4. The live Fake Rails
@@ -371,6 +510,32 @@ pub async fn run(
             other.journal_lines,
             other.ledger_drift,
         ));
+    }
+
+    // A previous run may have written the graph and failed before the completion marker (for
+    // example while staging reconciliation statements). Never layer a second history on top of
+    // it: the deterministic id sequence shifts with the wall clock, so the new links collide on
+    // their unique key while their child groups reference the new ids and violate the FK.
+    let seed_prefix = IdFactory::new(&config.namespace, &config.seed_key)
+        .prefix()
+        .to_owned();
+    let (existing_links, existing_attempts, existing_entries) =
+        existing_synthetic_counts(pool, &seed_prefix).await?;
+    if existing_links > 0 || existing_attempts > 0 || existing_entries > 0 {
+        if options.finalize_existing {
+            safety::assert_declared_test_server(&options.safety)?;
+            tracing::warn!(
+                links = existing_links,
+                attempts = existing_attempts,
+                entries = existing_entries,
+                "synthetic seeder: existing history has no completion marker; finalizing it"
+            );
+            return finalize_existing(pool, &config, options).await;
+        }
+        return Err(SyntheticSeedError::Blocked(format!(
+            "synthetic history for namespace '{}' already exists ({} links, {} attempts, {} journal entries) but has no completion marker; rerun with --finalize-existing to verify and mark it, or reset the database",
+            config.namespace, existing_links, existing_attempts, existing_entries
+        )));
     }
 
     // The full gate, or layers 1-4 when the Fake Rails sync is deliberately skipped (a pure

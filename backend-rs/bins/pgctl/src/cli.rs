@@ -188,6 +188,12 @@ pub enum Command {
         #[command(subcommand)]
         command: OpsCommand,
     },
+    /// Control-host deployment state backup, Google Drive mirror & disaster-recovery CLI.
+    State {
+        /// `pgctl state <command>`.
+        #[command(subcommand)]
+        command: StateCommand,
+    },
 }
 
 /// `pgctl env …`.
@@ -780,6 +786,11 @@ pub struct UpArgs {
     /// Skip live SSH preflight probes (never skips schema/config validation).
     #[arg(long)]
     pub skip_preflight: bool,
+    /// Skip the nftables firewall stage. Use when the host kernel has no conntrack/netlink
+    /// support or the firewall is managed outside pgctl. Refused in production without
+    /// --i-know-what-i-am-doing.
+    #[arg(long)]
+    pub skip_firewall: bool,
     /// Terminate non-pgctl processes occupying planned ports (non-production only).
     #[arg(long)]
     pub stop_unmanaged: bool,
@@ -873,6 +884,19 @@ pub struct UpArgs {
     /// Environment variable holding the sudo password.
     #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
     pub sudo_password_env: String,
+    /// Break-glass (NON-PRODUCTION ONLY): skip the control-host local + Google Drive state backup
+    /// and bundle restore drill for an offline/throwaway development run. Hard-refused in production
+    /// even with `--i-know-what-i-am-doing`.
+    #[arg(long)]
+    pub skip_state_backup: bool,
+    /// Break-glass (NON-PRODUCTION ONLY): skip the pre-deploy live server `backup-daemon-rs`
+    /// scratch restore drill on `update` runs. Hard-refused in production.
+    #[arg(long)]
+    pub skip_pre_deploy_drill: bool,
+    /// Explicit human-provided reason when authorizing a non-production bypass flag inside an AI
+    /// agent session (never bypasses production requirements).
+    #[arg(long, value_name = "REASON")]
+    pub human_approved_override: Option<String>,
 }
 
 /// `pgctl status`.
@@ -1373,6 +1397,131 @@ pub struct VaultRewrapArgs {
     /// Batch size for the rewrap loop (default 500).
     #[arg(long, default_value_t = 500)]
     pub batch_size: u32,
+}
+
+/// `pgctl state …` (D-22).
+#[derive(Debug, Subcommand)]
+pub enum StateCommand {
+    /// Run one-time OAuth 2.0 + PKCE setup for personal Google Drive and write credentials to `.env`.
+    GdriveAuth(StateGdriveAuthArgs),
+    /// Create the encrypted local + Google Drive state bundle and run the 8-point restore drill.
+    Backup(StateBackupArgs),
+    /// Download a bundle from Google Drive (or read `--bundle`) and run the 8-point scratch restore drill.
+    Drill(StateDrillArgs),
+    /// List encrypted state bundles in the local backup directory and Google Drive.
+    List(StateListArgs),
+    /// Restore `deploy.env`, `pki/`, `.pgctl-state/<name>/`, and `known_hosts` onto a clean control host.
+    Restore(StateRestoreArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StateGdriveAuthArgs {
+    /// `.env` file to update with `DEPLOY_STATE_GDRIVE_*` (mode 0600).
+    #[arg(long, value_name = "PATH")]
+    pub out_env: Option<PathBuf>,
+    /// OAuth 2.0 Client ID.
+    #[arg(long, value_name = "ID")]
+    pub client_id: Option<String>,
+    /// Read OAuth 2.0 Client Secret from stdin (never argv).
+    #[arg(long)]
+    pub client_secret_stdin: bool,
+    /// Create a new Google Drive folder with this name (default: `pgctl-state-backups`).
+    #[arg(long, value_name = "NAME", default_value = "pgctl-state-backups")]
+    pub create_folder: String,
+    /// Use an existing Google Drive folder ID instead of creating one.
+    #[arg(long, value_name = "ID")]
+    pub existing_folder_id: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct StateBackupArgs {
+    /// Configuration (`pgctl.toml` or `.env`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Write the local `.tar.zst.age` bundle only without uploading to Google Drive (refused in production).
+    #[arg(long)]
+    pub local_only: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StateDrillArgs {
+    /// Configuration (`pgctl.toml` or `.env`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Specific Google Drive file ID to download and drill (defaults to latest).
+    #[arg(long, value_name = "ID")]
+    pub gdrive_file_id: Option<String>,
+    /// Drill a local `.tar.zst.age` bundle path instead of downloading from Google Drive.
+    #[arg(long, value_name = "PATH")]
+    pub bundle: Option<PathBuf>,
+    /// Read the state backup passphrase from stdin.
+    #[arg(long)]
+    pub passphrase_stdin: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StateListArgs {
+    /// Configuration (`pgctl.toml` or `.env`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Secrets store when using `pgctl.toml`.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Google Drive folder ID (when no `deploy.env` is present).
+    #[arg(long, value_name = "ID")]
+    pub folder_id: Option<String>,
+    /// Filter by deployment name (`DEPLOY_NAME`).
+    #[arg(long, value_name = "NAME")]
+    pub deploy_name: Option<String>,
+    /// Maximum number of entries to print.
+    #[arg(long, default_value_t = 20)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct StateRestoreArgs {
+    /// Download and restore from Google Drive.
+    #[arg(long)]
+    pub from_gdrive: bool,
+    /// Specific Google Drive file ID to restore.
+    #[arg(long, value_name = "ID")]
+    pub file_id: Option<String>,
+    /// Select the latest bundle in Google Drive matching `--deploy-name`.
+    #[arg(long)]
+    pub latest: bool,
+    /// Restore from a local (or browser-downloaded) `.tar.zst.age` bundle file.
+    #[arg(long, value_name = "PATH")]
+    pub bundle: Option<PathBuf>,
+    /// Target directory where `deploy.env`, `pki/`, `.pgctl-state/`, and `known_hosts` are restored.
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: PathBuf,
+    /// Deployment name filter when using `--latest`.
+    #[arg(long, value_name = "NAME")]
+    pub deploy_name: Option<String>,
+    /// Google Drive folder ID when using `--from-gdrive` on a fresh machine.
+    #[arg(long, value_name = "ID")]
+    pub folder_id: Option<String>,
+    /// Path to a `0600` Service Account JSON key when restoring on a fresh machine.
+    #[arg(long, value_name = "PATH")]
+    pub service_account_path: Option<PathBuf>,
+    /// Path to a `0600` recovery `.env` containing `DEPLOY_STATE_GDRIVE_*` credentials.
+    #[arg(long, value_name = "PATH")]
+    pub gdrive_creds: Option<PathBuf>,
+    /// Read the state backup passphrase from stdin (or use `PGCTL_STATE_BACKUP_PASSPHRASE` / TTY prompt).
+    #[arg(long)]
+    pub passphrase_stdin: bool,
+    /// Promote `deploy.hydrated.env` (with `AUTO_GENERATE_MISSING_SECRETS=false` and all secrets inlined) as `deploy.env`.
+    #[arg(long)]
+    pub use_hydrated_env: bool,
+    /// Overwrite existing files in `--out-dir`.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[cfg(test)]

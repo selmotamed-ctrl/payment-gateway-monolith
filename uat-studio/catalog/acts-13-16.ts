@@ -2456,6 +2456,8 @@ export const ACTS_13_16: StoryAct[] = [
             "`WORKER_DISABLED` removes listed workers from `/health` at boot, while singleton advisory leases ensure background jobs drain exactly once across nodes.",
             "Live-shadow smoke requests match every documented status code, error envelope, and exact 4-decimal money string.",
             "Post-smoke scratch databases maintain 0.0000 drift across ledger shards and balanced journal totals.",
+            "Control-host state (`deploy.hydrated.env`, `pki/`, `known_hosts`, `.pgctl-state/`) is sealed into a `.tar.zst.age` bundle, mirrored to Google Drive, and restore-drilled in Stage 6b; `update` runs also execute a live Stage 6c `backup-daemon-rs` scratch restore drill.",
+            "`AUTO_GENERATE_MISSING_SECRETS=true`, `DEPLOY_STATE_BACKUP_ENABLED=false`, `--skip-state-backup`, and `--skip-pre-deploy-drill` are hard-forbidden in production.",
           ],
           guideRefs: [
             "backend-rs/IMPLEMENTATION_TRACKER.md",
@@ -2493,6 +2495,21 @@ export const ACTS_13_16: StoryAct[] = [
               "cd backend-rs && cargo run -p pgctl -- config validate --file \"${PGCTL_CONFIG:-pgctl.toml}\" && cargo run -p pgctl -- release --help",
             expectedOutcome:
               "`config validate` reports zero configuration errors, and the release pipeline builds, signs, and verifies the archive, manifest, SBOM, and minisign signature cleanly.",
+          },
+          {
+            id: "act16-s02-c7",
+            kind: "PARITY",
+            label: "Verify control-host state backup, Google Drive mirror, and pre-deploy restore drill",
+            detail:
+              "Confirm `pgctl state backup` and `pgctl state drill` succeed against the configured local + Google Drive state backup store and verify production guards.",
+            howTo: [
+              "Ensure `DEPLOY_STATE_BACKUP_PASSPHRASE`, `DEPLOY_STATE_GDRIVE_FOLDER_ID`, and Google Drive credentials (Service Account JSON or `pgctl state gdrive-auth` OAuth 2.0 refresh token) are configured in `deploy.env`.",
+              "Run `pgctl state backup --env deploy/deploy.env` followed by `pgctl state drill --env deploy/deploy.env --latest` (and `pgctl state list --env deploy/deploy.env`) to prove control-host disaster recovery works end-to-end.",
+            ],
+            command:
+              "cd backend-rs && cargo run -p pgctl -- state list --env \"${PGCTL_ENV:-../deploy/deploy.env}\"",
+            expectedOutcome:
+              "`pgctl state` lists verified `.tar.zst.age` bundles, `pgctl state drill` passes all 8 checks including `pgctl pki verify`, and production configs refuse `AUTO_GENERATE_MISSING_SECRETS=true`.",
           },
           {
             id: "act16-s02-c3",

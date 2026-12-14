@@ -140,7 +140,7 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     expect(summary.totalActs).toBe(17);
     expect(summary.totalSteps).toBe(70);
     expect(summary.totalSteps).toBe(ALL_STEPS.length);
-    expect(summary.totalChecks).toBe(485);
+    expect(summary.totalChecks).toBe(486);
     expect(summary.totalWorkers).toBe(33);
     expect(summary.totalTranscripts).toBe(26);
     expect(summary.totalSafeguards).toBe(25);

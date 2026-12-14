@@ -145,6 +145,7 @@ pub fn execute(cli: &Cli) -> Report {
         Command::Stress { command } => crate::commands_stress::run(cli, command),
         Command::Sandbox { command } => run_sandbox(cli, command),
         Command::Ops { command } => run_ops(cli, command),
+        Command::State { command } => crate::commands_state::run(cli, command),
     }
 }
 
@@ -685,6 +686,8 @@ mod tests {
 version = 1
 [deployment]
 environment = "development"
+[state_backup]
+enabled = false
 [[hosts]]
 name = "core-1"
 address = "10.0.0.11"
@@ -789,6 +792,7 @@ DB_NAME=\"payment_gateway_prod\"
 DB_USER=\"gw_core_user\"
 DB_PASSWORD=\"Kf9mQ2vLx7Rw4nZt8B\"
 DATABASE_URL=\"postgresql://gw_core_user:Kf9mQ2vLx7@10.0.0.21:5432/payment_gateway_prod\"
+DEPLOY_STATE_BACKUP_ENABLED=\"false\"
 ",
         )
         .expect("write env");

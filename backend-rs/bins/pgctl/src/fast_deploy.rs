@@ -120,8 +120,8 @@ pub fn probe_script(services: &[(String, String)], ca_service: Option<&str>) -> 
     );
     for (unit, service) in services {
         script.push_str(&format!(
-            "printf 'UNIT %s ' {unit}; sha256sum {unit_file} 2>/dev/null | awk '{{print $1}}'; \
-             printf 'ENV %s ' {service}; sha256sum {env_file} 2>/dev/null | awk '{{print $1}}'; \
+            "printf 'UNIT %s ' {unit}; sha256sum {unit_file} 2>/dev/null | awk '{{print $1}}' || true; \
+             printf 'ENV %s ' {service}; sha256sum {env_file} 2>/dev/null | awk '{{print $1}}' || true; \
              printf 'ACTIVE %s %s\\n' {unit} \"$(systemctl is-active {unit} 2>/dev/null || true)\"\n",
             unit = shell_quote(unit),
             unit_file = shell_quote(&format!(
@@ -640,10 +640,11 @@ pub fn save_install_hashes(path: &Path, hashes: &BTreeMap<String, String>) -> Re
 #[must_use]
 pub fn portal_unpack_script(
     release_dir: &str,
+    unpack_dir: &str,
     remote_tar: &str,
     archive_sha256: Option<&str>,
     current_link: &str,
-    prune_glob: &str,
+    prune_dir: &str,
     prune_from: usize,
 ) -> String {
     let mut script = format!(
@@ -652,7 +653,7 @@ pub fn portal_unpack_script(
          install -d -m 0755 {unpack}\n\
          tar --zstd -xf {tar} -C {unpack}\n\
          rm -f {tar}\n",
-        unpack = shell_quote(&format!("{release_dir}/dist")),
+        unpack = shell_quote(unpack_dir),
         tar = shell_quote(remote_tar),
     );
     if let Some(sha) = archive_sha256 {
@@ -667,10 +668,10 @@ pub fn portal_unpack_script(
     script.push_str(&format!(
         "if [ -d {cur} ] && [ ! -L {cur} ]; then rm -rf {cur}; fi\n\
          ln -sfn {rel_dir} {cur}\n\
-         ls -1dt {glob} 2>/dev/null | tail -n +{prune_from} | xargs -r rm -rf\n",
+         ls -1dt {dir}/*/ 2>/dev/null | tail -n +{prune_from} | xargs -r rm -rf\n",
         cur = shell_quote(current_link),
         rel_dir = shell_quote(release_dir),
-        glob = shell_quote(prune_glob),
+        dir = shell_quote(prune_dir),
     ));
     script
 }
@@ -845,18 +846,22 @@ PGCTL_STATE_BEGIN\n{\n  \"schema\": 1,\n  \"deploy_name\": \"dev\",\n  \"last_pl
     fn portal_unpack_script_writes_source_sha_and_flips_current() {
         let script = portal_unpack_script(
             "/var/www/pg-admin/releases/fast-abc-1",
+            "/var/www/pg-admin/releases/fast-abc-1/admin-front/dist",
             "/opt/pg/releases/fast-abc-1/portals/admin.tar.zst",
             Some("abc123"),
             "/var/www/pg-admin/current",
-            "/var/www/pg-admin/releases/*/",
+            "/var/www/pg-admin/releases",
             3,
         );
         assert!(script.contains("tar --zstd -xf"));
+        assert!(script.contains("/var/www/pg-admin/releases/fast-abc-1/admin-front/dist"));
         assert!(script.contains(".source.sha256"));
         assert!(script.contains("abc123"));
         assert!(script.contains(
             "ln -sfn '/var/www/pg-admin/releases/fast-abc-1' '/var/www/pg-admin/current'"
         ));
+        assert!(script.contains("'/var/www/pg-admin/releases'/*/"));
+        assert!(!script.contains("releases/*/'"));
         assert!(script.contains("tail -n +3"));
     }
 

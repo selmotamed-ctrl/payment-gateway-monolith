@@ -82,9 +82,11 @@ The exact commands are:
 
 Report the selected mode, elapsed time, changed tiers, and the smoke/health result.
 
-### Production guardrail
+### Production & missing-input guardrail
 
-Before asking or executing, inspect the target `.env` / `pgctl.toml` for `ENVIRONMENT=production` (or `environment = "production"`). A production target **must never** be offered or run with `--fast`: `pgctl` hard-refuses fast deploys on production even with `--i-know-what-i-am-doing`. Inform the user that production targets only permit a regular deploy and ask for confirmation before running it.
+Before asking or executing, inspect the target `.env` / `pgctl.toml` for `ENVIRONMENT=production` (or `environment = "production"`). A production target **must never** be offered or run with `--fast`, `AUTO_GENERATE_MISSING_SECRETS=true`, `DEPLOY_STATE_BACKUP_ENABLED=false`, `--skip-state-backup`, or `--skip-pre-deploy-drill`: `pgctl` hard-refuses all of them on production even with `--i-know-what-i-am-doing`. Inform the user that production targets only permit a regular deploy and ask for confirmation before running it.
+
+In **all** environments (`development`, `staging`, and `production`), if `pgctl` stops with `[INPUT_REQUIRED]` or a missing credential (`DEPLOY_SUDO_PASSWORD`, `DEPLOY_STATE_GDRIVE_*`, `DEPLOY_STATE_BACKUP_PASSPHRASE`, `DEPLOY_SSH_KEY_PATH`, `known_hosts`, or `pki/`), **STOP and ask the user** — never bypass with `--skip-*`, `--rotate-certs`, `--accept-new-host-keys`, or `.env` disables.
 
 ### Logging and exit
 

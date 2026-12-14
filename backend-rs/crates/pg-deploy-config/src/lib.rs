@@ -46,16 +46,18 @@ pub use model::{
     AdminEdge, AlertRuleConfig, AlertSeverity, Alertmanager, AuditDatabase, Backup,
     BackupCompression, BackupEngine, BackupRetention, BackupSchedule, BackupService, Communication,
     CoreService, Database, DatabaseMode, DatabaseTlsMode, DeployMode, Deployment, Edges,
-    Environment, FakeRailsService, GoogleAuth, Grafana, Host, ImplKind, KybScannerMode,
-    LogDatabase, Minio, Network, NodeExporter, ObjectStorage, ObjectStorageService, Observability,
-    PgIoMethod, PgctlConfig, PostgresExporter, Prometheus, PublicEdge, Redis, RedisExporter, Role,
-    S3Mode, Sandbox, Secrets, Seed, SeedProfile, Services, Sms, Smtp, SmtpSecurity, Tls, TlsMode,
-    Watch, ALERTMANAGER_PORT, CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT,
-    POSTGRES_EXPORTER_PORT, PROMETHEUS_PORT, REDIS_EXPORTER_PORT,
+    Environment, FakeRailsService, GdriveAuthMode, GdriveBackupConfig, GoogleAuth, Grafana, Host,
+    ImplKind, KybScannerMode, LogDatabase, Minio, Network, NodeExporter, ObjectStorage,
+    ObjectStorageService, Observability, PgIoMethod, PgctlConfig, PostgresExporter, Prometheus,
+    PublicEdge, Redis, RedisExporter, Role, S3Mode, Sandbox, Secrets, Seed, SeedProfile, Services,
+    Sms, Smtp, SmtpSecurity, StateBackupConfig, Tls, TlsMode, Watch, ALERTMANAGER_PORT,
+    CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT, POSTGRES_EXPORTER_PORT,
+    PROMETHEUS_PORT, REDIS_EXPORTER_PORT,
 };
 pub use ports::*;
 pub use problem::{codes, has_errors, ConfigProblem, Severity};
 pub use schema::{json_schema, json_schema_pretty};
+pub use secrets_registry::{lookup_secret, SecretId};
 pub use storage_model::{
     AdminBootstrapConfig, BuildStrategyMode, CertbotConfig, ClamavMode, ClamavOverrides,
     ClientCertMode, HaMode, IoMethod, KnownHostsPolicy, MailSinkConfig, PatroniOverrides, PgRoles,

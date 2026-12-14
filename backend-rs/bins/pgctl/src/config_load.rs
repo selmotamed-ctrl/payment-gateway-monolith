@@ -118,6 +118,15 @@ impl LoadedDeployment {
 
     /// Persist newly auto-generated internal secrets so subsequent runs remain idempotent.
     pub fn persist_generated_secrets(&self) -> Result<(), String> {
+        if self.config.is_production() {
+            if !self.generated_secrets.is_empty() {
+                return Err(
+                    "AUTO_GENERATE_MISSING_SECRETS is strictly forbidden in production; refusing to write generated-secrets.env"
+                        .to_owned(),
+                );
+            }
+            return Ok(());
+        }
         if self.generated_secrets.is_empty() {
             return Ok(());
         }
@@ -261,9 +270,23 @@ fn load_from_env(
         .unwrap_or_else(|| "payment-gateway".to_owned());
     let state_root = state_dir_for(env_path, &initial_name);
 
+    let initial_env = raw_env
+        .get("DEPLOY_ENV")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_prod_env = initial_env.is_empty() || initial_env == "production";
+
     // Re-use previously generated internal secrets for idempotency unless overridden in `.env`.
+    // Production deployments must NEVER load or rely on `generated-secrets.env`.
     let gen_path = state_root.join("generated-secrets.env");
     if gen_path.exists() {
+        if is_prod_env {
+            return Err(LoadError::SecretsPrecondition(format!(
+                "refusing to load {} for production: move all durable secrets (KMS_MASTER_KEY, OBJECT_STORAGE_KEK_KEYRING, BACKUP_ENCRYPTION_KEY_HEX, DB/Redis passwords) into {} (or secrets.age) and remove generated-secrets.env",
+                gen_path.display(),
+                env_path.display()
+            )));
+        }
         if let Ok(store) = SecretStore::load(&gen_path) {
             for (k, v) in store.values {
                 raw_env
@@ -504,6 +527,7 @@ DEPLOY_NAME=test-gw
 DEPLOY_ENV=development
 DEPLOY_TARGET_HOST=127.0.0.1
 AUTO_GENERATE_MISSING_SECRETS=true
+DEPLOY_STATE_BACKUP_ENABLED=false
 PG_MANAGE_VIA_SSH=true
 MERCHANT_SSL_MODE=self_signed
 CHECKOUT_SSL_MODE=self_signed

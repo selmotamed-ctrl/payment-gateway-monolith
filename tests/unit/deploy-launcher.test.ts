@@ -35,4 +35,16 @@ describe("deploy launcher", () => {
     expect(script).toContain('PGCTL_REBUILD_CLI:-0');
     expect(script).toContain('PGCTL_SKIP_BOOTSTRAP:-0');
   });
+
+  test("agent governance rules enforce ask-never-bypass and production AUTO_GENERATE_MISSING_SECRETS ban", () => {
+    const agents = readFileSync(join(REPO_ROOT, "AGENTS.md"), "utf8");
+    const quickMode = readFileSync(join(REPO_ROOT, ".opencode", "quick-mode.md"), "utf8");
+    const quickAgent = readFileSync(join(REPO_ROOT, ".opencode", "agents", "quick.md"), "utf8");
+
+    expect(agents).toContain("Deployment Safety & Missing-Input Policy");
+    expect(agents).toContain("AUTO_GENERATE_MISSING_SECRETS=true` is hard-forbidden in `production`");
+    expect(agents).toContain("--skip-state-backup");
+    expect(quickMode).toContain("STOP and ask the user");
+    expect(quickAgent).toContain("STOP and ask the user");
+  });
 });

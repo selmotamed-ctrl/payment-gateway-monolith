@@ -3,7 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { RouterLink, RouterView } from "vue-router/experimental/vapor";
 import { SandboxBanner } from "@/features/sandbox/SandboxBanner";
-import {PgAppBar, PgAvatar, PgButton, PgDivider, PgIcon, PgList, PgListItem, PgListSubheader, PgMain, PgMenu, PgNavigationDrawer, PgProgressBar} from "@pg/ui";
+import {PgAppBar, PgAvatar, PgButton, PgConfirmDialog, PgDetailsDialog, PgDivider, PgIcon, PgList, PgListItem, PgListSubheader, PgMain, PgMenu, PgNavigationDrawer, PgProgressBar} from "@pg/ui";
+import { confirmDialogInstance } from "@/utils/confirm";
+import { detailsDialogRef } from "@/utils/showDetails/idnex";
+import { printProvider, PrintProvider } from "@/utils/printJsx";
 import { useLocale } from "@/utils/vael-compat";
 import { useDisplay } from "@/utils/vuetify-compat";
 import LogoSvg from "@/assets/images/logo.svg";
@@ -497,6 +500,16 @@ const DefaultLayout = dc(() => {
                 routeName={String(route.meta.parentName ?? route.name ?? "")}
                 onUpdate:modelValue={(value: boolean) => (helpDrawerOpen.value = value)}
                 onOpenFullGuide={openFullGuide}
+            />
+
+            {/* Portal-only global overlays: keeping them out of App.tsx means the public
+                landing/auth chunks never download the dialog/field/date dependencies. */}
+            <PrintProvider ref={(instance) => { printProvider.value = instance as any; }} />
+            <PgConfirmDialog ref={(instance) => { confirmDialogInstance.value = instance as any; }} />
+            <PgDetailsDialog
+                ref={(instance) => {
+                    if (instance) detailsDialogRef.value = instance as any;
+                }}
             />
         </>
     );

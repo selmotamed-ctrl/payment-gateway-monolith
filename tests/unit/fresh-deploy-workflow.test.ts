@@ -101,4 +101,10 @@ describe("fresh deploy workflow", () => {
     expect(workflow).not.toContain('rm -f "${HOME}/.config/pgctl/known_hosts"');
     expect(workflow).toContain("rm -rf deploy/.pgctl-state deploy/pki");
   });
+
+  test("supports restoring control-host state from Google Drive", () => {
+    expect(workflow).toContain("restore_state_from_gdrive:");
+    expect(workflow).toContain("DEPLOY_STATE_BACKUP_PASSPHRASE");
+    expect(workflow).toContain("state restore --env deploy/deploy.env --from-gdrive --latest");
+  });
 });

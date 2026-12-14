@@ -4363,6 +4363,8 @@ roles = ["core"]
 service_port = {port}
 [services.core]
 port = {port}
+[state_backup]
+enabled = false
 "#
         );
         std::fs::write(&path, text).expect("write");
@@ -4449,6 +4451,8 @@ impl = "ts"
 impl = "ts"
 [services.object_storage]
 impl = "ts"
+[state_backup]
+enabled = false
 "#,
         )
         .expect("write");

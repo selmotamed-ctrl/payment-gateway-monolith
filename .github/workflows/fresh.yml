@@ -8,6 +8,9 @@ name: Fresh deploy
 #               seeds, sudo password, etc.). It is written to deploy/deploy.env.
 #   SSH_KEY     Private SSH key used to reach the target host(s). It is written to
 #               ~/.ssh/deploy_key on the runner.
+#   DEPLOY_STATE_BACKUP_PASSPHRASE / DEPLOY_STATE_GDRIVE_* (inside DEPLOY_ENV or secrets)
+#               Required when state backup is enabled (default-on) so Stage 6b can seal,
+#               upload, download, and restore-drill the encrypted control-host state bundle.
 #
 # The workflow is intentionally manual-only. It runs `--fresh --force-fresh`, which
 # drops and recreates the target databases after taking the engine's pre-wipe dump.
@@ -44,6 +47,10 @@ on:
         default: 2
       rotate_certs:
         description: "Intentionally rotate the internal CA and all certificates. This invalidates existing client certificates; use only for recovery."
+        type: boolean
+        default: false
+      restore_state_from_gdrive:
+        description: "Restore internal PKI, known_hosts, and state from the latest Google Drive state backup bundle before running the deploy."
         type: boolean
         default: false
 
@@ -400,6 +407,31 @@ jobs:
               rm -f "${tmp}"
             fi
           done
+
+      - name: Restore control-host state from Google Drive (optional)
+        if: ${{ inputs.restore_state_from_gdrive }}
+        env:
+          PGCTL_BIN: ${{ github.workspace }}/backend-rs/target/release/pgctl
+        run: |
+          set -euo pipefail
+          "${PGCTL_BIN}" state restore --env deploy/deploy.env --from-gdrive --latest --out-dir deploy/.restored-state
+          if [ -d deploy/.restored-state/pki ]; then
+            mkdir -p deploy/pki
+            cp -a deploy/.restored-state/pki/. deploy/pki/
+            chmod 700 deploy/pki
+            if grep -q '^TLS_PKI_DIR=' deploy/deploy.env; then
+              sed -i 's|^TLS_PKI_DIR=.*|TLS_PKI_DIR=deploy/pki|' deploy/deploy.env
+            else
+              printf '\nTLS_PKI_DIR=deploy/pki\n' >> deploy/deploy.env
+            fi
+          fi
+          if [ -s deploy/.restored-state/known_hosts ]; then
+            mkdir -p deploy/.pgctl-state
+            cp deploy/.restored-state/known_hosts deploy/.pgctl-state/known_hosts
+            chmod 600 deploy/.pgctl-state/known_hosts
+          fi
+          rm -rf deploy/.restored-state
+          echo "Restored PKI and known_hosts from Google Drive state backup"
 
       - name: Fresh deploy
         env:

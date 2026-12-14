@@ -7,6 +7,8 @@ deploy/*/
 **/dist
 # local all-in-one deployment
 .local/
+**/dist-map/
+**/dist/
 **/*.Identifier
 # secrets, keys and local data (defense in depth; sub-folder ignores still apply)
 **/.env

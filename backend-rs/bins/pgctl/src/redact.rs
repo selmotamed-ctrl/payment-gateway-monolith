@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 /// Words that make a key name a secret (case insensitive), per the CLI contract.
-const SECRET_WORDS: &[&str] = &["KEY", "SECRET", "PASSWORD", "TOKEN"];
+const SECRET_WORDS: &[&str] = &["KEY", "SECRET", "PASSWORD", "TOKEN", "PASSPHRASE"];
 
 /// Suffixes that describe *where* or *which* thing, not a secret value, so operators still see
 /// them (`SSH_KEY_PATH`, `KMS_MASTER_KEY_ID`, `BACKUP_ENCRYPTION_KEY_DIR`).

@@ -1020,7 +1020,7 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 
 <a id="platformruntime"></a>
 
-> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `campaign-v2-r1-2026-12-07`
+> **Part ID:** `platform.runtime` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `local-engine-fixes-2026-12-14`
 
 # Runtime and Configuration
 
@@ -1215,6 +1215,8 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 - `APP_RELEASE`/`APP_COMMIT` are injected into every core/edge/Fake Rails environment; `/health` exposes them and the deploy verification requires the expected release.
 - `pgctl` service units add `PGCTL_LISTEN_REUSE_PORT` and `PGCTL_READINESS_PORT` during a zero-downtime handoff; `METRICS_BIND` is rendered from the plan.
 - The admin portal reads `window.__PG_RUNTIME_CONFIG__` from `admin-front/public/runtime-config.js` and falls back to its `VITE_*` build constants. The Rust deploy engine parses the admin visibility flags but does not render that file or inject `VITE_*`; a deployed portal therefore uses the committed runtime-config/build defaults (`showChecklists`/`showHelpPanels` true, no certificate verification URL unless the file is supplied).
+- `FIREWALL_ENABLED` (`network.firewall_enabled`, default true) gates the nftables stage. `pgctl up --skip-firewall` overrides it for one run; both are refused in production without `--i-know-what-i-am-doing`. The flag exists for hosts whose kernel has no `nf_conntrack_netlink` (the `ct state established,related` rule cannot be loaded) and for an externally managed firewall.
+- `SYNTHETIC_SEED_FINALIZE_EXISTING` (`seed.finalize_existing`, default false) is passed to `core-rs seed synthetic --finalize-existing`: when a previous run wrote the graph but not the completion marker, the seeder verifies the database invariants, removes orphan attempt groups and records the marker instead of generating a second history (which would fail the link foreign key).
 
 ### 3.12 Object-storage and backup daemon configuration
 
@@ -5570,7 +5572,7 @@ The scratch clusters use `--auth=trust` and listen only on loopback; the forced 
 
 <a id="coreseeder"></a>
 
-> **Part ID:** `core.seeder` · **Status:** `implemented` · **Last verified:** 2026-12-02 · **Verified against:** `final-audit-2026-12-02`
+> **Part ID:** `core.seeder` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `local-engine-fixes-2026-12-14`
 
 # Synthetic Seeder
 
@@ -5647,7 +5649,7 @@ The gate does not inspect `DATABASE_URL`, the database host name or the presence
 | STANDARD | 250 | 65,000 | 120,000 | 95,000 | 2,900 | 900 | 3.5 |
 | STRESS | 1,200 | 280,000 | 500,000 | 400,000 | 11,500 | 4,000 | 4.0 |
 
-Every volume field drives generation directly. `yearsSpan` is used by the timeline; the value must be a number in (0, 10]. `--dry-run` validates the options, schema version, marker and safety layers 1–4 and writes nothing. `--reset-marker` deletes only the completed-run marker before the skip check (never generated rows). `--plaintext` stores derived sensitive columns in clear text for a lab without a Vault key; it is refused when `NODE_ENV=production` and the safety gate still applies. Per-volume flags (`--merchants`, `--attempts`, …) are a Rust lab addition; any explicit flag makes the whole volume table explicit.
+Every volume field drives generation directly. `yearsSpan` is used by the timeline; the value must be a number in (0, 10]. `--dry-run` validates the options, schema version, marker and safety layers 1–4 and writes nothing. `--reset-marker` deletes only the completed-run marker before the skip check (never generated rows). `--finalize-existing` verifies a history that was written by an interrupted run but never marked complete: it removes orphan attempt groups (a group with no attempt is never valid), checks the database ledger/referential invariants and records the marker with the database counts instead of generating a second history. `--plaintext` stores derived sensitive columns in clear text for a lab without a Vault key; it is refused when `NODE_ENV=production` and the safety gate still applies. Per-volume flags (`--merchants`, `--attempts`, …) are a Rust lab addition; any explicit flag makes the whole volume table explicit.
 
 ### 3.3 Context and ID factory
 
@@ -5714,7 +5716,7 @@ Each model is written in 250-row `INSERT … VALUES` chunks with `ON CONFLICT DO
 
 The credential reference set is filtered by the target database plane: `load_references` reads `system_execution_plane.plane` and selects only `credential_sets.env = plane`. Without that filter `pick_route` could choose an 8% SANDBOX credential while seeding the LIVE database and the attempt insert would trip `SANDBOX_FENCE_VIOLATION`.
 
-The writer is not a transaction. A failure partway through leaves the previous chunks committed; re-running with the same seed key is not automatic because the completed-run marker is written only at the end. A failed run can be retried, but duplicate ids are skipped and a partial dataset may remain. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
+The writer is not a transaction. A failure partway through leaves the previous chunks committed; the completed-run marker is written only at the end. Re-running the generator on such a database is **not safe**: the id sequence shifts with the wall clock, the new links collide on their unique key while their child attempt groups reference the new ids, and the run fails `attempt_groups_link_id_fkey` (observed 2026-12-14). The seeder now detects rows carrying its deterministic id prefix and refuses a second history unless `--finalize-existing` is set; that path removes orphan attempt groups, verifies the ledger/referential invariants and records the marker from the database counts. A genuinely partial graph still needs a database reset. The `journal_lines` step is the only all-in-one transaction (see the deferred balance trigger above); a custom writer must preserve that property.
 
 **The system drafting principal.** The running core creates the non-human maker `system-drafter@payment-gateway.internal` (`ensureSystemAutomationUser`) as soon as a worker drafts a chargeback, report or ledger alert, and PostgreSQL assigns its UUID. The seeder MUST reuse that id: `runSyntheticSeeder` calls `ensureSystemAutomationUser` before `createContext` (so `loadReferences` sees the row) and `g01_admin` takes the id from the references instead of the id factory. Generating a second id for the same unique e-mail made the `users` chunk skip the row and left approvals violating `approval_requests_maker_user_id_fkey` (found 2026-11-27 on a fresh deploy whose workers booted before step 12). The constants live in `pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL` and `pg_workers::cases`, so DB-free generator tests do not import the env-bound governance module.
 
@@ -5761,7 +5763,7 @@ Unlike the base generators, this enrichment uses the real Vault and object-stora
 - key `synthetic.seed.completed:<seedKey>`;
 - value includes seed key, namespace, profile, years span, completion time and optional attempt/journal/drift counts.
 
-`runSyntheticSeeder` checks `find_completed_seed_run` before the safety gate. A completed key is skipped with a message. `find_other_completed_seed_run` also skips, with an explanatory message, when a completed run exists under a *different* key in the same namespace: generated rows carry key-independent unique values (e-mails), so a second history cannot be layered. Keep the existing key or reset the database to reseed. A failed or interrupted run never writes the marker. `record_completed_seed_run` upserts version 1.
+`runSyntheticSeeder` checks `find_completed_seed_run` before the safety gate. A completed key is skipped with a message. `find_other_completed_seed_run` also skips, with an explanatory message, when a completed run exists under a *different* key in the same namespace: generated rows carry key-independent unique values (e-mails), so a second history cannot be layered. Keep the existing key or reset the database to reseed. A failed or interrupted run never writes the marker; a retry detects the existing rows and either refuses (default) or runs the `--finalize-existing` recovery path (orphan-group cleanup, database invariants, marker from DB counts). `record_completed_seed_run` upserts version 1.
 
 ### 3.12 Post-seed audit
 
@@ -5863,7 +5865,7 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 - Choose `COMPACT` for a laptop, `STANDARD` for a shared test host and `STRESS` only with enough disk, memory and time. The deploy step allows up to one hour.
 - Use a new `SYNTHETIC_SEED_KEY` for every intentionally distinct history. Reusing a key is a no-op; changing the key does not clean the previous synthetic rows.
 - Run `core-rs seed synthetic` (or the deploy). Watch the phase timings and the final audit line. A nonzero drift, unbalanced entries, succeeded-without-ledger count or slot violation aborts before the completion marker.
-- If Fake Rails sync fails after the database write, fix the emulator and rerun with the same key. The marker is absent, so the seeder retries; existing ids are skipped.
+- If Fake Rails sync or the object-storage enrichment fails after the database write, fix the dependency and rerun with `--finalize-existing` (or set `SYNTHETIC_SEED_FINALIZE_EXISTING=true` in the deployment document). The graph is already written; the seeder verifies it, removes any orphan attempt groups left by a retry, and records the marker. Without that flag it refuses to layer a second history.
 - To rebuild cleanly, recreate the database and rerun the baseline seed, the Fake Rails bridge and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
 - Do not run the seeder against a production database or a non-Fake-Rails gateway set.
 - To give the Sandbox plane a copy of operator-customised reference data, use `pgctl sandbox sync` (Live → Sandbox, audited and plane-fenced). The seeder is for synthetic operational history, not for copying live reference configuration.
@@ -5881,7 +5883,7 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 - Vault/object-storage KYB and reconciliation-statement enrichment.
 - Completed-run registry in `platform_settings`.
 - In-memory and post-seed invariant audits.
-- CLI with dry-run, reset-marker, plaintext, skip-sync and lab volume overrides.
+- CLI with dry-run, reset-marker, finalize-existing, plaintext, skip-sync and lab volume overrides.
 - Deploy config import (profile/key/span flags) and safety validation.
 - Live COMPACT and STANDARD runs (STANDARD: 1.4M rows, 119k attempts, 535k journal lines, drift 0).
 
@@ -8081,7 +8083,7 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 <a id="admin-uisystem"></a>
 
-> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-12 · **Verified against:** `access-roles-direct-authorities-2026-12-10`
+> **Part ID:** `admin-ui.system` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `landing-performance-2026-12-14`
 
 # Admin UI System
 
@@ -8104,7 +8106,7 @@ It does not own page business logic, route authority decisions, table data contr
 
 `packages/ui` (`@pg/ui`) is a 100% Vue 3.6 Vapor TSX package. It is consumed through the `@pg/ui` Vite alias and matching `tsconfig` paths in all four portals, so every portal compiles the same source with `vueJsx({ vapor: true })`; there is no duplicate build artifact and no compatibility shim.
 
-`PgProvider` supplies `PgUiConfig` (API client, error extractor, XLSX exporter, confirm dialog, router resolve/navigate, clipboard, admin contextual-help button) and mounts the single `PgToaster`. It wraps vael-ui's `ConfigProvider` only for the checkbox/switch/radio/file controls that remain vael-based; page code never imports vael-ui.
+`PgProvider` supplies `PgUiConfig` (API client, error extractor, XLSX exporter, confirm dialog, router resolve/navigate, clipboard, admin contextual-help button) and mounts the single `PgToaster`. The XLSX exporter dynamically imports `@/utils/xlsx` inside `exportXlsx`, so `exceljs`/`xlsx`/`file-saver` stay out of the initial portal chunk and load only on an export click (2026-12-14; the same fix is in merchant-front). It wraps vael-ui's `ConfigProvider` only for the checkbox/switch/radio/file controls that remain vael-based; page code never imports vael-ui.
 
 ### 2.2 Tokens and layout policy
 
@@ -9463,7 +9465,7 @@ Actions: Catalog Refresh/Open Studio/Headers & Footers, row copy/download/open, 
 
 <a id="merchant-uiportal"></a>
 
-> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-08 · **Verified against:** `system-finalization-f1-f5+working-tree`
+> **Part ID:** `merchant-ui.portal` · **Status:** `partial` · **Last verified:** 2026-12-14 · **Verified against:** `landing-performance-2026-12-14`
 
 # Merchant Portal
 
@@ -9500,6 +9502,8 @@ It does not own `merchant-edge`, the external API or the guide content in detail
 ### 3.2 Public landing (`/`, `Landing`)
 
 `merchant-front/src/pages/public/landing/**` is the visitor-facing marketing page; authenticated users are redirected to the dashboard. Sections: sticky header (anchors, AR/EN, theme, Login/Get started), hero with a payment simulator (five client-action experiences, real statuses, an illustrative balanced clearing journal), money-flow track, product bento with fee preview, stats, a lazy developer section with a schema-accurate request, security posture, onboarding steps, FAQ and final CTA.
+
+**Performance (2026-12-14).** The landing was loading a 1.94 MB main JS chunk because `src/uiConfig.tsx` statically imported the shared XLSX pipeline (`exceljs` + `xlsx` + `file-saver`), even though the public page never exports. The exporter is now dynamically imported inside `exportXlsx`; the initial main chunk is **579 KB raw / 196 KB gzip** and the XLSX library is a lazy **1.3 MB** chunk loaded only on an export click. The portal-only confirm/details dialogs (and their field/date dependencies) moved from `App.tsx` to `layouts/default.tsx`, so the public landing/auth chunks do not download them either. The hero's three aurora blobs and every section glow used `filter: blur(26–76px)` over radial gradients that were already soft; those filters promoted large layers and held the page at ~15 FPS on a software/low-end compositor. The filters and all `backdrop-filter` declarations were replaced by the existing translucent surfaces, restoring **60 FPS** idle and scroll in the headless Chrome guard (97 frames / 1.6 s, zero frames over 50 ms). Nginx now gzips JS/CSS/JSON/SVG/wasm through the deploy plan (SSE excluded); the initial live transfer drops from ~2.5 MB uncompressed to ~290 KB gzip JS/CSS plus ~100 KB WOFF2 fonts. The landing’s mono token uses the system monospace stack instead of four JetBrains Mono weights, and the portal-only dialogs load with the protected layout. Cold slow-4G + 4× CPU measured LCP 3.34 s (4.00 s before), with 60 FPS idle/scroll in every run. `tests/unit/landing-performance.test.ts` guards the lazy import and the absence of full-viewport blur/backdrop filters.
 
 Rules:
 
@@ -11595,7 +11599,7 @@ cargo run -p pgctl -- provision plan --file pgctl.toml --target nginx
 
 <a id="deploytopology"></a>
 
-> **Part ID:** `deploy.topology` · **Status:** `implemented` · **Last verified:** 2026-12-04 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.topology` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
 
 # Deploy Topology and Configuration
 
@@ -11880,6 +11884,7 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-03 (v3): unified schema and `.env`-first workflow (`pgctl --env <PATH>`, `pgctl env init`, `storage_model`, `secrets_registry`, IPv6/DNS `parse_node_list`, unified `pgctl.toml` `[storage.*]` validation, and remote `/etc/pg/<service>/config.env` rendering via `pg_deploy_plan::service_env`).
 - 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth + tracks, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
 - 2026-12-04 (deploy-engine hardening): `config_load::load_from_env` resolves default PKI directories without explicit `TLS_PKI_DIR` across sibling `<env_dir>/pki`, writable existing `/etc/pg/pki`, or `<state_root>/pki`; `config_load::resolve_sudo_password` resolves secret-backed `host.sudo_password` consistently across `orchestrate`, `commands_verify`, `commands_ops`, `commands_firewall`, and `deploy_remote`; `core-rs admin dev-users` binds `DEV_USERS_ALLOW_PRODUCTION`.
+- 2026-12-14 (`D-22` control-host state backup & production secret ban): added `[state_backup]` / `[state_backup.gdrive]` (`DEPLOY_STATE_BACKUP_*`, `DEPLOY_STATE_GDRIVE_*`, default `enabled = true` in all environments including development), `SecretId` entries for `DeployStateBackupPassphrase` and Google Drive Service Account / OAuth 2.0 secrets, passphrase entropy and `AIza...` public API key rejection, and hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production (`PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS`, `PRODUCTION_DATA_KEY_REQUIRED`).
 
 ---
 
@@ -12600,7 +12605,7 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 
 <a id="deploypipeline"></a>
 
-> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-10 · **Verified against:** `quick-mode-and-fast-deploy-engine-2026-12-10`
+> **Part ID:** `deploy.pipeline` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `landing-performance-and-gzip-2026-12-14`
 
 # Deployment Pipeline
 
@@ -12723,7 +12728,7 @@ What changes versus the regular 16-stage run:
 | Launcher | rebuilds `pgctl --release` every run | skips the rebuild when `target/release/pgctl` is newer than every control-plane source (`PGCTL_REBUILD_CLI=1` forces it) |
 | Preflight | full P0–P3 SSH telemetry/port scan | cached telemetry (24 h) plus one pooled SSH probe per host covering connectivity, remote state and the CA fingerprint; the CA identity guard always runs |
 | Rust build | all enabled release binaries | changed binaries only (`git diff <last-fast-sha>..HEAD` + `git status --porcelain -uall`, reverse workspace dependencies via `cargo metadata`), `[profile.fast-deploy]` under `target/fast-deploy/`, incremental, no LTO/strip |
-| Portals | sequential minified `bun run build` (`vue-tsc`) | changed portals only in parallel `bun run build:fast` (unminified Vite); mode-keyed build cache (`<dir>.fast.sha256` vs `<dir>.release.sha256`); optional overlap with the Rust build when `PGCTL_BUILD_CONCURRENT=1` and memory allows |
+| Portals | sequential minified `bun run build` (`vue-tsc`) | changed portals only in parallel `bun run build:fast` (unminified Vite); mode-keyed build cache (`<dir>.fast.sha256` vs `<dir>.release.sha256`); uploaded to `<remote_dir>/releases/<release>/<portal>-front/dist` with the `current` symlink exactly like the regular pipeline; optional overlap with the Rust build when `PGCTL_BUILD_CONCURRENT=1` and memory allows |
 | PKI | `pki init`/`pki issue` check | skipped when the CA and every inventory leaf are valid for more than 7 days |
 | Release package | all binaries + SBOM in one `zstd -19` archive | bypassed; hard-link unchanged binaries with `cp -aln` and stream only changed `zstd -1 -T0` files through the chunked, SHA-256-verified uploader |
 | Infra/storage/firewall/nginx | always converged | skipped when the serialized config + deployment-source hash matches `.pgctl-state/<name>/infra.sha256` (force with `--fast-include-infra` or an explicit `--only`) |
@@ -12744,6 +12749,7 @@ Auto-scope details:
 - `backend-rs/db/**` marks migrations dirty and selects `core-rs`;
 - `backend-rs/crates/pg-deploy-plan`, `pg-deploy-config` and `backend-rs/bins/pgctl/**` re-converge infrastructure (units/nginx/storage) and refresh every enabled portal because they render deploy-time artifacts;
 - `packages/ui/**` or a root `bun.lock`/`package.json` rebuilds every enabled portal;
+- fast auto-scope records portal **directory** names (`admin-front`, ...); `pgctl` normalizes them to the upload keys (`admin`, `merchant`, `checkout`, `fake-rails`) before packaging and uploading. The fast unpack writes `<remote_dir>/releases/<release>/<portal>-front/dist`, flips `current` to the release directory and prunes via a quoted releases path with the wildcard outside the quotes. Before this fix the name mismatch silently skipped the upload and the path mismatch served nothing (404) after a manual static root was removed (fixed 2026-12-14);
 - `uat-studio/**` rebuilds UAT only when UAT is enabled;
 - `deploy/**`, `pgctl.toml` or a root `.env` marks the infrastructure hash dirty;
 - an explicit `--only` disables auto-scoping; `--no-auto-scope` forces every enabled role.
@@ -12875,7 +12881,7 @@ The update path is backed by the daemon, not a second logical dump: it POSTs `/v
 | `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
 | `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
 
-Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
+Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it. `SYNTHETIC_SEED_FINALIZE_EXISTING=true` (or `core-rs seed synthetic --finalize-existing`) verifies a graph written by an interrupted seed, removes orphan attempt groups and records the completed-run marker instead of layering a second history; see `core.seeder` §3.7/§3.11. The `up` synthetic-seed stage resolves `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING` and the core service's object-storage mTLS client files explicitly (the service env map deliberately drops `%d/` paths), and a requested synthetic seed that fails now fails the deploy instead of being reported as a warning.
 
 ### 3.7 Sandbox sync
 
@@ -12958,6 +12964,7 @@ Both are manual; CI runs the unit and plan tests, not the machines.
 | `--fast` | Fast development deploy (`[profile.fast-deploy]`, changed-target auto-scope, delta upload, parallel restart, smoke verify). Refused on production and with `--fresh`/`--force-fresh`/`--rotate-certs`/`--mode fresh`; requires a bootstrapped host. |
 | `--no-auto-scope` | With `--fast`: build/deploy all enabled tiers instead of the changed-target scope. |
 | `--fast-include-infra` | With `--fast`: still run bootstrap/firewall/storage/aux/nginx convergence. |
+| `--skip-firewall` | Skip the nftables stage (host kernel without `nf_conntrack_netlink`, or an externally managed firewall). `FIREWALL_ENABLED=false` in the document selects the same behaviour without a CLI flag; production still requires `--i-know-what-i-am-doing`. |
 | `--with-seed` | With `--fast`: run the idempotent base/admin/dev/Fake Rails/sandbox seeding. |
 | `--fast-build` / `PGCTL_BUILD_FAST=1` | Legacy thin-LTO release build (unchanged; distinct from `--fast`). |
 
@@ -13111,13 +13118,15 @@ Covered: release build determinism, manifest/checksum validation, sidecar loadin
 - 2026-12-05: **manual GitHub Actions fresh deploy.** Added `.github/workflows/fresh.yml` (`Fresh deploy`, `workflow_dispatch` only): it writes `deploy/deploy.env` from the `DEPLOY_ENV` secret and `~/.ssh/deploy_key` from the `SSH_KEY` secret (both 0600, CRLF/BOM stripped, key validated with `ssh-keygen -y`), installs Rust 1.100.1, Bun 1.4.5 and `zstd`, caches Bun installs, installs the frozen lockfiles for `packages/ui`, the four portals and `uat-studio`, and runs `./deploy/deploy.sh deploy/deploy.env --fresh --force-fresh --accept-new-host-keys --yes --skip-build` with prebuilt binaries. Optional `skip_preflight` / `skip_watch` inputs map to the corresponding `pgctl up` flags; a `fresh-deploy` concurrency group serialises destructive runs; an `if: always()` step removes the SSH key, env file, state store and host pins; secrets are never echoed. The production `--i-know-what-i-am-doing` guard is unchanged.
 - 2026-12-05: **first fully successful hosted fresh run.** Run `47543618338` on `76f03d58` finished 14/14 in 1671 s. The stack had 14,885 synthetic attempts, all Live/Sandbox cores/edges/Fake Rails healthy, public admin/merchant/checkout 200, admin login 200, and the backup overview healthy with a full 43.6 MB backup PASSED (local repository + shared object vault). The run exposed and fixed four generated-config defects: PgBouncer needs plaintext credentials for the PostgreSQL SCRAM handshake; the pooled owner rule must be `verify-ca` like the app rule; the Redis ACL verification must read the ACL file instead of `ACL LIST`; and the co-located backup daemon needs loopback PostgreSQL plus `pg_hba` replication lines for its local WAL stream.
 - 2026-12-10: **role/authority release deployment hardening.** Verified `v0.1.0-21ce9a0e-dirty` to the single-host test server with `--update --rotate-certs` after preserving the generated DB/KMS/Redis/KEK/backup secrets from the target and rotating the explicit app credentials plus the internal CA/leaves. Fixed two generated-script defects exposed by the run: `redis_apply_script` now restarts Redis before the TLS `CONFIG SET` and wraps every `redis-cli` probe in `timeout` (the old order hung against the previous leaf during `--rotate-certs`), and `release::build` makes the staging tree traversable (`0755` directories, world-readable files) before creating the archive (extracted releases were `0754`, causing `203/EXEC` for `pg-object-storage-daemon` and other service users). Result: 16/16 fleet verify, all four portals 200, admin/UAT/Fake Rails old passwords 401 and new passwords 200, catalog 54 authorities/10 groups, 7 system roles, reverse lookup 200.
-- 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`. Without them the core refused the seeded Fake Rails base URLs (`Only HTTPS URLs are allowed`), all routes stayed `OPEN_BREAKER` and the checkout had no visible rails even though Fake Rails itself was healthy. Together with the Fake Rails `GET /rails/<gateway>` 200 probe and the executor's `allowed_hosts: None` Fake Rails scoping, this restored the live checkout to 9 visible rails and a successful end-to-end payment. A `service_env` unit test covers the HTTP test case and the host list.
+- 2026-12-06: **Fake Rails egress and route recovery.** `service_env` now renders `FAKE_RAILS_ALLOWED_HOSTS` on every core service from `fake_rails.allowed_hosts` (falling back to the public base URL host) and, when that base URL is plain HTTP and the core is a test server / the deployment is non-production / `allow_in_production` is set, `FAKE_RAILS_ALLOW_IN_SECURE_HTTP=true` -> `FAKE_RAILS_ALLOW_INSECURE_HTTP=true`.
+- 2026-12-14 (portal transfer compression): the generated admin-LAN, merchant-public, checkout-public, LAN-portal and Fake Rails vhosts now render `gzip on`, `gzip_vary`, `gzip_proxied any`, level 5 and explicit JS/JSON/SVG/CSS/WASM/XML types. `text/event-stream` is deliberately absent so SSE stays unbuffered and uncompressed. Before this the merchant landing transferred 1.94 MB of JS and 510 KB of CSS uncompressed; the initial merchant set now transfers roughly 290 KB gzip JS/CSS plus 100 KB WOFF2 (cold slow-4G + 4× CPU LCP 3.34 s). `nginx::tests::content_vhosts_compress_assets_and_never_compress_sse` covers all content vhosts.
+- 2026-12-14 (`D-22` mandatory control-host state backup, Google Drive mirror, pre-deploy restore drills & agent anti-bypass lock): added `pgctl/src/state_backup/` (`bundle.rs` deterministic `.tar.zst` + `age::scrypt`, `gdrive.rs` dual Service Account RS256 / OAuth 2.0 Drive API v3 client, `gdrive_auth.rs` PKCE loopback auth, `drill.rs` 8-point scratch restore drill, `server_drill.rs` live `backup-daemon-rs` pre-deploy drill), `pgctl state {gdrive-auth,backup,drill,list,restore}`, Stage 6b (control-host bundle upload + Drive download + 8-point drill; `--fast` reuses `<24h` verified receipt on unchanged fingerprint) and Stage 6c (pre-deploy `backup-daemon-rs` full backup + scratch drill on `update`), hard production refusals for `--skip-state-backup`, `DEPLOY_STATE_BACKUP_ENABLED=false`, `--skip-pre-deploy-drill`, and `AUTO_GENERATE_MISSING_SECRETS=true`, plus `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN` in `agent_guard.rs` and `.github/workflows/fresh.yml` `restore_state_from_gdrive`.
 
 ---
 
 <a id="deploystorage"></a>
 
-> **Part ID:** `deploy.storage` · **Status:** `implemented` · **Last verified:** 2026-12-06 · **Verified against:** `rust-deploy-engine-pgctl-v3+working-tree`
+> **Part ID:** `deploy.storage` · **Status:** `implemented` · **Last verified:** 2026-12-14 · **Verified against:** `local-engine-fixes-2026-12-14`
 
 # Storage Provisioners
 
@@ -13180,7 +13189,7 @@ Each step is one of `WriteFile`, `RunScript`, `Sql`, `Packages`, `Verify` or `Sy
 
 **Install and cluster layout.** Packages: `postgresql-18`, `postgresql-client-18`, `postgresql-contrib-18` (Arch: `postgresql`, `liburing`). `database.pg_version` must be 18. Cluster naming follows the old rule: 5432 is `main`; a replica gets `replica_<host>`; the audit and log tiers get `audit`/`log`; any other port gets its own named cluster with its own data directory, config directory, HBA and `postgresql@18-<cluster>` unit.
 
-**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression`, `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, `max_wal_size = 16GB`, `min_wal_size = 2GB`, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`. `PG_RAM_GB` is propagated into the provisioner's `ram_gb` even when the plan also derives a co-location share: `PG_RAM_GB=4` renders the 1 GiB/3 GiB profile (25%/75%), while omitting it keeps the telemetry-derived share. The 2026-12-08 fix closed the previous fall-through to the 32 GB reference profile on small hosts.
+**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression`, `summarize_wal = on` (required by pg-native delta backups; also rendered in the Patroni `postgresql` parameters), `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, `max_wal_size = 16GB`, `min_wal_size = 2GB`, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`. `PG_RAM_GB` is propagated into the provisioner's `ram_gb` even when the plan also derives a co-location share: `PG_RAM_GB=4` renders the 1 GiB/3 GiB profile (25%/75%), while omitting it keeps the telemetry-derived share. The 2026-12-08 fix closed the previous fall-through to the 32 GB reference profile on small hosts.
 
 **TLS and HBA.** `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster>/tls/{server.crt,server.key}`, `ssl_ca_file = ca.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`, `password_encryption = 'scram-sha-256'`. `pg_hba.conf` is `hostssl`-only (loopback and every allowed source) with `clientcert=verify-full` for the owner/app rules on direct deployments (default; `verify-ca`/`off` explicit) and `scram-sha-256`; when PgBouncer fronts PostgreSQL its single server certificate cannot match every pooled role (the owner included, because migrations use the session alias), so both rules degrade to `verify-ca` and the planner warns. Plain `host` lines do not exist. The leaf/key/CA/CRL must exist under the cluster TLS directory before the cluster starts; a missing file is a blocking finding.
 
@@ -14207,7 +14216,7 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 
 <a id="deployengine-audit"></a>
 
-> **Part ID:** `deploy.engine-audit` · **Status:** `partial` · **Last verified:** 2026-12-10 · **Verified against:** `quick-mode-and-fast-deploy-engine-2026-12-10`
+> **Part ID:** `deploy.engine-audit` · **Status:** `partial` · **Last verified:** 2026-12-14 · **Verified against:** `quick-mode-and-fast-deploy-engine-2026-12-10`
 
 # Deployment Engine Audit and Optimization
 
@@ -14394,6 +14403,15 @@ Remaining:
 - Structured stage/timing output with a machine-readable run summary.
 - Capture the failing step's stdout/stderr and the exact remote path/command in the error.
 - Keep a redacted deploy transcript per run for post-mortems.
+
+### Phase 6 — mandatory control-host state backup & pre-deploy restore drills (`D-22`)
+
+Implemented on 2026-12-14 per `design/03-deployment/deployment_env_backup_and_restore_drill_plan.md`:
+
+- Default-on `[state_backup]` (`DEPLOY_STATE_BACKUP_ENABLED=true`) across development, test, staging, and production, with non-bypassable enforcement and a multi-layer hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production.
+- Identical `age::scrypt` passphrase-encrypted `.tar.zst.age` bundle written locally (`0600`) and mirrored to Google Drive API v3 (supporting both Service Account JSON and OAuth 2.0 refresh tokens via `pgctl state gdrive-auth`).
+- Mandatory Stage 6b Google Drive round-trip download + 8-point scratch restore drill (verifying manifest hashes, `AgeStore`, critical data keys, and `pgctl pki verify`) and Stage 6c pre-deploy `backup-daemon-rs` full backup + scratch restore drill before remote host mutations, plus `pgctl state` disaster-recovery CLI and 24 h receipt reuse for `pgctl up --fast`.
+- Dual-layer anti-bypass missing-input contract ("Ask, Never Over-Pass"): `pgctl` emits `[INPUT_REQUIRED]` + `ACTION_FOR_AGENT: STOP IMMEDIATELY` on missing sudo passwords, Google Drive credentials, passphrases, SSH keys, or PKI CAs and refuses `--skip-*` / `--rotate-certs` / `--allow-migration-without-backup` inside AI agent sessions (`AGENT_BYPASS_FORBIDDEN`), paired with strict `AGENTS.md` and `.opencode/**` rules.
 
 ## 6. Performance targets
 
@@ -16566,7 +16584,7 @@ Voucher half: none. Acceptance requires the voucher module, routes, UI, schema, 
 
 <a id="futuredeferred"></a>
 
-> **Part ID:** `future.deferred` · **Status:** `deferred` · **Last verified:** 2026-12-12 · **Verified against:** `2d3be466 (D-21 visual baseline; D-01–D-20 retain the F1–F5 review)`
+> **Part ID:** `future.deferred` · **Status:** `deferred` · **Last verified:** 2026-12-14 · **Verified against:** `2d3be466 + deployment_env_backup_and_restore_drill_plan (D-22)`
 
 # Deferred and Partial Features
 
@@ -16610,6 +16628,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-19 | Merchant/checkout IDOR and schema fuzz | `partial` | Checkout zero-trust matrix, merchant security/sandbox forwarding, admin strict schemas and authority tests | Add explicit cross-tenant IDOR and Zod/JSON-schema fuzz matrices if new surfaces appear |
 | D-20 | Backup/audit retention | `implemented (targeted)` | `RetentionWorker` (ledger excluded), audit shipper retention, object GC/trash retention and backup retention policies | Define a single retention matrix per data class and test purge dry-runs |
 | D-21 | Dark-first portal comfort | `deferred` | At 1440 × 900 the first mocked Admin Users row starts at y=1173. The proposed view fits six full rows. | Follow `design/06-ui/dark_first_portal_comfort_plan.md` §6: verify first-viewport tasks, contrast, EN/AR, light/dark, guarded actions and sustained-use comfort. |
+| D-22 | Mandatory control-host deployment state backup, Google Drive mirror & pre-deploy restore drill | `implemented` | `pg-deploy-config` + `pgctl state_backup` + `agent_guard` + `orchestrate` Stage 6b/6c + `AGENTS.md`/`.opencode/**` + `.github/workflows/fresh.yml` + Guide/UAT docs | Default-on `[state_backup]` (`age::scrypt` `.tar.zst.age` local + Google Drive API v3 Service Account/OAuth 2.0), Stage 6b round-trip Drive drill + Stage 6c `backup-daemon-rs` scratch drill, hard production ban on `AUTO_GENERATE_MISSING_SECRETS=true`, `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN`, `--fast` 24h receipt reuse, and `pgctl state` CLI. |
 
 ## 4. Detail on the material gaps
 
@@ -16649,6 +16668,7 @@ The seeder covers a documented subset with safety gates and a post-seed audit. A
 | D-15 | `backend-rs/bins/core-rs/src/synthetic_seed/**` |
 | D-16/D-17/D-19 | `backend-rs/crates/**/tests`, `tests/**`, edge suites |
 | D-21 | `packages/ui/src`, `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front` |
+| D-22 | `backend-rs/crates/pg-deploy-config/src/**`, `backend-rs/bins/pgctl/src/**`, `deploy/deploy.env.example`, `.github/workflows/fresh.yml` |
 
 ## 6. Operational usage
 
@@ -16672,7 +16692,7 @@ cargo test -p pg-ledger
 
 ### Implemented (with targeted scope)
 
-D-02, D-04, D-05, D-06, D-08, D-12, D-13, D-14, D-20.
+D-02, D-04, D-05, D-06, D-08, D-12, D-13, D-14, D-20, D-22.
 
 ### Partial
 
@@ -16736,6 +16756,7 @@ No test currently verifies a production restore, an hourly Redis policy, every F
 
 - 2026-11-03: initial deferred/partial register.
 - 2026-12-02: rewritten for the Rust tree; Google OIDC, keyset pagination, CQRS and storage TLS marked implemented; test-suite items marked historical; voucher and restore/scheduling gaps retained.
+- 2026-12-14: added D-22 referencing `design/03-deployment/deployment_env_backup_and_restore_drill_plan.md` (mandatory local + Google Drive passphrase-encrypted control-host state bundle, dual OAuth 2.0 Drive client, two-leg pre-deploy restore drill, default-on in development and non-bypassable in production).
 
 ---
 

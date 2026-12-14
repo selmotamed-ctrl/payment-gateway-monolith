@@ -5765,6 +5765,12 @@ A dedicated backup host has one more benefit: restore drills use that host's own
 * Copies are stored in up to **three tiers**: a **local repository** on the daemon host, an **S3 or MinIO bucket**, and an optional **off-site vault** reached over SSH or rclone.
 * The off-site vault **never deletes by default**, so an attacker who controls the daemon cannot erase the off-site history.
 
+### Control-host state backups and pre-deploy drills
+Database backups alone are not enough if the **control host** (the operator workstation or runner that holds `deploy.env`, the internal CA private keys in `pki/`, `known_hosts`, and `.pgctl-state/`) is lost. Without the KMS master key, object-storage KEK, backup encryption key, and internal CA, neither vault data nor database backups can be decrypted or verified.
+* **Encrypted control-host bundle**: By default in every environment (and non-bypassable in **production**), `pgctl up` seals `deploy.hydrated.env`, `pki/`, `known_hosts`, and `.pgctl-state/` into an `age`-encrypted `.tar.zst.age` bundle using `DEPLOY_STATE_BACKUP_PASSPHRASE`, stores it locally (`0600`), and mirrors it to Google Drive (via OAuth 2.0 `pgctl state gdrive-auth` or a Service Account).
+* **Two-leg pre-deploy restore drill**: Before mutating any target host, **Stage 6b** downloads the bundle from Google Drive, decrypts it in a scratch directory, and verifies `deploy.hydrated.env` and the internal PKI (`pgctl pki verify`). On `update` runs, **Stage 6c** triggers a live full backup + scratch restore drill on `backup-daemon-rs` before any service upgrade.
+* **No auto-generated secrets in production**: `AUTO_GENERATE_MISSING_SECRETS=true` is hard-banned in production so data keys can never be silently minted and lost. To rebuild a lost control host, run `pgctl state restore --env deploy.env --from-gdrive --latest`.
+
 :::warning A copy nobody has restored is only a hope
 A backup that has never been restored might be empty, corrupt or missing the newest data. That is why the weekly restore drill exists. Never assume backups work because the **Last backup** tile is green.
 :::
@@ -5894,6 +5900,9 @@ For the approval screen, read [[a:b04-03|the life of an approval request]]. Chec
 :::note What this screen does not do
 There is no **restore production** button. The screen takes backups and rehearses recovery in a scratch cluster. A real recovery is a deliberate, planned procedure carried out by the people who run the servers, using the same backup chain and WAL that the drill has proved. Rehearse it; do not improvise it.
 :::
+
+### Pre-deploy drills and control-host recovery CLI
+Before every production deployment, `pgctl up` automatically runs both the **control-host state backup & Google Drive restore drill** (Stage 6b) and a **live server full backup + scratch restore drill** on `update` runs (Stage 6c). Operators can also run `pgctl state backup`, `pgctl state drill`, `pgctl state list`, and `pgctl state restore --from-gdrive --latest` directly from the control host.
 @@end
 
 

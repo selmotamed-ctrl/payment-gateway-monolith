@@ -1386,6 +1386,7 @@ mod tests {
     #[test]
     fn observability_is_planned_only_when_enabled() {
         let mut config = single_host();
+        config.state_backup.enabled = false;
         let disabled = plan(&config);
         assert!(
             !disabled

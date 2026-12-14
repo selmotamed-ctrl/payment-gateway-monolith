@@ -79,6 +79,10 @@ pub struct SyntheticArgs {
     /// Delete the completed-run marker for the seed key, then run.
     #[arg(long)]
     pub reset_marker: bool,
+    /// Verify an interrupted existing history, remove orphan attempt groups and record its
+    /// completion marker instead of generating a second history.
+    #[arg(long)]
+    pub finalize_existing: bool,
     /// Skip the Fake Rails handshake (layer 5) and bulk sync.
     #[arg(long)]
     pub skip_fake_rails_sync: bool,
@@ -340,6 +344,7 @@ impl SyntheticArgs {
                 || env_bool(&lookup, "SYNTHETIC_SEED_PLAINTEXT")
                 || env_bool(&lookup, "SEED_PLAINTEXT_SECRETS"),
             reset_marker: self.reset_marker,
+            finalize_existing: self.finalize_existing,
         })
     }
 }

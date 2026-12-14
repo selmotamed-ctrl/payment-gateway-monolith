@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-12
+> Status: `implemented` · Last verified: 2026-12-14
 
 ## 1. Purpose and scope
 
@@ -27,7 +27,7 @@ It does not own page business logic, route authority decisions, table data contr
 
 `packages/ui` (`@pg/ui`) is a 100% Vue 3.6 Vapor TSX package. It is consumed through the `@pg/ui` Vite alias and matching `tsconfig` paths in all four portals, so every portal compiles the same source with `vueJsx({ vapor: true })`; there is no duplicate build artifact and no compatibility shim.
 
-`PgProvider` supplies `PgUiConfig` (API client, error extractor, XLSX exporter, confirm dialog, router resolve/navigate, clipboard, admin contextual-help button) and mounts the single `PgToaster`. It wraps vael-ui's `ConfigProvider` only for the checkbox/switch/radio/file controls that remain vael-based; page code never imports vael-ui.
+`PgProvider` supplies `PgUiConfig` (API client, error extractor, XLSX exporter, confirm dialog, router resolve/navigate, clipboard, admin contextual-help button) and mounts the single `PgToaster`. The XLSX exporter dynamically imports `@/utils/xlsx` inside `exportXlsx`, so `exceljs`/`xlsx`/`file-saver` stay out of the initial portal chunk and load only on an export click (2026-12-14; the same fix is in merchant-front). It wraps vael-ui's `ConfigProvider` only for the checkbox/switch/radio/file controls that remain vael-based; page code never imports vael-ui.
 
 ### 2.2 Tokens and layout policy
 

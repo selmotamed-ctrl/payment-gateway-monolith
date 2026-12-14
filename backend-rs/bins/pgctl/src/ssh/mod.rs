@@ -381,6 +381,10 @@ impl RemoteRunner {
             CommandSpec::new(
                 "sudo",
                 vec![
+                    // Force sudo to consume the password line from stdin even when a timestamp
+                    // is cached for this user/session. Without `-k`, a cached sudo skips reading
+                    // the password and the line is prepended to uploaded file content.
+                    "-k".to_owned(),
                     "-S".to_owned(),
                     "-p".to_owned(),
                     String::new(),

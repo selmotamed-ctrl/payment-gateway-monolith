@@ -57,7 +57,7 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
     expect(cat.acts.length).toBe(17);
     expect(cat.summary.totalActs).toBe(17);
     expect(cat.summary.totalSteps).toBe(ALL_STEPS.length);
-    expect(cat.summary.totalChecks).toBe(485);
+    expect(cat.summary.totalChecks).toBe(486);
     expect(cat.summary.totalEvolutionFeatures).toBe(EVOLUTION_COVERAGE.length);
     expect(cat.dataActions.length).toBe(DATA_LAB_ACTIONS.length);
     expect(cat.coverage.evolution.length).toBe(EVOLUTION_COVERAGE.length);

@@ -1754,6 +1754,9 @@ pub struct Network {
     pub core_back_urls: Vec<String>,
     /// Explicit edge -> sandbox core upstream list.
     pub sandbox_core_back_urls: Vec<String>,
+    /// Render and apply the pgctl nftables ruleset (`FIREWALL_ENABLED`). A kernel without
+    /// `nf_conntrack_netlink` rejects the `ct state` rule, so a local test host may disable it.
+    pub firewall_enabled: bool,
 }
 
 impl Default for Network {
@@ -1771,6 +1774,7 @@ impl Default for Network {
             ssh_allowlist: Vec::new(),
             core_back_urls: Vec::new(),
             sandbox_core_back_urls: Vec::new(),
+            firewall_enabled: true,
         }
     }
 }
@@ -1848,6 +1852,9 @@ pub struct Seed {
     pub run_synthetic: bool,
     /// Point the seeded gateways at Fake Rails (`SEED_FAKE_RAILS_BLUEPRINTS`).
     pub fake_rails_blueprints: bool,
+    /// Verify and mark an interrupted existing synthetic history instead of generating a second
+    /// one (`SYNTHETIC_SEED_FINALIZE_EXISTING`).
+    pub finalize_existing: bool,
     /// Synthetic history key (`SYNTHETIC_SEED_KEY`); a different key refuses to reseed a database.
     pub key: String,
     /// Years of synthetic history to generate (`SYNTHETIC_YEARS_SPAN`, 0.5..10); kept as text so the
@@ -1862,6 +1869,7 @@ impl Default for Seed {
             run_base: false,
             run_synthetic: false,
             fake_rails_blueprints: true,
+            finalize_existing: false,
             key: "libya-pg-2023-2026".to_owned(),
             years_span: "3.5".to_owned(),
         }
@@ -2178,6 +2186,9 @@ pub struct PgctlConfig {
     /// Automated Certbot issuance settings (`[certbot]`).
     #[serde(default)]
     pub certbot: crate::storage_model::CertbotConfig,
+    /// Control-host deployment state backup, Google Drive mirror & pre-deploy restore drill policy.
+    #[serde(default)]
+    pub state_backup: StateBackupConfig,
     /// Imported `deploy.env` keys that have no TOML home, persisted verbatim under `[extra]` so
     /// an import loses nothing. Never carries a secret value (the importer reports those names
     /// separately, and `pgctl config import --secrets-out` writes their values to a 0600 file).
@@ -2212,7 +2223,110 @@ impl Default for PgctlConfig {
             uat_studio: crate::storage_model::UatStudioConfig::default(),
             mail_sink: crate::storage_model::MailSinkConfig::default(),
             certbot: crate::storage_model::CertbotConfig::default(),
+            state_backup: StateBackupConfig::default(),
             extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// How `pgctl` authenticates to Google Drive API v3.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum GdriveAuthMode {
+    /// Infer from configured fields: Service Account if JSON path/secret is set, else OAuth refresh token.
+    #[default]
+    Auto,
+    /// Google Cloud Service Account JSON key (`RS256` JWT assertion exchange).
+    ServiceAccount,
+    /// OAuth 2.0 Client ID + Client Secret + Refresh Token (`pgctl state gdrive-auth`).
+    OauthRefreshToken,
+}
+
+impl GdriveAuthMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ServiceAccount => "service-account",
+            Self::OauthRefreshToken => "oauth-refresh-token",
+        }
+    }
+}
+
+/// `[state_backup.gdrive]`: mandatory off-device Google Drive mirror settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GdriveBackupConfig {
+    /// Credential flow (`auto`, `service-account`, `oauth-refresh-token`).
+    pub auth_mode: GdriveAuthMode,
+    /// Target Google Drive folder ID (Shared Drive folder or personal Drive folder).
+    pub folder_id: Option<String>,
+    /// Number of encrypted state bundles retained in Google Drive for this `deployment.name` (`0` = keep all).
+    pub retention_count: u32,
+    /// Path on the control host to a `0600` Google Cloud Service Account JSON file.
+    pub service_account_json_path: Option<String>,
+    /// `secret:<name>` reference holding inline Service Account JSON (useful for CI secrets).
+    pub service_account_json: Option<String>,
+    /// OAuth 2.0 Client ID (non-secret identifier).
+    pub oauth_client_id: Option<String>,
+    /// `secret:<name>` reference to the OAuth 2.0 Client Secret.
+    pub oauth_client_secret: Option<String>,
+    /// `secret:<name>` reference to the OAuth 2.0 Refresh Token.
+    pub oauth_refresh_token: Option<String>,
+    /// Non-production test seam overriding Google API/OAuth base URLs.
+    /// Hard-refused when `deployment.environment == Production`.
+    pub endpoint_override: Option<String>,
+}
+
+impl Default for GdriveBackupConfig {
+    fn default() -> Self {
+        Self {
+            auth_mode: GdriveAuthMode::Auto,
+            folder_id: None,
+            retention_count: 30,
+            service_account_json_path: None,
+            service_account_json: None,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            oauth_refresh_token: None,
+            endpoint_override: None,
+        }
+    }
+}
+
+/// `[state_backup]`: control-host deployment environment backup & pre-deploy restore drill policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct StateBackupConfig {
+    /// Enabled by default in ALL environments (`production`, `staging`, `development`, `test`).
+    /// Setting `false` is a validation error in `production`.
+    pub enabled: bool,
+    /// Local directory on the operator device receiving `<stem>.tar.zst.age` (`0600`) + `.receipt.json`.
+    /// Defaults (when `None`) to `<config_parent_dir>/.pgctl-backups/<deployment.name>`.
+    pub local_dir: Option<String>,
+    /// Number of encrypted bundles retained locally (minimum `1`, default `20`).
+    pub local_retention_count: u32,
+    /// `secret:<name>` reference to the memorable passphrase used with `age::scrypt`.
+    pub passphrase: Option<String>,
+    /// Require a passing live `backup-daemon-rs` backup + scratch restore drill before `update` deploys.
+    /// Defaults to `true`; setting `false` is a validation error in `production`.
+    pub require_server_drill_on_update: bool,
+    /// Maximum receipt age (hours) eligible for `--fast` reuse when control-host state hash is unchanged.
+    pub fast_reuse_max_age_hours: u32,
+    /// Google Drive off-device mirror configuration.
+    pub gdrive: GdriveBackupConfig,
+}
+
+impl Default for StateBackupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            local_dir: None,
+            local_retention_count: 20,
+            passphrase: None,
+            require_server_drill_on_update: true,
+            fast_reuse_max_age_hours: 24,
+            gdrive: GdriveBackupConfig::default(),
         }
     }
 }

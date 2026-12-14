@@ -4,7 +4,7 @@ title: Runtime and Configuration
 status: implemented
 confidence: high
 last_verified: 2026-12-14
-verified_against: campaign-v2-r1-2026-12-07
+verified_against: local-engine-fixes-2026-12-14
 code:
   - backend-rs/bins/core-rs/src/main.rs
   - backend-rs/bins/core-rs/src/config.rs
@@ -248,6 +248,8 @@ The deploy document models the historical admin UI flags (`show_checklists`, `sh
 - `APP_RELEASE`/`APP_COMMIT` are injected into every core/edge/Fake Rails environment; `/health` exposes them and the deploy verification requires the expected release.
 - `pgctl` service units add `PGCTL_LISTEN_REUSE_PORT` and `PGCTL_READINESS_PORT` during a zero-downtime handoff; `METRICS_BIND` is rendered from the plan.
 - The admin portal reads `window.__PG_RUNTIME_CONFIG__` from `admin-front/public/runtime-config.js` and falls back to its `VITE_*` build constants. The Rust deploy engine parses the admin visibility flags but does not render that file or inject `VITE_*`; a deployed portal therefore uses the committed runtime-config/build defaults (`showChecklists`/`showHelpPanels` true, no certificate verification URL unless the file is supplied).
+- `FIREWALL_ENABLED` (`network.firewall_enabled`, default true) gates the nftables stage. `pgctl up --skip-firewall` overrides it for one run; both are refused in production without `--i-know-what-i-am-doing`. The flag exists for hosts whose kernel has no `nf_conntrack_netlink` (the `ct state established,related` rule cannot be loaded) and for an externally managed firewall.
+- `SYNTHETIC_SEED_FINALIZE_EXISTING` (`seed.finalize_existing`, default false) is passed to `core-rs seed synthetic --finalize-existing`: when a previous run wrote the graph but not the completion marker, the seeder verifies the database invariants, removes orphan attempt groups and records the marker instead of generating a second history (which would fail the link foreign key).
 
 ### 3.12 Object-storage and backup daemon configuration
 

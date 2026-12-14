@@ -40,3 +40,12 @@ mimalloc = { workspace = true, optional = true }
 rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser = { workspace = true, features = ["verify"] }
 age.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+jsonwebtoken.workspace = true
+secrecy.workspace = true
+zeroize.workspace = true
+chrono.workspace = true
+hex.workspace = true
+url.workspace = true
+rand.workspace = true

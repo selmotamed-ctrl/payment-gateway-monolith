@@ -278,7 +278,7 @@ fn parse_bulk_limit(body: &Value) -> Result<i64, ApiError> {
         );
     }
     issues.finish()?;
-    Ok(limit.ok_or_else(ApiError::server_error)?)
+    limit.ok_or_else(ApiError::server_error)
 }
 
 /* ------------------------------------------------------------------------------ item builders */

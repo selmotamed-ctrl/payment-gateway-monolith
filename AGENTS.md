@@ -30,6 +30,16 @@ Full details: `.opencode/quick-mode.md`. Commands: `/quick`, `/full`.
 | `tests/` | Playwright/Vitest suites, including live-stack journeys. |
 | `project-design/` | Canonical design, status, tracker and generated appendices. |
 
+## Deployment Safety & Missing-Input Policy (STRICT — ZERO BYPASSES)
+
+1. **Never Bypass Missing Prerequisites:** When running or preparing a deployment (`deploy/deploy.sh`, `pgctl up`, `pgctl provision`, `pgctl deploy`) in **any** environment (`development`, `test`, `staging`, or `production`), if any required input or preflight check is missing or fails — including `DEPLOY_SUDO_PASSWORD` / `PGCTL_SUDO_PASSWORD`, Google Drive credentials or folder ID (`DEPLOY_STATE_GDRIVE_*`), `DEPLOY_STATE_BACKUP_PASSPHRASE`, `DEPLOY_SSH_KEY_PATH`, `known_hosts`, local `pki/` (`PKI_LOCAL_MISSING` / `PKI_TARGET_MISMATCH`), or any required secret/data key — **STOP immediately and ask the user to provide or configure it**.
+2. **Forbidden Workarounds ("Never Over-Pass"):** An agent must **never** work around a missing credential or failed safety gate by:
+   - editing `.env` or `pgctl.toml` to set `DEPLOY_STATE_BACKUP_ENABLED=false`, `DEPLOY_STATE_REQUIRE_SERVER_DRILL=false`, `FIREWALL_ENABLED=false`, or `AUTO_GENERATE_MISSING_SECRETS=true` (`AUTO_GENERATE_MISSING_SECRETS=true` is hard-forbidden in `production` at all times);
+   - passing `--skip-state-backup`, `--skip-pre-deploy-drill`, `--skip-preflight`, `--skip-firewall`, `--skip-verify`, `--allow-migration-without-backup`, `--rotate-certs`, `--accept-new-host-keys`, `--force-fresh`, or `--only=...` without the user's explicit prior instruction for that exact flag;
+   - inventing placeholder/random passphrases (`DEPLOY_STATE_BACKUP_PASSPHRASE`) or dummy secrets on the user's behalf.
+3. **Safe Credential Collection:** Prefer asking the user to write sensitive values directly into the untracked `0600` `.env` / `pgctl secrets set <NAME>` / `pgctl state gdrive-auth --env <path>` in their terminal (so secrets stay out of chat logs), or write user-supplied values only to the `0600` untracked `.env` without echoing them.
+4. **Recovering Missing/Corrupted PKI or State (`PKI_LOCAL_MISSING` / `PKI_TARGET_MISMATCH`):** Never suggest or pass `--rotate-certs` as a first response. Check whether a local or Google Drive state backup exists (`pgctl state list --env <path>`), and ask the user to confirm/provide `DEPLOY_STATE_BACKUP_PASSPHRASE` (if not already present) before running `pgctl state restore --from-gdrive --latest` (or `--bundle <path>`) to recover `deploy.hydrated.env`, `pki/`, `known_hosts`, and `.pgctl-state/<name>/` with `0600`/`0700` permissions. Only mention `--rotate-certs` if no valid state backup exists.
+
 ## Non-negotiable invariants
 
 - PostgreSQL 18 is the only runtime database (`sqlx` + `core-rs migrate`). Do not reintroduce MySQL/MariaDB.

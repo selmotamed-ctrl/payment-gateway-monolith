@@ -6,7 +6,7 @@ Generated from: `merchant-ui.portal`, `merchant-ui.guide`.
 
 ## Merchant Portal
 
-> Status: `partial` · Last verified: 2026-12-08
+> Status: `partial` · Last verified: 2026-12-14
 
 ## 1. Purpose and scope
 
@@ -41,6 +41,8 @@ It does not own `merchant-edge`, the external API or the guide content in detail
 ### 3.2 Public landing (`/`, `Landing`)
 
 `merchant-front/src/pages/public/landing/**` is the visitor-facing marketing page; authenticated users are redirected to the dashboard. Sections: sticky header (anchors, AR/EN, theme, Login/Get started), hero with a payment simulator (five client-action experiences, real statuses, an illustrative balanced clearing journal), money-flow track, product bento with fee preview, stats, a lazy developer section with a schema-accurate request, security posture, onboarding steps, FAQ and final CTA.
+
+**Performance (2026-12-14).** The landing was loading a 1.94 MB main JS chunk because `src/uiConfig.tsx` statically imported the shared XLSX pipeline (`exceljs` + `xlsx` + `file-saver`), even though the public page never exports. The exporter is now dynamically imported inside `exportXlsx`; the initial main chunk is **579 KB raw / 196 KB gzip** and the XLSX library is a lazy **1.3 MB** chunk loaded only on an export click. The portal-only confirm/details dialogs (and their field/date dependencies) moved from `App.tsx` to `layouts/default.tsx`, so the public landing/auth chunks do not download them either. The hero's three aurora blobs and every section glow used `filter: blur(26–76px)` over radial gradients that were already soft; those filters promoted large layers and held the page at ~15 FPS on a software/low-end compositor. The filters and all `backdrop-filter` declarations were replaced by the existing translucent surfaces, restoring **60 FPS** idle and scroll in the headless Chrome guard (97 frames / 1.6 s, zero frames over 50 ms). Nginx now gzips JS/CSS/JSON/SVG/wasm through the deploy plan (SSE excluded); the initial live transfer drops from ~2.5 MB uncompressed to ~290 KB gzip JS/CSS plus ~100 KB WOFF2 fonts. The landing’s mono token uses the system monospace stack instead of four JetBrains Mono weights, and the portal-only dialogs load with the protected layout. Cold slow-4G + 4× CPU measured LCP 3.34 s (4.00 s before), with 60 FPS idle/scroll in every run. `tests/unit/landing-performance.test.ts` guards the lazy import and the absence of full-viewport blur/backdrop filters.
 
 Rules:
 
