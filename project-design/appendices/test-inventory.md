@@ -374,7 +374,7 @@
 | `backend-rs/crates/pg-workers/src/lifecycle_workers/outbox_notification.rs` | 554 | 2 |
 | `backend-rs/crates/pg-workers/src/monitor.rs` | 982 | 8 |
 | `backend-rs/crates/pg-workers/src/monitor_checks.rs` | 1816 | 14 |
-| `backend-rs/crates/pg-workers/src/notices.rs` | 729 | 5 |
+| `backend-rs/crates/pg-workers/src/notices.rs` | 751 | 5 |
 | `backend-rs/crates/pg-workers/src/outbox.rs` | 1725 | 13 |
 | `backend-rs/crates/pg-workers/src/platform_workers/gateway_health.rs` | 2215 | 13 |
 | `backend-rs/crates/pg-workers/src/platform_workers/ledger.rs` | 1151 | 13 |

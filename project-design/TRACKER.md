@@ -346,6 +346,8 @@ The generated status matrix is in `project-design/STATUS.md`. Part-level status 
 
 | 2026-12-14 | core.governance | v3opt 15 (ADAPT): `pg-gov-exec` lifecycle notifications seed the six templates (3 codes × IN_APP/EMAIL, EN) with a private `ensure_lifecycle_templates` that runs one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. Conflict clause unchanged; the caller's transaction still governs rollback/retry. | `backend-rs/crates/pg-gov-exec/src/support.rs` | `project-design/parts/01-core-back/04-governance-compliance.md`, `project-design/TRACKER.md` | `cargo test -p pg-gov-exec` 94 lib + 5 integration pass / 0 skip; the statement matches the 6-row shadow-table check from task 14 (3 NULL IN_APP subjects, MERCHANT/active, idempotent, operator edit preserved). |
 
+| 2026-12-14 | core.workers | v3opt 16 (KEEP): `ensure_notice_templates` batches every template of every supplied `NoticeDefinition` into one `jsonb_to_recordset` statement on the caller's connection, carrying each definition's audience class per row. Empty input is a no-op; duplicate rows are absorbed by the unchanged conflict clause; no global memo. | `backend-rs/crates/pg-workers/src/notices.rs` | `project-design/parts/01-core-back/05-workers.md`, `project-design/TRACKER.md` | `cargo test -p pg-workers` 345 lib + 20 integration pass / 0 skip; isolated shadow-table run: duplicate rows absorbed (3 unique), MERCHANT and INTERNAL audiences, NULL IN_APP subjects, empty batch `INSERT 0 0`, rollback then retry leaves the same 3 rows. |
+
 ## 3. Open gaps
 
 Track gaps by severity. A part's frontmatter `gaps` list is the short form; this table is the operational backlog.

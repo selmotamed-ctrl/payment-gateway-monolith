@@ -239,28 +239,50 @@ pub async fn ensure_notice_templates(
     conn: &mut PgConnection,
     definitions: &[&NoticeDefinition],
 ) -> Result<(), WorkerError> {
-    for definition in definitions {
-        for template in &definition.templates {
-            sqlx::query(
-                "INSERT INTO notification_templates (
-                    id, created_at, updated_at, code, channel, lang, subject_template, body_template,
-                    confidentiality_class, version, active
-                 ) VALUES ($1, now(), now(), $2, $3::\"NotificationChannel\",
-                           $4::\"NotificationLang\", $5, $6, $7::\"ConfidentialityClass\", 1, true)
-                 ON CONFLICT (code, channel, lang, version) DO NOTHING",
-            )
-            .bind(Uuid::now_v7())
-            .bind(definition.code)
-            .bind(template.channel.as_str())
-            .bind(template.lang.as_str())
-            .bind(template.subject)
-            .bind(template.body)
-            .bind(confidentiality_str(definition.audience))
-            .execute(&mut *conn)
-            .await
-            .map_err(notice_error)?;
-        }
+    // One statement for every template of every definition (an insert per row before); the rows
+    // travel as JSON through `jsonb_to_recordset` and the conflict clause is unchanged.
+    let rows: Vec<Value> = definitions
+        .iter()
+        .flat_map(|definition| {
+            definition.templates.iter().map(move |template| {
+                (
+                    definition.code,
+                    template,
+                    confidentiality_str(definition.audience),
+                )
+            })
+        })
+        .map(|(code, template, class)| {
+            serde_json::json!({
+                "id": Uuid::now_v7().to_string(),
+                "code": code,
+                "channel": template.channel.as_str(),
+                "lang": template.lang.as_str(),
+                "subject": template.subject,
+                "body": template.body,
+                "class": class,
+            })
+        })
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
     }
+    sqlx::query(
+        "INSERT INTO notification_templates (
+            id, created_at, updated_at, code, channel, lang, subject_template, body_template,
+            confidentiality_class, version, active
+         )
+         SELECT r.id, now(), now(), r.code, r.channel::\"NotificationChannel\",
+                r.lang::\"NotificationLang\", r.subject, r.body,
+                r.class::\"ConfidentialityClass\", 1, true
+           FROM jsonb_to_recordset($1::jsonb) AS r(
+                id uuid, code text, channel text, lang text, subject text, body text, class text)
+         ON CONFLICT (code, channel, lang, version) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *conn)
+    .await
+    .map_err(notice_error)?;
     Ok(())
 }
 
