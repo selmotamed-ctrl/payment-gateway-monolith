@@ -719,7 +719,7 @@
 | `backend-rs/bins/pg-bench/src/config.rs` | 356 | 1 |
 | `backend-rs/bins/pg-bench/src/fixtures.rs` | 781 | 3 |
 | `backend-rs/bins/pg-bench/src/ledger.rs` | 586 | 4 |
-| `backend-rs/bins/pg-bench/src/load.rs` | 696 | 2 |
+| `backend-rs/bins/pg-bench/src/load.rs` | 708 | 2 |
 | `backend-rs/bins/pg-bench/src/main.rs` | 817 | 2 |
 | `backend-rs/bins/pg-bench/src/preflight.rs` | 367 | 2 |
 | `backend-rs/bins/pg-bench/src/report.rs` | 1340 | 5 |

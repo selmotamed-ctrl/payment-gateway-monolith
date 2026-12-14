@@ -3,7 +3,7 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-08
+last_verified: 2026-12-14
 verified_against: live-checkout-benchmark-2026-12-06
 code:
   - scripts/run-benchmarks.sh
@@ -352,6 +352,7 @@ The 2026-12-02 release-mode suite and the allocator project were not re-run by t
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 18: `run_stage` now owns deadline accounting per task. Every request is wrapped in `timeout_at(stage deadline)`; a closed-loop request still in flight at the deadline counts once as `cutoff`, an open-loop task that starts late is `dropped` before sending, and a completion is recorded only when it finishes inside the window. The post-stage abort loop (which could race a completing task into both `record` and `cutoff`/`dropped`) is gone; tasks are awaited for their bookkeeping. Stage timestamps are unchanged. Benchmark-tool behaviour change, no server-speed claim (unmeasured).
 - 2026-11-03: initial canonical part with the TypeScript storage benchmark matrix.
 - 2026-12-02: rewritten for the Rust tree; the release-mode integration runner, allocator decision, historical baseline and unmeasured Rust targets are now explicit.
 - 2026-12-06: added `pg-bench`: the env-driven checkout journey harness with reversible fixtures, 1 Hz host/DB sampling and a scaling report; recorded the live single-host knee (6 journeys/s stable, first breach at 8/s, 210/210 journeys successful) and documented the as-deployed per-IP limits.
