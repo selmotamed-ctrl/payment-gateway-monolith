@@ -3027,6 +3027,41 @@ fn mask_address(value: Option<&str>) -> String {
     format!("*******{tail}")
 }
 
+/// Ensure the code-owned KYB templates (five codes × two channels × two languages) exist.
+///
+/// One statement for all twenty rows (an insert per row before); the rows travel as JSON through
+/// `jsonb_to_recordset` and the conflict clause is unchanged.
+async fn ensure_kyb_templates(connection: &mut PgConnection) -> Result<(), ApiError> {
+    let rows: Vec<Value> = KYB_TEMPLATES
+        .iter()
+        .map(|(template_code, channel, lang, subject, body)| {
+            json!({
+                "id": pg_types::new_v7().to_string(),
+                "code": template_code,
+                "channel": channel,
+                "lang": lang,
+                "subject": subject,
+                "body": body,
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO notification_templates \
+            (id, code, channel, lang, subject_template, body_template, confidentiality_class, \
+             version, active) \
+         SELECT r.id, r.code, r.channel::\"NotificationChannel\", r.lang::\"NotificationLang\", \
+                r.subject, r.body, 'MERCHANT'::\"ConfidentialityClass\", 1, true \
+           FROM jsonb_to_recordset($1::jsonb) AS r( \
+                id uuid, code text, channel text, lang text, subject text, body text) \
+         ON CONFLICT (code, channel, lang, version) DO NOTHING",
+    )
+    .bind(Value::Array(rows))
+    .execute(&mut *connection)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
 /// `queueKybNotification`: ensure the templates, then queue one row per channel (the unique event id
 /// makes the queue idempotent across retried ticks).
 async fn queue_kyb_notification(
@@ -3036,25 +3071,9 @@ async fn queue_kyb_notification(
     payload: Value,
     event_key: &str,
 ) -> Result<(), ApiError> {
-    for (template_code, channel, lang, subject, body) in KYB_TEMPLATES {
-        sqlx::query(
-            "INSERT INTO notification_templates \
-                (id, code, channel, lang, subject_template, body_template, confidentiality_class, \
-                 version, active) \
-             VALUES ($1, $2, $3::\"NotificationChannel\", $4::\"NotificationLang\", $5, $6, \
-                     'MERCHANT'::\"ConfidentialityClass\", 1, true) \
-             ON CONFLICT (code, channel, lang, version) DO NOTHING",
-        )
-        .bind(pg_types::new_v7())
-        .bind(template_code)
-        .bind(channel)
-        .bind(lang)
-        .bind(subject)
-        .bind(body)
-        .execute(&state.pools.main)
-        .await
-        .map_err(database_error)?;
-    }
+    let mut connection = state.pools.main.acquire().await.map_err(database_error)?;
+    ensure_kyb_templates(&mut connection).await?;
+    drop(connection);
     let merchant = sqlx::query("SELECT contact_email, contact_phone FROM merchants WHERE id = $1")
         .bind(merchant_id)
         .fetch_optional(&state.pools.main)

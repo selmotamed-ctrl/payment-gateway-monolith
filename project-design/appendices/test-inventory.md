@@ -581,7 +581,7 @@
 | `backend-rs/bins/core-rs/src/routes/merchant/commerce.rs` | 2029 | 5 |
 | `backend-rs/bins/core-rs/src/routes/merchant/commerce_writes.rs` | 5421 | 17 |
 | `backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs` | 430 | 2 |
-| `backend-rs/bins/core-rs/src/routes/merchant/onboarding_writes.rs` | 5127 | 20 |
+| `backend-rs/bins/core-rs/src/routes/merchant/onboarding_writes.rs` | 5146 | 20 |
 | `backend-rs/bins/core-rs/src/routes/merchant/pos_stream.rs` | 946 | 13 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_catalog.rs` | 1989 | 8 |
 | `backend-rs/bins/core-rs/src/routes/merchant/report_engine.rs` | 1300 | 4 |
