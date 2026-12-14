@@ -767,14 +767,22 @@ pub async fn detail(
             "metrics".to_owned(),
             Value::Array(load_metrics(pool, merchant_id).await?),
         );
-        out.insert(
-            "openDisputes".to_owned(),
-            Value::from(count_open_disputes(pool, merchant_id).await?),
-        );
-        out.insert(
-            "pendingCashouts".to_owned(),
-            Value::from(count_pending_cashouts(pool, merchant_id).await?),
-        );
+        // One statement for the two queue counters the merchant header shows.
+        let (open_disputes, pending_cashouts): (i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM disputes d
+                   JOIN payment_attempts pa ON pa.id = d.attempt_id
+                  WHERE pa.merchant_id = $1
+                    AND d.status::text IN ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')),
+                (SELECT count(*) FROM cashout_requests
+                  WHERE merchant_id = $1 AND state::text IN ('PENDING', 'PROCESSING'))",
+        )
+        .bind(merchant_id)
+        .fetch_one(pool)
+        .await
+        .map_err(common::database_error)?;
+        out.insert("openDisputes".to_owned(), Value::from(open_disputes));
+        out.insert("pendingCashouts".to_owned(), Value::from(pending_cashouts));
     }
 
     Ok(json!({ "merchant": Value::Object(out) }))
@@ -1271,28 +1279,6 @@ async fn load_metrics(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<Vec<Valu
             }))
         })
         .collect()
-}
-
-async fn count_open_disputes(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<i64, ApiError> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM disputes d JOIN payment_attempts pa ON pa.id = d.attempt_id \
-         WHERE pa.merchant_id = $1 AND d.status::text IN ('OPENED', 'EVIDENCE_REQUESTED', 'EVIDENCE_SUBMITTED')",
-    )
-    .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)
-}
-
-async fn count_pending_cashouts(pool: &PgPool, merchant_id: uuid::Uuid) -> Result<i64, ApiError> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM cashout_requests WHERE merchant_id = $1 \
-         AND state::text IN ('PENDING', 'PROCESSING')",
-    )
-    .bind(merchant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(common::database_error)
 }
 
 // ---------------------------------------------------------------- helpers
