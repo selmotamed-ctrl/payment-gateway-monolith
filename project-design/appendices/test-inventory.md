@@ -723,7 +723,7 @@
 | `backend-rs/bins/pg-bench/src/main.rs` | 817 | 2 |
 | `backend-rs/bins/pg-bench/src/preflight.rs` | 367 | 2 |
 | `backend-rs/bins/pg-bench/src/report.rs` | 1340 | 5 |
-| `backend-rs/bins/pg-bench/src/sampler.rs` | 373 | 3 |
+| `backend-rs/bins/pg-bench/src/sampler.rs` | 443 | 4 |
 | `backend-rs/bins/pg-bench/src/ssh.rs` | 263 | 2 |
 | `backend-rs/bins/pgctl/src/build.rs` | 924 | 9 |
 | `backend-rs/bins/pgctl/src/cli.rs` | 1581 | 3 |
@@ -1008,4 +1008,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **1002**
-- Total literal test declarations: **6565**
+- Total literal test declarations: **6566**

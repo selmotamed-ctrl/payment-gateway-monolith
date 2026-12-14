@@ -210,6 +210,62 @@ for u in $UNITS; do
   fi
 done
 CLK_TCK=$(getconf CLK_TCK 2>/dev/null || echo 100)
+declare -A previous_ticks=() total_ticks=()
+
+service_name() {
+  case "$1" in
+    core-rs|pg-core-back|pg-core-sandbox) key="pg-core-back" ;;
+    admin-edge|pg-admin-edge|pg-admin-back) key="pg-admin-edge" ;;
+    merchant-edge|pg-merchant-edge|pg-merchant-bac|pg-merchant-back) key="pg-merchant-edge" ;;
+    checkout-edge|pg-checkout-edg|pg-checkout-edge|pg-checkout-bac|pg-checkout-back) key="pg-checkout-edge" ;;
+    fake-rails-rs|pg-fake-rails-b|pg-fake-rails-back) key="fake-rails-rs" ;;
+    postgres|postmaster) key="postgres" ;;
+    redis-server|valkey-server) key="redis" ;;
+    pgbouncer) key="pgbouncer" ;;
+    backup-daemon-r|backup-daemon-rs) key="pg-backup-daemon" ;;
+    object-storage-|object-storage-daemon-rs) key="pg-object-storage" ;;
+    *) return 1 ;;
+  esac
+}
+
+sample_services() {
+  local proc_dir=$1 pid_dir stat_line fields comm key argv ticks mem_b identity prior
+  local -a stat_fields
+  local -A current_ticks=() memory=()
+  for pid_dir in "$proc_dir"/[0-9]*; do
+    IFS= read -r stat_line 2>/dev/null < "$pid_dir/stat" || continue
+    fields=${stat_line##*) }
+    comm=${stat_line%" $fields"}
+    comm=${comm#*(}
+    comm=${comm%)}
+    if ! service_name "$comm"; then
+      IFS= read -r -d '' argv 2>/dev/null < "$pid_dir/cmdline" || continue
+      service_name "${argv##*/}" || continue
+    fi
+    # Fields below start at stat field 3 (state); identity includes starttime
+    # so a recycled PID cannot contribute another process's CPU time.
+    read -r -a stat_fields <<< "$fields"
+    [ "${#stat_fields[@]}" -ge 22 ] || continue
+    identity="${pid_dir##*/}:${stat_fields[19]}:$key"
+    ticks=$((stat_fields[11] + stat_fields[12]))
+    mem_b=$(awk '/^Pss:/ {print $2 * 1024; found=1; exit} /^Rss:/ && !found {rss=$2 * 1024} END {if (!found) print rss + 0}' "$pid_dir/smaps_rollup" 2>/dev/null || echo 0)
+    prior=${previous_ticks[$identity]:-$ticks}
+    current_ticks[$identity]=$ticks
+    total_ticks[$key]=$(( ${total_ticks[$key]:-0} + (ticks >= prior ? ticks - prior : 0) ))
+    memory[$key]=$(( ${memory[$key]:-0} + ${mem_b:-0} ))
+  done
+  previous_ticks=()
+  for identity in "${!current_ticks[@]}"; do
+    previous_ticks[$identity]=${current_ticks[$identity]}
+  done
+  svc="{"
+  for key in "${!total_ticks[@]}"; do
+    svc="$svc\"$key\":{\"cpu_usec\":$((total_ticks[$key] * 1000000 / CLK_TCK)),\"mem_bytes\":${memory[$key]:-0}},"
+  done
+  svc="${svc%,}}"
+  if [ "$svc" = "{" ]; then svc="{}"; fi
+}
+
 while true; do
   ts=$(date +%s)
   read -r _ c_user c_nice c_system c_idle c_iowait c_irq c_softirq c_steal _ < /proc/stat
@@ -228,36 +284,11 @@ while true; do
       mem_bytes=$(cat "/sys/fs/cgroup$cg/memory.current" 2>/dev/null || true)
       svc="$svc\"$u\":{\"cpu_usec\":${cpu_usec:-0},\"mem_bytes\":${mem_bytes:-0}},"
     done
+    svc="${svc%,}}"
+    if [ "$svc" = "{" ]; then svc="{}"; fi
   else
-    declare -A PROC_CPU=()
-    declare -A PROC_MEM=()
-    for pid_dir in /proc/[0-9]*; do
-      pid=${pid_dir#/proc/}
-      comm=$(cat "$pid_dir/comm" 2>/dev/null || true)
-      case "$comm" in
-        core-rs|pg-core-back) key="pg-core-back" ;;
-        admin-edge|pg-admin-edge) key="pg-admin-edge" ;;
-        merchant-edge|pg-merchant-edge) key="pg-merchant-edge" ;;
-        checkout-edge|pg-checkout-edge) key="pg-checkout-edge" ;;
-        fake-rails-rs) key="fake-rails-rs" ;;
-        postgres) key="postgres" ;;
-        redis-server|valkey-server) key="redis" ;;
-        pgbouncer) key="pgbouncer" ;;
-        *) continue ;;
-      esac
-      ticks=$(awk -F') ' 'NF>=2 {split($2, a, " "); print a[12] + a[13]}' "$pid_dir/stat" 2>/dev/null || echo 0)
-      mem_b=$(awk '/^Pss:/ {print $2 * 1024; found=1; exit} /^Rss:/ && !found {rss=$2 * 1024} END {if (!found) print rss + 0}' "$pid_dir/smaps_rollup" 2>/dev/null || echo 0)
-      cpu_us=$(( ${ticks:-0} * 1000000 / CLK_TCK ))
-      PROC_CPU[$key]=$(( ${PROC_CPU[$key]:-0} + cpu_us ))
-      PROC_MEM[$key]=$(( ${PROC_MEM[$key]:-0} + ${mem_b:-0} ))
-    done
-    for key in "${!PROC_CPU[@]}"; do
-      svc="$svc\"$key\":{\"cpu_usec\":${PROC_CPU[$key]},\"mem_bytes\":${PROC_MEM[$key]}},"
-    done
-    unset PROC_CPU PROC_MEM
+    sample_services /proc
   fi
-  svc="${svc%,}}"
-  if [ "$svc" = "{" ]; then svc="{}"; fi
   if [ -n "${DATABASE_URL:-}" ]; then
     pg=$(psql "$DATABASE_URL" -At -c "__SQL__" 2>/dev/null | tr -d '\n' || true)
   elif sudo -n -u postgres true 2>/dev/null; then
@@ -324,6 +355,45 @@ fn is_safe_identifier(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_attribution_handles_truncation_fallback_and_pid_reuse() {
+        let setup = SAMPLER_SCRIPT.split_once("\nwhile true; do").unwrap().0;
+        let output = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                r#"{setup}
+proc_dir=$(mktemp -d)
+trap 'rm -rf -- "$proc_dir"' EXIT
+mkdir "$proc_dir"/{{1,2,3}}
+CLK_TCK=100
+printf 'Rss: 16 kB\nPss: 8 kB\n' > "$proc_dir/2/smaps_rollup"
+process() {{
+  printf '%s (%s) S 0 0 0 0 0 0 0 0 0 0 %s 0 0 0 0 0 0 0 %s 0 2\n' \
+    "$1" "$2" "$3" "$4" > "$proc_dir/$1/stat"
+}}
+process 1 pg-checkout-bac 20 1
+process 2 'custom ) name' 30 2
+printf '/opt/bin/fake-rails-rs\0other_arg\0' > "$proc_dir/2/cmdline"
+process 3 postgres 40 3
+sample_services "$proc_dir"
+process 1 pg-checkout-bac 25 1
+process 2 'custom ) name' 32 2
+process 3 postgres 500 4
+sample_services "$proc_dir"
+printf '%s\n' "$svc"
+"#
+            ))
+            .output()
+            .expect("bash sampler fixture");
+        assert!(output.status.success(), "{:?}", output);
+        let sample: BTreeMap<String, ServiceSample> =
+            serde_json::from_slice(&output.stdout).expect("service samples");
+        assert_eq!(sample["pg-checkout-edge"].cpu_usec, 50_000);
+        assert_eq!(sample["fake-rails-rs"].cpu_usec, 20_000);
+        assert_eq!(sample["fake-rails-rs"].mem_bytes, 8192);
+        assert_eq!(sample["postgres"].cpu_usec, 0);
+    }
 
     #[test]
     fn a_sampler_line_parses_the_cpu_and_service_fields() {
