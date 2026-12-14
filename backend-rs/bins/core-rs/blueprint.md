@@ -2023,6 +2023,7 @@ Use `worker_controls` for a temporary cadence/batch/pause; use env for the durab
 
 ## 10. Change history
 
+- 2026-12-14 — v3opt 17: `queue_prefixed_merchant_notice` loads the merchant and its earliest active `MERCHANT_ADMIN` in one `LEFT JOIN LATERAL` statement (fallible `try_get` decoding) instead of two reads. A missing merchant returns no notice, an inactive-only admin leaves the recipient null for the merchant-contact fallback, and the per-channel writes, caller connection and replay-safe event ids are unchanged.
 - 2026-12-14 — v3opt 16: `ensure_notice_templates` inserts every template of every supplied definition with one `jsonb_to_recordset` statement on the caller's connection (audience class per row) instead of an insert per row. An empty definition list is a no-op, a duplicate row is absorbed by the unchanged conflict clause, and there is no process-global memo, so a rollback is retried on the next call.
 - 2026-11-03: Initial canonical worker part written against the TypeScript runtime.
 - 2026-12-02: Rewritten for the Rust runtime: 29 workers, `worker_controls` hot reload, policy registry, v2 inbox, outbox park/fan-out/attempts, daily AML monitoring, inline daily balances, platform monitor and the Evolution ops summary. Retired PM2/TS worker paths and stale "idle inbox/outbox" claims.

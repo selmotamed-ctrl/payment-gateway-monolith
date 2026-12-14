@@ -143,40 +143,44 @@ struct MerchantContact {
     contact_phone: Option<String>,
 }
 
-async fn load_merchant(
+/// The merchant and its active `MERCHANT_ADMIN` in one statement (a read each before).
+async fn load_merchant_with_admin(
     conn: &mut PgConnection,
     id: Uuid,
-) -> Result<Option<MerchantContact>, WorkerError> {
-    let row = sqlx::query("SELECT id, contact_email, contact_phone FROM merchants WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|error| WorkerError::Failed(format!("notice merchant: {error}")))?;
-    Ok(row.map(|row| MerchantContact {
-        id: row.get("id"),
-        contact_email: row.get("contact_email"),
-        contact_phone: row.get("contact_phone"),
-    }))
-}
-
-async fn load_merchant_admin(
-    conn: &mut PgConnection,
-    merchant_id: Uuid,
-) -> Result<Option<UserContact>, WorkerError> {
+) -> Result<Option<(MerchantContact, Option<UserContact>)>, WorkerError> {
     let row = sqlx::query(
-        "SELECT id, email, phone FROM users
-          WHERE merchant_id = $1 AND role = 'MERCHANT_ADMIN' AND status = 'ACTIVE'
-          ORDER BY created_at ASC LIMIT 1",
+        "SELECT m.id AS merchant_id, m.contact_email, m.contact_phone,
+                u.id AS user_id, u.email AS user_email, u.phone AS user_phone
+           FROM merchants m
+           LEFT JOIN LATERAL (
+                SELECT id, email, phone FROM users
+                 WHERE merchant_id = m.id AND role = 'MERCHANT_ADMIN' AND status = 'ACTIVE'
+                 ORDER BY created_at ASC LIMIT 1
+           ) u ON TRUE
+          WHERE m.id = $1",
     )
-    .bind(merchant_id)
+    .bind(id)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|error| WorkerError::Failed(format!("notice merchant admin: {error}")))?;
-    Ok(row.map(|row| UserContact {
-        id: row.get("id"),
-        email: row.get("email"),
-        phone: row.get("phone"),
-    }))
+    .map_err(|error| WorkerError::Failed(format!("notice merchant: {error}")))?;
+    let decode = |error: sqlx::Error| WorkerError::Failed(format!("notice merchant: {error}"));
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let merchant = MerchantContact {
+        id: row.try_get("merchant_id").map_err(decode)?,
+        contact_email: row.try_get("contact_email").map_err(decode)?,
+        contact_phone: row.try_get("contact_phone").map_err(decode)?,
+    };
+    let recipient = match row.try_get::<Option<Uuid>, _>("user_id").map_err(decode)? {
+        Some(id) => Some(UserContact {
+            id,
+            email: row.try_get("user_email").map_err(decode)?,
+            phone: row.try_get("user_phone").map_err(decode)?,
+        }),
+        None => None,
+    };
+    Ok(Some((merchant, recipient)))
 }
 
 /// Queues one merchant notice with the family prefix in the unique event id.
@@ -194,10 +198,9 @@ pub async fn queue_prefixed_merchant_notice(
     cipher: Option<&dyn NoticeAddressCipher>,
 ) -> Result<u32, WorkerError> {
     ensure_notice_templates(conn, &[definition]).await?;
-    let Some(merchant) = load_merchant(conn, merchant_id).await? else {
+    let Some((merchant, recipient)) = load_merchant_with_admin(conn, merchant_id).await? else {
         return Ok(0);
     };
-    let recipient = load_merchant_admin(conn, merchant.id).await?;
     let email = recipient
         .as_ref()
         .and_then(|user| user.email.as_deref())

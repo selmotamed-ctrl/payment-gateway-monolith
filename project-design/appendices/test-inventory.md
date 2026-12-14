@@ -353,7 +353,7 @@
 | `backend-rs/crates/pg-workers/src/compliance_workers/kyb_expiry.rs` | 904 | 3 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/kyb_scan.rs` | 1245 | 5 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/mod.rs` | 416 | 5 |
-| `backend-rs/crates/pg-workers/src/compliance_workers/notify.rs` | 366 | 3 |
+| `backend-rs/crates/pg-workers/src/compliance_workers/notify.rs` | 369 | 3 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/periodic_screening.rs` | 1464 | 7 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/regulatory_payloads.rs` | 512 | 3 |
 | `backend-rs/crates/pg-workers/src/compliance_workers/regulatory_report.rs` | 882 | 6 |
