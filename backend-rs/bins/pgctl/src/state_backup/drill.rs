@@ -177,9 +177,10 @@ pub fn run_bundle_restore_drill(
 
     // Check 8: Internal PKI chain, private keys, CRL, and SAN verification in scratch.
     let restored_pki_dir = scratch.path().join("pki");
+    let restored_ca_path = restored_pki_dir.join("internal-ca.crt");
     let mut restored_ca_sha = None;
-    if restored_pki_dir.is_dir() && restored_pki_dir.join("internal-ca.crt").is_file() {
-        let ca_bytes = std::fs::read(restored_pki_dir.join("internal-ca.crt"))
+    if restored_pki_dir.is_dir() && restored_ca_path.is_file() {
+        let ca_bytes = std::fs::read(&restored_ca_path)
             .map_err(|e| format!("read restored internal-ca.crt: {e}"))?;
         restored_ca_sha = Some(util::sha256_bytes(&ca_bytes));
         for req in ["internal-ca.key", "intermediate-ca.key"] {
@@ -220,6 +221,34 @@ pub fn run_bundle_restore_drill(
             passed: true,
             detail: "no pki/ directory in bundle yet (pre-init)".to_owned(),
         });
+    }
+
+    // Cross-check against the live control host: a bundle that silently omits `pki/` (or carries a
+    // different CA) must never be reported as a healthy recovery point.
+    if let Some(exp) = expected {
+        let live_ca =
+            util::expand_tilde(Path::new(&exp.config.tls.pki_dir)).join("internal-ca.crt");
+        if live_ca.is_file() {
+            let Some(bundle_ca) = restored_ca_sha.as_deref() else {
+                return Err(format!(
+                    "bundle has no pki/ but the live control host has {}; refusing a PKI-less recovery point",
+                    live_ca.display()
+                ));
+            };
+            let live_sha = util::sha256_file(&live_ca)
+                .map_err(|e| format!("hash {}: {e}", live_ca.display()))?;
+            if live_sha != bundle_ca {
+                return Err(format!(
+                    "bundle PKI CA does not match the live control host CA ({})",
+                    live_ca.display()
+                ));
+            }
+            checks.push(DrillCheckItem {
+                name: "pki_matches_live_control_host".to_owned(),
+                passed: true,
+                detail: format!("sha256={bundle_ca}"),
+            });
+        }
     }
 
     Ok(BundleDrillReport {
@@ -265,6 +294,30 @@ fn verify_restored_config(
         let hydrated_path = root.join("source/deploy.hydrated.env");
         let hydrated_map = parse_env_file(&hydrated_path)
             .map_err(|e| format!("parse restored deploy.hydrated.env: {e}"))?;
+        if let Some(name) = hydrated_map
+            .get("DEPLOY_NAME")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            if name != manifest.deployment_name {
+                return Err(format!(
+                    "restored deploy.hydrated.env names deployment '{name}' but the bundle manifest is '{}'",
+                    manifest.deployment_name
+                ));
+            }
+        }
+        if let Some(environment) = hydrated_map
+            .get("DEPLOY_ENV")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            if !environment.eq_ignore_ascii_case(&manifest.environment) {
+                return Err(format!(
+                    "restored deploy.hydrated.env targets environment '{environment}' but the bundle manifest is '{}'",
+                    manifest.environment
+                ));
+            }
+        }
         if hydrated_map
             .get("AUTO_GENERATE_MISSING_SECRETS")
             .map(|s| s.trim().to_ascii_lowercase())
@@ -325,5 +378,60 @@ fn verify_restored_config(
             ));
         }
         Ok((cfg, secrets))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn a_bundle_that_omits_a_live_pki_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pki = dir.path().join("pki");
+        let env_path = dir.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            format!(
+                "DEPLOY_NAME=pg-pki-parity\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=127.0.0.1\nTLS_PKI_DIR={}\nAUTO_GENERATE_MISSING_SECRETS=true\nDEPLOY_STATE_BACKUP_ENABLED=false\nKMS_MASTER_KEY=9f8e7d6c5b4a392817263544536271808a9bacbdcedfe0f1a2b3c4d5e6f70819\n",
+                pki.display()
+            ),
+        )
+        .expect("write env");
+        let cli = crate::cli::Cli::try_parse_from([
+            "pgctl",
+            "--env",
+            env_path.to_str().unwrap(),
+            "state",
+            "drill",
+        ])
+        .expect("cli");
+        let loaded = crate::config_load::load_deployment_source(&cli, None, None).expect("load");
+        let passphrase = SecretString::from("test-passphrase-1234567890".to_owned());
+
+        // Sealed while the control host has no PKI: the bundle legitimately omits pki/.
+        let sealed = crate::state_backup::bundle::build_and_seal_bundle(
+            &loaded,
+            &dir.path().join("missing-known-hosts"),
+            &passphrase,
+            &crate::state_backup::bundle::BundleBuildOptions {
+                scrypt_work_factor: 10,
+                ..crate::state_backup::bundle::BundleBuildOptions::default()
+            },
+        )
+        .expect("seal");
+        assert!(
+            run_bundle_restore_drill(&sealed.ciphertext, None, &passphrase, Some(&loaded)).is_ok(),
+            "a pre-init control host may drill its own PKI-less bundle"
+        );
+
+        // The same bundle must be refused once the live host actually has a PKI.
+        std::fs::create_dir_all(&pki).expect("pki dir");
+        std::fs::write(pki.join("internal-ca.crt"), b"live-ca").expect("crt");
+        std::fs::write(pki.join("internal-ca.key"), b"live-key").expect("key");
+        let err = run_bundle_restore_drill(&sealed.ciphertext, None, &passphrase, Some(&loaded))
+            .expect_err("a PKI-less bundle must not pass against a host that has a PKI");
+        assert!(err.contains("PKI-less"), "unexpected error: {err}");
     }
 }

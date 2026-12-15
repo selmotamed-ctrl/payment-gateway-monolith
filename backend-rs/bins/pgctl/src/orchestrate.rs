@@ -1465,7 +1465,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             };
         }
     }
-    if !args.dry_run && (!should_skip(&cp, effective_resume, "pki") || args.rotate_certs) {
+    let pki_present =
+        pki_dir.join("internal-ca.crt").is_file() && pki_dir.join("internal-ca.key").is_file();
+    if !args.dry_run
+        && pki_stage_required(
+            should_skip(&cp, effective_resume, "pki"),
+            args.rotate_certs,
+            pki_present,
+        )
+    {
         let pki_paths = PkiPaths::new(&pki_dir);
         let fast_pki_ready = args.fast && fast_deploy::pki_ready_for_fast(&pki_dir);
         if fast_pki_ready {
@@ -4513,6 +4521,13 @@ pub fn run_destroy(cli: &Cli, args: &DestroyArgs) -> Report {
     Report::ok(lines)
 }
 
+/// A resume checkpoint can claim the PKI stage is done while the directory was deleted by hand.
+/// Never skip issuance then: later stages (including the state backup) would otherwise run against
+/// a missing CA and seal a recovery bundle that cannot restore mTLS.
+fn pki_stage_required(checkpoint_skips: bool, rotate: bool, pki_present: bool) -> bool {
+    rotate || !pki_present || !checkpoint_skips
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_stage_6b_state_backup(
     loaded: &LoadedDeployment,
@@ -4543,6 +4558,45 @@ fn run_stage_6b_state_backup(
                 ));
             }
             return Ok(());
+        }
+    }
+
+    let pki_dir = util::expand_tilde(Path::new(&loaded.config.tls.pki_dir));
+    let pki_missing =
+        !pki_dir.join("internal-ca.crt").is_file() || !pki_dir.join("internal-ca.key").is_file();
+    if pki_missing {
+        if dry_run {
+            let msg = format!(
+                "[6b/16] WARN [STATE_BACKUP_PKI_MISSING] {} has no internal-ca.crt/internal-ca.key; a real run would refuse to seal a PKI-less recovery bundle",
+                pki_dir.display()
+            );
+            if verbose {
+                eprintln!("{msg}");
+            }
+            log_lines.push(msg);
+        } else {
+            return Err(format!(
+                "[STATE_BACKUP_PKI_MISSING] control-host PKI is missing at {} (expected internal-ca.crt and internal-ca.key); refusing to seal a PKI-less recovery bundle. Recover the PKI before the state backup.",
+                pki_dir.display()
+            ));
+        }
+    }
+
+    if !known_hosts_path.is_file() {
+        if dry_run {
+            let msg = format!(
+                "[6b/16] WARN [STATE_BACKUP_KNOWN_HOSTS_MISSING] {} does not exist; a real run would refuse a bundle without SSH host-key trust",
+                known_hosts_path.display()
+            );
+            if verbose {
+                eprintln!("{msg}");
+            }
+            log_lines.push(msg);
+        } else {
+            return Err(format!(
+                "[STATE_BACKUP_KNOWN_HOSTS_MISSING] {} does not exist; refusing a recovery bundle without SSH host-key trust. Run the preflight (or pass --known-hosts) first.",
+                known_hosts_path.display()
+            ));
         }
     }
 
@@ -5142,5 +5196,21 @@ mod tests {
             },
         );
         assert_eq!(r2.exit, EXIT_PRECONDITION);
+    }
+}
+
+#[cfg(test)]
+mod pki_stage_tests {
+    use super::pki_stage_required;
+
+    #[test]
+    fn a_deleted_pki_is_reissued_even_when_the_checkpoint_says_it_is_done() {
+        assert!(
+            pki_stage_required(true, false, false),
+            "a stale pki checkpoint must not skip a missing CA"
+        );
+        assert!(!pki_stage_required(true, false, true));
+        assert!(pki_stage_required(true, true, true));
+        assert!(pki_stage_required(false, false, true));
     }
 }

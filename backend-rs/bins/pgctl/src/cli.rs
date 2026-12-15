@@ -1444,6 +1444,12 @@ pub struct StateBackupArgs {
     /// Write the local `.tar.zst.age` bundle only without uploading to Google Drive (refused in production).
     #[arg(long)]
     pub local_only: bool,
+    /// SSH known_hosts file to seal (defaults to the deployment-local or pgctl host-key file).
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Seal a bundle even when the control-host internal PKI is absent (refused in production).
+    #[arg(long)]
+    pub allow_missing_pki: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1504,6 +1510,9 @@ pub struct StateRestoreArgs {
     /// Deployment name filter when using `--latest`.
     #[arg(long, value_name = "NAME")]
     pub deploy_name: Option<String>,
+    /// Restore a bundle whose deployment name/environment differs from the expected one.
+    #[arg(long)]
+    pub any_deploy_name: bool,
     /// Google Drive folder ID when using `--from-gdrive` on a fresh machine.
     #[arg(long, value_name = "ID")]
     pub folder_id: Option<String>,

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pg_deploy_config::{parse_env_file, GdriveAuthMode, GdriveBackupConfig};
 use secrecy::SecretString;
@@ -196,9 +196,23 @@ fn run_backup(cli: &Cli, args: &StateBackupArgs) -> Report {
             };
         }
     };
-    let kh_path = loaded
-        .resolve_known_hosts(None)
-        .unwrap_or_else(crate::commands_ops::default_known_hosts);
+    if let Err(e) = ensure_control_host_pki(&loaded, args.allow_missing_pki) {
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: Vec::new(),
+            stderr: vec![e],
+        };
+    }
+    let kh_path = match resolve_backup_known_hosts(&loaded, args.known_hosts.as_deref()) {
+        Ok(path) => path,
+        Err(e) => {
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: Vec::new(),
+                stderr: vec![e],
+            };
+        }
+    };
 
     let sealed = match build_and_seal_bundle(
         &loaded,
@@ -359,6 +373,7 @@ fn run_backup(cli: &Cli, args: &StateBackupArgs) -> Report {
         Report::ok(vec![
             format!("state bundle sealed: {}", local_path.display()),
             format!("gdrive_file_id={gdrive_file_id}"),
+            format!("known_hosts sealed: {}", kh_path.display()),
             format!(
                 "restore drill PASSED ({} check(s), {} secret(s))",
                 drill_report.checks.len(),
@@ -464,23 +479,38 @@ fn run_list(cli: &Cli, args: &StateListArgs) -> Report {
         .or_else(|| loaded.as_ref().map(|l| l.config.deployment.name.clone()));
 
     let mut remote_files = Vec::new();
+    let mut remote_checked = false;
     if let (Some(l), Some(fid)) = (loaded.as_ref(), folder_id.as_deref()) {
-        if let Ok(client) = GdriveClient::from_config(&l.config.state_backup.gdrive, &l.secrets) {
-            if let Ok(list) = block_tokio(client.list_bundles(fid, deploy_name.as_deref())) {
-                remote_files = list.into_iter().take(args.limit).collect();
-            }
-        }
+        let client = match GdriveClient::from_config(&l.config.state_backup.gdrive, &l.secrets) {
+            Ok(client) => client,
+            Err(e) => return Report::failure(crate::redact::redact_line(&e)),
+        };
+        let list = match block_tokio(client.list_bundles(fid, deploy_name.as_deref())) {
+            Ok(list) => list,
+            Err(e) => return Report::failure(crate::redact::redact_line(&e)),
+        };
+        remote_checked = true;
+        remote_files = list.into_iter().take(args.limit).collect();
     }
 
     if cli.json {
         Report::ok(vec![serde_json::json!({
             "remote": remote_files,
+            "remote_checked": remote_checked,
+            "deploy_name": deploy_name,
+            "folder_id": folder_id,
         })
         .to_string()])
-    } else if remote_files.is_empty() {
+    } else if !remote_checked {
         Report::ok(vec![
-            "no remote bundles found (or Google Drive not configured)".to_owned(),
+            "Google Drive is not configured for this source (no folder ID and/or no credentials); nothing to list remotely".to_owned(),
         ])
+    } else if remote_files.is_empty() {
+        Report::ok(vec![format!(
+            "no remote state bundles found in folder {} for deployment '{}'",
+            folder_id.as_deref().unwrap_or("?"),
+            deploy_name.as_deref().unwrap_or("<any>")
+        )])
     } else {
         Report::ok(
             remote_files
@@ -503,6 +533,9 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
     if !args.from_gdrive && args.bundle.is_none() {
         return Report::usage("specify --from-gdrive or --bundle <PATH>");
     }
+    // The bundle is self-describing; resolve the deployment it must belong to before any write.
+    let mut expected_name = args.deploy_name.clone().filter(|s| !s.trim().is_empty());
+    let mut expected_environment: Option<String> = None;
     let passphrase = match resolve_recovery_passphrase(args.passphrase_stdin) {
         Ok(p) => p,
         Err(e) => {
@@ -540,6 +573,16 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
                     if let Some(ep) = secrets.get("DEPLOY_STATE_GDRIVE_ENDPOINT_OVERRIDE") {
                         gdrive_cfg.endpoint_override = Some(ep.clone());
                     }
+                    if expected_name.is_none() {
+                        expected_name = secrets
+                            .get("DEPLOY_NAME")
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty());
+                    }
+                    expected_environment = secrets
+                        .get("DEPLOY_ENV")
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty());
                 }
                 Err(e) => return Report::failure(format!("read --gdrive-creds: {e}")),
             }
@@ -561,13 +604,20 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
             let Some(folder_id) = gdrive_cfg.folder_id.as_deref() else {
                 return Report::usage("--latest requires --folder-id (or DEPLOY_STATE_GDRIVE_FOLDER_ID in --gdrive-creds)");
             };
-            let list =
-                match block_tokio(client.list_bundles(folder_id, args.deploy_name.as_deref())) {
-                    Ok(v) => v,
-                    Err(e) => return Report::failure(e),
-                };
+            if expected_name.is_none() && !args.any_deploy_name {
+                return Report::usage(
+                    "--latest without a deployment name could restore another deployment's bundle from a shared folder; pass --deploy-name <NAME> (or --any-deploy-name to accept any bundle)",
+                );
+            }
+            let list = match block_tokio(client.list_bundles(folder_id, expected_name.as_deref())) {
+                Ok(v) => v,
+                Err(e) => return Report::failure(crate::redact::redact_line(&e)),
+            };
             let Some(first) = list.into_iter().next() else {
-                return Report::failure("no matching state bundles found in Google Drive");
+                return Report::failure(format!(
+                    "no state bundles found in Google Drive for deployment '{}'",
+                    expected_name.as_deref().unwrap_or("<any>")
+                ));
             };
             first.id
         } else {
@@ -593,6 +643,15 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
         Ok(m) => m,
         Err(e) => return Report::failure(e),
     };
+    if let Err(e) = verify_bundle_identity(
+        &manifest.deployment_name,
+        &manifest.environment,
+        expected_name.as_deref(),
+        expected_environment.as_deref(),
+        args.any_deploy_name,
+    ) {
+        return Report::failure(e);
+    }
 
     if let Err(e) = std::fs::create_dir_all(&args.out_dir)
         .and_then(|_| set_dir_mode_0700(&args.out_dir).map_err(std::io::Error::other))
@@ -618,6 +677,23 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
             dest_source.display()
         ));
     }
+    if dest_source.exists() && !args.any_deploy_name {
+        if let Ok(existing) = parse_env_file(&dest_source) {
+            if let Some(existing_name) = existing
+                .get("DEPLOY_NAME")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                if existing_name != manifest.deployment_name {
+                    return Report::failure(format!(
+                        "{} belongs to deployment '{existing_name}' but the bundle is '{}'; pass --any-deploy-name to overwrite deliberately",
+                        dest_source.display(),
+                        manifest.deployment_name
+                    ));
+                }
+            }
+        }
+    }
     if let Err(e) = copy_with_mode(&src_in_bundle, &dest_source, 0o600) {
         return Report::failure(e);
     }
@@ -631,6 +707,16 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
             return Report::failure(e);
         }
         restored_files.push(dest_pki.display().to_string());
+        let absolute_pki = std::fs::canonicalize(&dest_pki).unwrap_or_else(|_| dest_pki.clone());
+        match retarget_explicit_pki_dir(&dest_source, &absolute_pki) {
+            Ok(true) => restored_files.push(format!(
+                "{} (TLS_PKI_DIR retargeted to {})",
+                dest_source.display(),
+                absolute_pki.display()
+            )),
+            Ok(false) => {}
+            Err(e) => return Report::failure(e),
+        }
     }
 
     // Restore .pgctl-state/<deploy_name>/.
@@ -691,6 +777,128 @@ fn run_restore(cli: &Cli, args: &StateRestoreArgs) -> Report {
     }
 }
 
+/// Pick the SSH host-key file a recovery bundle must carry.
+///
+/// `resolve_known_hosts` returns the deployment-local path even when it does not exist, so an
+/// unconditional fallback would skip the pipeline's real file and silently seal a bundle without
+/// host-key trust. Only existing files count.
+fn resolve_backup_known_hosts(
+    loaded: &crate::config_load::LoadedDeployment,
+    explicit: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(path) = explicit {
+        candidates.push(path.to_path_buf());
+    }
+    if let Some(path) = loaded.resolve_known_hosts(None) {
+        candidates.push(path);
+    }
+    candidates.push(crate::commands_ops::default_known_hosts());
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".ssh/known_hosts"));
+    }
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    Err(format!(
+        "[STATE_BACKUP_KNOWN_HOSTS_MISSING] no SSH known_hosts file at {}; the bundle would omit host-key trust. Run a deploy or preflight once, or pass --known-hosts <PATH>.",
+        candidates
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// Keep an explicitly configured `TLS_PKI_DIR` pointing at the restored `pki/` tree.
+///
+/// A restored `deploy.env` still carries the old control host's absolute path; without this the
+/// recovered host would silently read a path that does not exist. Envs without an explicit
+/// `TLS_PKI_DIR` need no rewrite because `default_env_pki_dir` prefers the sibling `pki/`.
+fn retarget_explicit_pki_dir(env_path: &Path, pki_dir: &Path) -> Result<bool, String> {
+    let text = std::fs::read_to_string(env_path)
+        .map_err(|e| format!("read {}: {e}", env_path.display()))?;
+    let mut changed = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("TLS_PKI_DIR=") {
+            let current = trimmed
+                .split_once('=')
+                .map(|(_, v)| v.trim().trim_matches('"'))
+                .unwrap_or_default();
+            if Path::new(current) != pki_dir {
+                out.push(format!("TLS_PKI_DIR=\"{}\"", pki_dir.display()));
+                changed = true;
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+    }
+    if !changed {
+        return Ok(false);
+    }
+    let mut body = out.join("\n");
+    body.push('\n');
+    util::write_atomic(env_path, body.as_bytes(), 0o600)
+        .map_err(|e| format!("write {}: {e}", env_path.display()))?;
+    Ok(true)
+}
+
+/// Refuse to seal a deployment-state bundle that would silently omit the internal PKI.
+fn ensure_control_host_pki(
+    loaded: &crate::config_load::LoadedDeployment,
+    allow_missing: bool,
+) -> Result<(), String> {
+    let configured = loaded.config.tls.pki_dir.trim();
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let dir = util::expand_tilde(Path::new(configured));
+    if dir.join("internal-ca.crt").is_file() && dir.join("internal-ca.key").is_file() {
+        return Ok(());
+    }
+    if allow_missing && !loaded.config.is_production() {
+        return Ok(());
+    }
+    Err(format!(
+        "[STATE_BACKUP_PKI_MISSING] {} has no internal-ca.crt/internal-ca.key: the sealed bundle would omit pki/ and could not restore mTLS on a clean control host. Recover the control-host PKI (or pass --allow-missing-pki on a non-production host to seal an explicitly incomplete bundle).",
+        dir.display()
+    ))
+}
+
+/// Refuse to restore a bundle that belongs to another deployment or environment.
+fn verify_bundle_identity(
+    bundle_name: &str,
+    bundle_environment: &str,
+    expected_name: Option<&str>,
+    expected_environment: Option<&str>,
+    allow_any: bool,
+) -> Result<(), String> {
+    if allow_any {
+        return Ok(());
+    }
+    if let Some(expected) = expected_name.filter(|s| !s.trim().is_empty()) {
+        if bundle_name != expected.trim() {
+            return Err(format!(
+                "bundle belongs to deployment '{bundle_name}' but '{}' was expected; pass --deploy-name with the matching name (or --any-deploy-name to accept it)",
+                expected.trim()
+            ));
+        }
+    }
+    if let Some(expected) = expected_environment.filter(|s| !s.trim().is_empty()) {
+        if !bundle_environment.eq_ignore_ascii_case(expected.trim()) {
+            return Err(format!(
+                "bundle belongs to environment '{bundle_environment}' but '{}' was expected; pass --any-deploy-name to accept it",
+                expected.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn copy_with_mode(src: &Path, dest: &Path, mode: u32) -> Result<(), String> {
     let bytes = std::fs::read(src).map_err(|e| format!("read {}: {e}", src.display()))?;
     util::write_atomic(dest, &bytes, mode).map_err(|e| format!("write {}: {e}", dest.display()))
@@ -729,4 +937,144 @@ fn copy_dir_with_modes(src: &Path, dest: &Path, force: bool, is_pki: bool) -> Re
         copy_with_mode(&p, &target, mode)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn bundle_identity_mismatch_is_refused() {
+        assert!(verify_bundle_identity(
+            "pg-dev-test",
+            "staging",
+            Some("pg-dev-test"),
+            Some("staging"),
+            false
+        )
+        .is_ok());
+        assert!(
+            verify_bundle_identity(
+                "pg-local-fast",
+                "development",
+                Some("pg-dev-test"),
+                None,
+                false
+            )
+            .is_err(),
+            "another deployment's bundle must be refused"
+        );
+        assert!(
+            verify_bundle_identity(
+                "pg-local-fast",
+                "development",
+                Some("pg-dev-test"),
+                None,
+                true
+            )
+            .is_ok(),
+            "--any-deploy-name is the explicit escape hatch"
+        );
+        assert!(
+            verify_bundle_identity("pg-dev-test", "development", None, Some("staging"), false)
+                .is_err(),
+            "an environment mismatch must be refused"
+        );
+        assert!(verify_bundle_identity("pg-dev-test", "staging", None, None, false).is_ok());
+    }
+
+    #[test]
+    fn backup_known_hosts_prefers_existing_files_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env_path = dir.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            "DEPLOY_NAME=pg-known-hosts\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=127.0.0.1\nAUTO_GENERATE_MISSING_SECRETS=true\nDEPLOY_STATE_BACKUP_ENABLED=false\n",
+        )
+        .expect("write env");
+        let cli = Cli::try_parse_from([
+            "pgctl",
+            "--env",
+            env_path.to_str().unwrap(),
+            "state",
+            "list",
+        ])
+        .expect("cli");
+        let loaded = load_deployment_source(&cli, None, None).expect("load");
+
+        let explicit = dir.path().join("explicit_known_hosts");
+        std::fs::write(&explicit, b"host:22 SHA256:abc\n").expect("explicit");
+        assert_eq!(
+            resolve_backup_known_hosts(&loaded, Some(&explicit)).expect("explicit wins"),
+            explicit
+        );
+
+        let state_kh = loaded.resolve_known_hosts(None).expect("state path");
+        std::fs::create_dir_all(state_kh.parent().unwrap()).expect("state dir");
+        std::fs::write(&state_kh, b"host:22 SHA256:def\n").expect("state known_hosts");
+        assert_eq!(
+            resolve_backup_known_hosts(&loaded, Some(&dir.path().join("missing")))
+                .expect("falls through to the deployment-local file"),
+            state_kh
+        );
+    }
+
+    #[test]
+    fn restoring_retargets_an_explicit_pki_dir_only_when_it_differs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env = dir.path().join("deploy.env");
+        let target = dir.path().join("restored/pki");
+        std::fs::create_dir_all(&target).expect("pki");
+
+        std::fs::write(&env, "DEPLOY_NAME=x\nTLS_PKI_DIR=\"/old/host/pki\"\n").expect("env");
+        assert!(retarget_explicit_pki_dir(&env, &target).expect("retarget"));
+        let text = std::fs::read_to_string(&env).expect("read");
+        assert!(text.contains(&format!("TLS_PKI_DIR=\"{}\"", target.display())));
+        assert!(
+            !retarget_explicit_pki_dir(&env, &target).expect("idempotent"),
+            "a second restore must not keep rewriting"
+        );
+
+        std::fs::write(&env, "DEPLOY_NAME=x\n").expect("env");
+        assert!(
+            !retarget_explicit_pki_dir(&env, &target).expect("no explicit path"),
+            "envs relying on the sibling pki/ are untouched"
+        );
+    }
+
+    #[test]
+    fn a_missing_control_host_pki_blocks_sealing_unless_explicitly_allowed_off_production() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pki = dir.path().join("pki");
+        let env_path = dir.path().join("deploy.env");
+        std::fs::write(
+            &env_path,
+            format!(
+                "DEPLOY_NAME=pg-pki-guard\nDEPLOY_ENV=staging\nDEPLOY_TARGET_HOST=127.0.0.1\nTLS_PKI_DIR={}\nAUTO_GENERATE_MISSING_SECRETS=true\nDEPLOY_STATE_BACKUP_ENABLED=false\n",
+                pki.display()
+            ),
+        )
+        .expect("write env");
+        let cli = Cli::try_parse_from([
+            "pgctl",
+            "--env",
+            env_path.to_str().unwrap(),
+            "state",
+            "list",
+        ])
+        .expect("cli");
+        let loaded = load_deployment_source(&cli, None, None).expect("load");
+
+        assert!(
+            ensure_control_host_pki(&loaded, false).is_err(),
+            "a PKI-less bundle must not be sealed silently"
+        );
+        assert!(ensure_control_host_pki(&loaded, true).is_ok());
+
+        std::fs::create_dir_all(&pki).expect("pki dir");
+        std::fs::write(pki.join("internal-ca.crt"), b"dummy-ca").expect("crt");
+        std::fs::write(pki.join("internal-ca.key"), b"dummy-key").expect("key");
+        assert!(ensure_control_host_pki(&loaded, false).is_ok());
+    }
 }
