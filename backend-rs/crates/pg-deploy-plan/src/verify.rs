@@ -65,7 +65,18 @@ pub fn verification_checks(plan: &Plan) -> Vec<VerificationCheck> {
         let Some(host) = plan.host(&service.host) else {
             continue;
         };
-        let kind = check_kind_for(&service.name);
+        // Nginx vhosts rendered without TLS listen over plain HTTP (the public edge vhost on
+        // `http_port`, the admin LAN vhost on its single `nginx_port`); probing them with https
+        // fails even though the vhost is healthy.
+        let kind = if service.name.ends_with("-nginx") {
+            if service.tls {
+                CheckKind::HttpsHealth
+            } else {
+                CheckKind::HttpHealth
+            }
+        } else {
+            check_kind_for(&service.name)
+        };
         let use_public = service.name.ends_with("-nginx") && !host.public_ip.is_empty();
         let ip: &str = if use_public {
             &host.public_ip
@@ -225,6 +236,31 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_nginx_vhosts_are_probed_over_http_on_the_listening_port() {
+        let mut config = fixture();
+        config.services.edges.admin.ssl = false;
+        config.services.edges.admin.nginx_port = 8080;
+        config.services.edges.merchant.ssl = false;
+        config.services.edges.merchant.http_port = 8082;
+        config.services.edges.merchant.nginx_port = 8443;
+        let checks = verification_checks(&plan(&config));
+        assert_eq!(
+            by_name(&checks, "pg-admin-nginx.health").url.as_deref(),
+            Some("http://10.0.0.30:8080/health")
+        );
+        assert_eq!(
+            by_name(&checks, "pg-merchant-nginx.health").url.as_deref(),
+            Some("http://203.0.113.10:8082/health")
+        );
+        assert_eq!(
+            by_name(&checks, "pg-fake-rails-nginx.health")
+                .url
+                .as_deref(),
+            Some("http://10.0.0.11:8444/health")
+        );
+    }
+
+    #[test]
     fn edge_backends_and_fake_rails_are_plain_http() {
         let checks = verification_checks(&plan(&fixture()));
         assert_eq!(
@@ -292,6 +328,7 @@ mod tests {
                 replicas: 1,
                 upstreams: Vec::new(),
                 sandbox_upstreams: Vec::new(),
+                tls: false,
             }],
             core_pools: Vec::new(),
             warnings: Vec::new(),
@@ -314,6 +351,7 @@ mod tests {
                 replicas: 1,
                 upstreams: Vec::new(),
                 sandbox_upstreams: Vec::new(),
+                tls: false,
             }],
             core_pools: Vec::new(),
             warnings: Vec::new(),

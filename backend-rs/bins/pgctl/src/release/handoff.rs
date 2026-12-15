@@ -110,6 +110,7 @@ impl DeployPlan {
                     replicas: service.replicas,
                     upstreams: Vec::new(),
                     sandbox_upstreams: Vec::new(),
+                    tls: false,
                 })
                 .collect(),
             core_pools: Vec::new(),
@@ -494,6 +495,7 @@ impl HandoffPlan {
             replicas: service.replicas,
             upstreams: Vec::new(),
             sandbox_upstreams: Vec::new(),
+            tls: false,
         };
         let raw_units = match unit_options {
             Some(opts) => render_handoff_units_with_options(&planned, opts),
@@ -2953,6 +2955,7 @@ mod tests {
                 replicas: 1,
                 upstreams: Vec::new(),
                 sandbox_upstreams: Vec::new(),
+                tls: false,
             }],
             core_pools: Vec::new(),
             warnings: Vec::new(),

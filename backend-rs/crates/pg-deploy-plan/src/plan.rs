@@ -162,6 +162,14 @@ pub struct PlannedService {
     /// Core upstream URLs of the sandbox plane.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub sandbox_upstreams: Vec<String>,
+    /// Whether the listener serves TLS (nginx vhosts: the health check probes https when true
+    /// and plain http when false, matching the rendered vhost).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tls: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The complete desired state.
@@ -407,6 +415,7 @@ impl<'a> Builder<'a> {
             replicas,
             upstreams: Vec::new(),
             sandbox_upstreams: Vec::new(),
+            tls: false,
         });
     }
 
@@ -706,6 +715,8 @@ impl<'a> Builder<'a> {
         let mut core_dependencies = self.names_starting_with("pg-core-back");
         core_dependencies.extend(self.names_starting_with("pg-core-sandbox"));
         if admin.enabled {
+            // The admin vhost listens on `nginx_port` with or without TLS; when TLS is off the
+            // same port serves plain HTTP.
             self.plan_edge(
                 "admin",
                 Role::Admin,
@@ -713,6 +724,8 @@ impl<'a> Builder<'a> {
                 replicas,
                 &core_dependencies,
                 admin.port,
+                admin.nginx_port,
+                admin.ssl,
                 admin.nginx_port,
             );
         }
@@ -725,6 +738,8 @@ impl<'a> Builder<'a> {
                 &core_dependencies,
                 merchant.port,
                 merchant.nginx_port,
+                merchant.ssl,
+                merchant.http_port,
             );
         }
         if checkout.enabled {
@@ -736,6 +751,8 @@ impl<'a> Builder<'a> {
                 &core_dependencies,
                 checkout.port,
                 checkout.nginx_port,
+                checkout.ssl,
+                checkout.http_port,
             );
         }
     }
@@ -750,6 +767,8 @@ impl<'a> Builder<'a> {
         core_dependencies: &[String],
         backend_port: u16,
         nginx_port: u16,
+        tls: bool,
+        http_port: u16,
     ) {
         let placements = self.placement(&format!("pg-{portal}-back"), role, replicas);
         let multi = placements.len() > 1;
@@ -771,7 +790,10 @@ impl<'a> Builder<'a> {
                 1,
             );
         }
-        // One nginx site per backend node, named after the backend.
+        // One nginx site per backend node, named after the backend. The rendered public vhost
+        // listens on the HTTPS port when TLS is on and on `http_port` when TLS is off, so the
+        // plan carries that actual listener port and scheme for verification.
+        let listen_port = if tls { nginx_port } else { http_port };
         for backend in backends {
             let host = self
                 .services
@@ -784,11 +806,14 @@ impl<'a> Builder<'a> {
                 name,
                 host,
                 implementation,
-                nginx_port,
+                listen_port,
                 "nginx",
                 vec![backend],
                 1,
             );
+            if let Some(service) = self.services.last_mut() {
+                service.tls = tls;
+            }
         }
     }
 
@@ -798,6 +823,7 @@ impl<'a> Builder<'a> {
         let port = self.config.services.fake_rails.port;
         let nginx_port = self.config.services.fake_rails.nginx_port;
         let replicas = self.config.services.fake_rails.replicas;
+        let tls = self.config.services.fake_rails.ssl;
         if !enabled {
             return;
         }
@@ -827,6 +853,9 @@ impl<'a> Builder<'a> {
                 vec![name],
                 1,
             );
+            if let Some(service) = self.services.last_mut() {
+                service.tls = tls;
+            }
         }
     }
 
@@ -1118,6 +1147,25 @@ mod tests {
                 .map(|s| s.systemd_unit.as_str()),
             Some("postgresql")
         );
+    }
+
+    #[test]
+    fn plain_http_edges_plan_the_http_listener_port() {
+        let mut config = single_host();
+        config.services.edges.admin.ssl = false;
+        config.services.edges.admin.nginx_port = 8080;
+        config.services.edges.merchant.ssl = false;
+        config.services.edges.merchant.http_port = 8082;
+        config.services.edges.merchant.nginx_port = 8443;
+        let desired = plan(&config);
+        let admin = desired.service("pg-admin-nginx").expect("admin nginx");
+        assert_eq!(admin.port, 8080);
+        assert!(!admin.tls);
+        let merchant = desired
+            .service("pg-merchant-nginx")
+            .expect("merchant nginx");
+        assert_eq!(merchant.port, 8082, "HTTP vhost listens on http_port");
+        assert!(!merchant.tls);
     }
 
     #[test]

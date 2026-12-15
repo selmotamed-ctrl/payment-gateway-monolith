@@ -1228,6 +1228,7 @@ mod tests {
                 replicas: 1,
                 upstreams: Vec::new(),
                 sandbox_upstreams: Vec::new(),
+                tls: false,
             },
             PlannedService {
                 name: "core".to_owned(),
@@ -1239,6 +1240,7 @@ mod tests {
                 replicas: 1,
                 upstreams: Vec::new(),
                 sandbox_upstreams: Vec::new(),
+                tls: false,
             },
         ];
         let ordered = ordered_services(&services);

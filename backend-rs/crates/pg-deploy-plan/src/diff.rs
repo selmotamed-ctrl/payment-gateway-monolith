@@ -463,6 +463,7 @@ mod tests {
             replicas,
             upstreams: Vec::new(),
             sandbox_upstreams: Vec::new(),
+            tls: false,
         }
     }
 

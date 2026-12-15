@@ -1857,6 +1857,7 @@ postgresql:
     io_method: "worker"
     synchronous_commit: "on"
     wal_level: "replica"
+    summarize_wal: "on"
     wal_compression: "lz4"
     max_wal_senders: 16
     max_replication_slots: 16
