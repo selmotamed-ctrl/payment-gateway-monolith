@@ -3367,6 +3367,23 @@ CREATE TABLE public.gateway_environments (
 );
 
 --
+-- Name: gateway_health_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.gateway_health_events (
+    id uuid NOT NULL,
+    created_at timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    gateway_id uuid NOT NULL,
+    from_state public."HealthState",
+    to_state public."HealthState" NOT NULL,
+    source public."RouteHealthEventSource" NOT NULL,
+    reason text,
+    evidence_json jsonb,
+    actor_user_id uuid,
+    approval_request_id uuid
+);
+
+--
 -- Name: gateway_health_samples; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3445,6 +3462,23 @@ CREATE TABLE public.gateway_settings (
 );
 
 --
+-- Name: gateway_status_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.gateway_status_events (
+    id uuid NOT NULL,
+    created_at timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    gateway_id uuid NOT NULL,
+    from_status public."GatewayStatus",
+    to_status public."GatewayStatus" NOT NULL,
+    action text NOT NULL,
+    reason_code text,
+    reason text,
+    actor_user_id uuid,
+    approval_request_id uuid
+);
+
+--
 -- Name: gateway_version_evidence; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3516,7 +3550,24 @@ CREATE TABLE public.gateways (
     active_version_id uuid,
     verification_state public."GatewayVerificationState" DEFAULT 'UNVERIFIED'::public."GatewayVerificationState" NOT NULL,
     risk_class public."GatewayRiskClass" DEFAULT 'NORMAL'::public."GatewayRiskClass" NOT NULL,
-    metadata jsonb
+    metadata jsonb,
+    health_state public."HealthState" DEFAULT 'HEALTHY'::public."HealthState" NOT NULL,
+    health_computed_state public."HealthState" DEFAULT 'HEALTHY'::public."HealthState" NOT NULL,
+    health_computed_reason text,
+    health_computed_at timestamp(3) without time zone,
+    health_override_state public."HealthState",
+    health_override_reason text,
+    health_override_set_at timestamp(3) without time zone,
+    health_override_set_by uuid,
+    health_override_expires_at timestamp(3) without time zone,
+    health_override_approval_id uuid,
+    health_reason text,
+    health_changed_at timestamp(3) without time zone,
+    health_consecutive_failures integer DEFAULT 0 NOT NULL,
+    health_probe_successes integer DEFAULT 0 NOT NULL,
+    health_probe_failures integer DEFAULT 0 NOT NULL,
+    health_last_probe_at timestamp(3) without time zone,
+    health_next_probe_at timestamp(3) without time zone
 );
 
 --
@@ -7811,13 +7862,13 @@ ALTER TABLE ONLY public.journal_lines ATTACH PARTITION public.journal_lines_defa
 -- Name: journal_lines_v2_2026_12; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2026_12 FOR VALUES FROM ('2026-12-01 02:00:00+02') TO ('2027-01-01 02:00:00+02');
 
 --
 -- Name: journal_lines_v2_2027_01; Type: TABLE ATTACH; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2027-02-01 00:00:00+00');
+ALTER TABLE ONLY public.journal_lines_v2 ATTACH PARTITION public.journal_lines_v2_2027_01 FOR VALUES FROM ('2027-01-01 02:00:00+02') TO ('2027-02-01 02:00:00+02');
 
 --
 -- Name: journal_lines_v2_default; Type: TABLE ATTACH; Schema: public; Owner: -
@@ -8252,6 +8303,13 @@ ALTER TABLE ONLY public.gateway_environments
     ADD CONSTRAINT gateway_environments_pkey PRIMARY KEY (id);
 
 --
+-- Name: gateway_health_events gateway_health_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_health_events
+    ADD CONSTRAINT gateway_health_events_pkey PRIMARY KEY (id);
+
+--
 -- Name: gateway_health_samples gateway_health_samples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8271,6 +8329,13 @@ ALTER TABLE ONLY public.gateway_inquiry_schedules
 
 ALTER TABLE ONLY public.gateway_settings
     ADD CONSTRAINT gateway_settings_pkey PRIMARY KEY (id);
+
+--
+-- Name: gateway_status_events gateway_status_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_status_events
+    ADD CONSTRAINT gateway_status_events_pkey PRIMARY KEY (id);
 
 --
 -- Name: gateway_version_evidence gateway_version_evidence_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -10300,6 +10365,12 @@ CREATE UNIQUE INDEX gateway_auth_gateway_version_id_env_key ON public.gateway_au
 CREATE UNIQUE INDEX gateway_environments_gateway_version_id_env_key ON public.gateway_environments USING btree (gateway_version_id, env);
 
 --
+-- Name: gateway_health_events_gateway_id_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateway_health_events_gateway_id_created_at_idx ON public.gateway_health_events USING btree (gateway_id, created_at);
+
+--
 -- Name: gateway_health_samples_route_id_window_start_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10340,6 +10411,12 @@ CREATE INDEX gateway_inquiry_schedules_trgm_reason_idx ON public.gateway_inquiry
 --
 
 CREATE UNIQUE INDEX gateway_settings_gateway_version_id_key ON public.gateway_settings USING btree (gateway_version_id);
+
+--
+-- Name: gateway_status_events_gateway_id_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateway_status_events_gateway_id_created_at_idx ON public.gateway_status_events USING btree (gateway_id, created_at);
 
 --
 -- Name: gateway_version_evidence_gateway_version_id_key; Type: INDEX; Schema: public; Owner: -
@@ -10396,6 +10473,12 @@ CREATE UNIQUE INDEX gateways_active_version_id_key ON public.gateways USING btre
 CREATE UNIQUE INDEX gateways_code_key ON public.gateways USING btree (code);
 
 --
+-- Name: gateways_health_state_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateways_health_state_idx ON public.gateways USING btree (health_state);
+
+--
 -- Name: gateways_kind_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10406,6 +10489,12 @@ CREATE INDEX gateways_kind_idx ON public.gateways USING btree (kind);
 --
 
 CREATE INDEX gateways_risk_class_idx ON public.gateways USING btree (risk_class);
+
+--
+-- Name: gateways_status_health_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateways_status_health_idx ON public.gateways USING btree (status, health_state);
 
 --
 -- Name: gateways_status_idx; Type: INDEX; Schema: public; Owner: -
@@ -17855,6 +17944,27 @@ ALTER TABLE ONLY public.gateway_environments
     ADD CONSTRAINT gateway_environments_gateway_version_id_fkey FOREIGN KEY (gateway_version_id) REFERENCES public.gateway_versions(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 --
+-- Name: gateway_health_events gateway_health_events_actor_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_health_events
+    ADD CONSTRAINT gateway_health_events_actor_user_id_fkey FOREIGN KEY (actor_user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: gateway_health_events gateway_health_events_approval_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_health_events
+    ADD CONSTRAINT gateway_health_events_approval_request_id_fkey FOREIGN KEY (approval_request_id) REFERENCES public.approval_requests(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: gateway_health_events gateway_health_events_gateway_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_health_events
+    ADD CONSTRAINT gateway_health_events_gateway_id_fkey FOREIGN KEY (gateway_id) REFERENCES public.gateways(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
 -- Name: gateway_health_samples gateway_health_samples_route_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -17897,6 +18007,27 @@ ALTER TABLE ONLY public.gateway_settings
     ADD CONSTRAINT gateway_settings_gateway_version_id_fkey FOREIGN KEY (gateway_version_id) REFERENCES public.gateway_versions(id) ON UPDATE CASCADE ON DELETE CASCADE;
 
 --
+-- Name: gateway_status_events gateway_status_events_actor_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_status_events
+    ADD CONSTRAINT gateway_status_events_actor_user_id_fkey FOREIGN KEY (actor_user_id) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: gateway_status_events gateway_status_events_approval_request_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_status_events
+    ADD CONSTRAINT gateway_status_events_approval_request_id_fkey FOREIGN KEY (approval_request_id) REFERENCES public.approval_requests(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: gateway_status_events gateway_status_events_gateway_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_status_events
+    ADD CONSTRAINT gateway_status_events_gateway_id_fkey FOREIGN KEY (gateway_id) REFERENCES public.gateways(id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
 -- Name: gateway_version_evidence gateway_version_evidence_gateway_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -17937,6 +18068,20 @@ ALTER TABLE ONLY public.gateway_versions
 
 ALTER TABLE ONLY public.gateways
     ADD CONSTRAINT gateways_active_version_id_fkey FOREIGN KEY (active_version_id) REFERENCES public.gateway_versions(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: gateways gateways_health_override_approval_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateways
+    ADD CONSTRAINT gateways_health_override_approval_id_fkey FOREIGN KEY (health_override_approval_id) REFERENCES public.approval_requests(id) ON UPDATE CASCADE ON DELETE SET NULL;
+
+--
+-- Name: gateways gateways_health_override_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateways
+    ADD CONSTRAINT gateways_health_override_set_by_fkey FOREIGN KEY (health_override_set_by) REFERENCES public.users(id) ON UPDATE CASCADE ON DELETE SET NULL;
 
 --
 -- Name: gl_account_shards gl_account_shards_gl_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

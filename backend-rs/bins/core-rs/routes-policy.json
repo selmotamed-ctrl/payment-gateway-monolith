@@ -11312,6 +11312,101 @@
     "tsOrigin": "core-back/api/internal/admin.ts:12097"
   },
   {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/suspend",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "gateway lifecycle: suspend"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/resume",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "gateway lifecycle: resume"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/retire",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "gateway lifecycle: retire"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/health/override",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "gateway lifecycle: health override"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/health/override/clear",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "gateway lifecycle: health override clear"
+  },
+  {
     "method": "GET",
     "path": "/internal/admin/gateways/ai-transcript",
     "channel": "admin",

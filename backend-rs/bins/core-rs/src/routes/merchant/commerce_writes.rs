@@ -4415,6 +4415,11 @@ struct RouteRecord {
     id: Uuid,
     rail_id: Uuid,
     gateway_id: Uuid,
+    gateway_status: String,
+    gateway_health_state: String,
+    gateway_health_computed_state: Option<String>,
+    gateway_health_override_state: Option<String>,
+    gateway_health_override_expires_at: Option<NaiveDateTime>,
     credential_policy: String,
     status: String,
     health_state: String,
@@ -4534,6 +4539,11 @@ fn catalog_from_visible_metadata(
                 id: route.id,
                 rail_id: route.rail_id,
                 gateway_id: route.gateway_id,
+                gateway_status: route.gateway_status.clone(),
+                gateway_health_state: route.gateway_health_state.clone(),
+                gateway_health_computed_state: route.gateway_health_computed_state.clone(),
+                gateway_health_override_state: route.gateway_health_override_state.clone(),
+                gateway_health_override_expires_at: route.gateway_health_override_expires_at,
                 credential_policy: route.credential_policy.clone(),
                 status: route.status.clone(),
                 health_state: route.health_state.clone(),
@@ -4768,22 +4778,72 @@ fn effective_health(route: &RouteRecord, now: DateTime<Utc>) -> String {
         .unwrap_or_else(|| route.health_state.clone())
 }
 
+fn effective_gateway_health(route: &RouteRecord, now: DateTime<Utc>) -> String {
+    if let Some(override_state) = &route.gateway_health_override_state {
+        let active = route
+            .gateway_health_override_expires_at
+            .is_none_or(|expires| expires > now.naive_utc());
+        if active {
+            return override_state.clone();
+        }
+    }
+    route
+        .gateway_health_computed_state
+        .clone()
+        .unwrap_or_else(|| route.gateway_health_state.clone())
+}
+
 fn route_exclusion(
     route: &RouteRecord,
     input: &VisibleInput<'_>,
     now: DateTime<Utc>,
 ) -> Option<(&'static str, Option<Value>)> {
+    match route.gateway_status.as_str() {
+        "LIVE" => {}
+        "SUSPENDED" => {
+            return Some((
+                "GATEWAY_SUSPENDED",
+                Some(json!({ "gatewayStatus": "SUSPENDED" })),
+            ))
+        }
+        "RETIRED" => {
+            return Some((
+                "GATEWAY_RETIRED",
+                Some(json!({ "gatewayStatus": "RETIRED" })),
+            ))
+        }
+        status => return Some(("GATEWAY_NOT_LIVE", Some(json!({ "gatewayStatus": status })))),
+    }
     if route.status != "ACTIVE" {
         return Some(("ROUTE_NOT_ACTIVE", Some(json!({ "status": route.status }))));
     }
-    let health = effective_health(route, now);
+    let route_health = effective_health(route, now);
+    let gateway_health = effective_gateway_health(route, now);
+    if gateway_health == "OPEN_BREAKER" {
+        return Some((
+            "GATEWAY_OPEN_BREAKER",
+            Some(json!({ "healthState": gateway_health })),
+        ));
+    }
+    let gateway_degraded = gateway_health == "DEGRADED";
+    let health = if gateway_degraded || route_health == "DEGRADED" {
+        "DEGRADED".to_owned()
+    } else {
+        route_health
+    };
     if health == "OPEN_BREAKER" {
         return Some(("ROUTE_NOT_HEALTHY", Some(json!({ "healthState": health }))));
     }
     if health == "DEGRADED" {
         if !canary_selected(route.id, input.canary_key, input.canary_percent) {
             return Some((
-                if input.canary_percent > Decimal::ZERO {
+                if gateway_degraded {
+                    if input.canary_percent > Decimal::ZERO {
+                        "GATEWAY_DEGRADED_CANARY_EXCLUDED"
+                    } else {
+                        "GATEWAY_NOT_HEALTHY"
+                    }
+                } else if input.canary_percent > Decimal::ZERO {
                     "ROUTE_DEGRADED_CANARY_EXCLUDED"
                 } else {
                     "ROUTE_NOT_HEALTHY"
@@ -4794,7 +4854,11 @@ fn route_exclusion(
         if let Some(max) = input.canary_max_amount {
             if input.amount > max {
                 return Some((
-                    "ROUTE_DEGRADED_CANARY_EXCLUDED",
+                    if gateway_degraded {
+                        "GATEWAY_DEGRADED_CANARY_EXCLUDED"
+                    } else {
+                        "ROUTE_DEGRADED_CANARY_EXCLUDED"
+                    },
                     Some(json!({
                         "healthState": health,
                         "canaryMaxAmount": money4(max),
@@ -5259,6 +5323,11 @@ mod tests {
             id: Uuid::new_v4(),
             rail_id,
             gateway_id: Uuid::new_v4(),
+            gateway_status: "LIVE".to_owned(),
+            gateway_health_state: "HEALTHY".to_owned(),
+            gateway_health_computed_state: Some("HEALTHY".to_owned()),
+            gateway_health_override_state: None,
+            gateway_health_override_expires_at: None,
             credential_policy: "PLATFORM".to_owned(),
             status: "ACTIVE".to_owned(),
             health_state: "HEALTHY".to_owned(),
@@ -5382,6 +5451,20 @@ mod tests {
         catalog.routes[0].daily_processed = dec("1");
         let (rails, _) = resolve_catalog(&input, &catalog, now);
         assert!(rails.is_empty());
+
+        // A suspended gateway excludes its routes from the link preview even while the route
+        // itself is marked healthy.
+        catalog.routes[0].daily_cap_amount = None;
+        catalog.routes[0].gateway_status = "SUSPENDED".to_owned();
+        let (rails, excluded) = resolve_catalog(&input, &catalog, now);
+        assert!(rails.is_empty());
+        assert_eq!(excluded[0]["reason"], "GATEWAY_SUSPENDED");
+
+        catalog.routes[0].gateway_status = "LIVE".to_owned();
+        catalog.routes[0].gateway_health_computed_state = Some("OPEN_BREAKER".to_owned());
+        let (rails, excluded) = resolve_catalog(&input, &catalog, now);
+        assert!(rails.is_empty());
+        assert_eq!(excluded[0]["reason"], "GATEWAY_OPEN_BREAKER");
     }
 
     #[test]

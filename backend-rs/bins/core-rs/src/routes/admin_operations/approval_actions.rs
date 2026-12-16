@@ -172,11 +172,21 @@ async fn approve(
     assert_checker_matches(body.checker_user_id.as_deref(), &actor)?;
     assert_approval_base_version(&approval, body.base_version)?;
     let subject_type = pg_domain_gov::normalize_approval_subject_type(&approval.subject_type);
-    if subject_type == "ROUTE_HEALTH_OVERRIDE" && !has_authority(principal, "gateway:write") {
+    if matches!(subject_type.as_str(), "ROUTE_HEALTH_OVERRIDE" | "GATEWAY")
+        && !has_authority(principal, "gateway:write")
+    {
         return Err(ApiError::new(
             403,
-            "ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED",
-            "The checker needs gateway:write authority for a route-health override",
+            if subject_type == "GATEWAY" {
+                "GATEWAY_CHECKER_AUTHORITY_REQUIRED"
+            } else {
+                "ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED"
+            },
+            if subject_type == "GATEWAY" {
+                "The checker needs gateway:write authority for a gateway lifecycle or breaker approval"
+            } else {
+                "The checker needs gateway:write authority for a route-health override"
+            },
         ));
     }
     assert_checker_is_not_maker(&approval.maker_user_id, &actor.id.to_string())?;
@@ -352,6 +362,12 @@ async fn approve(
     tx.commit()
         .await
         .map_err(crate::routes::common::database_error)?;
+    if matches!(
+        subject_type.as_str(),
+        "GATEWAY" | "GATEWAY_VERSION" | "ROUTE_HEALTH_OVERRIDE"
+    ) {
+        crate::routes::checkout::visible_rails::invalidate_metadata_cache();
+    }
 
     write_checklist_audit(state, &actor, approval_id, "APPROVED", &body.checklist).await?;
     Ok((
@@ -383,11 +399,21 @@ async fn reject(
     assert_checker_matches(body.checker_user_id.as_deref(), &actor)?;
     assert_approval_base_version(&approval, body.base_version)?;
     let subject_type = pg_domain_gov::normalize_approval_subject_type(&approval.subject_type);
-    if subject_type == "ROUTE_HEALTH_OVERRIDE" && !has_authority(principal, "gateway:write") {
+    if matches!(subject_type.as_str(), "ROUTE_HEALTH_OVERRIDE" | "GATEWAY")
+        && !has_authority(principal, "gateway:write")
+    {
         return Err(ApiError::new(
             403,
-            "ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED",
-            "The checker needs gateway:write authority for a route-health override",
+            if subject_type == "GATEWAY" {
+                "GATEWAY_CHECKER_AUTHORITY_REQUIRED"
+            } else {
+                "ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED"
+            },
+            if subject_type == "GATEWAY" {
+                "The checker needs gateway:write authority for a gateway lifecycle or breaker approval"
+            } else {
+                "The checker needs gateway:write authority for a route-health override"
+            },
         ));
     }
     assert_checker_is_not_maker(&approval.maker_user_id, &actor.id.to_string())?;

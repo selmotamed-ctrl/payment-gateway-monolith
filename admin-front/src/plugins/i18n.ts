@@ -8,11 +8,12 @@ import { buildersCatalogue } from "@/constants/i18n/builders";
 import { reportsCatalogue } from "@/constants/i18n/reports";
 import { settingsCatalogue } from "@/constants/i18n/settings";
 import { rolesCatalogue } from "@/constants/i18n/roles";
+import { gatewaysCatalogue } from "@/constants/i18n/gateways";
 
 const buildAppMessages = () => {
     const en: Record<string, string> = {};
     const ar: Record<string, string> = {};
-    for (const [key, pair] of Object.entries({ ...appCatalogue, ...academyCatalogue, ...commerceCatalogue, ...ledgerOpsCatalogue, ...formsCatalogue, ...buildersCatalogue, ...reportsCatalogue, ...settingsCatalogue, ...rolesCatalogue })) {
+    for (const [key, pair] of Object.entries({ ...appCatalogue, ...academyCatalogue, ...commerceCatalogue, ...ledgerOpsCatalogue, ...formsCatalogue, ...buildersCatalogue, ...reportsCatalogue, ...settingsCatalogue, ...rolesCatalogue, ...gatewaysCatalogue })) {
         en[key] = pair[0];
         ar[key] = pair[1];
     }

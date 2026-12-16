@@ -268,7 +268,12 @@ const GatewaysPage = dc(() => {
         }
     };
 
-    const rollbackTargets = (row: Gateway) => row.versions.filter((version) => version.id !== row.activeVersion?.id);
+    const rollbackTargets = (row: Gateway) =>
+        row.versions.filter(
+            (version) =>
+                version.id !== row.activeVersion?.id &&
+                ["LIVE", "SUPERSEDED", "ROLLED_BACK"].includes(version.state),
+        );
 
     const openRollback = (row: Gateway) => {
         rollbackGateway.value = row;
@@ -450,11 +455,17 @@ const GatewaysPage = dc(() => {
             Value: ({ row }: { row: Gateway }) => (
                 <TableRowActions
                     primaryAction={{
-                        label: t("Wizard"),
-                        icon: "mdi-tune-variant",
-                        onClick: () => void router.push({ name: "GatewayWizard", params: { id: row.id } }),
+                        label: t("Details"),
+                        icon: "mdi-information-outline",
+                        onClick: () => void router.push({ name: "GatewayDetail", params: { id: row.id } }),
                     }}
                     items={[
+                        {
+                            key: "wizard",
+                            label: t("Wizard"),
+                            icon: "mdi-tune-variant",
+                            onClick: () => void router.push({ name: "GatewayWizard", params: { id: row.id } }),
+                        },
                         {
                             key: "health",
                             label: t("Health & telemetry"),

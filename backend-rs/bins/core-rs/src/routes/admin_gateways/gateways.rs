@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 use super::super::common;
 use super::{
-    build_page, col_char, col_date, col_i32, col_i64, col_json, col_opt_json, col_opt_text,
-    col_opt_uuid, col_text, col_uuid, get_json, list_body, not_found, object, uuid_param,
+    build_page, col_char, col_date, col_i32, col_i64, col_json, col_opt_date, col_opt_json,
+    col_opt_text, col_opt_uuid, col_text, col_uuid, get_json, list_body, not_found, object,
+    uuid_param,
 };
 use crate::state::AppState;
 
@@ -38,6 +39,18 @@ const GATEWAY_LIST_COLUMNS: &[&str] = &[
     "g.verification_state::text AS verification_state",
     "g.risk_class::text AS risk_class",
     "g.metadata",
+    "g.health_state::text AS health_state",
+    "g.health_computed_state::text AS health_computed_state",
+    "g.health_computed_reason",
+    "g.health_computed_at",
+    "g.health_override_state::text AS health_override_state",
+    "g.health_override_reason",
+    "g.health_override_set_at",
+    "g.health_override_set_by",
+    "g.health_override_expires_at",
+    "g.health_override_approval_id",
+    "g.health_reason",
+    "g.health_changed_at",
     "av.version_number AS active_version_number",
     "av.state::text AS active_version_state",
     "(SELECT count(*) FROM credential_sets c WHERE c.gateway_id = g.id) AS credential_set_count",
@@ -125,6 +138,60 @@ pub(super) fn gateway_scalars(row: &sqlx::postgres::PgRow) -> Result<Map<String,
     map.insert(
         "metadata".to_owned(),
         col_opt_json(row, "metadata")?.unwrap_or(Value::Null),
+    );
+    map.insert(
+        "health".to_owned(),
+        object(vec![
+            (
+                "effectiveState",
+                Value::String(col_text(row, "health_state")?),
+            ),
+            (
+                "computedState",
+                Value::String(col_text(row, "health_computed_state")?),
+            ),
+            (
+                "computedReason",
+                col_opt_text(row, "health_computed_reason")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "computedAt",
+                col_opt_date(row, "health_computed_at")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "overrideState",
+                col_opt_text(row, "health_override_state")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "overrideReason",
+                col_opt_text(row, "health_override_reason")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "overrideSetAt",
+                col_opt_date(row, "health_override_set_at")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "overrideSetBy",
+                col_opt_uuid(row, "health_override_set_by")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "overrideExpiresAt",
+                col_opt_date(row, "health_override_expires_at")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "overrideApprovalId",
+                col_opt_uuid(row, "health_override_approval_id")?
+                    .map_or(Value::Null, Value::String),
+            ),
+            (
+                "reason",
+                col_opt_text(row, "health_reason")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "changedAt",
+                col_opt_date(row, "health_changed_at")?.map_or(Value::Null, Value::String),
+            ),
+        ]),
     );
     Ok(map)
 }
@@ -385,7 +452,14 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         "SELECT id, created_at, updated_at, code, name, operator, country::text AS country,
                 aliases, kind::text AS kind, status::text AS status, active_version_id,
                 verification_state::text AS verification_state, risk_class::text AS risk_class,
-                metadata
+                metadata,
+                health_state::text AS health_state,
+                health_computed_state::text AS health_computed_state,
+                health_computed_reason, health_computed_at,
+                health_override_state::text AS health_override_state,
+                health_override_reason, health_override_set_at, health_override_set_by,
+                health_override_expires_at, health_override_approval_id,
+                health_reason, health_changed_at
            FROM gateways
           WHERE id = $1",
     )
@@ -466,9 +540,130 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         )?);
     }
 
+    let status_events_rows = sqlx::query(
+        "SELECT e.id, e.created_at, e.from_status::text AS from_status, e.to_status::text AS to_status,
+                e.action, e.reason_code, e.reason, e.actor_user_id, u.email AS actor_email,
+                e.approval_request_id
+           FROM gateway_status_events e
+           LEFT JOIN users u ON u.id = e.actor_user_id
+          WHERE e.gateway_id = $1
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 20",
+    )
+    .bind(id)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(common::database_error)?;
+    let mut status_events = Vec::with_capacity(status_events_rows.len());
+    for event in &status_events_rows {
+        status_events.push(object(vec![
+            ("id", Value::String(col_uuid(event, "id")?)),
+            ("createdAt", Value::String(col_date(event, "created_at")?)),
+            (
+                "fromStatus",
+                col_opt_text(event, "from_status")?.map_or(Value::Null, Value::String),
+            ),
+            ("toStatus", Value::String(col_text(event, "to_status")?)),
+            ("action", Value::String(col_text(event, "action")?)),
+            (
+                "reasonCode",
+                col_opt_text(event, "reason_code")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "reason",
+                col_opt_text(event, "reason")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "actorUserId",
+                col_opt_uuid(event, "actor_user_id")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "actorEmail",
+                col_opt_text(event, "actor_email")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "approvalRequestId",
+                col_opt_uuid(event, "approval_request_id")?.map_or(Value::Null, Value::String),
+            ),
+        ]));
+    }
+    let health_events_rows = sqlx::query(
+        "SELECT id, created_at, from_state::text AS from_state, to_state::text AS to_state,
+                source::text AS source, reason, evidence_json, actor_user_id, approval_request_id
+           FROM gateway_health_events
+          WHERE gateway_id = $1
+          ORDER BY created_at DESC, id DESC
+          LIMIT 20",
+    )
+    .bind(id)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(common::database_error)?;
+    let mut health_events = Vec::with_capacity(health_events_rows.len());
+    for event in &health_events_rows {
+        health_events.push(object(vec![
+            ("id", Value::String(col_uuid(event, "id")?)),
+            ("createdAt", Value::String(col_date(event, "created_at")?)),
+            (
+                "fromState",
+                col_opt_text(event, "from_state")?.map_or(Value::Null, Value::String),
+            ),
+            ("toState", Value::String(col_text(event, "to_state")?)),
+            ("source", Value::String(col_text(event, "source")?)),
+            (
+                "reason",
+                col_opt_text(event, "reason")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "evidenceJson",
+                col_opt_json(event, "evidence_json")?.unwrap_or(Value::Null),
+            ),
+            (
+                "actorUserId",
+                col_opt_uuid(event, "actor_user_id")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "approvalRequestId",
+                col_opt_uuid(event, "approval_request_id")?.map_or(Value::Null, Value::String),
+            ),
+        ]));
+    }
+    let counts = sqlx::query(
+        "SELECT
+           (SELECT count(*)::bigint FROM rail_routes WHERE gateway_id = $1) AS routes,
+           (SELECT count(DISTINCT rail_id)::bigint FROM rail_routes WHERE gateway_id = $1) AS rails,
+           (SELECT count(*)::bigint FROM credential_sets WHERE gateway_id = $1) AS credentials,
+           (SELECT count(*)::bigint FROM statement_sources WHERE gateway_id = $1) AS sources,
+           (SELECT count(*)::bigint FROM gateway_inquiry_schedules s
+              JOIN payment_attempts a ON a.id = s.attempt_id
+              JOIN rail_routes rr ON rr.id = a.route_id
+             WHERE rr.gateway_id = $1) AS inquiries",
+    )
+    .bind(id)
+    .fetch_one(&state.pools.main)
+    .await
+    .map_err(common::database_error)?;
     let mut gateway = gateway_scalars(&row)?;
     gateway.insert("versions".to_owned(), Value::Array(version_items));
     gateway.insert("credentialSets".to_owned(), Value::Array(credential_items));
+    gateway.insert("statusEvents".to_owned(), Value::Array(status_events));
+    gateway.insert("healthEvents".to_owned(), Value::Array(health_events));
+    gateway.insert(
+        "counts".to_owned(),
+        object(vec![
+            ("routes", Value::from(col_i64(&counts, "routes")?)),
+            ("rails", Value::from(col_i64(&counts, "rails")?)),
+            (
+                "credentialSets",
+                Value::from(col_i64(&counts, "credentials")?),
+            ),
+            (
+                "statementSources",
+                Value::from(col_i64(&counts, "sources")?),
+            ),
+            ("inquiries", Value::from(col_i64(&counts, "inquiries")?)),
+        ]),
+    );
     Ok(object(vec![("gateway", Value::Object(gateway))]))
 }
 
@@ -539,8 +734,9 @@ async fn gateway_wire_logs(state: &AppState, request: &HttpRequest) -> Result<Va
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
     let rows = sqlx::query(
         "SELECT id, attempt_id, gateway_id, route_id, phase, method, url,
-                request_headers_json, response_status, response_body_redacted,
-                latency_ms, error_code, created_at
+                request_headers_json, request_body_redacted, response_status,
+                response_headers_json, response_body_redacted, latency_ms, error_code,
+                created_at
            FROM gateway_wire_logs
           WHERE gateway_id = $1
             AND ($2::timestamptz IS NULL OR created_at < $2)
@@ -586,9 +782,19 @@ async fn gateway_wire_logs(state: &AppState, request: &HttpRequest) -> Result<Va
                 row.get::<Value, _>("request_headers_json"),
             ),
             (
+                "requestBodyRedacted",
+                col_opt_text(row, "request_body_redacted")?.map_or(Value::Null, Value::String),
+            ),
+            (
                 "responseStatus",
                 row.get::<Option<i32>, _>("response_status")
                     .map_or(Value::Null, Value::from),
+            ),
+            (
+                "responseHeadersJson",
+                row.try_get::<Option<Value>, _>("response_headers_json")
+                    .map_err(|_| ApiError::server_error())?
+                    .unwrap_or(Value::Null),
             ),
             (
                 "responseBodyRedacted",

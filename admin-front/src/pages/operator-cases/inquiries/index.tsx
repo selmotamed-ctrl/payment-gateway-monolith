@@ -165,7 +165,8 @@ const GatewayInquirySchedulesPage = dc(() => {
     const asBadgeTone = (tone: ReturnType<typeof statusTone>): BadgeTone =>
         tone === "error" ? "danger" : tone === "primary" ? "info" : tone;
     const search = ref<string | null>(readSearchQuery(route.query.search));
-    const filters = ref<FilterValues>({});
+    const initialGatewayId = typeof route.query.gatewayId === "string" ? route.query.gatewayId : "";
+    const filters = ref<FilterValues>(initialGatewayId ? { gatewayId: initialGatewayId } : {});
     const total = ref(0);
     const summary = ref<GatewayInquiryScheduleSummary | null>(null);
     const summaryLoading = ref(false);

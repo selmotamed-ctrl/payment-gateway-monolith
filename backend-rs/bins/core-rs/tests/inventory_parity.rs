@@ -118,6 +118,12 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
         ),
         // Mass retry of failed notifications (2026-12-13): Rust-only batch route.
         ("POST", "/internal/admin/system/notifications/retry-failed"),
+        // Gateway suspension and gateway-level circuit breaker (2026-12-16).
+        ("POST", "/internal/admin/gateways/:id/suspend"),
+        ("POST", "/internal/admin/gateways/:id/resume"),
+        ("POST", "/internal/admin/gateways/:id/retire"),
+        ("POST", "/internal/admin/gateways/:id/health/override"),
+        ("POST", "/internal/admin/gateways/:id/health/override/clear"),
     ];
 
     let mut unknown = Vec::new();

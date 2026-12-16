@@ -100,6 +100,7 @@ fn source_columns() -> ColumnMap {
 fn source_spec() -> ListSpec {
     ListSpec::default()
         .with_search(&["gatewayCode", "gatewayName"])
+        .with_equals("gatewayId", "gatewayId")
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_sortable("name", "gatewayId")
         .with_sortable("createdAt", "createdAt")

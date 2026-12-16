@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 49,
+  "schemaVersion": 50,
   "models": [
     {
       "name": "Merchant",
@@ -2182,6 +2182,111 @@
           "name": "metadata",
           "column": "metadata",
           "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "healthState",
+          "column": "health_state",
+          "type": "enum",
+          "nullable": false,
+          "enum": "HealthState"
+        },
+        {
+          "name": "healthComputedState",
+          "column": "health_computed_state",
+          "type": "enum",
+          "nullable": false,
+          "enum": "HealthState"
+        },
+        {
+          "name": "healthComputedReason",
+          "column": "health_computed_reason",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "healthComputedAt",
+          "column": "health_computed_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "healthOverrideState",
+          "column": "health_override_state",
+          "type": "enum",
+          "nullable": true,
+          "enum": "HealthState"
+        },
+        {
+          "name": "healthOverrideReason",
+          "column": "health_override_reason",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "healthOverrideSetAt",
+          "column": "health_override_set_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "healthOverrideSetBy",
+          "column": "health_override_set_by",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "healthOverrideExpiresAt",
+          "column": "health_override_expires_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "healthOverrideApprovalId",
+          "column": "health_override_approval_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "healthReason",
+          "column": "health_reason",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "healthChangedAt",
+          "column": "health_changed_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "healthConsecutiveFailures",
+          "column": "health_consecutive_failures",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "healthProbeSuccesses",
+          "column": "health_probe_successes",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "healthProbeFailures",
+          "column": "health_probe_failures",
+          "type": "int",
+          "nullable": false
+        },
+        {
+          "name": "healthLastProbeAt",
+          "column": "health_last_probe_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "healthNextProbeAt",
+          "column": "health_next_probe_at",
+          "type": "datetime",
           "nullable": true
         }
       ]
@@ -13465,6 +13570,143 @@
         {
           "name": "assignedBy",
           "column": "assigned_by",
+          "type": "uuid",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "GatewayHealthEvent",
+      "table": "gateway_health_events",
+      "fields": [
+        {
+          "name": "id",
+          "column": "id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "gatewayId",
+          "column": "gateway_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "fromState",
+          "column": "from_state",
+          "type": "enum",
+          "nullable": true,
+          "enum": "HealthState"
+        },
+        {
+          "name": "toState",
+          "column": "to_state",
+          "type": "enum",
+          "nullable": false,
+          "enum": "HealthState"
+        },
+        {
+          "name": "source",
+          "column": "source",
+          "type": "enum",
+          "nullable": false,
+          "enum": "RouteHealthEventSource"
+        },
+        {
+          "name": "reason",
+          "column": "reason",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "evidenceJson",
+          "column": "evidence_json",
+          "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "actorUserId",
+          "column": "actor_user_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "approvalRequestId",
+          "column": "approval_request_id",
+          "type": "uuid",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "GatewayStatusEvent",
+      "table": "gateway_status_events",
+      "fields": [
+        {
+          "name": "id",
+          "column": "id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "gatewayId",
+          "column": "gateway_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "fromStatus",
+          "column": "from_status",
+          "type": "enum",
+          "nullable": true,
+          "enum": "GatewayStatus"
+        },
+        {
+          "name": "toStatus",
+          "column": "to_status",
+          "type": "enum",
+          "nullable": false,
+          "enum": "GatewayStatus"
+        },
+        {
+          "name": "action",
+          "column": "action",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "reasonCode",
+          "column": "reason_code",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "reason",
+          "column": "reason",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "actorUserId",
+          "column": "actor_user_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "approvalRequestId",
+          "column": "approval_request_id",
           "type": "uuid",
           "nullable": true
         }

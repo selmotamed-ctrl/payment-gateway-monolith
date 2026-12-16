@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { areChecklistsVisible } from "@/constants/env";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {PgAlert, PgButton, PgFileUpload, PgSpinner, PgAutocomplete, PgSwitch, PgTextField, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -217,6 +217,11 @@ const ReconciliationPage = dc(() => {
     const { t } = useLocale();
     const showChecklists = areChecklistsVisible();
     const router = useRouter();
+    const route = useRoute();
+    const requestedTab = typeof route.query.tab === "string" ? route.query.tab : "";
+    const activeMode = ref<"runs" | "sources" | "upload">(
+        ["runs", "sources", "upload"].includes(requestedTab) ? (requestedTab as "runs" | "sources" | "upload") : "runs",
+    );
     const sources = ref<StatementSource[]>([]);
     const runs = ref<ReconciliationRun[]>([]);
     const runTotal = ref(0);
@@ -224,7 +229,6 @@ const ReconciliationPage = dc(() => {
     const loading = ref(true);
     const error = ref<string | null>(null);
 
-    const activeMode = ref<"runs" | "sources" | "upload">("runs");
     const selectedSourceId = ref<string | null>(null);
     const file = ref<File | null>(null);
     const uploadLoading = ref(false);

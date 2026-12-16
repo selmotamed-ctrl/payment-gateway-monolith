@@ -59,6 +59,11 @@ pub(crate) struct RouteRecord {
     pub id: Uuid,
     pub rail_id: Uuid,
     pub gateway_id: Uuid,
+    pub gateway_status: String,
+    pub gateway_health_state: String,
+    pub gateway_health_computed_state: Option<String>,
+    pub gateway_health_override_state: Option<String>,
+    pub gateway_health_override_expires_at: Option<NaiveDateTime>,
     pub credential_policy: String,
     pub priority: i32,
     pub routing_strategy: String,
@@ -182,6 +187,14 @@ static CHECKOUT_METADATA_CACHE: OnceLock<CheckoutMetadataCache> = OnceLock::new(
 
 fn metadata_cache() -> &'static CheckoutMetadataCache {
     CHECKOUT_METADATA_CACHE.get_or_init(CheckoutMetadataCache::new)
+}
+
+/// Drop the process-local checkout metadata snapshot after a gateway/route availability write.
+/// Other core processes pick the change up within `CHECKOUT_METADATA_CACHE_MS` (2 s default).
+pub(crate) fn invalidate_metadata_cache() {
+    if let Ok(mut guard) = metadata_cache().entry.write() {
+        *guard = None;
+    }
 }
 
 fn metadata_cache_ttl() -> Duration {
@@ -395,15 +408,21 @@ async fn load_rails(pool: &PgPool) -> Result<Vec<RailRecord>, ApiError> {
 
 async fn load_routes(pool: &PgPool) -> Result<Vec<RouteRecord>, ApiError> {
     let rows = sqlx::query(
-        "SELECT id, rail_id, gateway_id, credential_policy::text AS credential_policy, priority,
-                routing_strategy::text AS routing_strategy, weight, cost_model, min_amount,
-                max_amount, daily_cap_amount, status::text AS status,
-                health_state::text AS health_state,
-                health_computed_state::text AS health_computed_state,
-                health_override_state::text AS health_override_state,
-                health_override_expires_at, maintenance_windows, scope
-           FROM rail_routes
-          ORDER BY id ASC",
+        "SELECT rr.id, rr.rail_id, rr.gateway_id, rr.credential_policy::text AS credential_policy,
+                rr.priority, rr.routing_strategy::text AS routing_strategy, rr.weight,
+                rr.cost_model, rr.min_amount, rr.max_amount, rr.daily_cap_amount,
+                rr.status::text AS status, rr.health_state::text AS health_state,
+                rr.health_computed_state::text AS health_computed_state,
+                rr.health_override_state::text AS health_override_state,
+                rr.health_override_expires_at, rr.maintenance_windows, rr.scope,
+                COALESCE(g.status::text, 'LIVE') AS gateway_status,
+                COALESCE(g.health_state::text, 'HEALTHY') AS gateway_health_state,
+                g.health_computed_state::text AS gateway_health_computed_state,
+                g.health_override_state::text AS gateway_health_override_state,
+                g.health_override_expires_at AS gateway_health_override_expires_at
+           FROM rail_routes rr
+           LEFT JOIN gateways g ON g.id = rr.gateway_id
+          ORDER BY rr.id ASC",
     )
     .fetch_all(pool)
     .await
@@ -414,6 +433,20 @@ async fn load_routes(pool: &PgPool) -> Result<Vec<RouteRecord>, ApiError> {
                 id: read_uuid(&row, "id")?,
                 rail_id: read_uuid(&row, "rail_id")?,
                 gateway_id: read_uuid(&row, "gateway_id")?,
+                gateway_status: read_string(&row, "gateway_status")?,
+                gateway_health_state: read_string(&row, "gateway_health_state")?,
+                gateway_health_computed_state: read_opt_string(
+                    &row,
+                    "gateway_health_computed_state",
+                )?,
+                gateway_health_override_state: read_opt_string(
+                    &row,
+                    "gateway_health_override_state",
+                )?,
+                gateway_health_override_expires_at: read_opt_naive(
+                    &row,
+                    "gateway_health_override_expires_at",
+                )?,
                 credential_policy: read_string(&row, "credential_policy")?,
                 priority: read_i32(&row, "priority")?,
                 routing_strategy: read_string(&row, "routing_strategy")?,
@@ -996,16 +1029,63 @@ pub(super) fn effective_health(route: &RouteRecord, now: DateTime<Utc>) -> Strin
         .unwrap_or_else(|| route.health_state.clone())
 }
 
+/// Gateway-level effective health: an unexpired gateway override wins over the worker's derived
+/// state for the gateway.
+#[must_use]
+pub(super) fn effective_gateway_health(route: &RouteRecord, now: DateTime<Utc>) -> String {
+    if let Some(override_state) = &route.gateway_health_override_state {
+        let active = route
+            .gateway_health_override_expires_at
+            .is_none_or(|expires| expires > now.naive_utc());
+        if active {
+            return override_state.clone();
+        }
+    }
+    route
+        .gateway_health_computed_state
+        .clone()
+        .unwrap_or_else(|| route.gateway_health_state.clone())
+}
+
 fn route_exclusion(
     route: &RouteRecord,
     input: &VisibleInput<'_>,
     policy: &RouteHealthRouting,
     now: DateTime<Utc>,
 ) -> Option<(&'static str, Option<Value>)> {
+    match route.gateway_status.as_str() {
+        "LIVE" => {}
+        "SUSPENDED" => {
+            return Some((
+                "GATEWAY_SUSPENDED",
+                Some(json!({ "gatewayStatus": "SUSPENDED" })),
+            ))
+        }
+        "RETIRED" => {
+            return Some((
+                "GATEWAY_RETIRED",
+                Some(json!({ "gatewayStatus": "RETIRED" })),
+            ))
+        }
+        status => return Some(("GATEWAY_NOT_LIVE", Some(json!({ "gatewayStatus": status })))),
+    }
     if route.status != "ACTIVE" {
         return Some(("ROUTE_NOT_ACTIVE", Some(json!({ "status": route.status }))));
     }
-    let health = effective_health(route, now);
+    let route_health = effective_health(route, now);
+    let gateway_health = effective_gateway_health(route, now);
+    if gateway_health == "OPEN_BREAKER" {
+        return Some((
+            "GATEWAY_OPEN_BREAKER",
+            Some(json!({ "healthState": gateway_health })),
+        ));
+    }
+    let gateway_degraded = gateway_health == "DEGRADED";
+    let health = if gateway_degraded || route_health == "DEGRADED" {
+        "DEGRADED".to_owned()
+    } else {
+        route_health
+    };
     if health == "OPEN_BREAKER" {
         return Some(("ROUTE_NOT_HEALTHY", Some(json!({ "healthState": health }))));
     }
@@ -1017,7 +1097,13 @@ fn route_exclusion(
         };
         if !canary_selected(route.id, input.canary_key, percent) {
             return Some((
-                if percent > Decimal::ZERO {
+                if gateway_degraded {
+                    if percent > Decimal::ZERO {
+                        "GATEWAY_DEGRADED_CANARY_EXCLUDED"
+                    } else {
+                        "GATEWAY_NOT_HEALTHY"
+                    }
+                } else if percent > Decimal::ZERO {
                     "ROUTE_DEGRADED_CANARY_EXCLUDED"
                 } else {
                     "ROUTE_NOT_HEALTHY"
@@ -1028,7 +1114,11 @@ fn route_exclusion(
         if let Some(max) = policy.canary_max_amount {
             if input.amount > max {
                 return Some((
-                    "ROUTE_DEGRADED_CANARY_EXCLUDED",
+                    if gateway_degraded {
+                        "GATEWAY_DEGRADED_CANARY_EXCLUDED"
+                    } else {
+                        "ROUTE_DEGRADED_CANARY_EXCLUDED"
+                    },
                     Some(json!({
                         "healthState": health,
                         "canaryMaxAmount": crate::routes::common::money4(Some(max)),
@@ -1410,6 +1500,11 @@ mod tests {
             id,
             rail_id,
             gateway_id,
+            gateway_status: "LIVE".to_owned(),
+            gateway_health_state: "HEALTHY".to_owned(),
+            gateway_health_computed_state: Some("HEALTHY".to_owned()),
+            gateway_health_override_state: None,
+            gateway_health_override_expires_at: None,
             credential_policy: "PLATFORM".to_owned(),
             priority: 0,
             routing_strategy: "EFFECTIVE_COST".to_owned(),
@@ -1480,6 +1575,118 @@ mod tests {
         let first = canary_selected(route_id, "pl_abc", Decimal::from(50));
         let second = canary_selected(route_id, "pl_abc", Decimal::from(50));
         assert_eq!(first, second);
+    }
+
+    fn gateway_exclusion_input() -> VisibleInput<'static> {
+        VisibleInput {
+            application_id: Uuid::new_v4(),
+            merchant_id: Uuid::new_v4(),
+            risk_tier: "STANDARD",
+            application_rail_whitelist: None,
+            amount: Decimal::from(10),
+            currency: "LYD",
+            link_rail_whitelist: None,
+            canary_key: "pl_test",
+            environment: "LIVE",
+        }
+    }
+
+    #[test]
+    fn suspended_or_retired_gateways_exclude_every_route() {
+        let input = gateway_exclusion_input();
+        let policy = RouteHealthRouting::default();
+        let now = Utc::now();
+        let mut record = route(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+        record.gateway_status = "SUSPENDED".to_owned();
+        let (reason, detail) = route_exclusion(&record, &input, &policy, now).expect("suspended");
+        assert_eq!(reason, "GATEWAY_SUSPENDED");
+        assert_eq!(detail.expect("detail")["gatewayStatus"], "SUSPENDED");
+
+        record.gateway_status = "RETIRED".to_owned();
+        assert_eq!(
+            route_exclusion(&record, &input, &policy, now)
+                .expect("retired")
+                .0,
+            "GATEWAY_RETIRED"
+        );
+
+        record.gateway_status = "DRAFT".to_owned();
+        assert_eq!(
+            route_exclusion(&record, &input, &policy, now)
+                .expect("draft")
+                .0,
+            "GATEWAY_NOT_LIVE"
+        );
+    }
+
+    #[test]
+    fn gateway_breakers_and_overrides_gate_routes() {
+        let input = gateway_exclusion_input();
+        let policy = RouteHealthRouting::default();
+        let now = Utc::now();
+        let mut record = route(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+        record.gateway_health_computed_state = Some("OPEN_BREAKER".to_owned());
+        assert_eq!(
+            route_exclusion(&record, &input, &policy, now)
+                .expect("gateway open")
+                .0,
+            "GATEWAY_OPEN_BREAKER"
+        );
+
+        // An unexpired HEALTHY override re-opens the route; an expired override does not.
+        record.gateway_health_override_state = Some("HEALTHY".to_owned());
+        record.gateway_health_override_expires_at =
+            Some((now + chrono::Duration::minutes(5)).naive_utc());
+        assert!(route_exclusion(&record, &input, &policy, now).is_none());
+        record.gateway_health_override_expires_at =
+            Some((now - chrono::Duration::minutes(5)).naive_utc());
+        assert_eq!(
+            route_exclusion(&record, &input, &policy, now)
+                .expect("expired override")
+                .0,
+            "GATEWAY_OPEN_BREAKER"
+        );
+
+        // A degraded gateway makes a healthy route degraded: no canary means excluded, a full
+        // canary allows it unless the amount exceeds the canary cap.
+        record.gateway_health_override_state = None;
+        record.gateway_health_override_expires_at = None;
+        record.gateway_health_computed_state = Some("DEGRADED".to_owned());
+        let mut zero_canary = RouteHealthRouting::default();
+        zero_canary.canary_percent = Decimal::ZERO;
+        assert_eq!(
+            route_exclusion(&record, &input, &zero_canary, now)
+                .expect("no canary")
+                .0,
+            "GATEWAY_NOT_HEALTHY"
+        );
+        let mut full_canary = RouteHealthRouting::default();
+        full_canary.canary_percent = Decimal::from(100);
+        assert!(route_exclusion(&record, &input, &full_canary, now).is_none());
+        full_canary.canary_max_amount = Some(Decimal::from(5));
+        assert_eq!(
+            route_exclusion(&record, &input, &full_canary, now)
+                .expect("canary cap")
+                .0,
+            "GATEWAY_DEGRADED_CANARY_EXCLUDED"
+        );
+    }
+
+    #[test]
+    fn a_route_breaker_still_blocks_a_healthy_gateway() {
+        let input = gateway_exclusion_input();
+        let policy = RouteHealthRouting::default();
+        let now = Utc::now();
+        let mut record = route(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        record.health_computed_state = Some("OPEN_BREAKER".to_owned());
+        assert_eq!(
+            route_exclusion(&record, &input, &policy, now)
+                .expect("route open")
+                .0,
+            "ROUTE_NOT_HEALTHY"
+        );
     }
 
     #[test]

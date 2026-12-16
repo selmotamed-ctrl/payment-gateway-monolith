@@ -836,8 +836,66 @@ pub fn gateway_patch() -> Schema {
         .opt("operator", text(2, 160))
         .opt("aliases", array_sized(text(1, 64), 0, 20))
         .opt("riskClass", enumeration(&["NORMAL", "HIGH_RISK"]))
+        .opt("reason", text(3, 500))
+        .opt("checklist", array_sized(text(1, 64), 0, 10))
         .strict()
         .build()
+}
+
+fn gateway_lifecycle_checklist() -> Schema {
+    array_sized(
+        enumeration(&[
+            "IMPACT_REVIEWED",
+            "REASON_DOCUMENTED",
+            "ROUTE_FAILOVER_READY",
+            "SUSPENSION_AUTHORITY_CONFIRMED",
+        ]),
+        0,
+        10,
+    )
+}
+
+pub fn gateway_suspend() -> Schema {
+    object()
+        .opt("reasonCode", text(1, 64))
+        .req("reason", text(10, 500))
+        .opt("checklist", gateway_lifecycle_checklist())
+        .strict()
+        .build()
+}
+
+pub fn gateway_resume() -> Schema {
+    object()
+        .opt("reasonCode", text(1, 64))
+        .req("reason", text(10, 500))
+        .opt("checklist", gateway_lifecycle_checklist())
+        .strict()
+        .build()
+}
+
+pub fn gateway_retire() -> Schema {
+    object()
+        .req("reason", text(10, 500))
+        .opt("checklist", gateway_lifecycle_checklist())
+        .strict()
+        .build()
+}
+
+pub fn gateway_health_override() -> Schema {
+    object()
+        .req(
+            "state",
+            enumeration(&["HEALTHY", "DEGRADED", "OPEN_BREAKER"]),
+        )
+        .req("reason", text(10, 500))
+        .opt("expiresAt", text(10, 40))
+        .opt("evidence", json_object())
+        .strict()
+        .build()
+}
+
+pub fn gateway_health_override_clear() -> Schema {
+    object().req("reason", text(10, 500)).strict().build()
 }
 
 pub fn gateway_id_params() -> Schema {

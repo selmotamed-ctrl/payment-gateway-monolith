@@ -1270,6 +1270,36 @@ fn gateways(routes: &mut Vec<Route>) {
             .body(schemas::gateway_rollback())
             .map(contract::to_core_gateway_rollback),
     );
+    routes.push(
+        post("/gateways/:id/suspend", G_GATEWAY)
+            .params(schemas::gateway_id_params())
+            .body(schemas::gateway_suspend())
+            .relay(),
+    );
+    routes.push(
+        post("/gateways/:id/resume", G_GATEWAY)
+            .params(schemas::gateway_id_params())
+            .body(schemas::gateway_resume())
+            .relay(),
+    );
+    routes.push(
+        post("/gateways/:id/retire", G_GATEWAY)
+            .params(schemas::gateway_id_params())
+            .body(schemas::gateway_retire())
+            .relay(),
+    );
+    routes.push(
+        post("/gateways/:id/health/override", G_GATEWAY)
+            .params(schemas::gateway_id_params())
+            .body(schemas::gateway_health_override())
+            .relay(),
+    );
+    routes.push(
+        post("/gateways/:id/health/override/clear", G_GATEWAY)
+            .params(schemas::gateway_id_params())
+            .body(schemas::gateway_health_override_clear())
+            .relay(),
+    );
     routes.push(get("/gateways/:id/health", G_GATEWAY).params(schemas::gateway_id_params()));
     routes.push(get("/gateways/:id/versions", G_GATEWAY).params(schemas::gateway_id_params()));
     routes.push(
@@ -2456,7 +2486,7 @@ mod tests {
         // (`uploads()`), so the JSON table is the auth routes + forwarding/raw/local routes + the
         // Evolution routes. `POST /auth/refresh` and the staff settlement-fetch route are
         // post-inventory additions.
-        assert_eq!(routes.len(), 443, "route count");
+        assert_eq!(routes.len(), 449, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2493,7 +2523,7 @@ mod tests {
             ("/commission-profiles", 5),
             ("/velocity-rules", 5),
             ("/finance", 18),
-            ("/gateways", 15),
+            ("/gateways", 20),
             ("/gateway-versions", 13),
             ("/join-requests", 18), // 19 inventory, the KYB upload is separate
             ("/kyb-documents", 9),
@@ -2512,7 +2542,7 @@ mod tests {
             ("/search", 1),
             ("/settings", 17),
             ("/stats", 5),
-            ("/system", 12),
+            ("/system", 13),
             ("/transactions", 3),
             ("/inbound-events", 2),
             ("/users", 9),
@@ -2598,6 +2628,11 @@ mod tests {
             ("POST", "/approvals/:id/withdraw"),
             ("POST", "/adjustments/:id/reverse"),
             ("GET", "/gateways/:id/wire-logs"),
+            ("POST", "/gateways/:id/suspend"),
+            ("POST", "/gateways/:id/resume"),
+            ("POST", "/gateways/:id/retire"),
+            ("POST", "/gateways/:id/health/override"),
+            ("POST", "/gateways/:id/health/override/clear"),
             // Mass retry of failed notifications (2026-12-13).
             ("POST", "/system/notifications/retry-failed"),
             // Access-role and authority governance (2026-12-10).

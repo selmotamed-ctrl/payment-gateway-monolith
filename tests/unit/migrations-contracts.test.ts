@@ -14,14 +14,14 @@ const MIGRATION_NAMES = readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
     .sort();
 const LAST_MIGRATION = MIGRATION_NAMES.at(-1) as string;
 
-describe("Schema v49 migration contracts", () => {
+describe("Schema v50 migration contracts", () => {
     test("ordered migrations exist and the SHA-256 manifest covers every file", () => {
         // Derive the expected count from the directory so adding a migration only requires
         // updating the manifest and the Rust history; a hard-coded count made the 60th
         // migration fail CI even though every manifest entry was correct.
         expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(LAST_MIGRATION).toBe("20261211140000_merchant_runtime_default_privileges");
+        expect(LAST_MIGRATION).toBe("20261216090000_gateway_suspension_and_health");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");
@@ -84,14 +84,14 @@ describe("Schema v49 migration contracts", () => {
         expect(sql).toContain('WHERE "revoked" = false');
     });
 
-    test("the generated schema catalog and snapshot agree on version 49 and 156 models", () => {
+    test("the generated schema catalog and snapshot agree on version 50 and 158 models", () => {
         const catalog = readJson<{
             schemaVersion: number;
             models: Array<{ name: string; table: string }>;
             enums: Array<{ name: string }>;
         }>("backend-rs/db/report-schema-catalog.json");
-        expect(catalog.schemaVersion).toBe(49);
-        expect(catalog.models).toHaveLength(156);
+        expect(catalog.schemaVersion).toBe(50);
+        expect(catalog.models).toHaveLength(158);
         expect(catalog.enums.length).toBe(131);
 
         const snapshot = read("backend-rs/db/schema-snapshot.sql");
@@ -111,18 +111,18 @@ describe("Schema v49 migration contracts", () => {
         }
     });
 
-    test("the boot schema gate, migration history test and generated metadata all pin schema 49", () => {
+    test("the boot schema gate, migration history test and generated metadata all pin schema 50", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
-        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 49;");
-        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 49;");
-        expect(meta).toContain("assert_eq!(TABLES.len(), 156);");
+        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 50;");
+        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 50;");
+        expect(meta).toContain("assert_eq!(TABLES.len(), 158);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");
         expect(history).toContain(`${MIGRATION_NAMES.length},`);
         expect(history).toContain(`"${LAST_MIGRATION}"`);
 
         const schemaCheck = read("backend-rs/bins/core-rs/src/migrate/schema_check.rs");
-        expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 156);");
+        expect(schemaCheck).toContain("assert_eq!(expected.tables.len(), 158);");
     });
 
     test("runtime reliability migration adds the attempt detail and inbound lease columns", () => {

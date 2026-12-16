@@ -1376,6 +1376,27 @@ async fn block(
     ))
 }
 
+const PINNED_ROUTE_AVAILABILITY_SQL: &str = r#"
+SELECT 1
+  FROM rail_routes rr
+  JOIN gateways g ON g.id = rr.gateway_id
+ WHERE rr.id = $1::uuid
+   AND rr.gateway_id = $2::uuid
+   AND rr.status = 'ACTIVE'
+   AND g.status = 'LIVE'
+   AND (CASE WHEN g.health_override_state IS NOT NULL
+              AND (g.health_override_expires_at IS NULL
+                   OR g.health_override_expires_at > (now() AT TIME ZONE 'UTC'))
+             THEN g.health_override_state
+             ELSE COALESCE(g.health_computed_state, g.health_state) END) <> 'OPEN_BREAKER'
+   AND (CASE WHEN rr.health_override_state IS NOT NULL
+              AND (rr.health_override_expires_at IS NULL
+                   OR rr.health_override_expires_at > (now() AT TIME ZONE 'UTC'))
+             THEN rr.health_override_state
+             ELSE COALESCE(rr.health_computed_state, rr.health_state) END) <> 'OPEN_BREAKER'
+ LIMIT 1
+"#;
+
 /// The route of the request: the pinned one, or the first eligible one of the rail code.
 ///
 /// The merchant is the one the guard resolved (the request's merchant, else the application's), not
@@ -1389,6 +1410,18 @@ async fn resolve_route(
 ) -> Result<ResolvedRoute, GuardError> {
     let request_mode = input.mode.as_deref();
     if let Some(pinned) = input.pinned_route.as_ref() {
+        // Re-check live gateway/route availability under the guard transaction. The checkout
+        // visible-rails metadata is cached for a couple of seconds; a suspension or an opened
+        // gateway/route breaker must block a new attempt even inside that window.
+        let available: Option<i32> = sqlx::query_scalar(PINNED_ROUTE_AVAILABILITY_SQL)
+            .bind(pinned.route_id)
+            .bind(pinned.gateway_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(GuardError::from)?;
+        if available.is_none() {
+            return Err(GuardError::no_eligible_route());
+        }
         return Ok(ResolvedRoute::from_pinned(pinned, request_mode));
     }
     let requested = request_mode
@@ -3027,7 +3060,15 @@ pub async fn resolve_route_for_rail(
                  ) cp \
                 WHERE rr.rail_id = r.id \
                   AND rr.status = 'ACTIVE' \
-                  AND rr.health_state = 'HEALTHY' \
+                  AND g.status = 'LIVE' \
+                  AND (CASE WHEN g.health_override_state IS NOT NULL \
+                             AND (g.health_override_expires_at IS NULL \
+                                  OR g.health_override_expires_at > (now() AT TIME ZONE 'UTC')) \
+                            THEN g.health_override_state ELSE COALESCE(g.health_computed_state, g.health_state) END) = 'HEALTHY' \
+                  AND (CASE WHEN rr.health_override_state IS NOT NULL \
+                             AND (rr.health_override_expires_at IS NULL \
+                                  OR rr.health_override_expires_at > (now() AT TIME ZONE 'UTC')) \
+                            THEN rr.health_override_state ELSE COALESCE(rr.health_computed_state, rr.health_state) END) = 'HEALTHY' \
                 ORDER BY rr.priority DESC, rr.id ASC \
                 LIMIT 1 \
            ) cand ON true \
@@ -3353,6 +3394,19 @@ mod tests {
         assert!(sql.contains("< $3"), "{sql}");
         assert!(sql.contains(">= $4"), "{sql}");
         assert!(sql.contains("< $5"), "{sql}");
+    }
+
+    #[test]
+    fn pinned_route_availability_requires_a_live_gateway_and_closed_breakers() {
+        assert!(PINNED_ROUTE_AVAILABILITY_SQL.contains("g.status = 'LIVE'"));
+        assert!(PINNED_ROUTE_AVAILABILITY_SQL.contains("rr.status = 'ACTIVE'"));
+        assert_eq!(
+            PINNED_ROUTE_AVAILABILITY_SQL
+                .matches("<> 'OPEN_BREAKER'")
+                .count(),
+            2
+        );
+        assert!(PINNED_ROUTE_AVAILABILITY_SQL.contains("JOIN gateways g"));
     }
 
     #[test]

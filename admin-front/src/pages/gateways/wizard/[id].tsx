@@ -135,19 +135,9 @@ const GatewayWizardPage = dc(() => {
                 (left, right) => (right.versionNumber ?? 0) - (left.versionNumber ?? 0),
             );
             let version = newestFirst.find((entry) => entry.state === "DRAFT");
-            const sourceVersion =
-                versions.find((entry) => entry.id === gateway.activeVersionId) ?? newestFirst[0];
 
-            if (!version?.id && sourceVersion?.id) {
-                const cloned = await api.post(urlsMap.gatewayVersionClone(String(sourceVersion.id)), {
-                    changelog: `Wizard draft cloned from v${sourceVersion.versionNumber ?? "?"}`,
-                });
-                const clonedPayload = cloned.data?.data ?? cloned.data ?? {};
-                version = {
-                    id: clonedPayload.id,
-                    versionNumber: clonedPayload.versionNumber,
-                    state: clonedPayload.state ?? "DRAFT",
-                };
+            if (!version?.id && versions.length > 0) {
+                throw new Error("This gateway has no draft version. Open the gateway details and use Clone to draft first.");
             }
 
             if (!version?.id) {

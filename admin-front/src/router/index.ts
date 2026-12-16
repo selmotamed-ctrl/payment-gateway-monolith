@@ -216,6 +216,12 @@ const router = createRouter({
                     meta: { sandboxMirror: true},
                 },
                 {
+                    path: "sandbox/mirror/gateways/:id",
+                    name: "SandboxMirrorGatewayDetail",
+                    component: () => import("@/pages/gateways/[id]"),
+                    meta: { sandboxMirror: true, parentName: "Gateways" },
+                },
+                {
                     path: "sandbox/mirror/gateways/wizard/:id",
                     name: "SandboxMirrorGatewayWizard",
                     component: () => import("@/pages/gateways/wizard/[id]"),
@@ -457,6 +463,12 @@ const router = createRouter({
                     path: "gateways/ai-import",
                     name: "GatewayAiImport",
                     component: () => import("@/pages/gateways/ai-import/index"),
+                },
+                {
+                    path: "gateways/:id",
+                    name: "GatewayDetail",
+                    component: () => import("@/pages/gateways/[id]"),
+                    meta: { parentName: "Gateways" },
                 },
                 {
                     path: "gateways/wizard/:id",

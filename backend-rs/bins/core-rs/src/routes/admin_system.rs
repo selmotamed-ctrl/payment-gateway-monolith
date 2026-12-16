@@ -54,7 +54,7 @@
 
 #![forbid(unsafe_code)]
 
-mod dashboard;
+pub(crate) mod dashboard;
 mod helpers;
 mod roles;
 mod settings;

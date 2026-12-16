@@ -32,8 +32,11 @@ import {
   buildVolumeSeries,
   formatMs,
   formatPercent,
+  latencyAxisMax,
+  latencyOption,
   successRateOf,
   successRateTone,
+  type ChartPalette,
   type HealthSample,
 } from "../../admin-front/src/pages/gateways/healthModel";
 
@@ -297,6 +300,17 @@ describe("gateway health model", () => {
     expect(series.totalAttempts).toBe(6);
     expect(series.totalSuccesses).toBe(4);
     expect(buildVolumeSeries([]).days).toEqual([]);
+  });
+
+  test("the latency axis is adaptive and capped at 15 seconds", () => {
+    expect(latencyAxisMax([])).toBe(1_000);
+    expect(latencyAxisMax([sample({ p50Ms: 40, p95Ms: 120, p99Ms: 300 })])).toBe(500);
+    expect(latencyAxisMax([sample({ p50Ms: 100, p95Ms: 2_400, p99Ms: null })])).toBe(2_500);
+    expect(latencyAxisMax([sample({ p50Ms: 100, p95Ms: 300, p99Ms: 15_000 })])).toBe(15_000);
+    expect(latencyAxisMax([sample({ p50Ms: 100, p95Ms: 300, p99Ms: 133_661_926 })])).toBe(15_000);
+    const palette: ChartPalette = { ink: "#000", muted: "#666", grid: "#eee", success: "#0a0", info: "#09c", warning: "#c90", danger: "#c00" };
+    const option = latencyOption([sample({ p99Ms: 133_661_926 })], palette, { p50: "p50", p95: "p95", p99: "p99" });
+    expect((option.yAxis as { max?: number }).max).toBe(15_000);
   });
 
   test("tones and formatting", () => {

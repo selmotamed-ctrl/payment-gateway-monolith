@@ -305,6 +305,7 @@ fn spec() -> ListSpec {
         .with_search(&["subjectId", "subjectType", "makerEmail", "checkerEmail"])
         .with_in("state", "stateFilter")
         .with_in("mode", "modeFilter")
+        .with_equals("subjectId", "subjectId")
         .with_equals("makerUserId", "makerUserId")
         .with_equals("checkerUserId", "checkerUserId")
         .with_date(DateFilter::new("createdAt", "createdAt"))
@@ -714,7 +715,7 @@ fn check_blocked_reason(
     if subject == "JOIN_REQUEST" && join_request_admin_maker {
         return Some("ADMIN_ASSISTED_MAKER_CANNOT_CHECK".to_owned());
     }
-    if subject == "ROUTE_HEALTH_OVERRIDE"
+    if matches!(subject.as_str(), "ROUTE_HEALTH_OVERRIDE" | "GATEWAY")
         && !principal.is_some_and(|principal| {
             principal
                 .authorities
@@ -722,7 +723,14 @@ fn check_blocked_reason(
                 .any(|authority| authority == "*" || authority == "gateway:write")
         })
     {
-        return Some("ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED".to_owned());
+        return Some(
+            if subject == "GATEWAY" {
+                "GATEWAY_CHECKER_AUTHORITY_REQUIRED"
+            } else {
+                "ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED"
+            }
+            .to_owned(),
+        );
     }
     // Derive the advisory `canCheck` from the same domain-role table the dispatcher enforces, so
     // the console never offers a checker action the execution path will 403.
@@ -1316,6 +1324,7 @@ mod tests {
             "WALLET",
             "APPLICATION",
             "POS_TERMINAL",
+            "GATEWAY",
             "GATEWAY_VERSION",
             "COMMISSION_PROFILE",
             "VELOCITY_RULE",

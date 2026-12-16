@@ -337,6 +337,7 @@ pub async fn execute(
 ) -> Result<GovExecResult, GovExecError> {
     match subject_type {
         "GATEWAY_VERSION" => execute_gateway_version(connection, input).await,
+        "GATEWAY" => execute_gateway(connection, input).await,
         other => Err(GovExecError::new(
             409,
             "NO_EXECUTABLE_SUBJECT",
@@ -371,6 +372,20 @@ async fn execute_gateway_version(
     let gateway_id: Uuid = version.try_get("gateway_id")?;
     let created_by: Uuid = version.try_get("created_by")?;
     let rollback_version_id: Option<Uuid> = version.try_get("rollback_version_id")?;
+    let gateway_status: Option<String> =
+        sqlx::query_scalar("SELECT status::text FROM gateways WHERE id = $1::uuid")
+            .bind(gateway_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+    if matches!(gateway_status.as_deref(), Some("SUSPENDED" | "RETIRED")) {
+        return Err(GovExecError::conflict(
+            "GATEWAY_NOT_ACTIVE",
+            format!(
+                "The gateway is {} and cannot activate a new version until it is resumed",
+                gateway_status.unwrap_or_default()
+            ),
+        ));
+    }
 
     let evidence_row = sqlx::query(
         "SELECT evidence_json FROM gateway_version_evidence WHERE gateway_version_id = $1::uuid",
@@ -430,6 +445,23 @@ async fn execute_gateway_version(
     .bind(input.now.naive_utc())
     .execute(&mut *connection)
     .await?;
+    if gateway_status.as_deref() != Some("LIVE") {
+        sqlx::query(
+            "INSERT INTO gateway_status_events
+               (id, created_at, gateway_id, from_status, to_status, action, reason,
+                actor_user_id, approval_request_id)
+             VALUES ($1::uuid, $2, $3::uuid, $4::\"GatewayStatus\", 'LIVE'::\"GatewayStatus\",
+                     'GO_LIVE', 'Gateway version activated', $5::uuid, $6::uuid)",
+        )
+        .bind(pg_types::new_v7())
+        .bind(input.now.naive_utc())
+        .bind(gateway_id)
+        .bind(gateway_status.as_deref())
+        .bind(input.checker_uuid()?)
+        .bind(input.approval_id())
+        .execute(&mut *connection)
+        .await?;
+    }
 
     write_audit(
         connection,
@@ -446,6 +478,344 @@ async fn execute_gateway_version(
     Ok(GovExecResult::executed(version_id.to_string())
         .with_template("GATEWAY_VERSION_LIVE")
         .with_idempotent(false))
+}
+
+async fn execute_gateway(
+    connection: &mut PgConnection,
+    input: &ExecutionInput<'_>,
+) -> Result<GovExecResult, GovExecError> {
+    let gateway_id = Uuid::parse_str(&input.approval.subject_id)
+        .map_err(|_| GovExecError::not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
+    let payload = crate::common::as_record(&input.approval.payload_diff_json);
+    let action = crate::common::payload_string(&input.approval.payload_diff_json, "action")
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reason = payload
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| value.len() >= 10)
+        .map(str::to_owned)
+        .or_else(|| input.notes.map(str::to_owned))
+        .unwrap_or_else(|| "gateway approval".to_owned());
+    let checker_id = input.checker_uuid()?;
+    let approval_id = input.approval_id();
+    let now = input.now;
+    match action.as_str() {
+        "RESUME" => {
+            let row = sqlx::query(
+                "SELECT status::text AS status, active_version_id
+                   FROM gateways WHERE id = $1::uuid FOR UPDATE",
+            )
+            .bind(gateway_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+            let Some(row) = row else {
+                return Err(GovExecError::not_found(
+                    "GATEWAY_NOT_FOUND",
+                    "The gateway does not exist",
+                ));
+            };
+            let status: String = row.try_get("status")?;
+            if status == "LIVE" {
+                return Ok(GovExecResult::skipped_idempotent(
+                    gateway_id.to_string(),
+                    "The gateway is already LIVE",
+                ));
+            }
+            if status != "SUSPENDED" {
+                return Err(GovExecError::conflict(
+                    "GATEWAY_NOT_SUSPENDED",
+                    format!("The gateway is {status}, not SUSPENDED"),
+                ));
+            }
+            let active_version: Option<Uuid> = row.try_get("active_version_id")?;
+            let Some(version_id) = active_version else {
+                return Err(GovExecError::conflict(
+                    "GATEWAY_VERSION_NOT_LIVE",
+                    "The gateway has no live configuration version",
+                ));
+            };
+            let version_state: Option<String> =
+                sqlx::query_scalar("SELECT state::text FROM gateway_versions WHERE id = $1::uuid")
+                    .bind(version_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+            if version_state.as_deref() != Some("LIVE") {
+                return Err(GovExecError::conflict(
+                    "GATEWAY_VERSION_NOT_LIVE",
+                    "The gateway active version is not LIVE",
+                ));
+            }
+            sqlx::query("UPDATE gateways SET status = 'LIVE', updated_at = $2 WHERE id = $1::uuid")
+                .bind(gateway_id)
+                .bind(now.naive_utc())
+                .execute(&mut *connection)
+                .await?;
+            sqlx::query(
+                "INSERT INTO gateway_status_events
+                   (id, created_at, gateway_id, from_status, to_status, action, reason,
+                    actor_user_id, approval_request_id)
+                 VALUES ($1::uuid, $2, $3::uuid, 'SUSPENDED'::\"GatewayStatus\",
+                         'LIVE'::\"GatewayStatus\", 'RESUME', $4, $5::uuid, $6::uuid)",
+            )
+            .bind(pg_types::new_v7())
+            .bind(now.naive_utc())
+            .bind(gateway_id)
+            .bind(&reason)
+            .bind(checker_id)
+            .bind(approval_id)
+            .execute(&mut *connection)
+            .await?;
+            write_audit(
+                connection,
+                input,
+                "GATEWAY_RESUMED",
+                "GATEWAY",
+                &gateway_id.to_string(),
+                json!({ "status": "SUSPENDED" }),
+                json!({ "status": "LIVE", "reason": reason }),
+                Some(approval_id),
+            )
+            .await?;
+            Ok(GovExecResult::executed(gateway_id.to_string())
+                .with_template("GATEWAY_RESUMED")
+                .with_idempotent(false))
+        }
+        "HEALTH_OVERRIDE" => {
+            let state = payload
+                .get("state")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_default();
+            if !matches!(state.as_str(), "HEALTHY" | "DEGRADED" | "OPEN_BREAKER") {
+                return Err(GovExecError::new(
+                    400,
+                    "HEALTH_STATE_INVALID",
+                    "The health state must be HEALTHY, DEGRADED or OPEN_BREAKER",
+                ));
+            }
+            let expected_override = payload.get("expectedOverrideState");
+            let expires_text = payload
+                .get("expiresAt")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    GovExecError::new(
+                        400,
+                        "OVERRIDE_EXPIRY_REQUIRED",
+                        "The override expiry is required",
+                    )
+                })?;
+            let expires_at = chrono::DateTime::parse_from_rfc3339(expires_text)
+                .map_err(|_| {
+                    GovExecError::new(400, "OVERRIDE_EXPIRY_INVALID", "Invalid override expiry")
+                })?
+                .with_timezone(&chrono::Utc)
+                .naive_utc();
+            if expires_at <= now.naive_utc()
+                || expires_at > (now + chrono::Duration::days(30)).naive_utc()
+            {
+                return Err(GovExecError::new(
+                    400,
+                    "OVERRIDE_EXPIRY_INVALID",
+                    "The override expiry must be in the future and at most 30 days away",
+                ));
+            }
+            let row = sqlx::query(
+                "SELECT status::text AS status, health_state::text AS health_state,
+                        health_computed_state::text AS computed_state,
+                        health_override_state::text AS override_state
+                   FROM gateways WHERE id = $1::uuid FOR UPDATE",
+            )
+            .bind(gateway_id)
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or_else(|| {
+                GovExecError::not_found("GATEWAY_NOT_FOUND", "The gateway does not exist")
+            })?;
+            let status: String = row.try_get("status")?;
+            if !matches!(status.as_str(), "LIVE" | "SUSPENDED") {
+                return Err(GovExecError::conflict(
+                    "GATEWAY_NOT_ACTIVE",
+                    format!("A {status} gateway cannot have its circuit breaker changed"),
+                ));
+            }
+            let current_health: String = row.try_get("health_state")?;
+            let computed: String = row.try_get("computed_state")?;
+            let current_override: Option<String> = row.try_get("override_state")?;
+            let expected = match expected_override {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(value)) => Some(Some(value.as_str())),
+                Some(_) => {
+                    return Err(GovExecError::new(
+                        400,
+                        "OVERRIDE_STATE_INVALID",
+                        "expectedOverrideState must be a string or null",
+                    ))
+                }
+            };
+            if let Some(expected) = expected {
+                if expected != current_override.as_deref() {
+                    return Err(GovExecError::conflict(
+                        "OVERRIDE_CHANGED",
+                        "The gateway override changed after the approval request was created",
+                    ));
+                }
+            }
+            sqlx::query(
+                "UPDATE gateways SET
+                   health_override_state = $2::\"HealthState\",
+                   health_override_reason = $3,
+                   health_override_set_at = $4,
+                   health_override_set_by = $5::uuid,
+                   health_override_expires_at = $6,
+                   health_override_approval_id = $7::uuid,
+                   health_state = $2::\"HealthState\",
+                   health_reason = $8,
+                   health_changed_at = CASE WHEN health_state <> $2::\"HealthState\" THEN $4 ELSE health_changed_at END,
+                   updated_at = $4
+                 WHERE id = $1::uuid",
+            )
+            .bind(gateway_id)
+            .bind(&state)
+            .bind(&reason)
+            .bind(now.naive_utc())
+            .bind(checker_id)
+            .bind(expires_at)
+            .bind(approval_id)
+            .bind(format!("ADMIN_OVERRIDE_{state}"))
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(
+                "INSERT INTO gateway_health_events
+                   (id, created_at, gateway_id, from_state, to_state, source, reason, evidence_json,
+                    actor_user_id, approval_request_id)
+                 VALUES ($1::uuid, $2, $3::uuid, $4::\"HealthState\", $5::\"HealthState\", 'OVERRIDE',
+                         $6, $7::jsonb, $8::uuid, $9::uuid)",
+            )
+            .bind(pg_types::new_v7())
+            .bind(now.naive_utc())
+            .bind(gateway_id)
+            .bind(&current_health)
+            .bind(&state)
+            .bind(&reason)
+            .bind(json!({
+                "reason": reason,
+                "expiresAt": crate::support::iso_millis(
+                    chrono::DateTime::from_naive_utc_and_offset(expires_at, chrono::Utc)
+                ),
+                "evidence": payload.get("evidence").cloned().unwrap_or(Value::Null),
+            }))
+            .bind(checker_id)
+            .bind(approval_id)
+            .execute(&mut *connection)
+            .await?;
+            write_audit(
+                connection,
+                input,
+                "GATEWAY_HEALTH_OVERRIDDEN",
+                "GATEWAY",
+                &gateway_id.to_string(),
+                json!({ "state": current_health, "computed": computed }),
+                json!({ "state": state, "reason": reason }),
+                Some(approval_id),
+            )
+            .await?;
+            Ok(GovExecResult::executed(gateway_id.to_string()).with_idempotent(false))
+        }
+        "HEALTH_CLEAR" => {
+            let row = sqlx::query(
+                "SELECT status::text AS status, health_state::text AS health_state,
+                        health_computed_state::text AS computed_state,
+                        health_override_state::text AS override_state,
+                        health_override_expires_at
+                   FROM gateways WHERE id = $1::uuid FOR UPDATE",
+            )
+            .bind(gateway_id)
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or_else(|| {
+                GovExecError::not_found("GATEWAY_NOT_FOUND", "The gateway does not exist")
+            })?;
+            let status: String = row.try_get("status")?;
+            if !matches!(status.as_str(), "LIVE" | "SUSPENDED") {
+                return Err(GovExecError::conflict(
+                    "GATEWAY_NOT_ACTIVE",
+                    format!("A {status} gateway cannot have its circuit breaker changed"),
+                ));
+            }
+            let current_health: String = row.try_get("health_state")?;
+            let computed: String = row.try_get("computed_state")?;
+            let current_override: Option<String> = row.try_get("override_state")?;
+            let Some(active) = current_override else {
+                return Err(GovExecError::conflict(
+                    "OVERRIDE_NOT_ACTIVE",
+                    "The gateway has no active breaker override",
+                ));
+            };
+            if let Some(Value::String(expected)) = payload.get("expectedOverrideState") {
+                if expected != &active {
+                    return Err(GovExecError::conflict(
+                        "OVERRIDE_CHANGED",
+                        "The gateway override changed after the approval request was created",
+                    ));
+                }
+            }
+            sqlx::query(
+                "UPDATE gateways SET
+                   health_override_state = NULL, health_override_reason = NULL,
+                   health_override_set_at = NULL, health_override_set_by = NULL,
+                   health_override_expires_at = NULL, health_override_approval_id = NULL,
+                   health_state = $2::\"HealthState\",
+                   health_reason = $3,
+                   health_changed_at = CASE WHEN health_state <> $2::\"HealthState\" THEN $4 ELSE health_changed_at END,
+                   updated_at = $4
+                 WHERE id = $1::uuid",
+            )
+            .bind(gateway_id)
+            .bind(&computed)
+            .bind(format!("OVERRIDE_CLEARED:{computed}"))
+            .bind(now.naive_utc())
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(
+                "INSERT INTO gateway_health_events
+                   (id, created_at, gateway_id, from_state, to_state, source, reason, evidence_json,
+                    actor_user_id, approval_request_id)
+                 VALUES ($1::uuid, $2, $3::uuid, $4::\"HealthState\", $5::\"HealthState\", 'OVERRIDE',
+                         $6, $7::jsonb, $8::uuid, $9::uuid)",
+            )
+            .bind(pg_types::new_v7())
+            .bind(now.naive_utc())
+            .bind(gateway_id)
+            .bind(&current_health)
+            .bind(&computed)
+            .bind(&reason)
+            .bind(json!({ "reason": reason, "clearedOverride": active }))
+            .bind(checker_id)
+            .bind(approval_id)
+            .execute(&mut *connection)
+            .await?;
+            write_audit(
+                connection,
+                input,
+                "GATEWAY_HEALTH_OVERRIDE_CLEARED",
+                "GATEWAY",
+                &gateway_id.to_string(),
+                json!({ "override": active, "state": current_health }),
+                json!({ "state": computed, "reason": reason }),
+                Some(approval_id),
+            )
+            .await?;
+            Ok(GovExecResult::executed(gateway_id.to_string()).with_idempotent(false))
+        }
+        other => Err(GovExecError::new(
+            409,
+            "GATEWAY_ACTION_UNSUPPORTED",
+            format!("The gateway approval action '{other}' is not supported"),
+        )),
+    }
 }
 
 #[cfg(test)]

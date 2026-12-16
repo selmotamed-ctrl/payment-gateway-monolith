@@ -24,6 +24,22 @@ use crate::http::error_response;
 use crate::routes::common::json_ok;
 use crate::state::AppState;
 use pg_http::ApiError;
+use uuid::Uuid;
+
+fn worst_health<'a>(left: &'a str, right: &'a str) -> &'a str {
+    fn rank(state: &str) -> u8 {
+        match state {
+            "OPEN_BREAKER" => 2,
+            "DEGRADED" => 1,
+            _ => 0,
+        }
+    }
+    if rank(left) >= rank(right) {
+        left
+    } else {
+        right
+    }
+}
 
 /// `GET /internal/admin/stats/overview`.
 pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
@@ -104,7 +120,7 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     .map_err(crate::routes::common::database_error)?;
 
     let routes = sqlx::query(
-        "SELECT health_state::text AS health_state,
+        "SELECT gateway_id, health_state::text AS health_state,
                 health_computed_state::text AS computed,
                 health_override_state::text AS override_state,
                 health_override_expires_at AS override_expires_at
@@ -113,6 +129,55 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     .fetch_all(&state.pools.main)
     .await
     .map_err(crate::routes::common::database_error)?;
+    let gateways = sqlx::query(
+        "SELECT id, status::text AS status, health_state::text AS health_state,
+                health_computed_state::text AS computed,
+                health_override_state::text AS override_state,
+                health_override_expires_at AS override_expires_at
+           FROM gateways",
+    )
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let mut gateway_health_by_id: BTreeMap<Uuid, (String, String)> = BTreeMap::new();
+    let mut gateway_forced: i64 = 0;
+    let mut gateway_conflicts: i64 = 0;
+    for row in &gateways {
+        let id: Uuid = row
+            .try_get("id")
+            .map_err(crate::routes::common::database_error)?;
+        let status: String = row
+            .try_get("status")
+            .map_err(crate::routes::common::database_error)?;
+        let health_state: String = row
+            .try_get("health_state")
+            .map_err(crate::routes::common::database_error)?;
+        let computed: String = row
+            .try_get("computed")
+            .map_err(crate::routes::common::database_error)?;
+        let override_state: Option<String> = row
+            .try_get("override_state")
+            .map_err(crate::routes::common::database_error)?;
+        let override_expires_at: Option<NaiveDateTime> = row
+            .try_get("override_expires_at")
+            .map_err(crate::routes::common::database_error)?;
+        let effective = effective_health(
+            &computed,
+            &health_state,
+            override_state.as_deref(),
+            override_expires_at,
+            now_naive,
+        );
+        let has_active_override = override_state.is_some()
+            && override_expires_at.is_none_or(|expires| expires > now_naive);
+        if has_active_override {
+            gateway_forced += 1;
+            if health_state != computed {
+                gateway_conflicts += 1;
+            }
+        }
+        gateway_health_by_id.insert(id, (status, effective));
+    }
 
     let inbound = sqlx::query(
         "SELECT received_at FROM inbound_events
@@ -249,9 +314,12 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
     let approval_pending: i64 = by_domain.iter().map(|entry| entry.count).sum();
 
     let mut route_health: BTreeMap<String, i64> = BTreeMap::new();
-    let mut forced: i64 = 0;
-    let mut conflicts: i64 = 0;
+    let mut forced: i64 = gateway_forced;
+    let mut conflicts: i64 = gateway_conflicts;
     for row in &routes {
+        let gateway_id: Uuid = row
+            .try_get("gateway_id")
+            .map_err(crate::routes::common::database_error)?;
         let health_state: String = row
             .try_get("health_state")
             .map_err(crate::routes::common::database_error)?;
@@ -264,13 +332,20 @@ pub async fn overview(state: &AppState, request: &HttpRequest) -> Result<Value, 
         let override_expires_at: Option<NaiveDateTime> = row
             .try_get("override_expires_at")
             .map_err(crate::routes::common::database_error)?;
-        let effective = effective_health(
+        let route_effective = effective_health(
             &computed,
             &health_state,
             override_state.as_deref(),
             override_expires_at,
             now_naive,
         );
+        let effective = match gateway_health_by_id.get(&gateway_id) {
+            Some((status, gateway_effective)) if status == "LIVE" => {
+                worst_health(&route_effective, gateway_effective).to_owned()
+            }
+            Some(_) => "OPEN_BREAKER".to_owned(),
+            None => route_effective.clone(),
+        };
         *route_health.entry(effective).or_insert(0) += 1;
         if override_state.is_some() && override_expires_at.is_none_or(|expires| expires > now_naive)
         {

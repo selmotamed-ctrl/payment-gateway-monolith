@@ -8,6 +8,7 @@
 pub mod aml;
 pub mod catalog;
 pub mod finance;
+pub mod gateway_lifecycle;
 pub mod merchants;
 pub mod ops;
 pub mod settings;
@@ -25,6 +26,7 @@ pub fn routes() -> Vec<MountedRoute> {
     routes.extend(ops::routes());
     routes.extend(finance::routes());
     routes.extend(catalog::routes());
+    routes.extend(gateway_lifecycle::routes());
     routes.extend(spec_importer::routes());
     routes.extend(aml::routes());
     routes.extend(settings::routes());

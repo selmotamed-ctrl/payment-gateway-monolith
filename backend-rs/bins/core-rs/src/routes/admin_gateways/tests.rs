@@ -1698,6 +1698,90 @@ async fn routes_list_detail_and_health_reads() {
     fx.cleanup().await;
 }
 
+#[tokio::test]
+async fn suspended_gateway_blocks_routes_in_read_models() {
+    let Some(mut fx) = Fixture::connect().await else {
+        return;
+    };
+    let state = state_for(&fx.pool);
+    let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let rail = fx
+        .rail(&suffix, "OTP_PULL", false, 1, Decimal::new(1, 0))
+        .await;
+    let gateway = fx.gateway(&suffix, "SUSPENDED", "DIRECT").await;
+    let route = fx.route(rail, gateway, 5).await;
+
+    let (status, body) = call(super::route_health::list(
+        &state,
+        &request(&format!("/internal/admin/routes?gatewayId={gateway}")),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["total"], 1);
+    let row = &body["routes"][0];
+    assert_eq!(row["gatewayStatus"], "SUSPENDED");
+    assert_eq!(row["blockedByGateway"], true);
+    assert_eq!(row["blockedReason"], "GATEWAY_SUSPENDED");
+    assert_eq!(row["effectiveHealthState"], "OPEN_BREAKER");
+
+    let (status, detail) = call(super::route_health::detail(
+        &state,
+        &request(&format!("/internal/admin/routes/{route}")),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["route"]["blockedByGateway"], true);
+    assert_eq!(detail["route"]["blockedReason"], "GATEWAY_SUSPENDED");
+    assert_eq!(detail["route"]["effectiveHealthState"], "OPEN_BREAKER");
+    assert_eq!(detail["route"]["gateway"]["status"], "SUSPENDED");
+
+    let (status, health) = call(super::route_health::health(
+        &state,
+        &request(&format!("/internal/admin/routes/{route}/health")),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{health}");
+    assert_eq!(health["gateway"]["status"], "SUSPENDED");
+
+    let (status, gateway_detail) = call(super::gateways::detail(
+        &state,
+        &request(&format!("/internal/admin/gateways/{gateway}")),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{gateway_detail}");
+    assert_eq!(gateway_detail["gateway"]["status"], "SUSPENDED");
+    assert!(gateway_detail["gateway"]["health"]["effectiveState"].is_string());
+    assert_eq!(gateway_detail["gateway"]["counts"]["routes"], 1);
+
+    let (status, summary) = call(super::route_health::summary(
+        &state,
+        &request("/internal/admin/routes/summary"),
+        None,
+        Payload(ntex::http::Payload::None),
+    ))
+    .await;
+    assert_eq!(status, 200, "{summary}");
+    assert!(summary["byHealth"]["OPEN_BREAKER"].as_i64().unwrap_or(0) >= 1);
+
+    let overview = crate::routes::admin_system::dashboard::overview(
+        &state,
+        &request("/internal/admin/stats/overview?period=7d"),
+    )
+    .await
+    .expect("dashboard overview");
+    assert!(overview["routeHealth"]["openBreaker"].as_i64().unwrap_or(0) >= 1);
+
+    fx.cleanup().await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Credential sets
 // ---------------------------------------------------------------------------------------------

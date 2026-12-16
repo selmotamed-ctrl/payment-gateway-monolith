@@ -53,6 +53,28 @@ export const buildSuccessRateSeries = (samples: readonly HealthSample[]): Point[
 export const buildLatencySeries = (samples: readonly HealthSample[], key: "p50Ms" | "p95Ms" | "p99Ms"): Point[] =>
     samples.map((sample) => [sample.windowStart, sample[key] === null || sample[key] === undefined ? null : Number(sample[key])]);
 
+/** Latency charts scale to the observed data but never past 15 seconds (outlier samples are clipped). */
+export const LATENCY_AXIS_CAP_MS = 15_000;
+
+/** Adaptive y-axis ceiling: a round step above the largest finite sample, capped at 15 seconds. */
+export const latencyAxisMax = (samples: readonly HealthSample[]): number => {
+    let observed = 0;
+    for (const sample of samples) {
+        for (const value of [sample.p50Ms, sample.p95Ms, sample.p99Ms]) {
+            const ms = value === null || value === undefined ? Number.NaN : Number(value);
+            if (Number.isFinite(ms) && ms > observed) observed = ms;
+        }
+    }
+    const capped = Math.min(observed, LATENCY_AXIS_CAP_MS);
+    if (capped <= 0) return 1_000;
+    const magnitude = 10 ** Math.floor(Math.log10(capped));
+    for (const step of [1, 2, 2.5, 5, 10]) {
+        const candidate = step * magnitude;
+        if (candidate >= capped) return Math.min(candidate, LATENCY_AXIS_CAP_MS);
+    }
+    return LATENCY_AXIS_CAP_MS;
+};
+
 export interface VolumeSeries {
     days: string[];
     currencies: string[];
@@ -175,7 +197,7 @@ export const latencyOption = (samples: readonly HealthSample[], palette: ChartPa
         legend: { top: 0, textStyle: { color: palette.muted, fontSize: 11 } },
         tooltip: { trigger: "axis", valueFormatter: (value: number | null) => (value === null || value === undefined ? "—" : `${value} ms`) },
         xAxis: { type: "category", data: axis, ...axisCommon(palette), boundaryGap: false },
-        yAxis: { type: "value", min: 0, ...axisCommon(palette), axisLabel: { color: palette.muted, fontSize: 11, formatter: "{value} ms" } },
+        yAxis: { type: "value", min: 0, max: latencyAxisMax(samples), ...axisCommon(palette), axisLabel: { color: palette.muted, fontSize: 11, formatter: "{value} ms" } },
         series: [line(labels.p50, "p50Ms", palette.info, 1.5), line(labels.p95, "p95Ms", palette.warning, 2), line(labels.p99, "p99Ms", palette.danger, 1.5)],
     };
 };

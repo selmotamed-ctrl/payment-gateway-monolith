@@ -95,6 +95,10 @@ type GatewayRoute = {
     limitCurrency?: string | null;
     status: string;
     healthState: string;
+    effectiveHealthState?: string | null;
+    gatewayStatus?: string | null;
+    blockedByGateway?: boolean;
+    blockedReason?: string | null;
     healthComputedState?: string | null;
     healthOverrideState?: string | null;
     healthOverrideReason?: string | null;
@@ -126,7 +130,8 @@ const RoutesPage = dc(() => {
     const summary = ref<RouteSummary | null>(null);
     const routes = ref<GatewayRoute[]>([]);
     const search = ref<string | null>(null);
-    const filters = ref<FilterValues>({});
+    const initialGatewayId = typeof currentRoute.query.gatewayId === "string" ? currentRoute.query.gatewayId : "";
+    const filters = ref<FilterValues>(initialGatewayId ? { gatewayId: initialGatewayId } : {});
     const pageSize = ref(20);
     const exportLoading = ref(false);
     const exportOpen = ref(false);
@@ -616,6 +621,14 @@ const RoutesPage = dc(() => {
             Value: ({ row }: { row: GatewayRoute }) => (
                 <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
                     <StatusBadge status={row.healthState} toneOverride={healthTone(row.healthState) === "error" ? "danger" : (healthTone(row.healthState) as any)} />
+                    {row.blockedByGateway && (
+                        <StatusBadge
+                            status={row.blockedReason ?? "GATEWAY_BLOCKED"}
+                            label={t("Blocked by gateway")}
+                            toneOverride="danger"
+                            showDot={false}
+                        />
+                    )}
                     {row.healthOverrideState && (!row.healthOverrideExpiresAt || new Date(row.healthOverrideExpiresAt).getTime() > Date.now()) && (
                         <StatusBadge status="FORCED" label={t("Forced")} toneOverride="warning" showDot={false} />
                     )}

@@ -247,8 +247,8 @@ export const clientSearchRegistry = new ClientSearchTargetRegistry();
         icon: "mdi-server-network",
         groupLabel: { en: "Gateways", ar: "بوابات الدفع" },
         kindLabel: { en: "Gateway", ar: "بوابة دفع" },
-        primaryRouteName: "GatewayWizard",
-        resolveTarget: routeParamTarget("GatewayWizard", "id"),
+        primaryRouteName: "GatewayDetail",
+        resolveTarget: routeParamTarget("GatewayDetail", "id"),
     }),
     defineSearchTargetPlugin({
         type: "rail",

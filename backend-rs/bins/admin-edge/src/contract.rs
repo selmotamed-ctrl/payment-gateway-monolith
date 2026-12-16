@@ -299,6 +299,10 @@ pub fn to_core_gateway_update(body: &Value) -> EdgeResult<Value> {
     if let Some(risk) = pick_enum(body.get("riskClass"), RISK_CLASSES) {
         put(&mut result, "riskClass", value_string(risk.to_owned()));
     }
+    if let Some(reason) = s(body, "reason").filter(|value| !value.is_empty()) {
+        put(&mut result, "reason", value_string(clamp(&reason, 500)));
+    }
+    insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }
 
@@ -1307,7 +1311,10 @@ pub fn to_core_gateway_version_run_suite(body: &Value) -> EdgeResult<Value> {
         .take(30)
         .collect();
     if let Some(suite) = s(body, "suite").filter(|suite| suite.len() <= 64) {
-        scenarios.insert(0, suite);
+        // `SANDBOX_15` selects all fifteen scenarios; core treats an empty list as all.
+        if suite != "SANDBOX_15" {
+            scenarios.insert(0, suite);
+        }
     }
     let mut result = Rec::new();
     if !scenarios.is_empty() {
@@ -3120,6 +3127,24 @@ mod tests {
         assert_eq!(value["code"], "edfali");
         assert_eq!(value["operator"], "bank");
         assert_eq!(value["kind"], "DIRECT");
+        assert!(value.get("reason").is_none());
+        assert!(value.get("checklist").is_none());
+    }
+
+    #[test]
+    fn gateway_update_forwards_the_audit_reason_and_checklist() {
+        let value = to_core_gateway_update(&json!({
+            "name": "Edfali Payments",
+            "reason": "Clarify the gateway name",
+            "checklist": ["IMPACT_REVIEWED", "REASON_DOCUMENTED"]
+        }))
+        .expect("map");
+        assert_eq!(value["name"], "Edfali Payments");
+        assert_eq!(value["reason"], "Clarify the gateway name");
+        assert_eq!(
+            value["checklist"],
+            json!(["IMPACT_REVIEWED", "REASON_DOCUMENTED"])
+        );
     }
 
     #[test]

@@ -1120,19 +1120,21 @@ pub(crate) async fn gateway_health(
         "GATEWAY_NOT_FOUND",
         "The gateway does not exist",
     )?;
-    let exists: Option<Uuid> = sqlx::query("SELECT id FROM gateways WHERE id = $1::uuid")
-        .bind(&id)
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(database_error)?
-        .and_then(|row| row.try_get("id").ok());
-    if exists.is_none() {
-        return Err(ApiError::new(
-            404,
-            "GATEWAY_NOT_FOUND",
-            "The gateway does not exist",
-        ));
-    }
+    let gateway_row = sqlx::query(
+        "SELECT status::text AS status, health_state::text AS health_state,
+                health_computed_state::text AS health_computed_state,
+                health_computed_reason, health_computed_at,
+                health_override_state::text AS health_override_state,
+                health_override_reason, health_override_set_at, health_override_set_by,
+                health_override_expires_at, health_override_approval_id,
+                health_reason, health_changed_at
+           FROM gateways WHERE id = $1::uuid",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| ApiError::new(404, "GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
     let routes = sqlx::query(
         "SELECT rr.id, r.code AS rail_code FROM rail_routes rr
            JOIN rails r ON r.id = rr.rail_id
@@ -1312,6 +1314,69 @@ pub(crate) async fn gateway_health(
                     success_rate(successes_24h, failures_24h, unknowns_24h),
                 ),
                 ("p95Ms24h", p95),
+            ]),
+        ),
+        (
+            "gateway",
+            object(vec![
+                ("status", Value::String(col_text(&gateway_row, "status")?)),
+                (
+                    "effectiveState",
+                    Value::String(col_text(&gateway_row, "health_state")?),
+                ),
+                (
+                    "computedState",
+                    Value::String(col_text(&gateway_row, "health_computed_state")?),
+                ),
+                (
+                    "computedReason",
+                    col_opt_text(&gateway_row, "health_computed_reason")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "computedAt",
+                    col_opt_date(&gateway_row, "health_computed_at")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "overrideState",
+                    col_opt_text(&gateway_row, "health_override_state")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "overrideReason",
+                    col_opt_text(&gateway_row, "health_override_reason")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "overrideSetAt",
+                    col_opt_date(&gateway_row, "health_override_set_at")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "overrideSetBy",
+                    col_opt_uuid(&gateway_row, "health_override_set_by")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "overrideExpiresAt",
+                    col_opt_date(&gateway_row, "health_override_expires_at")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "overrideApprovalId",
+                    col_opt_uuid(&gateway_row, "health_override_approval_id")?
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "reason",
+                    col_opt_text(&gateway_row, "health_reason")?.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "changedAt",
+                    col_opt_date(&gateway_row, "health_changed_at")?
+                        .map_or(Value::Null, Value::String),
+                ),
             ]),
         ),
     ]))

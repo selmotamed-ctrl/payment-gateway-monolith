@@ -430,19 +430,28 @@ async fn rail_detail(state: &AppState, request: &HttpRequest) -> Result<Value, A
     .await
     .map_err(common::database_error)?;
     let routes = sqlx::query(
-        "SELECT id, created_at, updated_at, rail_id, gateway_id, credential_policy::text AS credential_policy,
-                priority, routing_strategy::text AS routing_strategy, weight, cost_model,
-                mismatch_policy, min_amount, max_amount, daily_cap_amount, status::text AS status,
-                health_state::text AS health_state, health_computed_state::text AS health_computed_state,
-                health_computed_reason, health_computed_at, health_override_state::text AS health_override_state,
-                health_override_reason, health_override_set_at, health_override_set_by,
-                health_override_expires_at, health_override_approval_id, health_reason,
-                health_changed_at, health_consecutive_failures, health_probe_successes,
-                health_probe_failures, health_last_probe_at, health_next_probe_at,
-                maintenance_windows, scope
-           FROM rail_routes
-          WHERE rail_id = $1
-          ORDER BY priority DESC, created_at ASC, id ASC",
+        "SELECT rr.id, rr.created_at, rr.updated_at, rr.rail_id, rr.gateway_id,
+                rr.credential_policy::text AS credential_policy, rr.priority,
+                rr.routing_strategy::text AS routing_strategy, rr.weight, rr.cost_model,
+                rr.mismatch_policy, rr.min_amount, rr.max_amount, rr.daily_cap_amount,
+                rr.status::text AS status, rr.health_state::text AS health_state,
+                rr.health_computed_state::text AS health_computed_state,
+                rr.health_computed_reason, rr.health_computed_at,
+                rr.health_override_state::text AS health_override_state,
+                rr.health_override_reason, rr.health_override_set_at, rr.health_override_set_by,
+                rr.health_override_expires_at, rr.health_override_approval_id, rr.health_reason,
+                rr.health_changed_at, rr.health_consecutive_failures, rr.health_probe_successes,
+                rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
+                rr.maintenance_windows, rr.scope,
+                g.status::text AS gateway_status,
+                g.health_state::text AS gateway_health_state,
+                g.health_computed_state::text AS gateway_health_computed_state,
+                g.health_override_state::text AS gateway_health_override_state,
+                g.health_override_expires_at AS gateway_health_override_expires_at
+           FROM rail_routes rr
+           LEFT JOIN gateways g ON g.id = rr.gateway_id
+          WHERE rr.rail_id = $1
+          ORDER BY rr.priority DESC, rr.created_at ASC, rr.id ASC",
     )
     .bind(id)
     .fetch_all(&state.pools.main)

@@ -63,6 +63,11 @@ const ROUTE_COLUMNS: &[&str] = &[
     "r.name_en AS rail_name",
     "g.code AS gateway_code",
     "g.name AS gateway_name",
+    "g.status::text AS gateway_status",
+    "g.health_state::text AS gateway_health_state",
+    "g.health_computed_state::text AS gateway_health_computed_state",
+    "g.health_override_state::text AS gateway_health_override_state",
+    "g.health_override_expires_at AS gateway_health_override_expires_at",
 ];
 
 const ROUTE_FROM: &str = "rail_routes rr
@@ -214,6 +219,27 @@ pub(super) fn route_scalars(row: &sqlx::postgres::PgRow) -> Result<Map<String, V
             col_opt_json(row, "maintenance_windows")?.unwrap_or(Value::Null),
         ),
         ("scope", col_json(row, "scope")?),
+        (
+            "gatewayStatus",
+            Value::String(col_text(row, "gateway_status")?),
+        ),
+        (
+            "gatewayHealthState",
+            Value::String(col_text(row, "gateway_health_state")?),
+        ),
+        (
+            "gatewayHealthComputedState",
+            col_opt_text(row, "gateway_health_computed_state")?.map_or(Value::Null, Value::String),
+        ),
+        (
+            "gatewayHealthOverrideState",
+            col_opt_text(row, "gateway_health_override_state")?.map_or(Value::Null, Value::String),
+        ),
+        (
+            "gatewayHealthOverrideExpiresAt",
+            col_opt_date(row, "gateway_health_override_expires_at")?
+                .map_or(Value::Null, Value::String),
+        ),
     ];
     for (key, value) in entries {
         map.insert(key.to_owned(), value);
@@ -248,6 +274,61 @@ fn effective_health(route: &Map<String, Value>, now: DateTime<Utc>) -> String {
         .to_owned()
 }
 
+fn effective_gateway_health(route: &Map<String, Value>, now: DateTime<Utc>) -> String {
+    if let Some(override_state) = route
+        .get("gatewayHealthOverrideState")
+        .and_then(Value::as_str)
+    {
+        let unexpired = match route
+            .get("gatewayHealthOverrideExpiresAt")
+            .and_then(Value::as_str)
+        {
+            None => true,
+            Some(expires) => DateTime::parse_from_rfc3339(expires)
+                .map(|expires| expires.with_timezone(&Utc) > now)
+                .unwrap_or(false),
+        };
+        if unexpired {
+            return override_state.to_owned();
+        }
+    }
+    route
+        .get("gatewayHealthComputedState")
+        .and_then(Value::as_str)
+        .or_else(|| route.get("gatewayHealthState").and_then(Value::as_str))
+        .unwrap_or("HEALTHY")
+        .to_owned()
+}
+
+fn health_rank(state: &str) -> u8 {
+    match state {
+        "OPEN_BREAKER" => 2,
+        "DEGRADED" => 1,
+        _ => 0,
+    }
+}
+
+fn worst_health<'a>(left: &'a str, right: &'a str) -> &'a str {
+    if health_rank(left) >= health_rank(right) {
+        left
+    } else {
+        right
+    }
+}
+
+fn gateway_block(gateway_status: &str, gateway_health: &str) -> (bool, Option<&'static str>) {
+    let blocked =
+        gateway_status != "LIVE" || (gateway_status == "LIVE" && gateway_health == "OPEN_BREAKER");
+    let reason = match gateway_status {
+        "SUSPENDED" => Some("GATEWAY_SUSPENDED"),
+        "RETIRED" => Some("GATEWAY_RETIRED"),
+        "LIVE" if gateway_health == "OPEN_BREAKER" => Some("GATEWAY_OPEN_BREAKER"),
+        "LIVE" => None,
+        _ => Some("GATEWAY_NOT_LIVE"),
+    };
+    (blocked, reason)
+}
+
 get_json!(list, route_list);
 async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let built = build_page(request, &spec(), &columns())?;
@@ -268,6 +349,18 @@ async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
     for row in &rows {
         let mut route = route_scalars(row)?;
         let health = effective_health(&route, now);
+        let gateway_health = effective_gateway_health(&route, now);
+        let gateway_status = route
+            .get("gatewayStatus")
+            .and_then(Value::as_str)
+            .unwrap_or("LIVE")
+            .to_owned();
+        let effective_health = if gateway_status != "LIVE" {
+            "OPEN_BREAKER".to_owned()
+        } else {
+            worst_health(health.as_str(), gateway_health.as_str()).to_owned()
+        };
+        let (blocked_by_gateway, blocked_reason) = gateway_block(&gateway_status, &gateway_health);
         let rail = object(vec![
             ("id", Value::String(col_uuid(row, "rail_id")?)),
             ("code", Value::String(col_text(row, "rail_code")?)),
@@ -280,6 +373,11 @@ async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
             ("id", Value::String(col_uuid(row, "gateway_id")?)),
             ("code", Value::String(col_text(row, "gateway_code")?)),
             ("name", Value::String(col_text(row, "gateway_name")?)),
+            ("status", Value::String(gateway_status.clone())),
+            (
+                "effectiveHealthState",
+                Value::String(gateway_health.clone()),
+            ),
         ]);
         let rail_code = col_text(row, "rail_code")?;
         let rail_name = col_opt_text(row, "rail_name")?.unwrap_or_default();
@@ -288,6 +386,23 @@ async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
         route.insert("rail".to_owned(), rail);
         route.insert("gateway".to_owned(), gateway);
         route.insert("healthState".to_owned(), Value::String(health));
+        route.insert(
+            "effectiveHealthState".to_owned(),
+            Value::String(effective_health),
+        );
+        route.insert(
+            "gatewayHealthState".to_owned(),
+            Value::String(gateway_health),
+        );
+        route.insert("gatewayStatus".to_owned(), Value::String(gateway_status));
+        route.insert(
+            "blockedByGateway".to_owned(),
+            Value::Bool(blocked_by_gateway),
+        );
+        route.insert(
+            "blockedReason".to_owned(),
+            blocked_reason.map_or(Value::Null, |value| Value::String(value.to_owned())),
+        );
         route.insert("railCode".to_owned(), Value::String(rail_code));
         route.insert("railName".to_owned(), Value::String(rail_name));
         route.insert("gatewayCode".to_owned(), Value::String(gateway_code));
@@ -320,12 +435,29 @@ pub(crate) async fn route_summary(
     let health_rows = sqlx::query(
         "SELECT effective, count(*)::bigint AS count FROM (
             SELECT CASE
-                WHEN health_override_state IS NOT NULL
-                     AND (health_override_expires_at IS NULL OR health_override_expires_at > $1)
-                    THEN health_override_state::text
-                ELSE health_computed_state::text
+                WHEN COALESCE(g.status::text, 'LIVE') <> 'LIVE' THEN 'OPEN_BREAKER'
+                WHEN gw.effective = 'OPEN_BREAKER' OR r.effective = 'OPEN_BREAKER' THEN 'OPEN_BREAKER'
+                WHEN gw.effective = 'DEGRADED' OR r.effective = 'DEGRADED' THEN 'DEGRADED'
+                ELSE 'HEALTHY'
             END AS effective
-              FROM rail_routes
+              FROM rail_routes rr
+              LEFT JOIN gateways g ON g.id = rr.gateway_id
+              CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN g.health_override_state IS NOT NULL
+                         AND (g.health_override_expires_at IS NULL OR g.health_override_expires_at > $1)
+                        THEN g.health_override_state::text
+                    ELSE COALESCE(g.health_computed_state, g.health_state)::text
+                END AS effective
+              ) gw
+              CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN rr.health_override_state IS NOT NULL
+                         AND (rr.health_override_expires_at IS NULL OR rr.health_override_expires_at > $1)
+                        THEN rr.health_override_state::text
+                    ELSE COALESCE(rr.health_computed_state, rr.health_state)::text
+                END AS effective
+              ) r
         ) rows GROUP BY effective",
     )
     .bind(now.naive_utc())
@@ -387,20 +519,26 @@ get_json!(detail, route_detail);
 async fn route_detail(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let id = uuid_param(request, "id", 0)?;
     let row = sqlx::query(
-        "SELECT id, created_at, updated_at, rail_id, gateway_id,
-                credential_policy::text AS credential_policy, priority,
-                routing_strategy::text AS routing_strategy, weight, cost_model, mismatch_policy,
-                min_amount, max_amount, daily_cap_amount, status::text AS status,
-                health_state::text AS health_state,
-                health_computed_state::text AS health_computed_state, health_computed_reason,
-                health_computed_at, health_override_state::text AS health_override_state,
-                health_override_reason, health_override_set_at, health_override_set_by,
-                health_override_expires_at, health_override_approval_id, health_reason,
-                health_changed_at, health_consecutive_failures, health_probe_successes,
-                health_probe_failures, health_last_probe_at, health_next_probe_at,
-                maintenance_windows, scope
-           FROM rail_routes
-          WHERE id = $1",
+        "SELECT rr.id, rr.created_at, rr.updated_at, rr.rail_id, rr.gateway_id,
+                rr.credential_policy::text AS credential_policy, rr.priority,
+                rr.routing_strategy::text AS routing_strategy, rr.weight, rr.cost_model,
+                rr.mismatch_policy, rr.min_amount, rr.max_amount, rr.daily_cap_amount,
+                rr.status::text AS status, rr.health_state::text AS health_state,
+                rr.health_computed_state::text AS health_computed_state, rr.health_computed_reason,
+                rr.health_computed_at, rr.health_override_state::text AS health_override_state,
+                rr.health_override_reason, rr.health_override_set_at, rr.health_override_set_by,
+                rr.health_override_expires_at, rr.health_override_approval_id, rr.health_reason,
+                rr.health_changed_at, rr.health_consecutive_failures, rr.health_probe_successes,
+                rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
+                rr.maintenance_windows, rr.scope,
+                g.status::text AS gateway_status,
+                g.health_state::text AS gateway_health_state,
+                g.health_computed_state::text AS gateway_health_computed_state,
+                g.health_override_state::text AS gateway_health_override_state,
+                g.health_override_expires_at AS gateway_health_override_expires_at
+           FROM rail_routes rr
+           LEFT JOIN gateways g ON g.id = rr.gateway_id
+          WHERE rr.id = $1",
     )
     .bind(id)
     .fetch_optional(&state.pools.main)
@@ -414,6 +552,34 @@ async fn route_detail(state: &AppState, request: &HttpRequest) -> Result<Value, 
     let gateway_row = load_gateway(state, gateway_id).await?;
 
     let mut route = route_scalars(&row)?;
+    let now = Utc::now();
+    let route_health = effective_health(&route, now);
+    let gateway_health = effective_gateway_health(&route, now);
+    let gateway_status = route
+        .get("gatewayStatus")
+        .and_then(Value::as_str)
+        .unwrap_or("LIVE")
+        .to_owned();
+    let effective = if gateway_status != "LIVE" {
+        "OPEN_BREAKER".to_owned()
+    } else {
+        worst_health(&route_health, &gateway_health).to_owned()
+    };
+    let (blocked_by_gateway, blocked_reason) = gateway_block(&gateway_status, &gateway_health);
+    route.insert("healthState".to_owned(), Value::String(route_health));
+    route.insert("effectiveHealthState".to_owned(), Value::String(effective));
+    route.insert(
+        "gatewayHealthState".to_owned(),
+        Value::String(gateway_health),
+    );
+    route.insert(
+        "blockedByGateway".to_owned(),
+        Value::Bool(blocked_by_gateway),
+    );
+    route.insert(
+        "blockedReason".to_owned(),
+        blocked_reason.map_or(Value::Null, |value| Value::String(value.to_owned())),
+    );
     route.insert(
         "rail".to_owned(),
         Value::Object(super::rails::rail_scalars(&rail_row)?),
@@ -447,7 +613,14 @@ async fn load_gateway(state: &AppState, id: Uuid) -> Result<sqlx::postgres::PgRo
         "SELECT id, created_at, updated_at, code, name, operator, country::text AS country,
                 aliases, kind::text AS kind, status::text AS status, active_version_id,
                 verification_state::text AS verification_state, risk_class::text AS risk_class,
-                metadata
+                metadata,
+                health_state::text AS health_state,
+                health_computed_state::text AS health_computed_state,
+                health_computed_reason, health_computed_at,
+                health_override_state::text AS health_override_state,
+                health_override_reason, health_override_set_at, health_override_set_by,
+                health_override_expires_at, health_override_approval_id,
+                health_reason, health_changed_at
            FROM gateways WHERE id = $1",
     )
     .bind(id)
@@ -471,6 +644,11 @@ async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
                 r.code AS rail_code, r.name_en AS rail_name_en,
                 g.code AS gateway_code, g.name AS gateway_name,
+                g.status::text AS gateway_status,
+                g.health_state::text AS gateway_health_state,
+                g.health_computed_state::text AS gateway_health_computed_state,
+                g.health_override_state::text AS gateway_health_override_state,
+                g.health_override_expires_at AS gateway_health_override_expires_at,
                 u.email AS override_set_by_email
            FROM rail_routes rr
            LEFT JOIN rails r ON r.id = rr.rail_id
@@ -652,6 +830,20 @@ async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, 
             object(vec![
                 ("code", Value::String(col_text(&route, "gateway_code")?)),
                 ("name", Value::String(col_text(&route, "gateway_name")?)),
+                ("status", Value::String(col_text(&route, "gateway_status")?)),
+                (
+                    "effectiveHealthState",
+                    Value::String(col_text(&route, "gateway_health_state")?),
+                ),
+                (
+                    "computedState",
+                    Value::String(col_text(&route, "gateway_health_computed_state")?),
+                ),
+                (
+                    "overrideState",
+                    col_opt_text(&route, "gateway_health_override_state")?
+                        .map_or(Value::Null, Value::String),
+                ),
             ]),
         ),
         (

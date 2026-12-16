@@ -20,9 +20,9 @@ use uuid::Uuid;
 
 use super::super::common;
 use super::{
-    as_number_array, as_record, as_record_array, as_string_array, col_bool, col_i32, col_opt_json,
-    col_opt_text, col_opt_uuid, col_text, col_uuid, decimal_json, get_json, not_found, object,
-    uuid_param,
+    as_number_array, as_record, as_record_array, as_string_array, col_bool, col_date, col_i32,
+    col_opt_json, col_opt_text, col_opt_uuid, col_text, col_uuid, decimal_json, get_json,
+    not_found, object, uuid_param,
 };
 use crate::state::AppState;
 
@@ -31,6 +31,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     let id = uuid_param(request, "vid", 0)?;
     let version = sqlx::query(
         "SELECT v.id, v.gateway_id, v.version_number, v.state::text AS state, v.rollback_version_id,
+                v.created_by, v.approval_request_id, ar.checker_user_id AS approval_checker_user_id,
                 g.code, g.name, g.operator, g.country::text AS country, g.aliases,
                 g.kind::text AS kind, g.verification_state::text AS verification_state,
                 g.risk_class::text AS risk_class,
@@ -40,6 +41,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 COALESCE(gs.otp_resend_max_attempts, 3) AS otp_resend_max_attempts
            FROM gateway_versions v
            JOIN gateways g ON g.id = v.gateway_id
+           LEFT JOIN approval_requests ar ON ar.id = v.approval_request_id
            LEFT JOIN gateway_settings gs ON gs.gateway_version_id = v.id
           WHERE v.id = $1",
     )
@@ -56,6 +58,44 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     let gateway_id: Uuid = version
         .try_get("gateway_id")
         .map_err(common::database_error)?;
+    let (evidence_json, evidence_ran_at, gate_report) = match sqlx::query(
+        "SELECT evidence_json, ran_at FROM gateway_version_evidence
+          WHERE gateway_version_id = $1
+          ORDER BY ran_at DESC, id DESC
+          LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(common::database_error)?
+    {
+        Some(evidence_row) => {
+            let evidence: Value = evidence_row
+                .try_get("evidence_json")
+                .map_err(common::database_error)?;
+            let ran_at = col_date(&evidence_row, "ran_at")?;
+            let created_by: Uuid = version
+                .try_get("created_by")
+                .map_err(common::database_error)?;
+            let approval_checker: Option<Uuid> = version
+                .try_get("approval_checker_user_id")
+                .map_err(common::database_error)?;
+            let rollback_version_id: Option<Uuid> = version
+                .try_get("rollback_version_id")
+                .map_err(common::database_error)?;
+            let report = pg_gov_exec::gateway::validate_go_live(
+                &evidence,
+                &created_by.to_string(),
+                &approval_checker
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+                rollback_version_id,
+            );
+            let report = serde_json::to_value(&report).map_err(|_| ApiError::server_error())?;
+            (evidence, Value::String(ran_at), report)
+        }
+        None => (Value::Null, Value::Null, Value::Null),
+    };
 
     let environments = sqlx::query(
         "SELECT env::text AS env, base_urls, allowed_hosts, inbound_ip_allowlist, enabled
@@ -966,6 +1006,9 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 ("columnMapping", Value::Array(Vec::new())),
             ]),
         ),
+        ("evidence", evidence_json),
+        ("evidenceRanAt", evidence_ran_at),
+        ("gateReport", gate_report),
     ]))
 }
 

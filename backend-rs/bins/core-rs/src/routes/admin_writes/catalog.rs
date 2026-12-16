@@ -1218,9 +1218,13 @@ fn parse_gateway_patch(body: &Value) -> Result<GatewayPatch, ApiError> {
             "kind",
             "verificationState",
             "riskClass",
+            "reason",
+            "checklist",
         ],
         &[],
     )?;
+    let _reason = opt_str(map, "reason", 3, 500)?;
+    let _checklist = opt_string_list(map, "checklist", 64, 10)?;
     let code = opt_str(map, "code", 2, 64)?;
     if let Some(code) = &code {
         if !code.bytes().all(|byte| {
@@ -1265,20 +1269,24 @@ fn parse_gateway_patch(body: &Value) -> Result<GatewayPatch, ApiError> {
 async fn patch_gateway_inner(
     state: &AppState,
     request: &HttpRequest,
-    _principal: Option<&Principal>,
+    principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<ntex::web::HttpResponse, ApiError> {
     let id = uuid_param(request, 0)?;
     let body = read_json_body(request, payload).await?;
     let parsed = parse_gateway_patch(&body)?;
-    require_row(
-        &state.pools.main,
-        "gateways",
-        id,
-        "GATEWAY_NOT_FOUND",
-        "The gateway does not exist",
+    let actor = AuditActor::from_request(principal, request)?;
+    let mut tx = state.pools.main.begin().await.map_err(db)?;
+    let before = sqlx::query(
+        "SELECT code, name, operator, country::text AS country, aliases, kind::text AS kind,
+                verification_state::text AS verification_state, risk_class::text AS risk_class
+           FROM gateways WHERE id = $1 FOR UPDATE",
     )
-    .await?;
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
     let row = sqlx::query(
         "UPDATE gateways SET
             code = COALESCE($2, code),
@@ -1291,7 +1299,8 @@ async fn patch_gateway_inner(
             risk_class = COALESCE($9::\"GatewayRiskClass\", risk_class),
             updated_at = now()
           WHERE id = $1
-      RETURNING id, name",
+      RETURNING id, name, code, operator, country::text AS country, aliases, kind::text AS kind,
+                verification_state::text AS verification_state, risk_class::text AS risk_class",
     )
     .bind(id)
     .bind(parsed.code.as_deref())
@@ -1309,9 +1318,41 @@ async fn patch_gateway_inner(
     .bind(parsed.kind.as_deref())
     .bind(parsed.verification_state.as_deref())
     .bind(parsed.risk_class.as_deref())
-    .fetch_one(&state.pools.main)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db)?;
+    write_audit_on(
+        &mut tx,
+        &actor,
+        audit_enabled(state),
+        "GATEWAY_UPDATED",
+        "GATEWAY",
+        &id.to_string(),
+        json!({
+            "code": before.try_get::<String, _>("code").unwrap_or_default(),
+            "name": before.try_get::<String, _>("name").unwrap_or_default(),
+            "operator": before.try_get::<String, _>("operator").unwrap_or_default(),
+            "country": before.try_get::<String, _>("country").unwrap_or_default(),
+            "aliases": before.try_get::<Value, _>("aliases").unwrap_or(Value::Null),
+            "kind": before.try_get::<String, _>("kind").unwrap_or_default(),
+            "verificationState": before.try_get::<String, _>("verification_state").unwrap_or_default(),
+            "riskClass": before.try_get::<String, _>("risk_class").unwrap_or_default(),
+        }),
+        json!({
+            "code": row.try_get::<String, _>("code").unwrap_or_default(),
+            "name": row.try_get::<String, _>("name").unwrap_or_default(),
+            "operator": row.try_get::<String, _>("operator").unwrap_or_default(),
+            "country": row.try_get::<String, _>("country").unwrap_or_default(),
+            "aliases": row.try_get::<Value, _>("aliases").unwrap_or(Value::Null),
+            "kind": row.try_get::<String, _>("kind").unwrap_or_default(),
+            "verificationState": row.try_get::<String, _>("verification_state").unwrap_or_default(),
+            "riskClass": row.try_get::<String, _>("risk_class").unwrap_or_default(),
+            "reason": body.get("reason").and_then(Value::as_str),
+            "checklist": checklist_from_body(&body, "checklist"),
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(db)?;
     Ok(common::json_ok(&json!({
         "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
         "name": row.try_get::<String, _>("name").map_err(|_| ApiError::server_error())?,
@@ -2111,6 +2152,20 @@ async fn rollback_gateway_inner(
         )
         .with_details(json!({ "versionId": target_id.to_string(), "state": target_state })));
     }
+    let gateway_status: String =
+        sqlx::query_scalar("SELECT status::text FROM gateways WHERE id = $1 FOR UPDATE")
+            .bind(gateway_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+    if matches!(gateway_status.as_str(), "SUSPENDED" | "RETIRED") {
+        return Err(conflict(
+            "GATEWAY_NOT_ACTIVE",
+            format!(
+                "The gateway is {gateway_status} and cannot be rolled back until it is resumed"
+            ),
+        ));
+    }
     let checker_id = actor.id.to_string();
     assert_go_live(&mut tx, target_id, &checker_id).await?;
     sqlx::query(
@@ -2135,7 +2190,28 @@ async fn rollback_gateway_inner(
     .fetch_one(&mut *tx)
     .await
     .map_err(db)?;
+    if gateway_status != "LIVE" {
+        sqlx::query(
+            "INSERT INTO gateway_status_events
+               (id, created_at, gateway_id, from_status, to_status, action, reason, actor_user_id)
+             VALUES ($1, now(), $2, $3::\"GatewayStatus\", 'LIVE'::\"GatewayStatus\",
+                     'ROLLBACK', $4, $5)",
+        )
+        .bind(pg_types::new_v7())
+        .bind(gateway_id)
+        .bind(&gateway_status)
+        .bind(
+            reason
+                .clone()
+                .unwrap_or_else(|| "Gateway rolled back".to_owned()),
+        )
+        .bind(actor.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
     tx.commit().await.map_err(db)?;
+    crate::routes::checkout::visible_rails::invalidate_metadata_cache();
 
     let mut connection = state.pools.main.acquire().await.map_err(db)?;
     write_audit_on(
@@ -7288,6 +7364,19 @@ async fn probe_route_inner(
     let gateway_id: Uuid = route
         .try_get("gateway_id")
         .map_err(|_| ApiError::server_error())?;
+    let gateway_status: Option<String> =
+        sqlx::query_scalar("SELECT status::text FROM gateways WHERE id = $1")
+            .bind(gateway_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?;
+    if gateway_status.as_deref() != Some("LIVE") {
+        return Err(ApiError::new(
+            409,
+            "GATEWAY_NOT_ACTIVE",
+            "Probes are only available while the gateway is LIVE",
+        ));
+    }
     let credential_policy: String = route
         .try_get("credential_policy")
         .map_err(|_| ApiError::server_error())?;
@@ -9211,6 +9300,18 @@ mod tests {
         let parsed = parse_gateway_patch(&empty).expect("empty patch");
         assert!(parsed.code.is_none());
         assert!(parsed.country.is_none());
+        let with_audit = object_of(
+            r#"{"name":"Renamed","reason":"Clarify the gateway name","checklist":["IMPACT_REVIEWED"]}"#,
+        );
+        let parsed = parse_gateway_patch(&with_audit).expect("audited patch");
+        assert_eq!(parsed.name.as_deref(), Some("Renamed"));
+        let bad_checklist = object_of(r#"{"checklist":[42]}"#);
+        assert_eq!(
+            parse_gateway_patch(&bad_checklist)
+                .expect_err("checklist items must be strings")
+                .code,
+            "INVALID_BODY"
+        );
     }
 
     #[test]

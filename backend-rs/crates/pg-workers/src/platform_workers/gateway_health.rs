@@ -839,11 +839,13 @@ pub const APPLY_DECISION_SQL: &str = "UPDATE rail_routes SET
      health_next_probe_at = $12, updated_at = now()
    WHERE id = $1::uuid";
 
-pub const DUE_PROBES_SQL: &str = "SELECT id FROM rail_routes
-  WHERE status = 'ACTIVE'
-    AND (health_next_probe_at <= $1
-         OR (health_next_probe_at IS NULL AND health_computed_state <> 'HEALTHY'))
-  ORDER BY id ASC";
+pub const DUE_PROBES_SQL: &str = "SELECT rr.id FROM rail_routes rr
+  JOIN gateways g ON g.id = rr.gateway_id
+  WHERE rr.status = 'ACTIVE'
+    AND g.status = 'LIVE'
+    AND (rr.health_next_probe_at <= $1
+         OR (rr.health_next_probe_at IS NULL AND rr.health_computed_state <> 'HEALTHY'))
+  ORDER BY rr.id ASC";
 
 pub const PROBE_ROUTE_STATE_SQL: &str = "SELECT health_state::text AS health_state,
         health_computed_state::text AS health_computed_state, health_computed_reason,
@@ -967,6 +969,19 @@ pub struct GatewayHealthWorker {
     config: GatewayHealthConfig,
     probe: Option<Arc<dyn RouteHealthProbe>>,
     policy_cache: parking_lot::Mutex<Option<(RouteHealthPolicy, Instant)>>,
+}
+
+/// A gateway is only unhealthy on its own when every active route under it is open (or none of
+/// its active routes is healthy); with no active routes it stays healthy so an unused gateway
+/// does not trip the breaker.
+fn derive_gateway_health(active_count: i64, healthy_count: i64, open_count: i64) -> &'static str {
+    if active_count > 0 && open_count == active_count {
+        "OPEN_BREAKER"
+    } else if active_count > 0 && healthy_count == 0 {
+        "DEGRADED"
+    } else {
+        "HEALTHY"
+    }
 }
 
 impl GatewayHealthWorker {
@@ -1176,6 +1191,153 @@ impl GatewayHealthWorker {
                     .await?;
                 processed += 1;
             }
+        }
+
+        if policy.mode != RouteHealthMode::Shadow {
+            processed += self.recompute_gateway_health(now_naive).await?;
+        }
+
+        Ok(processed)
+    }
+
+    /// Derive each gateway's automatic breaker from its active routes:
+    /// - at least one active route and all active routes `OPEN_BREAKER` -> `OPEN_BREAKER`;
+    /// - at least one active route and no healthy active route -> `DEGRADED`;
+    /// - otherwise `HEALTHY`.
+    ///
+    /// An unexpired gateway override stays effective and is never overwritten; an expired one is
+    /// cleared here. Gateway changes write a `gateway_health_events` row and a system audit row.
+    async fn recompute_gateway_health(&self, now_naive: NaiveDateTime) -> Result<u64, WorkerError> {
+        let rows = sqlx::query(
+            "SELECT g.id, g.health_state::text AS health_state,
+                    g.health_computed_state::text AS health_computed_state,
+                    g.health_override_state::text AS health_override_state,
+                    g.health_override_expires_at,
+                    COALESCE(agg.active_count, 0) AS active_count,
+                    COALESCE(agg.healthy_count, 0) AS healthy_count,
+                    COALESCE(agg.open_count, 0) AS open_count
+               FROM gateways g
+               LEFT JOIN LATERAL (
+                 SELECT count(*) FILTER (WHERE rr.status = 'ACTIVE') AS active_count,
+                        count(*) FILTER (
+                          WHERE rr.status = 'ACTIVE'
+                            AND COALESCE(rr.health_computed_state, rr.health_state) = 'HEALTHY'
+                        ) AS healthy_count,
+                        count(*) FILTER (
+                          WHERE rr.status = 'ACTIVE'
+                            AND COALESCE(rr.health_computed_state, rr.health_state) = 'OPEN_BREAKER'
+                        ) AS open_count
+                   FROM rail_routes rr
+                  WHERE rr.gateway_id = g.id
+               ) agg ON true
+              WHERE g.status IN ('LIVE', 'SUSPENDED')
+              ORDER BY g.id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(health_error)?;
+        let mut processed = 0_u64;
+        for row in rows {
+            let gateway_id: Uuid = row.try_get("id").map_err(health_error)?;
+            let current_state: String = row.try_get("health_state").map_err(health_error)?;
+            let current_computed: String =
+                row.try_get("health_computed_state").map_err(health_error)?;
+            let override_state: Option<String> =
+                row.try_get("health_override_state").map_err(health_error)?;
+            let override_expires: Option<NaiveDateTime> = row
+                .try_get("health_override_expires_at")
+                .map_err(health_error)?;
+            let active_count: i64 = row.try_get("active_count").map_err(health_error)?;
+            let healthy_count: i64 = row.try_get("healthy_count").map_err(health_error)?;
+            let open_count: i64 = row.try_get("open_count").map_err(health_error)?;
+            let computed = derive_gateway_health(active_count, healthy_count, open_count);
+            let override_active = override_state.is_some()
+                && override_expires.is_none_or(|expires| expires > now_naive);
+            let effective = if override_active {
+                override_state.as_deref().unwrap_or(computed)
+            } else {
+                computed
+            };
+            let expired_override = override_state.is_some() && !override_active;
+            let computed_changed = current_computed != computed;
+            let effective_changed = current_state != effective;
+            if !computed_changed && !effective_changed && !expired_override {
+                continue;
+            }
+            let mut tx = self.pool.begin().await.map_err(health_error)?;
+            sqlx::query(
+                "UPDATE gateways SET
+                   health_computed_state = $2::\"HealthState\",
+                   health_computed_reason = $3,
+                   health_computed_at = CASE WHEN health_computed_state <> $2::\"HealthState\" THEN $4 ELSE health_computed_at END,
+                   health_override_state = CASE WHEN $5::boolean THEN NULL ELSE health_override_state END,
+                   health_override_reason = CASE WHEN $5::boolean THEN NULL ELSE health_override_reason END,
+                   health_override_set_at = CASE WHEN $5::boolean THEN NULL ELSE health_override_set_at END,
+                   health_override_set_by = CASE WHEN $5::boolean THEN NULL ELSE health_override_set_by END,
+                   health_override_expires_at = CASE WHEN $5::boolean THEN NULL ELSE health_override_expires_at END,
+                   health_override_approval_id = CASE WHEN $5::boolean THEN NULL ELSE health_override_approval_id END,
+                   health_state = $6::\"HealthState\",
+                   health_reason = $7,
+                   health_changed_at = CASE WHEN health_state <> $6::\"HealthState\" THEN $4 ELSE health_changed_at END,
+                   updated_at = now()
+                 WHERE id = $1::uuid",
+            )
+            .bind(gateway_id)
+            .bind(computed)
+            .bind(format!("GATEWAY_ROUTES_{computed}"))
+            .bind(now_naive)
+            .bind(expired_override)
+            .bind(effective)
+            .bind(if override_active {
+                "ADMIN_OVERRIDE"
+            } else {
+                "GATEWAY_ROUTES"
+            })
+            .execute(&mut *tx)
+            .await
+            .map_err(health_error)?;
+            if computed_changed || effective_changed || expired_override {
+                sqlx::query(
+                    "INSERT INTO gateway_health_events
+                       (id, created_at, gateway_id, from_state, to_state, source, reason, evidence_json)
+                     VALUES (gen_random_uuid(), $1, $2::uuid, $3::\"HealthState\", $4::\"HealthState\",
+                             'TRAFFIC', $5, $6::jsonb)",
+                )
+                .bind(now_naive)
+                .bind(gateway_id)
+                .bind(&current_state)
+                .bind(effective)
+                .bind(format!("GATEWAY_ROUTES_{computed}"))
+                .bind(json!({
+                    "computed": computed,
+                    "effective": effective,
+                    "activeRoutes": active_count,
+                    "healthyRoutes": healthy_count,
+                    "openRoutes": open_count,
+                    "overrideActive": override_active,
+                    "expiredOverrideCleared": expired_override,
+                }))
+                .execute(&mut *tx)
+                .await
+                .map_err(health_error)?;
+                let audit = SystemAudit::new(
+                    "GATEWAY_HEALTH_CHANGED",
+                    "GATEWAY",
+                    &gateway_id.to_string(),
+                    json!({ "state": current_state, "computed": current_computed }),
+                    json!({
+                        "state": effective,
+                        "computed": computed,
+                        "activeRoutes": active_count,
+                        "healthyRoutes": healthy_count,
+                        "openRoutes": open_count,
+                        "overrideActive": override_active,
+                    }),
+                );
+                write_system_audit(&mut tx, &audit).await?;
+                processed += 1;
+            }
+            tx.commit().await.map_err(health_error)?;
         }
         Ok(processed)
     }
@@ -2210,5 +2372,15 @@ mod tests {
         assert!(notice.contains("ENFORCE"));
         assert!(notice.contains("300s"));
         assert!(notice.contains("canary 5%"));
+    }
+
+    #[test]
+    fn gateway_health_is_derived_from_active_routes() {
+        assert_eq!(derive_gateway_health(0, 0, 0), "HEALTHY");
+        assert_eq!(derive_gateway_health(2, 2, 0), "HEALTHY");
+        assert_eq!(derive_gateway_health(2, 1, 1), "HEALTHY");
+        assert_eq!(derive_gateway_health(2, 0, 1), "DEGRADED");
+        assert_eq!(derive_gateway_health(2, 0, 2), "OPEN_BREAKER");
+        assert_eq!(derive_gateway_health(1, 0, 1), "OPEN_BREAKER");
     }
 }

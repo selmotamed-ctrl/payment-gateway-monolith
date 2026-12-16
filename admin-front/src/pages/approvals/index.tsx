@@ -385,6 +385,8 @@ const ApprovalsPage = dc(() => {
                 return { name: "SystemObjectStorage", query: { open: row.subjectId } };
             case "ROUTE_HEALTH_OVERRIDE":
                 return { name: "GatewayRoutes", query: { health: row.subjectId } };
+            case "GATEWAY":
+                return { name: "GatewayDetail", params: { id: row.subjectId } };
             case "WORKER_CONTROL":
                 return { name: "JobsOutbox", query: { tab: "workers", worker: row.subjectId } };
             case "FEATURE_FLAG":
