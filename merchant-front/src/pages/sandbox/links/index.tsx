@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute, useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgCheckbox, PgTextField, PgTextarea} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgCheckbox, PgProviderBadge, PgTextField, PgTextarea} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -171,6 +171,11 @@ const SandboxLinksPage = dc(() => {
             </StateView>
             <FormModal modelValue={createOpen.value} onUpdate:modelValue={(v: any) => (createOpen.value = v)} title={t("Create sandbox payment link")} size="md" loading={creating.value} errorMessage={formError.value} submitLabel={t("Create")} onSubmit={() => void create()}>
                 <SectionFields title={t("Link details")}>
+                    <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                        <PgProviderBadge providerSource="EMULATED_FAKE_RAILS" providerEnvironment="EMULATOR" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
+                        <PgProviderBadge providerSource="OFFICIAL_PROVIDER" providerEnvironment="SANDBOX" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
+                        <span class="text-caption text-medium-emphasis">{t("Allowed rails narrow the provider routes shown at checkout.")}</span>
+                    </div>
                     <FormField label={t("Application")} required><PgAutocomplete items={applications.value.map((app) => ({ title: app.name, value: app.id }))} modelValue={form.value.applicationId} onUpdate:modelValue={(v: string) => (form.value.applicationId = v)} hideDetails /></FormField>
                     <FormField label={t("Title")} required><PgTextField modelValue={form.value.title} onUpdate:modelValue={(v: string) => (form.value.title = v)} hideDetails /></FormField>
                     <FormField label={t("Description")}><PgTextarea modelValue={form.value.description} onUpdate:modelValue={(v: string) => (form.value.description = v)} rows={2} hideDetails /></FormField>

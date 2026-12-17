@@ -12,6 +12,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod agent_guard;
+mod attestation;
 mod build;
 mod cli;
 mod commands;

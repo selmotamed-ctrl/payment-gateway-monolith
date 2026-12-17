@@ -6,7 +6,7 @@ Generated from: `deploy.backup`.
 
 ## Backup Daemon
 
-> Status: `implemented` · Last verified: 2026-12-12
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -48,7 +48,7 @@ A pid lock (`<catalog>/daemon.lock`) refuses a second daemon on the same state d
 | `wal-g` | the primary's host (reads `PGDATA`, peer auth as `postgres`) | `wal-g`, S3 |
 | `barman` | a dedicated backup host | `barman`, `barman-cloud-*`, S3 |
 
-`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005).
+`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005). The Sandbox database and Fake Rails SQLite are not logical backup targets; a physical `pg_basebackup` of a shared primary cluster still captures the Sandbox database, so restore drills/restores must treat Sandbox data as rebuildable and never promote it into Live.
 
 **pg-native full backup.** `pg_basebackup --format=tar --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256` — verified with `pg_verifybackup --format=tar --no-parse-wal` — then `tar -> zstd -> AES-256-GCM` into every configured tier. A cluster with non-default tablespaces is refused before any backup is produced; a backup containing anything beyond `base.tar`, `pg_wal.tar` and `backup_manifest` is refused. A logical `pg_dump --format=custom --compress=zstd:6` of the core and audit databases is stored with every full backup and checked with `pg_restore --list`. Redis is dumped with `redis-cli --rdb`.
 
@@ -256,3 +256,5 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 - 2026-12-08: WAL segment sealing uses `zstd -3 -T1` (full-cluster tars keep level 6/`-T0`); the
   S3/SSH-primary WAL mirror deletes its download temp on success and failure; the drill decrypt
   preallocation is capped at 8 MiB. Envelope/AAD/tag bytes are unchanged.
+
+- 2026-12-17 — Documentation clarified backup/reset semantics for mandatory Sandbox/Fake Rails; no daemon backup-target change.

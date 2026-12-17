@@ -658,20 +658,79 @@ async fn sandbox_inspector_is_forbidden_on_a_live_link() {
 }
 
 #[tokio::test]
-async fn a_sandbox_link_on_the_live_plane_is_a_plane_mismatch() {
+async fn a_sandbox_link_cannot_be_written_into_the_live_plane() {
     let Some(state) = state_or_skip().await else {
         return;
     };
-    let fixture = insert_link(&state, true).await;
-    let response = get(
-        &state,
-        PAY_PATH,
-        &format!("/internal/checkout/pay/{}", fixture.key),
+    let merchant = Uuid::now_v7();
+    let gl_account = Uuid::now_v7();
+    let wallet = Uuid::now_v7();
+    let application = Uuid::now_v7();
+    let link = Uuid::now_v7();
+    let key = format!("pl_fence_{}", Uuid::now_v7().simple());
+    let mut tx = state.pools.main.begin().await.expect("begin");
+    sqlx::query(
+        "INSERT INTO merchants (id, updated_at, legal_name, trade_name, status,
+                                onboarding_channel, country, risk_tier)
+         VALUES ($1, now(), 'Plane Fence Merchant', 'Plane Fence', 'ACTIVE'::\"MerchantStatus\",
+                 'DIRECT', 'LY', 'STANDARD'::\"RiskTier\")",
     )
-    .await;
-    cleanup_link(&state, &fixture).await;
-    assert_eq!(response.status, 409);
-    assert_eq!(response.code(), "ENVIRONMENT_PLANE_MISMATCH");
+    .bind(merchant)
+    .execute(&mut *tx)
+    .await
+    .expect("insert merchant");
+    sqlx::query(
+        "INSERT INTO gl_accounts (id, updated_at, account_type, currency, shard_count)
+         VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
+    )
+    .bind(gl_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert gl account");
+    sqlx::query(
+        "INSERT INTO wallets (id, updated_at, merchant_id, gl_account_id, currency, status)
+         VALUES ($1, now(), $2, $3, 'LYD', 'ACTIVE'::\"WalletStatus\")",
+    )
+    .bind(wallet)
+    .bind(merchant)
+    .bind(gl_account)
+    .execute(&mut *tx)
+    .await
+    .expect("insert wallet");
+    sqlx::query(
+        "INSERT INTO applications (id, updated_at, merchant_id, name, assigned_wallet_id, status)
+         VALUES ($1, now(), $2, 'Plane Fence App', $3, 'ACTIVE'::\"ApplicationStatus\")",
+    )
+    .bind(application)
+    .bind(merchant)
+    .bind(wallet)
+    .execute(&mut *tx)
+    .await
+    .expect("insert application");
+    let error = sqlx::query(
+        "INSERT INTO payment_links (id, updated_at, key, application_id, wallet_id, amount,
+                                    currency, fee_bearer, env, state)
+         VALUES ($1, now(), $2, $3, $4, 100.0000, 'LYD',
+                 'MERCHANT_ABSORBS'::\"FeeBearer\", 'SANDBOX'::\"GatewayEnvironmentType\",
+                 'PENDING'::\"PaymentLinkState\")",
+    )
+    .bind(link)
+    .bind(&key)
+    .bind(application)
+    .bind(wallet)
+    .execute(&mut *tx)
+    .await
+    .expect_err("the DB plane fence must refuse a Sandbox link on Live");
+    let _ = tx.rollback().await;
+    let code = error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .map(|code| code.into_owned());
+    assert_eq!(code.as_deref(), Some("P0001"));
+    assert!(
+        error.to_string().contains("SANDBOX_FENCE_VIOLATION"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

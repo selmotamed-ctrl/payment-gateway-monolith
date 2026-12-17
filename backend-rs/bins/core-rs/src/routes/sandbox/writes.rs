@@ -108,8 +108,8 @@ use crate::routes::common::{json_body, json_ok, json_response};
 use crate::routes::fake_rails_control::ControlEndpoint;
 use crate::routes::sandbox::control::{encode_component, ControlClient};
 use crate::routes::sandbox::support::{
-    assert_control_access, ensure_merchant_envelope, ensure_plane, header_value, money,
-    parse_decimal, payout_details_json, principal, query_scalar, require_staff,
+    assert_control_access_for, ensure_merchant_envelope, ensure_plane, header_value, money,
+    parse_decimal, payout_details_json, principal, query_scalar, require_staff_for,
     resolve_merchant_id, wallet_amounts, WalletRef,
 };
 use crate::routes::write_support::{self, AuditActor};
@@ -441,7 +441,7 @@ fn context(
 ) -> Result<Principal, ApiError> {
     ensure_plane(state)?;
     let principal = principal(principal_ref)?.clone();
-    assert_control_access(&principal, request.method().as_str())?;
+    assert_control_access_for(&principal, request.method().as_str(), request.path())?;
     Ok(principal)
 }
 
@@ -4478,7 +4478,7 @@ async fn reset_fake_accounts_inner(
     let principal = context(state, request, principal_ref)?;
     let merchant_id = merchant_scope_for_accounts(&principal, request, None, false)?;
     if merchant_id.is_none() {
-        require_staff(principal_ref)?;
+        require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     }
     let body = json_body(payload, JSON_LIMIT).await?;
     let map = strict_object(&body, &["checklist"], true)?;
@@ -4597,7 +4597,7 @@ async fn settle_clearing_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let body = json_body(payload, JSON_LIMIT).await?;
     let map = strict_object(&body, &["gatewayCode"], true)?;
     let gateway_code = field_string(&map, "gatewayCode", false, 0, 64)?;
@@ -4657,7 +4657,7 @@ async fn update_scenario_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let body = json_body(payload, JSON_LIMIT).await?;
     let (patch, checklist) = scenario_patch_parts(&body);
     let rail_code = path_segment(request, 6);
@@ -4722,7 +4722,7 @@ async fn scenario_preset_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let _ = json_body(payload, JSON_LIMIT).await?;
     let rail_code = path_segment(request, 7);
     let preset = path_segment(request, 8);
@@ -4756,7 +4756,7 @@ async fn scenario_global_preset_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let _ = json_body(payload, JSON_LIMIT).await?;
     let preset = path_segment(request, 7);
     let payload = FakeRailsWriteClient::from_env()
@@ -4789,7 +4789,7 @@ async fn scenario_reset_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let _ = json_body(payload, JSON_LIMIT).await?;
     let payload = FakeRailsWriteClient::from_env()
         .post("/scenarios/reset", &json!({}))
@@ -4821,7 +4821,7 @@ async fn transaction_action_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let body = json_body(payload, JSON_LIMIT).await?;
     let map = strict_object(
         &body,
@@ -4904,7 +4904,7 @@ async fn webhook_fire_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let body = json_body(payload, JSON_LIMIT).await?;
     let body = if body.is_null() { json!({}) } else { body };
     let transaction_id = path_segment(request, 6);
@@ -4939,7 +4939,7 @@ async fn webhook_replay_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let _ = json_body(payload, JSON_LIMIT).await?;
     let delivery_id = path_segment(request, 7);
     let tamper = query_scalar(request, "tamper").as_deref() == Some("true");
@@ -4978,7 +4978,7 @@ async fn webhook_send_now_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let _ = json_body(payload, JSON_LIMIT).await?;
     let delivery_id = path_segment(request, 7);
     let payload = FakeRailsWriteClient::from_env()
@@ -5012,7 +5012,7 @@ async fn webhook_dispute_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let _ = json_body(payload, JSON_LIMIT).await?;
     let transaction_id = path_segment(request, 6);
     let payload = FakeRailsWriteClient::from_env()
@@ -5046,7 +5046,7 @@ async fn generate_tester_statement_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let _principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let body = json_body(payload, JSON_LIMIT).await?;
     let map = strict_object(&body, &["gatewayCode", "from", "to", "anomalies"], true)?;
     let gateway_code = field_string(&map, "gatewayCode", true, 1, 64)?.unwrap_or_default();
@@ -5095,7 +5095,7 @@ async fn admin_reset_inner(
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
     let principal = context(state, request, principal_ref)?;
-    require_staff(principal_ref)?;
+    require_staff_for(principal_ref, request.method().as_str(), request.path())?;
     let body = json_body(payload, JSON_LIMIT).await?;
     let map = strict_object(&body, &["confirm", "checklist"], true)?;
     let confirm = field_string(&map, "confirm", false, 0, 64)?;

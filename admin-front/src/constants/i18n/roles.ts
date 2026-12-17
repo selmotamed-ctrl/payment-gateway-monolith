@@ -156,9 +156,9 @@ export const rolesCatalogue: Record<string, [string, string]> = {
         "Staff accounts, reusable access roles and direct authority overrides.",
         "حسابات الموظفين وأدوار الوصول القابلة لإعادة الاستخدام والاستثناءات المباشرة.",
     ],
-    "Backups, audit log, object storage and legal evidence holds.": [
-        "Backups, audit log, object storage and legal evidence holds.",
-        "النسخ الاحتياطي وسجل التدقيق وتخزين الكائنات والحجز القانوني على الأدلة.",
+    "Backups, audit log, object storage, Sandbox control and legal evidence holds.": [
+        "Backups, audit log, object storage, Sandbox control and legal evidence holds.",
+        "النسخ الاحتياطي وسجل التدقيق وتخزين الكائنات والتحكم ببيئة الاختبار والحجز القانوني على الأدلة.",
     ],
     "Platform configuration, checkout help and the super-admin wildcard.": [
         "Platform configuration, checkout help and the super-admin wildcard.",
@@ -219,6 +219,10 @@ export const authorityArabic: Record<string, { title?: string; description?: str
     "system:storage:read": { title: "قراءة تخزين الكائنات", description: "عرض كائنات التخزين والحجر الصحي وسجلات الوصول." },
     "system:storage:admin": { title: "إدارة تخزين الكائنات", description: "تشغيل صيانة التخزين والاستبقاء وإجراءات الحجر الصحي." },
     "system:storage:legal-hold": { title: "الحجز القانوني", description: "فرض ورفع الحجز القانوني على كائنات الأدلة (رقابة مزدوجة)." },
+    "sandbox:read": { title: "قراءة بيئة الاختبار", description: "عرض بيئة الاختبار المعزولة وتجارها ومركز تحكم Fake Rails والتشخيصات." },
+    "sandbox:write": { title: "إدارة بيئة الاختبار", description: "تهيئة بيانات بيئة الاختبار وتعديل المحافظ والروابط والمدفوعات والسيناريوهات وحالة اختبار Fake Rails." },
+    "sandbox:secrets": { title: "قراءة أسرار حسابات Fake Rails", description: "عرض وإدارة حسابات الاختبار وبيانات الاعتماد وتفاصيل المقاصة في المحاكي." },
+    "sandbox:global_reset": { title: "تشغيل إعادة تعيين بيئة الاختبار", description: "تشغيل عمليات إعادة التعيين المدمّرة للتاجر والحسابات والبيئة بأكملها." },
     "settings:read": { title: "قراءة الإعدادات", description: "عرض إعدادات المنصة والقوالب وإعداد دعم الدفع." },
     "settings:write": { title: "إدارة الإعدادات", description: "تغيير إعدادات المنصة وقوالب الإشعارات (مُدقّق)." },
     "*": { title: "الصلاحية الشاملة", description: "كل صلاحيات المنصة. تُمنح فقط بأعلى درجات الفحص ولا يمنحها إلا حاملها." },

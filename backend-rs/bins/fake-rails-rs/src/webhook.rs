@@ -55,13 +55,23 @@ struct SignatureProfile {
     timestamp_header: Option<&'static str>,
 }
 
+fn canonical_profile_code(gateway_code: &str) -> String {
+    match gateway_code.trim().to_ascii_lowercase().as_str() {
+        "cbl_lypay" | "lypay" => "ly_pay".to_owned(),
+        "evo" | "evo_pay" => "evopay".to_owned(),
+        "yussor_pay" => "yussor".to_owned(),
+        "sahara_pay" => "sahara".to_owned(),
+        "masrefy_pay" => "masrefy".to_owned(),
+        "gpay" => "gpay_libya".to_owned(),
+        "numo" => "numo_pay".to_owned(),
+        "neompay_wallet" => "neompay".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
 fn profile_for(gateway_code: &str) -> SignatureProfile {
-    let canonical = match gateway_code {
-        "cbl_lypay" => "ly_pay",
-        "evo_pay" => "evopay",
-        other => other,
-    };
-    match canonical {
+    let canonical = canonical_profile_code(gateway_code);
+    match canonical.as_str() {
         "dpay" => SignatureProfile {
             algorithm: CryptoAlgorithm::HmacSha256,
             canonicalization_mode: CanonicalizationMode::TimestampDotRawBody,
@@ -108,6 +118,94 @@ fn profile_for(gateway_code: &str) -> SignatureProfile {
             output_encoding: OutputEncoding::HexLower,
             secret_encoding: SecretEncoding::Utf8,
             signature_header: "X-Notification-Secret",
+            timestamp_header: None,
+        },
+        "edfali" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Edfali-Signature",
+            timestamp_header: None,
+        },
+        "sadad" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::TimestampDotRawBody,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Sadad-Signature",
+            timestamp_header: Some("X-Sadad-Timestamp"),
+        },
+        "mobicash" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            output_encoding: OutputEncoding::HexUpper,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Mobicash-Signature",
+            timestamp_header: None,
+        },
+        "tlync" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::RawBody,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Tlync-Signature",
+            timestamp_header: None,
+        },
+        "onepay" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-OnePay-Signature",
+            timestamp_header: None,
+        },
+        "neompay" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            output_encoding: OutputEncoding::HexUpper,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-NeomPay-Signature",
+            timestamp_header: None,
+        },
+        "yussor" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::RawBody,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Yussor-Signature",
+            timestamp_header: None,
+        },
+        "sahara" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::RawBody,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Sahara-Signature",
+            timestamp_header: None,
+        },
+        "masrefy" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::RawBody,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Masrefy-Signature",
+            timestamp_header: None,
+        },
+        "hawelli" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Hawelli-Signature",
+            timestamp_header: None,
+        },
+        "gpay_libya" | "numo_pay" | "libyana" => SignatureProfile {
+            algorithm: CryptoAlgorithm::HmacSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            output_encoding: OutputEncoding::HexLower,
+            secret_encoding: SecretEncoding::Utf8,
+            signature_header: "X-Fake-Rails-Signature",
             timestamp_header: None,
         },
         _ => SignatureProfile {
@@ -238,6 +336,7 @@ pub struct PreparedDelivery {
     pub id: String,
     pub transaction_id: String,
     pub gateway_code: String,
+    pub execution_plane: String,
     pub event: String,
     pub url: String,
     pub request_headers_json: String,
@@ -255,6 +354,7 @@ impl PreparedDelivery {
             "id": self.id,
             "transaction_id": self.transaction_id,
             "gateway_code": self.gateway_code,
+            "execution_plane": self.execution_plane,
             "url": self.url,
             "request_headers_json": self.request_headers_json,
             "request_body_raw": self.request_body_raw,
@@ -363,15 +463,16 @@ impl WebhookService {
     ) -> ApiResult<()> {
         let mut statement = connection.prepare_cached(
             "INSERT INTO fake_webhook_deliveries (
-                id, transaction_id, gateway_code, url, request_headers_json, request_body_raw,
+                id, transaction_id, execution_plane, gateway_code, url, request_headers_json, request_body_raw,
                 signature_valid, attempt, max_attempts, state, response_status, response_body_raw,
                 scheduled_for, sent_at, error, created_at
-             ) VALUES (?,?,?,?,?,?,?,1,3,'QUEUED',NULL,NULL,?,NULL,NULL,?)",
+             ) VALUES (?,?,?,?,?,?,?,?,1,3,'QUEUED',NULL,NULL,?,NULL,NULL,?)",
         )?;
         for delivery in deliveries {
             statement.execute(rusqlite::params![
                 delivery.id,
                 delivery.transaction_id,
+                delivery.execution_plane,
                 delivery.gateway_code,
                 delivery.url,
                 delivery.request_headers_json,
@@ -583,6 +684,7 @@ impl WebhookService {
             id,
             transaction_id: transaction.id.clone(),
             gateway_code: transaction.gateway_code.clone(),
+            execution_plane: transaction.execution_plane.clone(),
             event: event.to_owned(),
             url: url.to_owned(),
             request_headers_json,
@@ -620,6 +722,8 @@ impl WebhookService {
             return Ok(None);
         };
         if row["state"] == "SENT" {
+            let mut row = row;
+            redact_delivery_row(&mut row);
             return Ok(Some(row));
         }
         let url = row["url"].as_str().unwrap_or_default().to_owned();
@@ -640,11 +744,14 @@ impl WebhookService {
                     ],
                 )
                 .await?;
-            return if fetch_result {
-                self.get_async(delivery_id).await
-            } else {
-                Ok(None)
-            };
+            if fetch_result {
+                let mut row = self.get_async(delivery_id).await?;
+                if let Some(value) = row.as_mut() {
+                    redact_delivery_row(value);
+                }
+                return Ok(row);
+            }
+            return Ok(None);
         }
         let body = row["request_body_raw"]
             .as_str()
@@ -660,6 +767,9 @@ impl WebhookService {
                 } else {
                     "QUEUED"
                 };
+                let stored_response = crate::redact::redact_body(
+                    &response_body.chars().take(4000).collect::<String>(),
+                );
                 self.db
                     .execute_async(
                         "UPDATE fake_webhook_deliveries
@@ -669,7 +779,7 @@ impl WebhookService {
                         vec![
                             text(state),
                             crate::db::int(i64::from(status)),
-                            text(response_body.chars().take(4000).collect::<String>()),
+                            text(stored_response),
                             text(now_iso()),
                             text(delivery_id),
                         ],
@@ -731,7 +841,11 @@ impl WebhookService {
             }
         }
         if fetch_result {
-            self.get_async(delivery_id).await
+            let mut row = self.get_async(delivery_id).await?;
+            if let Some(value) = row.as_mut() {
+                redact_delivery_row(value);
+            }
+            Ok(row)
         } else {
             Ok(None)
         }
@@ -756,6 +870,13 @@ impl WebhookService {
         Ok(())
     }
 
+    fn raw_row(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
+        self.db.query_one_json(
+            "SELECT * FROM fake_webhook_deliveries WHERE id = ?",
+            vec![text(delivery_id)],
+        )
+    }
+
     pub async fn get_async(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
         self.db
             .query_one_json_async(
@@ -766,27 +887,41 @@ impl WebhookService {
     }
 
     pub fn get(&self, delivery_id: &str) -> ApiResult<Option<Value>> {
-        self.db.query_one_json(
-            "SELECT * FROM fake_webhook_deliveries WHERE id = ?",
-            vec![text(delivery_id)],
-        )
+        Ok(self.raw_row(delivery_id)?.map(|mut row| {
+            redact_delivery_row(&mut row);
+            row
+        }))
     }
 
     pub fn list(&self, transaction_id: Option<&str>) -> ApiResult<Vec<Value>> {
-        if let Some(transaction_id) = transaction_id {
-            return self.db.query_json(
-                "SELECT * FROM fake_webhook_deliveries WHERE transaction_id = ? ORDER BY created_at DESC",
-                vec![text(transaction_id)],
-            );
+        let plane = self.db.plane().to_owned();
+        self.list_in_plane(transaction_id, &plane)
+    }
+
+    pub fn list_in_plane(
+        &self,
+        transaction_id: Option<&str>,
+        plane: &str,
+    ) -> ApiResult<Vec<Value>> {
+        let mut rows = if let Some(transaction_id) = transaction_id {
+            self.db.query_json(
+                "SELECT * FROM fake_webhook_deliveries WHERE transaction_id = ? AND execution_plane = ? ORDER BY created_at DESC",
+                vec![text(transaction_id), text(plane)],
+            )?
+        } else {
+            self.db.query_json(
+                "SELECT * FROM fake_webhook_deliveries WHERE execution_plane = ? ORDER BY created_at DESC LIMIT 500",
+                vec![text(plane)],
+            )?
+        };
+        for row in &mut rows {
+            redact_delivery_row(row);
         }
-        self.db.query_json(
-            "SELECT * FROM fake_webhook_deliveries ORDER BY created_at DESC LIMIT 500",
-            vec![],
-        )
+        Ok(rows)
     }
 
     pub fn replay(&self, delivery_id: &str, tamper: bool) -> ApiResult<Option<Value>> {
-        let Some(original) = self.get(delivery_id)? else {
+        let Some(original) = self.raw_row(delivery_id)? else {
             return Ok(None);
         };
         let mut headers: BTreeMap<String, Value> = original["request_headers_json"]
@@ -825,6 +960,19 @@ impl WebhookService {
             vec![text(state), text(delivery_id)],
         )?;
         Ok(())
+    }
+}
+
+fn redact_delivery_row(row: &mut Value) {
+    if let Some(Value::String(raw)) = row.get_mut("request_headers_json") {
+        if let Some(redacted) = crate::redact::redact_headers_json(raw) {
+            *raw = redacted;
+        }
+    }
+    for field in ["request_body_raw", "response_body_raw"] {
+        if let Some(Value::String(raw)) = row.get_mut(field) {
+            *raw = crate::redact::redact_body(raw);
+        }
     }
 }
 
@@ -986,6 +1134,28 @@ mod tests {
     }
 
     #[test]
+    fn every_emulated_rail_maps_to_a_profiled_webhook_signer() {
+        assert_eq!(canonical_profile_code("cbl_lypay"), "ly_pay");
+        assert_eq!(canonical_profile_code("evo_pay"), "evopay");
+        assert_eq!(canonical_profile_code("yussor_pay"), "yussor");
+        assert_eq!(
+            profile_for("cbl_lypay").signature_header,
+            profile_for("ly_pay").signature_header
+        );
+        for rail in &crate::chaos::RAIL_DESCRIPTORS {
+            let profile = profile_for(rail.gateway_code);
+            assert!(!profile.signature_header.is_empty());
+            assert!(!profile_for(rail.rail_code).signature_header.is_empty());
+        }
+        assert_eq!(profile_for("edfali").signature_header, "X-Edfali-Signature");
+        assert_eq!(
+            profile_for("sadad").timestamp_header,
+            Some("X-Sadad-Timestamp")
+        );
+        assert_eq!(profile_for("tlync").signature_header, "X-Tlync-Signature");
+    }
+
+    #[test]
     fn signature_profiles_match_the_gateway_families() {
         assert_eq!(
             profile_for("cbl_lypay").signature_header,
@@ -1062,6 +1232,7 @@ mod tests {
             id: uuid_v7(),
             gateway_code: "tlync".to_owned(),
             rail_code: "tlync".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
             env: "SANDBOX".to_owned(),
             our_reference: "WH-1".to_owned(),
             provider_reference: format!("FK-TLYNC-{}", uuid_v7()),

@@ -1,31 +1,24 @@
-//! Sandbox/Live execution-plane boot fence.
+//! Sandbox/Live execution-plane boot fence and provider-policy boot validation.
 //!
-//! Port of `core-back/engine/PlaneFenceGuard.ts` (`verifyExecutionPlaneFenceOnBoot`): a process
-//! must be wired to the database of its own execution plane before it listens or starts a worker.
-//! Pointing `pg-core-sandbox` at `payment_gateway_prod` (or the reverse) would let one plane write
-//! the other's wallets and journal lines, so a mismatch must crash-loop the process instead of
-//! serving.
+//! A process must be wired to the database of its own execution plane and the installed provider
+//! integrations must satisfy the deployment × plane × provider-source policy before it listens or
+//! starts a worker. Since schema 51 the fence and provider policy triggers are unconditional;
+//! `system_execution_plane` is owner-maintained and cannot be changed by the runtime app role.
 //!
-//! The database also carries the row-level fence (`system_execution_plane`, v38 migration), but
-//! that trigger cannot stop a read or a code path that never writes an `env` row. The boot gate is
-//! the first line of defence.
-//!
-//! The decision is pure ([`check_environment`], [`check_row`]) so it is tested without a database;
-//! [`assert_boot_fence`] adds the single-row read.
-//!
-//! # Wiring
-//!
-//! `AppState::connect` runs the gate for a production identity posture (`MTLS_REQUIRED=true`).
-//! Test/development states built with `CoreConfig::for_tests` (plain HTTP, no client certificates)
-//! log the refusal instead of failing so the shared throwaway database can hold both planes' test
-//! fixtures, exactly like `core-back/test/setup.ts` disables the database strict flag. A real
-//! deployment always has `MTLS_REQUIRED=true` (`DEV-041`: deploy never sets it).
+//! Testing-server Live emulator/official-sandbox integrations are accepted only when the process
+//! holds a valid non-production Ed25519 attestation (`CoreConfig::testing_server_attested`). The
+//! ordinary environment escape-hatch (`PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE`) is intentionally
+//! gone: production cannot activate testing-server behavior through app config alone.
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
 
 use pg_domain_auth::ExecutionPlane;
+use pg_provider_policy::{
+    validate_provider_classification, DeploymentEnvironment,
+    ExecutionPlane as ProviderExecutionPlane, PolicyContext, ProviderEnvironment, ProviderSource,
+};
 use sqlx::PgPool;
 
 /// The stable prefix of every refusal (`FATAL_PLANE_FENCE_VIOLATION`).
@@ -36,22 +29,26 @@ pub const FATAL_PLANE_FENCE_VIOLATION: &str = "FATAL_PLANE_FENCE_VIOLATION";
 pub struct PlaneRow {
     pub plane: ExecutionPlane,
     pub allow_fake_rails: bool,
+    pub allow_official_sandbox_on_live: bool,
 }
 
 /// Why the process refused to boot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaneFenceError {
-    /// `FAKE_RAILS_ENABLED=true` on the Live plane without the development escape hatch.
-    FakeRailsOnLive,
-    /// `system_execution_plane` has no row: the v38 migration did not apply to this database.
+    /// `system_execution_plane` has no row: the v38/v51 migration did not apply.
     MissingRow,
     /// The process plane and the database plane disagree.
     PlaneMismatch {
         process: ExecutionPlane,
         database: String,
     },
-    /// The Live database allows the Fake Rails emulator without the escape hatch.
+    /// The Live database allows emulated Fake Rails without a valid non-production testing-server
+    /// attestation.
     DatabaseAllowsFakeRails,
+    /// The Live database allows official sandbox providers without the explicit testing policy.
+    DatabaseAllowsOfficialSandbox,
+    /// A stored provider integration violates the deployment × plane × provider policy.
+    ProviderPolicyViolation { detail: String },
     /// The row could not be read (connection, permission or an unknown plane value).
     Database(String),
 }
@@ -61,17 +58,6 @@ impl PlaneFenceError {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::FakeRailsOnLive => format!(
-                "{}: FAKE_RAILS_ENABLED=true is forbidden when \
-                 EXECUTION_PLANE=LIVE (the emulator belongs to the SANDBOX plane; set \
-                 PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true only for a development deployment)",
-                FATAL_PLANE_FENCE_VIOLATION
-            ),
-            Self::MissingRow => format!(
-                "{}: system_execution_plane has no id=1 row; the v38 \
-                 migration did not apply to this database",
-                FATAL_PLANE_FENCE_VIOLATION
-            ),
             Self::PlaneMismatch { process, database } => format!(
                 "{}: process started with EXECUTION_PLANE={}, but the \
                  connected database has system_execution_plane.plane={database}. Refusing to boot \
@@ -79,10 +65,21 @@ impl PlaneFenceError {
                 FATAL_PLANE_FENCE_VIOLATION,
                 process.as_str()
             ),
+            Self::MissingRow => format!(
+                "{}: system_execution_plane has no id=1 row; the v38/v51 \
+                 migration did not apply to this database",
+                FATAL_PLANE_FENCE_VIOLATION
+            ),
             Self::DatabaseAllowsFakeRails => format!(
-                "{}: system_execution_plane.allow_fake_rails is TRUE on \
-                 the LIVE plane (set PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true only for a \
-                 development deployment)",
+                "{}: system_execution_plane.allow_fake_rails is TRUE on the LIVE plane without a valid non-production testing-server attestation (TESTING_SERVER_ATTESTATION)",
+                FATAL_PLANE_FENCE_VIOLATION
+            ),
+            Self::DatabaseAllowsOfficialSandbox => format!(
+                "{}: system_execution_plane.allow_official_sandbox_on_live is TRUE on the LIVE plane without the explicit attested testing-server policy",
+                FATAL_PLANE_FENCE_VIOLATION
+            ),
+            Self::ProviderPolicyViolation { detail } => format!(
+                "{}: provider policy violation in the connected database: {detail}",
                 FATAL_PLANE_FENCE_VIOLATION
             ),
             Self::Database(error) => format!(
@@ -109,31 +106,35 @@ pub fn truthy(value: Option<&str>) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
-/// The environment half of the guard (runs before the database is read, like the TS code).
-///
-/// # Errors
-/// [`PlaneFenceError::FakeRailsOnLive`] for the emulator on a Live process.
-pub fn check_environment(
-    process: ExecutionPlane,
-    fake_rails_enabled: bool,
-    allow_fake_rails_on_live: bool,
-) -> Result<(), PlaneFenceError> {
-    if process == ExecutionPlane::Live && fake_rails_enabled && !allow_fake_rails_on_live {
-        return Err(PlaneFenceError::FakeRailsOnLive);
+/// Build the policy context for boot from explicit config/environment values.
+#[must_use]
+pub fn policy_context(
+    execution_plane: ExecutionPlane,
+    deployment_environment: DeploymentEnvironment,
+    testing_server_attested: bool,
+    allow_official_sandbox_on_live: bool,
+) -> PolicyContext {
+    PolicyContext {
+        deployment_environment,
+        testing_server_attested: testing_server_attested && !deployment_environment.is_production(),
+        allow_official_sandbox_on_live: allow_official_sandbox_on_live
+            && testing_server_attested
+            && !deployment_environment.is_production(),
+        execution_plane: match execution_plane {
+            ExecutionPlane::Live => ProviderExecutionPlane::Live,
+            ExecutionPlane::Sandbox => ProviderExecutionPlane::Sandbox,
+        },
     }
-    Ok(())
 }
 
-/// The database half of the guard.
-///
+/// The database half of the guard: verifies the row plane and the stored testing-server flags
+/// against the policy context.
 /// # Errors
-/// [`PlaneFenceError::PlaneMismatch`] when the row names another plane, and
-/// [`PlaneFenceError::DatabaseAllowsFakeRails`] for an emulator-enabled Live database without the
-/// development escape hatch.
-pub fn check_row(
+/// Any [`PlaneFenceError`]; the caller must refuse to serve.
+pub fn check_row_with_policy(
     process: ExecutionPlane,
     row: PlaneRow,
-    allow_fake_rails_on_live: bool,
+    context: &PolicyContext,
 ) -> Result<(), PlaneFenceError> {
     if row.plane != process {
         return Err(PlaneFenceError::PlaneMismatch {
@@ -141,8 +142,27 @@ pub fn check_row(
             database: row.plane.as_str().to_owned(),
         });
     }
-    if process == ExecutionPlane::Live && row.allow_fake_rails && !allow_fake_rails_on_live {
-        return Err(PlaneFenceError::DatabaseAllowsFakeRails);
+    if process == ExecutionPlane::Live {
+        if row.allow_fake_rails
+            && validate_provider_classification(
+                context,
+                ProviderSource::EmulatedFakeRails,
+                ProviderEnvironment::Emulator,
+            )
+            .is_err()
+        {
+            return Err(PlaneFenceError::DatabaseAllowsFakeRails);
+        }
+        if row.allow_official_sandbox_on_live
+            && validate_provider_classification(
+                context,
+                ProviderSource::OfficialProvider,
+                ProviderEnvironment::Sandbox,
+            )
+            .is_err()
+        {
+            return Err(PlaneFenceError::DatabaseAllowsOfficialSandbox);
+        }
     }
     Ok(())
 }
@@ -153,13 +173,14 @@ pub fn check_row(
 /// [`PlaneFenceError::MissingRow`] when the table has no row, and [`PlaneFenceError::Database`]
 /// when the query fails or the stored plane is not `LIVE`/`SANDBOX`.
 pub async fn read_plane_row(pool: &PgPool) -> Result<PlaneRow, PlaneFenceError> {
-    let row: Option<(String, bool)> = sqlx::query_as(
-        "SELECT plane::text, allow_fake_rails FROM system_execution_plane WHERE id = 1",
+    let row: Option<(String, bool, bool)> = sqlx::query_as(
+        "SELECT plane::text, allow_fake_rails, allow_official_sandbox_on_live \
+           FROM system_execution_plane WHERE id = 1",
     )
     .fetch_optional(pool)
     .await
     .map_err(|error| PlaneFenceError::Database(error.to_string()))?;
-    let Some((plane, allow_fake_rails)) = row else {
+    let Some((plane, allow_fake_rails, allow_official_sandbox_on_live)) = row else {
         return Err(PlaneFenceError::MissingRow);
     };
     let plane = ExecutionPlane::parse(Some(plane.as_str())).ok_or_else(|| {
@@ -168,10 +189,59 @@ pub async fn read_plane_row(pool: &PgPool) -> Result<PlaneRow, PlaneFenceError> 
     Ok(PlaneRow {
         plane,
         allow_fake_rails,
+        allow_official_sandbox_on_live,
     })
 }
 
-/// The full boot gate: environment first, then the database row (`verifyExecutionPlaneFenceOnBoot`).
+/// Validate installed gateway classifications against the policy. This is defense in depth at
+/// boot: API/DB triggers reject new violations, but a mis-provisioned database must not serve.
+async fn assert_provider_rows_allowed(
+    pool: &PgPool,
+    context: &PolicyContext,
+) -> Result<(), PlaneFenceError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT provider_source::text, provider_environment::text FROM gateways",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| PlaneFenceError::Database(error.to_string()))?;
+    for (source, environment) in rows {
+        let source = ProviderSource::parse(&source).ok_or_else(|| {
+            PlaneFenceError::ProviderPolicyViolation {
+                detail: format!("unknown provider_source '{source}'"),
+            }
+        })?;
+        let environment = ProviderEnvironment::parse(&environment).ok_or_else(|| {
+            PlaneFenceError::ProviderPolicyViolation {
+                detail: format!("unknown provider_environment '{environment}'"),
+            }
+        })?;
+        validate_provider_classification(context, source, environment).map_err(|denial| {
+            PlaneFenceError::ProviderPolicyViolation {
+                detail: denial.message,
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// The full boot gate with an explicit policy context: plane first, then provider rows.
+///
+/// # Errors
+/// Any [`PlaneFenceError`]; the caller must refuse to serve.
+pub async fn assert_boot_fence_with_context(
+    pool: &PgPool,
+    process: ExecutionPlane,
+    context: &PolicyContext,
+) -> Result<(), PlaneFenceError> {
+    let row = read_plane_row(pool).await?;
+    check_row_with_policy(process, row, context)?;
+    assert_provider_rows_allowed(pool, context).await
+}
+
+/// Convenience boot gate using the default local development/testing context from the process
+/// environment. Production callers must use [`assert_boot_fence_with_context`] with the config's
+/// verified `deployment_environment` and `testing_server_attested` values.
 ///
 /// # Errors
 /// Any [`PlaneFenceError`]; the caller must refuse to serve.
@@ -179,15 +249,12 @@ pub async fn assert_boot_fence(
     pool: &PgPool,
     process: ExecutionPlane,
 ) -> Result<(), PlaneFenceError> {
-    let fake_rails_enabled = truthy(std::env::var("FAKE_RAILS_ENABLED").ok().as_deref());
-    let allow_fake_rails_on_live = truthy(
-        std::env::var("PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE")
-            .ok()
-            .as_deref(),
-    );
-    check_environment(process, fake_rails_enabled, allow_fake_rails_on_live)?;
-    let row = read_plane_row(pool).await?;
-    check_row(process, row, allow_fake_rails_on_live)
+    let deployment = std::env::var("DEPLOYMENT_ENV")
+        .ok()
+        .and_then(|value| DeploymentEnvironment::parse(&value))
+        .unwrap_or(DeploymentEnvironment::Development);
+    let context = policy_context(process, deployment, false, false);
+    assert_boot_fence_with_context(pool, process, &context).await
 }
 
 #[cfg(test)]
@@ -198,39 +265,44 @@ mod tests {
         PlaneRow {
             plane,
             allow_fake_rails,
+            allow_official_sandbox_on_live: false,
         }
     }
 
-    #[test]
-    fn the_environment_refuses_fake_rails_on_live() {
-        let error = check_environment(ExecutionPlane::Live, true, false).expect_err("emulator");
-        assert_eq!(error, PlaneFenceError::FakeRailsOnLive);
-        assert!(error
-            .message()
-            .contains("FAKE_RAILS_ENABLED=true is forbidden"));
-        assert!(check_environment(ExecutionPlane::Live, true, true).is_ok());
-        assert!(check_environment(ExecutionPlane::Live, false, false).is_ok());
-        assert!(check_environment(ExecutionPlane::Sandbox, true, false).is_ok());
+    fn context(plane: ExecutionPlane, environment: DeploymentEnvironment) -> PolicyContext {
+        policy_context(plane, environment, false, false)
     }
 
     #[test]
-    fn a_plane_mismatch_names_both_planes() {
-        let error = check_row(
+    fn production_live_refuses_any_fake_rails_flag() {
+        let ctx = context(ExecutionPlane::Live, DeploymentEnvironment::Production);
+        let error =
+            check_row_with_policy(ExecutionPlane::Live, row(ExecutionPlane::Live, true), &ctx)
+                .expect_err("live emulator");
+        assert_eq!(error, PlaneFenceError::DatabaseAllowsFakeRails);
+        assert!(check_row_with_policy(
+            ExecutionPlane::Sandbox,
+            row(ExecutionPlane::Sandbox, true),
+            &ctx
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn plane_mismatch_names_both_planes() {
+        let ctx = context(ExecutionPlane::Sandbox, DeploymentEnvironment::Production);
+        let error = check_row_with_policy(
             ExecutionPlane::Sandbox,
             row(ExecutionPlane::Live, false),
-            false,
+            &ctx,
         )
         .expect_err("mismatch");
-        assert_eq!(
-            error.message(),
-            "FATAL_PLANE_FENCE_VIOLATION: process started with EXECUTION_PLANE=SANDBOX, but the \
-             connected database has system_execution_plane.plane=LIVE. Refusing to boot to prevent \
-             Live/Sandbox cross-contamination."
-        );
-        let error = check_row(
+        assert!(error.message().contains("EXECUTION_PLANE=SANDBOX"));
+        assert!(error.message().contains("plane=LIVE"));
+        let error = check_row_with_policy(
             ExecutionPlane::Live,
             row(ExecutionPlane::Sandbox, true),
-            false,
+            &context(ExecutionPlane::Live, DeploymentEnvironment::Production),
         )
         .expect_err("reverse mismatch");
         assert!(error.message().contains("EXECUTION_PLANE=LIVE"));
@@ -238,23 +310,41 @@ mod tests {
     }
 
     #[test]
-    fn a_matching_plane_passes_and_the_fake_rails_row_is_checked() {
-        assert!(check_row(
+    fn testing_server_attestation_allows_emulator_on_live_only_when_non_production() {
+        let testing = policy_context(
             ExecutionPlane::Live,
-            row(ExecutionPlane::Live, false),
-            false
+            DeploymentEnvironment::Test,
+            true,
+            false,
+        );
+        assert!(check_row_with_policy(
+            ExecutionPlane::Live,
+            row(ExecutionPlane::Live, true),
+            &testing
         )
         .is_ok());
-        assert!(check_row(
-            ExecutionPlane::Sandbox,
-            row(ExecutionPlane::Sandbox, true),
-            false
+        let production_claimed = policy_context(
+            ExecutionPlane::Live,
+            DeploymentEnvironment::Production,
+            true,
+            true,
+        );
+        assert!(check_row_with_policy(
+            ExecutionPlane::Live,
+            row(ExecutionPlane::Live, true),
+            &production_claimed
         )
-        .is_ok());
-        assert!(check_row(ExecutionPlane::Live, row(ExecutionPlane::Live, true), true).is_ok());
-        let error = check_row(ExecutionPlane::Live, row(ExecutionPlane::Live, true), false)
-            .expect_err("live emulator");
-        assert_eq!(error, PlaneFenceError::DatabaseAllowsFakeRails);
+        .is_err());
+        let mut official = row(ExecutionPlane::Live, false);
+        official.allow_official_sandbox_on_live = true;
+        assert!(check_row_with_policy(ExecutionPlane::Live, official, &testing).is_err());
+        let testing_official = policy_context(
+            ExecutionPlane::Live,
+            DeploymentEnvironment::Test,
+            true,
+            true,
+        );
+        assert!(check_row_with_policy(ExecutionPlane::Live, official, &testing_official).is_ok());
     }
 
     #[test]

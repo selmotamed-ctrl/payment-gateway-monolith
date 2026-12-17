@@ -3,8 +3,8 @@ id: edge.checkout
 title: Checkout Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-08
-verified_against: system-finalization-f1-f5
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/checkout-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -19,6 +19,7 @@ tests:
   - backend-rs/bins/checkout-edge/src/routes.rs
   - backend-rs/bins/checkout-edge/src/validation.rs
 gaps:
+  - Provider-identity/test-mode fields are projected from the pay summary; official provider sandbox integrations do not receive Fake Rails emulator tools (server-gated). No live E2E for an official sandbox provider checkout is recorded.
   - Established SSE streams are not resumed at the edge; checkout forwards `Last-Event-ID` into the core ring buffer but a broken connection must reconnect.
   - Inbound webhooks are still acknowledged after core verification by default; the `202 Accepted` fast path is gated by the inbound v2 feature flags and worker.
   - The return handler trusts core's redirected reference only for display and never verifies the attempt itself.
@@ -79,7 +80,7 @@ The payer routes call the core directly (no generic forwarder). All of them are 
 
 The guard runs on `initiate`, `confirm`, `resend`, `cancel`, `capture` and `client-event`. The client-event path is special: a widget `postMessage` carries the gateway's own view in `payload` (`{reference, amount, status}`), which the payer never sets and core ignores (the client event re-inquires the gateway). The guard therefore removes the top-level `payload` object before scanning; top-level monetary keys are still refused. The F3 fix also cleared the `fake-rails:cancel` alias, which previously fell through as an invalid enum.
 
-The Sandbox inspector/account routes are the deliberate exception: they operate only on `sbx_` link keys and forward to the Sandbox plane, where a tester may set test-account balances and simulate actions. A non-`sbx_` key is `403`.
+The Sandbox inspector/account routes are the deliberate exception: they operate only on `sbx_` link keys and forward to the Sandbox plane, where a tester may set test-account balances and simulate actions. A non-`sbx_` key is `403`. The pay summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled`; the checkout SPA renders the inspector only when the server grants the capability and the provider is not official. Core inbound verification additionally checks `confirmation_channels.execution_plane` against the core plane and the `:env` segment (`INBOUND_PLANE_MISMATCH`), so a Sandbox channel callback cannot authenticate against Live through the edge.
 
 ### 3.3 Validation and client events
 
@@ -265,3 +266,5 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 - A retryable 502-504 `Live` body is capped at `max_response_bytes`; a core node or upstream
   returning an endless chunked body can no longer grow the edge without bound before failover.
+
+- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields, server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count).

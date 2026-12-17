@@ -3,8 +3,8 @@ id: admin-ui.tables
 title: Tables Filters and Exports
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - packages/ui/src/data/table/**
   - packages/ui/src/data/PgSummaryExportCard.tsx
@@ -98,11 +98,11 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 
 | Registry key | List key | Notes |
 | :--- | :--- | :--- |
-| `Gateways` | `gateways` | Status, kind, dates. |
+| `Gateways` | `gateways` | Status, kind, dates, provider source/environment/family/provenance; provider identity column + EN/AR filters. |
 | `AuditLogs` | `auditLogs` | Actor, action, entity, date. |
 | `Users` | `users` | Role, status, search. |
 | `Rails` | `rails` | Gateway, collection mode, status. |
-| `GatewayRoutes` | `routes` | Gateway, rail, environment, health. |
+| `GatewayRoutes` | `routes` | Gateway, rail, environment, health, provider source/environment. |
 | `Merchants` | `merchants` | Widest filter set (status, risk, KYB, dates, text). |
 | `JoinRequests` | `joinRequests` | Status, channel, SLA, dates. |
 | `KybReview` | `kybDocuments` | Document type/status/AV/subject, expiry. |
@@ -118,7 +118,7 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
 | `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
 
-The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+Attempts/route-health/credential/token tables also expose provider source/environment fields and filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
 ### 3.5 Session persistence and server mode
 
@@ -236,3 +236,5 @@ The geometry Playwright suites require the preview stack; the package/unit check
 - 2026-11-27 — Flat table chrome, checklist geometry and filter stability fixes.
 - 2026-11-07 — Row context menu and sticky action column.
 - 2026-11-03 — Initial canonical table/export part.
+
+- 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, attempts and route-health table registries; Arabic filter/column labels added.

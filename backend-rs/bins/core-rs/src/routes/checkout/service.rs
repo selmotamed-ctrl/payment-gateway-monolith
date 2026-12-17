@@ -204,6 +204,8 @@ impl CheckoutPorts {
             tracing::error!(error = %error, "checkout egress binding failed");
             ApiError::server_error()
         })?;
+        let (provider_source, provider_environment) =
+            attempt_provider_identity(&self.pool, &attempt.id).await;
         let bound = Arc::new(bound);
         let executor = StepExecutor::new(bound.clone(), self.clock.clone(), self.rng.clone())
             .with_options(StepExecutorOptions {
@@ -225,6 +227,8 @@ impl CheckoutPorts {
                 egress_policy: None,
                 resolver: None,
                 sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
+                provider_source,
+                provider_environment,
             });
         Ok(RailEngine::new(RailEngineOptions {
             store: self.store.clone(),
@@ -247,6 +251,31 @@ impl CheckoutPorts {
                 "card_number".to_owned(),
             ],
         }))
+    }
+}
+
+/// Reads the provider classification snapshot of an attempt (the same fields persisted by the
+/// database trigger at attempt creation). The flow executor uses it to allow official provider
+/// sandbox APIs inside the Sandbox execution plane while keeping emulated providers pinned to
+/// the scoped Fake Rails endpoint allowlist.
+pub(crate) async fn attempt_provider_identity(
+    pool: &PgPool,
+    attempt_id: &str,
+) -> (Option<String>, Option<String>) {
+    let row: Result<Option<(String, String)>, _> = sqlx::query_as(
+        "SELECT provider_source::text, provider_environment::text \
+           FROM payment_attempts WHERE id::text = $1",
+    )
+    .bind(attempt_id)
+    .fetch_optional(pool)
+    .await;
+    match row {
+        Ok(Some((source, environment))) => (Some(source), Some(environment)),
+        Ok(None) => (None, None),
+        Err(error) => {
+            tracing::warn!(%error, "provider identity lookup for attempt failed; using legacy policy");
+            (None, None)
+        }
     }
 }
 

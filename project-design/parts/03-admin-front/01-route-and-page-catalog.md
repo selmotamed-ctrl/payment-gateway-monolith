@@ -3,14 +3,18 @@ id: admin-ui.routes
 title: Admin Route and Page Catalog
 status: implemented
 confidence: high
-last_verified: 2026-12-10
-verified_against: access-roles-direct-authorities-2026-12-10
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - admin-front/src/router/index.ts
   - admin-front/src/layouts/sections.tsx
   - admin-front/src/utils/routeAuthorities.ts
   - admin-front/src/pages/**
   - admin-front/src/pages/sandbox/**
+  - admin-front/src/utils/providerIdentity.ts
+  - admin-front/src/components/gateway-wizard/StepEnvironments.tsx
+  - admin-front/src/components/gateway-wizard/StepIdentity.tsx
+  - packages/ui/src/data/PgProviderIdentity.tsx
   - admin-front/src/pages/settings/platform/**
   - admin-front/src/pages/approvals/**
   - admin-front/src/pages/roles/**
@@ -47,7 +51,7 @@ tests:
   - tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts
 gaps:
   - The admin route table is advisory and must stay aligned with the core authority names; a mismatch hides a page the server would allow (or shows one it denies).
-  - The Sandbox Live Mirror is open to any signed-in staff member because the sandbox data is isolated; it is a training surface, not a second production console.
+  - The Sandbox Live Mirror page routes are reachable by signed-in staff because the sandbox data is isolated; its API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core, so a caller still needs the corresponding Live authority.
   - Merchant route guards are advisory; `merchant-edge`/`core-rs` remain authoritative.
 ---
 
@@ -73,7 +77,7 @@ It does not duplicate the backend API surface. A UI gate is not a security bound
 
 `admin-front/src/router/index.ts` defines:
 
-- One protected parent at `/` using `layouts/default` with **108 child route records**: 74 live pages and 34 Sandbox Live Mirror aliases.
+- One protected parent at `/` using `layouts/default` with **109 child route records**: 74 live pages and 35 Sandbox Live Mirror aliases.
 - Public routes `/login`, `/accept-invitation`, `/forgot-password`, `/reset-password` and the catch-all `NotFound`. `/` redirects to `Dashboard`.
 - A global `beforeEach` guard that redirects unauthenticated users to `Login` with a `redirect` query, redirects authenticated visitors away from auth pages, checks `routesAuthorities[name]` and then `routesRoles[name]`.
 - A global `afterEach` that clears route loading/error and dynamic-import retry state, plus a stale-chunk retry path.
@@ -141,11 +145,11 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/system/jobs-outbox` | `JobsOutbox` | `security:read` | Tabs Transactional outbox, Audit outbox, Background jobs, Notifications and **Workers & Ops Health**; Sandbox reference sync. |
 | `/system/object-storage` | `SystemObjectStorage` | `system:storage:read`, `system:storage:admin` or `system:storage:legal-hold` | Vault health, maintenance, object explorer, quarantine/AV, legal holds and access audit. |
 
-### 3.3 Sandbox routes (4 + 34 mirror aliases)
+### 3.3 Sandbox routes (4 + 35 mirror aliases; provider-identity additions in 2026-12-17)
 
-The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by `merchants.read`/`support.read_merchant`/`gateways.edit`/`security:read`. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
+The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by the dedicated `sandbox.read`/`sandbox.write` projections (and `sandbox.secrets` for Fake Rails accounts/secrets); the backend enforces `sandbox:read`, `sandbox:write`, `sandbox:secrets` and `sandbox:global_reset` per route. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
 
-The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*`: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage (34 aliases). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror pages are open to any signed-in staff member because the sandbox data is isolated.
+The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core.
 
 ### 3.4 Merchant portal routes (49)
 
@@ -180,7 +184,7 @@ Every protected merchant route now has a `routesAuthorities` entry, including `S
 
 ## 4. Contracts and invariants
 
-1. **Protected admin surface is 108 route records** (74 live pages + 34 Sandbox Live Mirror aliases); public auth routes and `NotFound` are excluded.
+1. **Protected admin surface is 109 route records** (74 live pages + 35 Sandbox Live Mirror aliases); public auth routes and `NotFound` are excluded.
 2. **Merchant protected surface is 49 routes**; public landing/auth routes are excluded.
 3. **A UI gate exists only when the authority array is non-empty.** `[]`, `undefined` and a missing key all behave as "no UI gate"; the guard default-denies unknown authenticated route names unless the route is in `PUBLIC_FOR_AUTHENTICATED`.
 4. **Authority checks use OR semantics**; role checks are additional (AML roles, Academy Team `SECURITY_ADMIN`).
@@ -206,16 +210,19 @@ Every protected merchant route now has a `routesAuthorities` entry, including `S
 - **Add an admin page:** route record, `sections.tsx` entry, `routeAuthorities` entry, context-map screen, then the Guide article if it is operator-facing.
 - **Add a detail page:** set `meta.parentName`; add the route name to the owning context screen or `General`.
 - **Add a merchant page:** route, section item, `routesAuthorities` entry and merchant `ROUTE_HELP` entry.
+- **Provider identity:** pages consuming gateways/credentials/routes/attempts render explicit provider fields via `PgProviderBadge`/`PgProviderSummaryCard`; do not infer source/environment from names or URLs.
+
+**Provider content (2026-12-17):** Guide/Academy content and context-map summaries for the Gateway/Sandbox screens were updated for provider identity, the two Sandbox provider sources and mandatory Fake Rails/Sandbox; the new Guide article `b06-18` documents the policy matrix. Contextual-help components reuse the updated map.
 - **Add a checkout page:** keep the router minimal; declare `/pay/status`-style fixed paths before dynamic segments.
 - **Test a route:** verify the hidden-navigation case and the direct-URL case; a hidden nav item is not a route gate.
 
 ## 7. Status and deviations
 
-Implemented: 108 admin route records, 50 merchant routes, 5 checkout route records, authority/role guards, parent-aware navigation/help, dynamic-import retry, sandbox Studio and mirror, Platform Settings tabs, approvals withdraw, admin change password and the hosted-return status page.
+Implemented: 109 admin route records, 50 merchant routes, 5 checkout route records, authority/role guards, parent-aware navigation/help, dynamic-import retry, sandbox Studio and mirror, Platform Settings tabs, approvals withdraw, admin change password and the hosted-return status page.
 
 Fixed residuals: merchant `Statements` is now route-gated; the checkout 404 recovery no longer targets a missing route; the admin Users and Platform Settings pages have explicit gates; help coverage is tracked in `04-contextual-help.md`.
 
-Remaining: the authority table is hand-maintained and advisory; the sandbox mirror is intentionally open to signed-in staff; no generated test proves every route has a gate and a context screen.
+Remaining: the authority table is hand-maintained and advisory; sandbox mirror API calls rely on the Sandbox core's normal route guards while page routes stay reachable to signed-in staff; no generated test proves every route has a gate and a context screen.
 
 ## 8. Verification and tests
 
@@ -249,7 +256,8 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 ## 10. Change history
 
 - 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): replaced unsupported `header.actions` on the Roles table with `@pg/ui` `TableRowActions` (Inspect, Edit role, Duplicate as template, Assigned users, Open approval, Archive/Unarchive reason modal, Delete confirmation), wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
-- 2026-12-02 — Current document: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
+- 2026-12-17 — Provider identity columns/filters/badges in gateways/credentials/routes, provider-class create form and wizard per-environment auth/credential editing, Sandbox mirror gateway detail/wizard/migration aliases (35 mirror aliases, 109 admin route records); Guide/Academy content and context-map summaries updated.
+- 2026-12-02 — Historical count: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
 - 2026-11-27 — Admin route count/tables refreshed after the `@pg/ui` and detail-page fixes.
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.
 - 2026-11-03 — Initial canonical route catalog.

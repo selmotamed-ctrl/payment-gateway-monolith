@@ -3,23 +3,23 @@
   "generatedAt": "1970-01-01T00:00:00.000Z",
   "counts": {
     "books": 15,
-    "articles": 147,
-    "glossaryTerms": 166,
+    "articles": 148,
+    "glossaryTerms": 173,
     "safeguardCards": 27,
     "safeguardChecklistItems": 123,
     "situations": 36,
     "readingPaths": 8,
-    "quickAnswers": 73,
+    "quickAnswers": 75,
     "dataBlocks": 3,
     "contextMapScreens": 33,
     "errorCodes": 19,
     "edgeCases": 140
   },
-  "sourceSha256": "89142a67267ad78bbd441be172fc67079502f12635620013acb9fcf4123c2ca3",
+  "sourceSha256": "943458862e054ed6e2807fa03531c673b943e6ab4aad2d644b44615144e0e333",
   "translations": {
     "ar": {
-      "articles": 147,
-      "overlaySha256": "6f7e0da790d8ccd865665dcbc3adbaf303c68a07f372bb14e71ea750a0ffbdf7"
+      "articles": 148,
+      "overlaySha256": "d1ab357c27d5408566b777bcb9a80e4be7856881fc9d6aba78f9c6a16f7fc867"
     }
   }
 }

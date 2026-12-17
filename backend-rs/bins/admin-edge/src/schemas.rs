@@ -812,6 +812,18 @@ pub fn gateway_create() -> Schema {
         )
         .opt("aliases", array_sized(text(1, 64), 0, 20))
         .opt("riskClass", enumeration(&["NORMAL", "HIGH_RISK"]))
+        .opt("providerFamily", text(1, 64))
+        .opt(
+            "providerSource",
+            enumeration(&["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"]),
+        )
+        .opt(
+            "providerEnvironment",
+            enumeration(&["EMULATOR", "SANDBOX", "PRODUCTION"]),
+        )
+        .opt("provenance", text(1, 64))
+        .opt("contractVersion", text(1, 64))
+        .opt("contractHash", text(1, 128))
         .strict()
         .build()
 }
@@ -836,6 +848,18 @@ pub fn gateway_patch() -> Schema {
         .opt("operator", text(2, 160))
         .opt("aliases", array_sized(text(1, 64), 0, 20))
         .opt("riskClass", enumeration(&["NORMAL", "HIGH_RISK"]))
+        .opt("providerFamily", text(1, 64))
+        .opt(
+            "providerSource",
+            enumeration(&["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"]),
+        )
+        .opt(
+            "providerEnvironment",
+            enumeration(&["EMULATOR", "SANDBOX", "PRODUCTION"]),
+        )
+        .opt("provenance", text(1, 64))
+        .opt("contractVersion", text(1, 64))
+        .opt("contractHash", text(1, 128))
         .opt("reason", text(3, 500))
         .opt("checklist", array_sized(text(1, 64), 0, 10))
         .strict()
@@ -1392,6 +1416,14 @@ pub fn route_create() -> Schema {
             "credentialPolicy",
             enumeration(&["PLATFORM", "MERCHANT_REQUIRED", "MERCHANT_OR_PLATFORM"]),
         )
+        .opt(
+            "providerSource",
+            enumeration(&["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"]),
+        )
+        .opt(
+            "providerEnvironment",
+            enumeration(&["EMULATOR", "SANDBOX", "PRODUCTION"]),
+        )
         .strict()
         .build()
 }
@@ -1432,6 +1464,18 @@ pub fn route_patch() -> Schema {
                 0,
                 50,
             ),
+        )
+        .opt(
+            "environment",
+            enumeration(&["sandbox", "test", "uat", "live"]),
+        )
+        .opt(
+            "providerSource",
+            enumeration(&["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"]),
+        )
+        .opt(
+            "providerEnvironment",
+            enumeration(&["EMULATOR", "SANDBOX", "PRODUCTION"]),
         )
         .opt("baseVersion", base_version())
         .opt("checklist", route_checklist())
@@ -3055,6 +3099,14 @@ pub fn credential_set_create() -> Schema {
             enumeration(&["PLATFORM_CLEARING", "MERCHANT_DIRECT", "PROVIDER_HELD"]),
         )
         .req("entries", array_sized(credential_entry(), 1, 40))
+        .opt(
+            "providerSource",
+            enumeration(&["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"]),
+        )
+        .opt(
+            "providerEnvironment",
+            enumeration(&["EMULATOR", "SANDBOX", "PRODUCTION"]),
+        )
         .opt("checklist", checklist_any(10))
         .strict()
         .build()

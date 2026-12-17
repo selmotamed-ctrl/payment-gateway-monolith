@@ -192,22 +192,22 @@ impl AppState {
         // S-DB-01: refuse to serve a database outside the release window (`[N-1, N]`) before any
         // other pool, worker or listener exists.
         pg_db::assert_schema_compatible(&main).await?;
-        // Execution-plane fence (v38): a process must be wired to the database of its own plane.
-        // Production (client certificates required) refuses to boot; a test/development state
-        // built without them logs the mismatch so one throwaway database can hold both planes'
-        // fixtures, mirroring the TS suite's relaxed database flag. See `security::plane_fence`.
-        match crate::security::plane_fence::assert_boot_fence(&main, config.execution_plane).await {
-            Ok(()) => {}
-            Err(error) if config.mtls_required => {
-                return Err(StartupError::PlaneFence(error.to_string()));
-            }
-            Err(error) => {
-                warn!(
-                    error = %error,
-                    "execution-plane fence mismatch ignored outside the production identity posture"
-                );
-            }
-        }
+        // Execution-plane and provider-policy fence: a process must be wired to the database of
+        // its own plane and stored provider integrations must satisfy the deployment × plane
+        // policy. Strict in every posture (the old session/mTLS bypass was removed in schema 51).
+        let policy_context = crate::security::plane_fence::policy_context(
+            config.execution_plane,
+            config.deployment_environment,
+            config.testing_server_attested,
+            config.allow_official_sandbox_on_live,
+        );
+        crate::security::plane_fence::assert_boot_fence_with_context(
+            &main,
+            config.execution_plane,
+            &policy_context,
+        )
+        .await
+        .map_err(|error| StartupError::PlaneFence(error.to_string()))?;
         let worker = match &config.database.worker {
             Some(spec) => Some(connect_pool(spec).await?),
             None => None,
@@ -231,9 +231,10 @@ impl AppState {
                 Ok(pool) => {
                     // A replica must serve the same execution plane as the primary: a sandbox
                     // process reading a Live standby would leak Live payments into the sandbox.
-                    match crate::security::plane_fence::assert_boot_fence(
+                    match crate::security::plane_fence::assert_boot_fence_with_context(
                         &pool,
                         config.execution_plane,
+                        &policy_context,
                     )
                     .await
                     {
@@ -241,14 +242,8 @@ impl AppState {
                             pool,
                             state: Arc::new(ReplicaState::default()),
                         }),
-                        Err(error) if config.mtls_required => {
-                            return Err(StartupError::PlaneFence(format!("read replica: {error}")));
-                        }
                         Err(error) => {
-                            warn!(
-                                error = %error,
-                                "read replica belongs to another execution plane; skipped outside the production identity posture"
-                            );
+                            return Err(StartupError::PlaneFence(format!("read replica: {error}")));
                         }
                     }
                 }

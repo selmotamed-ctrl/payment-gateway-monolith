@@ -335,7 +335,9 @@ impl ObjectStorageSettings {
             active_kek_version: config.object_storage.active_kek_version,
             trash_retention_days: config.object_storage.trash_retention_days,
             gc_grace_hours: config.object_storage.gc_grace_hours,
-            orphan_sweep_enabled: !config.sandbox.enabled,
+            // Sandbox is mandatory and shares the vault: a plane-wide orphan sweep would move
+            // the other plane's active blobs to trash (2026-11-15 incident), so it stays off.
+            orphan_sweep_enabled: false,
             client_sources,
             pki_dir: config.tls.pki_dir.clone(),
             metrics_bind: crate::metrics::metrics_bind_for(config, UNIT_NAME),
@@ -2201,7 +2203,7 @@ mod tests {
         assert_eq!(
             env.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
                 .map(String::as_str),
-            Some("true")
+            Some("false")
         );
         assert!(!env.values().any(|value| value.contains("secret:")));
     }

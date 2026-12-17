@@ -3,8 +3,8 @@ id: edge.admin
 title: Admin Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-08
-verified_against: system-finalization-f1-f5
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/admin-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -111,7 +111,7 @@ Raw downloads (KYB content, brand asset content, statements, report outputs) rel
 - `/mirror/reconciliation/runs/summary[/export]` → the core `/internal/admin/reconciliation/summary[/export]` routes (the old path was parsed as a run id);
 - every other `/mirror/*` raw-forwards to `/internal/admin/*` for the Live-parity pages.
 
-Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body, and `/mirror/*` never forwards it. The report-engine mirror body uses the 24 MB JSON budget.
+Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body. **`/mirror/*` (2026-12-17):** mirror requests are resolved through the normal admin route table (`match_route` path+method, params/query/body schemas, route mapper, authority hints), then delivered with an explicit `Plane::Sandbox` (`sandbox_mirror_forward`/`forward_on_plane`); reconciliation `summary[/export]` aliases map to `/reconciliation/summary[/export]`. The previous raw body passthrough to `/internal/admin/*` is removed. The report-engine mirror body uses the same 24 MB JSON budget.
 
 ### 3.5 Route map
 
@@ -216,7 +216,8 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 - mTLS pool, channel confinement, retries, trace/identity headers, LSN propagation and rate-limit-header relay.
 - Advisory session shape/authority guards, cookie mode with CSRF, search/academy/backup/upload limiters.
 - Multipart parsing with magic-byte validation, hashed raw upload and raw download disposition/CSP.
-- Sandbox Studio proxy and Live-parity mirror.
+- Sandbox Studio proxy and Live-parity mirror resolved through regular route/schema/mapper validation (no raw passthrough).
+- Provider-identity fields on gateway/credential/route/attempt/sandbox responses and provider filters pass through the strict contract translators.
 - Report-engine 24 MB paths, object-storage console, Evolution config/workers/flags/policies and sandbox sync forwards.
 - Optional loopback Prometheus metrics and structured access logs.
 

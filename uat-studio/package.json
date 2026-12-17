@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Standalone 17-Act / 70-Step / 485-Check story-driven UAT Studio (SPA + Backend) for the Payment Gateway Monolith Rust/ntex stack: 138 portal routes, 27 Data Lab actions, 9 Evolution v2 features, LOCAL/STAGING/RELEASE runs",
+  "description": "Standalone 17-Act / 70-Step / 489-Check story-driven UAT Studio (SPA + Backend) for the Payment Gateway Monolith Rust/ntex stack: 138 portal routes, 27 Data Lab actions, 9 Evolution v2 features, LOCAL/STAGING/RELEASE runs",
   "scripts": {
     "build": "bun run web/build.ts",
     "start": "bun run build && bun run server/index.ts",

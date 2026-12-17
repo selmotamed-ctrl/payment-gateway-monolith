@@ -3,8 +3,8 @@ id: checkout-ui.help
 title: Checkout Help Center
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - checkout-front/src/components/help/CheckoutHelpDrawer.tsx
   - checkout-front/src/components/help/PerRailInstructionsBanner.tsx
@@ -24,6 +24,7 @@ tests:
   - tests/e2e/checkout/a11y.spec.ts
   - tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts
 gaps:
+  - The checkout help drawer/banner content remains provider-agnostic: it does not explain provider identity, official sandbox providers or the payer test-mode notice (provider badges and the server-gated Sandbox inspector are rendered on the payer form, not in the help drawer).
   - The admin Checkout Help page edits the platform support configuration only; there is no admin UI for per-rail `help_guide_json`.
   - Disabling support hides contact and FAQ, but the help drawer, state guidance, payment reference and per-rail banner remain.
   - There is no dedicated checkout help route/deep link; help is a drawer on the payer page.
@@ -226,5 +227,6 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 
 ## 10. Change history
 
-- 2026-12-02 — Current: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
+- 2026-12-02 — Historical: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
+- 2026-12-17 — Provider identity/testing-mode badges and server-gated Sandbox inspector live on the payer page; help drawer/banner configuration and guide shape unchanged.
 - 2026-11-03 — Initial canonical checkout help part.

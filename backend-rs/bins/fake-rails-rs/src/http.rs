@@ -277,8 +277,15 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
                 "service": "fake-rails-back",
                 "release": release,
                 "commit": commit,
+                "storeMode": state.config.store_mode,
+                "schemaVersion": state.db.schema_version().ok(),
+                "executionPlane": state.config.execution_plane,
+                "ready": true,
             }),
         ));
+    }
+    if request.method == "GET" && request.path == "/ready" {
+        return readiness_response(state);
     }
     if request.method == "GET" && request.path == "/hosted/health" {
         return Ok(AppResponse::json(
@@ -307,51 +314,283 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
         let rail_path = parts
             .next()
             .map_or_else(|| "/".to_owned(), |value| format!("/{value}"));
-        let rail_request = crate::rails::RailRequest {
-            gateway_code: gateway,
-            method: request.method.clone(),
-            path: rail_path,
-            query: request.query.clone(),
-            headers: request.headers.clone(),
-            body: request.json_body(),
-            raw_body: request.raw_text(),
-        };
-        let response = crate::rails::handle_rails(state, &rail_request).await?;
-        if response.abort {
-            // TS destroys the socket and sends nothing; the 499 is recorded for the caller.
-            return Ok(AppResponse::abort());
-        }
-        let mut result = response.raw.map_or_else(
-            || AppResponse::json(response.status, response.body),
-            |(content_type, body)| AppResponse::text(response.status, &content_type, body),
-        );
-        for (name, value) in response.headers {
-            result.headers.push((name, value));
-        }
-        if response.close_connection {
-            result
-                .headers
-                .push(("connection".to_owned(), "close".to_owned()));
-        }
-        return Ok(result);
+        let plane =
+            crate::plane::resolve_provider_plane(state, &request.headers, &request.json_body())?;
+        let scope = format!("provider:{}", gateway.to_ascii_lowercase());
+        let endpoint = format!("{} {}", request.method, request.path);
+        return with_idempotency(
+            state,
+            request,
+            &scope,
+            &endpoint,
+            &plane,
+            route_rails_request(state, request, &gateway, rail_path),
+        )
+        .await;
     }
-    if let Some(rest) = request.path.strip_prefix("/portal-api") {
+    if let Some(rest) = request.path.strip_prefix("/providers/") {
+        let mut parts = rest.splitn(3, '/');
+        let provider = parts.next().unwrap_or_default().to_owned();
+        let version = parts.next().unwrap_or_default();
+        let tail = parts.next().unwrap_or_default();
+        if provider.is_empty() || version != "v1" {
+            return Err(ApiError::new(404, "NOT_FOUND", "Route not found"));
+        }
+        let rail_path = if tail.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{tail}")
+        };
+        state.observe_rail_request();
+        let plane =
+            crate::plane::resolve_provider_plane(state, &request.headers, &request.json_body())?;
+        let scope = format!("provider:{}", provider.to_ascii_lowercase());
+        let endpoint = format!("{} {}", request.method, request.path);
+        return with_idempotency(
+            state,
+            request,
+            &scope,
+            &endpoint,
+            &plane,
+            route_rails_request(state, request, &provider, rail_path),
+        )
+        .await;
+    }
+    let portal_path = request
+        .path
+        .strip_prefix("/portal-api/v1")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .or_else(|| request.path.strip_prefix("/portal-api"));
+    if let Some(rest) = portal_path {
         let relative = if rest.is_empty() { "/" } else { rest };
         let scoped = IncomingRequest {
             path: relative.to_owned(),
             ..request.clone()
         };
-        return crate::portal::handle_portal(state, &scoped).await;
+        let plane = crate::plane::resolve_http_plane(state, request)?;
+        let endpoint = format!("{} {}", request.method, request.path);
+        return with_idempotency(
+            state,
+            request,
+            "portal",
+            &endpoint,
+            &plane,
+            crate::portal::handle_portal(state, &scoped),
+        )
+        .await;
     }
-    if let Some(rest) = request.path.strip_prefix("/control") {
+    let control_path = request
+        .path
+        .strip_prefix("/control/v1")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .or_else(|| request.path.strip_prefix("/control"));
+    if let Some(rest) = control_path {
         let relative = if rest.is_empty() { "/" } else { rest };
         let scoped = IncomingRequest {
             path: relative.to_owned(),
             ..request.clone()
         };
-        return crate::portal::handle_control(state, &scoped).await;
+        let plane = crate::plane::resolve_http_plane(state, request)?;
+        let endpoint = format!("{} {}", request.method, request.path);
+        return with_idempotency(
+            state,
+            request,
+            "control",
+            &endpoint,
+            &plane,
+            crate::portal::handle_control(state, &scoped),
+        )
+        .await;
     }
     Err(ApiError::new(404, "NOT_FOUND", "Route not found"))
+}
+
+fn readiness_response(state: &AppState) -> Result<AppResponse, ApiError> {
+    use std::sync::atomic::Ordering;
+    let schema_version = state.db.schema_version()?;
+    let count = |sql: &str| -> i64 { state.db.count(sql, vec![]).unwrap_or(-1) };
+    let webhooks_queued =
+        count("SELECT COUNT(*) FROM fake_webhook_deliveries WHERE state = 'QUEUED'");
+    let webhooks_failed =
+        count("SELECT COUNT(*) FROM fake_webhook_deliveries WHERE state = 'FAILED'");
+    let idempotency_in_progress =
+        count("SELECT COUNT(*) FROM fake_idempotency_keys WHERE state = 'IN_PROGRESS'");
+    let idempotency_completed =
+        count("SELECT COUNT(*) FROM fake_idempotency_keys WHERE state = 'COMPLETED'");
+    let pending_transactions = count(
+        "SELECT COUNT(*) FROM fake_transactions WHERE status IN ('INITIATED','AWAITING_ACTION') AND is_seeded_historical = 0",
+    );
+    let loops = json!({
+        "autoApproval": {
+            "enabled": true,
+            "ticks": state.auto_approval_ticks.load(Ordering::Relaxed),
+            "lastRunAtMs": state.last_auto_approval_at_ms.load(Ordering::Relaxed),
+        },
+        "holdSweep": {
+            "enabled": true,
+            "ticks": state.hold_sweep_ticks.load(Ordering::Relaxed),
+            "lastRunAtMs": state.last_hold_sweep_at_ms.load(Ordering::Relaxed),
+        },
+    });
+    let maintenance = json!({
+        "idempotencyPurge": "opportunistic",
+        "stepEventRetention": "bounded_body_200k",
+    });
+    let ready = schema_version == crate::migrations::LATEST_SQLITE_VERSION
+        && webhooks_queued >= 0
+        && idempotency_in_progress >= 0;
+    let body = json!({
+        "status": if ready { "ready" } else { "not_ready" },
+        "ready": ready,
+        "service": "fake-rails-back",
+        "executionPlane": state.config.execution_plane,
+        "providerAuthRequired": state.config.require_provider_auth,
+        "store": crate::migrations::readiness_store_json(&state.config.store_mode, schema_version),
+        "storeMode": state.config.store_mode,
+        "schemaVersion": schema_version,
+        "latestSchemaVersion": crate::migrations::LATEST_SQLITE_VERSION,
+        "catalog": crate::migrations::support_report(),
+        "loops": loops,
+        "queues": {
+            "webhooksQueued": webhooks_queued,
+            "webhooksFailed": webhooks_failed,
+            "idempotencyInProgress": idempotency_in_progress,
+            "idempotencyCompleted": idempotency_completed,
+            "pendingTransactions": pending_transactions,
+        },
+        "metrics": {
+            "railRequests": state.rail_requests.load(Ordering::Relaxed),
+            "socketResets": state.socket_resets.load(Ordering::Relaxed),
+            "sseClients": state.hub.client_count(),
+        },
+        "maintenance": maintenance,
+        "at": crate::db::now_iso(),
+    });
+    Ok(AppResponse::json(if ready { 200 } else { 503 }, body))
+}
+
+async fn route_rails_request(
+    state: &AppState,
+    request: &IncomingRequest,
+    gateway: &str,
+    rail_path: String,
+) -> Result<AppResponse, ApiError> {
+    let rail_request = crate::rails::RailRequest {
+        gateway_code: gateway.to_owned(),
+        method: request.method.clone(),
+        path: rail_path,
+        query: request.query.clone(),
+        headers: request.headers.clone(),
+        body: request.json_body(),
+        raw_body: request.raw_text(),
+    };
+    let response = crate::rails::handle_rails(state, &rail_request).await?;
+    if response.abort {
+        return Ok(AppResponse::abort());
+    }
+    let mut result = response.raw.map_or_else(
+        || AppResponse::json(response.status, response.body),
+        |(content_type, body)| AppResponse::text(response.status, &content_type, body),
+    );
+    for (name, value) in response.headers {
+        result.headers.push((name, value));
+    }
+    if response.close_connection {
+        result
+            .headers
+            .push(("connection".to_owned(), "close".to_owned()));
+    }
+    Ok(result)
+}
+
+fn snapshot_from_response(response: &AppResponse) -> crate::idempotency::Snapshot {
+    let body = match &response.body {
+        ResponseBody::Json(value) => value.to_string().into_bytes(),
+        ResponseBody::Text(text) => text.clone().into_bytes(),
+        ResponseBody::Bytes(bytes) => bytes.clone(),
+        ResponseBody::Empty | ResponseBody::Sse => Vec::new(),
+    };
+    crate::idempotency::Snapshot {
+        status: response.status,
+        content_type: response.content_type.clone(),
+        headers: response.headers.clone(),
+        body,
+    }
+}
+
+fn response_from_snapshot(snapshot: crate::idempotency::Snapshot) -> AppResponse {
+    let body = if snapshot.body.is_empty() && snapshot.content_type.is_none() {
+        ResponseBody::Empty
+    } else {
+        ResponseBody::Bytes(snapshot.body)
+    };
+    AppResponse {
+        status: snapshot.status,
+        content_type: snapshot.content_type,
+        headers: snapshot.headers,
+        body,
+        abort: false,
+    }
+}
+
+async fn with_idempotency<F>(
+    state: &AppState,
+    request: &IncomingRequest,
+    scope: &str,
+    endpoint: &str,
+    execution_plane: &str,
+    future: F,
+) -> Result<AppResponse, ApiError>
+where
+    F: std::future::Future<Output = Result<AppResponse, ApiError>>,
+{
+    let mutation = matches!(request.method.as_str(), "POST" | "PATCH" | "PUT" | "DELETE");
+    let key = request
+        .header(crate::idempotency::HEADER)
+        .map(str::to_owned);
+    let Some(key) = key.filter(|key| !key.trim().is_empty() && mutation) else {
+        return future.await;
+    };
+    let fingerprint = crate::idempotency::request_fingerprint(
+        &request.method,
+        &request.path,
+        &request.query,
+        &request.body,
+    );
+    match crate::idempotency::begin_claim(
+        &state.db,
+        scope,
+        endpoint,
+        execution_plane,
+        &key,
+        &fingerprint,
+        state.config.idempotency_ttl_seconds,
+    )? {
+        crate::idempotency::BeginOutcome::Replay(snapshot) => Ok(response_from_snapshot(snapshot)),
+        crate::idempotency::BeginOutcome::Claimed(claim_id) => {
+            let result = future.await;
+            match result {
+                Ok(response) => {
+                    if response.status < 500 && !response.is_abort() {
+                        let snapshot = snapshot_from_response(&response);
+                        if let Err(error) =
+                            crate::idempotency::complete_claim(&state.db, &claim_id, &snapshot)
+                        {
+                            let _ = crate::idempotency::abort_claim(&state.db, &claim_id);
+                            return Err(error);
+                        }
+                    } else {
+                        let _ = crate::idempotency::abort_claim(&state.db, &claim_id);
+                    }
+                    Ok(response)
+                }
+                Err(error) => {
+                    let _ = crate::idempotency::abort_claim(&state.db, &claim_id);
+                    Err(error)
+                }
+            }
+        }
+    }
 }
 
 /// Builds the ntex `HttpResponse` for a routed request.

@@ -448,6 +448,7 @@ impl AccountCacheInner {
             let created = Account {
                 id: id.clone(),
                 rail_code: input.rail_code.to_owned(),
+                execution_plane: "SANDBOX".to_owned(),
                 gateway_code: input.gateway_code.to_owned(),
                 merchant_id,
                 instrument_type: instrument_type.to_owned(),
@@ -702,6 +703,7 @@ fn apply_patch_to_tx(tx: &mut Transaction, patch: &[(&str, Value)]) -> ApiResult
         match *column {
             "gateway_code" => tx.gateway_code = req_str(value),
             "rail_code" => tx.rail_code = req_str(value),
+            "execution_plane" => tx.execution_plane = req_str(value),
             "env" => tx.env = req_str(value),
             "our_reference" => tx.our_reference = req_str(value),
             "provider_reference" => tx.provider_reference = req_str(value),
@@ -755,6 +757,7 @@ mod tests {
             id: uuid_v7(),
             gateway_code: "moamalat".to_owned(),
             rail_code: "moamalat".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
             env: "sandbox".to_owned(),
             our_reference: our_ref.to_owned(),
             provider_reference: format!("PROV-{our_ref}"),
@@ -792,6 +795,7 @@ mod tests {
         Account {
             id: uuid_v7(),
             rail_code: "moamalat".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
             gateway_code: "moamalat".to_owned(),
             merchant_id: None,
             instrument_type: "CARD".to_owned(),

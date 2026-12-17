@@ -4,12 +4,23 @@ import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { areChecklistsVisible } from "@/constants/env";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack, PgProviderBadge, providerClassOptions} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
+import { sandboxMode } from "@/state/sandbox";
+import {
+    buildGatewayCreatePayload,
+    formatProviderClassValue,
+    gatewayProviderIdentity,
+    initialGatewayCreateForm,
+    parseProviderClassValue,
+    portalPlane,
+    providerValidationMessageKey,
+    validateAdminProviderClassification,
+} from "@/utils/providerIdentity";
 import {MonoRef} from "@pg/ui";
 import type { MetricItem } from "@pg/ui";
 import {statusTone} from "@pg/ui";
@@ -71,6 +82,14 @@ type Gateway = {
     credentialSetCount: number;
     statementSourceCount: number;
     routeHealth: { healthy: number; degraded: number; openBreaker: number };
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    provenance?: string | null;
+    provenanceDetail?: string | null;
+    credentialState?: string | null;
+    readiness?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
     createdAt: string;
     updatedAt: string;
 };
@@ -135,7 +154,22 @@ const GatewaysPage = dc(() => {
     const exportChecklistComplete = computed(() => !showChecklists || EXPORT_CHECKS.every((check) => exportChecklist.value[check.key] === true));
     const summaryExportLoading = ref(false);
     const summaryExportChecklist = ref<Record<string, boolean>>({});
-    const form = ref({ code: "", name: "", operator: "", kind: "DIRECT", country: "LY", riskClass: "NORMAL" });
+    const createError = ref<string | null>(null);
+    const providerPlane = computed(() => portalPlane(sandboxMode.value));
+    const providerClassItems = computed(() =>
+        providerClassOptions(providerPlane.value).map((entry) => ({
+            title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+            value: `${entry.source}|${entry.environment}`,
+        })),
+    );
+    const form = ref(initialGatewayCreateForm(providerPlane.value));
+    const formClassification = computed(() => ({
+        providerSource: (form.value.providerSource || "") as any,
+        providerEnvironment: (form.value.providerEnvironment || "") as any,
+    }));
+    const formProviderErrors = computed(() =>
+        validateAdminProviderClassification(formClassification.value, providerPlane.value),
+    );
 
     const filterDefinitions = computed(() => tableRegistry.Gateways?.filters ?? []);
 
@@ -184,7 +218,7 @@ const GatewaysPage = dc(() => {
                 return;
             }
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-            const columns = ["id", "code", "name", "operator", "country", "kind", "verificationState", "riskClass", "status", "activeVersion", "pendingVersion", "versions", "routes", "healthyRoutes", "degradedRoutes", "openBreakers", "credentialSets", "statementSources", "createdAt"];
+            const columns = ["id", "code", "name", "operator", "country", "kind", "verificationState", "riskClass", "status", "providerSource", "providerEnvironment", "activeVersion", "pendingVersion", "versions", "routes", "healthyRoutes", "degradedRoutes", "openBreakers", "credentialSets", "statementSources", "createdAt"];
             const lines = [
                 columns.map(escape).join(","),
                 ...rowsData.map((row) =>
@@ -198,6 +232,8 @@ const GatewaysPage = dc(() => {
                         row.verificationState,
                         row.riskClass,
                         row.status,
+                        row.providerSource ?? "",
+                        row.providerEnvironment ?? "",
                         row.activeVersion ? `v${row.activeVersion.versionNumber}` : "",
                         row.pendingVersion ? `v${row.pendingVersion.versionNumber}` : "",
                         row.versionCount,
@@ -238,31 +274,29 @@ const GatewaysPage = dc(() => {
     };
 
     const openCreate = () => {
-        form.value = { code: "", name: "", operator: "", kind: "DIRECT", country: "LY", riskClass: "NORMAL" };
+        form.value = initialGatewayCreateForm(providerPlane.value);
+        createError.value = null;
         createOpen.value = true;
     };
 
     const createGateway = async () => {
         if (creating.value) return;
         creating.value = true;
+        createError.value = null;
         try {
-            const response = await api.post(urlsMap.gatewaysList, {
-                code: form.value.code.trim().toLowerCase(),
-                name: form.value.name.trim(),
-                operator: form.value.operator.trim() || form.value.name.trim(),
-                kind: form.value.kind,
-                country: form.value.country.trim().toUpperCase() || "LY",
-                riskClass: form.value.riskClass,
-            });
-            const payload = response.data?.data ?? response.data ?? {};
+            const payload = buildGatewayCreatePayload(form.value, providerPlane.value);
+            const response = await api.post(urlsMap.gatewaysList, payload);
+            const payloadResponse = response.data?.data ?? response.data ?? {};
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Gateway created") });
             refreshAll();
-            if (payload.id) {
-                await router.push({ name: "GatewayWizard", params: { id: payload.id } });
+            if (payloadResponse.id) {
+                await router.push({ name: "GatewayWizard", params: { id: payloadResponse.id } });
             }
         } catch (e) {
-            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+            const localError = e instanceof Error && !(e as any).isAxiosError;
+            createError.value = localError ? e.message : extractApiErrorMessage(e);
+            showSnackBar({ type: "error", message: createError.value || t("Could not create gateway") });
         } finally {
             creating.value = false;
         }
@@ -394,6 +428,19 @@ const GatewaysPage = dc(() => {
             Value: ({ row }: { row: Gateway }) => <StatusBadge status={row.kind} toneOverride={kindTone(row.kind) === "primary" ? "info" : (kindTone(row.kind) as any)} />,
         },
         { key: "country", label: "Country", value: (row) => row.country },
+        {
+            key: "provider",
+            label: t("Provider identity"),
+            value: (row) => [row.providerSource, row.providerEnvironment, row.executionPlane].filter(Boolean).join(" · "),
+            Value: ({ row }: { row: Gateway }) => (
+                <PgProviderBadge
+                    provider={gatewayProviderIdentity(row as unknown as Record<string, unknown>)}
+                    showEnvironment={true}
+                    showPlane={true}
+                    size="sm"
+                />
+            ),
+        },
         {
             key: "verification",
             label: "Verification",
@@ -717,6 +764,36 @@ const GatewaysPage = dc(() => {
                         <PgAutocomplete items={["NORMAL", "HIGH_RISK"]} modelValue={form.value.riskClass} onUpdate:modelValue={(value: string) => (form.value.riskClass = value)} />
                     </FormField>
                 </SectionFields>
+                <SectionFields title={t("Provider identity")} subtitle={t("Provider source and environment are explicit and cannot be inferred from a name or URL.")}>
+                    <FormField label={t("Provider class")} required sensitiveMakerChecker>
+                        <PgAutocomplete
+                            items={providerClassItems.value}
+                            modelValue={formatProviderClassValue(form.value)}
+                            onUpdate:modelValue={(value: string) => {
+                                const parsed = parseProviderClassValue(value);
+                                form.value.providerSource = parsed.providerSource;
+                                form.value.providerEnvironment = parsed.providerEnvironment;
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("Provider identity preview")}>
+                        <PgProviderBadge
+                            providerSource={form.value.providerSource}
+                            providerEnvironment={form.value.providerEnvironment}
+                            executionPlane={providerPlane.value}
+                            family={form.value.name || form.value.code}
+                            showEnvironment={true}
+                            showPlane={true}
+                            showDisplayName={false}
+                        />
+                    </FormField>
+                </SectionFields>
+                {formProviderErrors.value.length > 0 && (
+                    <PgAlert tone="danger" density="compact" messages={formProviderErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
+                )}
+                {createError.value && (
+                    <PgAlert tone="danger" density="compact">{createError.value}</PgAlert>
+                )}
             </FormModal>
         </ScreenContainer>
     );

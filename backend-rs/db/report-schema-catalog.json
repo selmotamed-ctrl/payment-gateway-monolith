@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 50,
+  "schemaVersion": 51,
   "models": [
     {
       "name": "Merchant",
@@ -2288,6 +2288,44 @@
           "column": "health_next_probe_at",
           "type": "datetime",
           "nullable": true
+        },
+        {
+          "name": "providerFamily",
+          "column": "provider_family",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "providerSource",
+          "column": "provider_source",
+          "type": "enum",
+          "nullable": false,
+          "enum": "ProviderSource"
+        },
+        {
+          "name": "providerEnvironment",
+          "column": "provider_environment",
+          "type": "enum",
+          "nullable": false,
+          "enum": "ProviderEnvironment"
+        },
+        {
+          "name": "provenance",
+          "column": "provenance",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "contractVersion",
+          "column": "contract_version",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "contractHash",
+          "column": "contract_hash",
+          "type": "string",
+          "nullable": true
         }
       ]
     },
@@ -3309,6 +3347,20 @@
           "column": "health_next_probe_at",
           "type": "datetime",
           "nullable": true
+        },
+        {
+          "name": "providerSource",
+          "column": "provider_source",
+          "type": "enum",
+          "nullable": false,
+          "enum": "ProviderSource"
+        },
+        {
+          "name": "providerEnvironment",
+          "column": "provider_environment",
+          "type": "enum",
+          "nullable": false,
+          "enum": "ProviderEnvironment"
         }
       ]
     },
@@ -3988,6 +4040,13 @@
           "column": "ack_body_template",
           "type": "string",
           "nullable": true
+        },
+        {
+          "name": "executionPlane",
+          "column": "execution_plane",
+          "type": "enum",
+          "nullable": false,
+          "enum": "GatewayEnvironmentType"
         }
       ]
     },
@@ -4729,6 +4788,20 @@
           "column": "otp_resend_attempts",
           "type": "int",
           "nullable": false
+        },
+        {
+          "name": "providerSource",
+          "column": "provider_source",
+          "type": "enum",
+          "nullable": false,
+          "enum": "ProviderSource"
+        },
+        {
+          "name": "providerEnvironment",
+          "column": "provider_environment",
+          "type": "enum",
+          "nullable": false,
+          "enum": "ProviderEnvironment"
         }
       ]
     },
@@ -11452,6 +11525,12 @@
           "column": "updated_at",
           "type": "datetime",
           "nullable": false
+        },
+        {
+          "name": "allowOfficialSandboxOnLive",
+          "column": "allow_official_sandbox_on_live",
+          "type": "boolean",
+          "nullable": false
         }
       ]
     },
@@ -13391,6 +13470,20 @@
           "column": "error_code",
           "type": "string",
           "nullable": true
+        },
+        {
+          "name": "providerSource",
+          "column": "provider_source",
+          "type": "enum",
+          "nullable": true,
+          "enum": "ProviderSource"
+        },
+        {
+          "name": "providerEnvironment",
+          "column": "provider_environment",
+          "type": "enum",
+          "nullable": true,
+          "enum": "ProviderEnvironment"
         }
       ]
     },
@@ -16933,6 +17026,38 @@
         {
           "name": "REVOKED",
           "dbValue": "REVOKED"
+        }
+      ]
+    },
+    {
+      "name": "ProviderEnvironment",
+      "dbName": "ProviderEnvironment",
+      "values": [
+        {
+          "name": "EMULATOR",
+          "dbValue": "EMULATOR"
+        },
+        {
+          "name": "SANDBOX",
+          "dbValue": "SANDBOX"
+        },
+        {
+          "name": "PRODUCTION",
+          "dbValue": "PRODUCTION"
+        }
+      ]
+    },
+    {
+      "name": "ProviderSource",
+      "dbName": "ProviderSource",
+      "values": [
+        {
+          "name": "EMULATED_FAKE_RAILS",
+          "dbValue": "EMULATED_FAKE_RAILS"
+        },
+        {
+          "name": "OFFICIAL_PROVIDER",
+          "dbValue": "OFFICIAL_PROVIDER"
         }
       ]
     }

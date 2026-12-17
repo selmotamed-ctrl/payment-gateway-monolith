@@ -45,6 +45,11 @@ export type RailDescriptor = {
     icon?: string | null;
     fields: RailFieldDescriptor[];
     helpGuide?: RailHelpGuide | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
+    provider?: Record<string, unknown> | null;
 };
 
 export type SupportPlatformContact = {
@@ -131,6 +136,15 @@ export type SandboxInspectorPayload = {
 
 export type PayLinkSummary = {
     env?: "LIVE" | "SANDBOX";
+    executionPlane?: "LIVE" | "SANDBOX" | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
+    provider?: Record<string, unknown> | null;
+    testMode?: boolean | null;
+    testModeNotice?: string | null;
+    sandboxInspectorEnabled?: boolean | null;
+    testHelperEnabled?: boolean | null;
     sandboxInspector?: SandboxInspectorPayload | null;
     linkKey: string;
     merchantTradeName: string;

@@ -4826,7 +4826,7 @@
             "id": "d",
             "label": "gateways",
             "correct": true,
-            "feedback": "Reference data."
+            "feedback": "On the safe-list planner; note that a Live official-production gateway row is refused by the Sandbox provider-policy trigger during merge."
           },
           {
             "id": "e",
@@ -5188,7 +5188,7 @@
         "panels": [
           {
             "title": "Situation",
-            "text": "A sync copied currencies, gateways and policies from Live to Sandbox."
+            "text": "A sync merged safe reference tables from Live to Sandbox; Sandbox provider integrations were provisioned separately."
           }
         ],
         "prompt": "Tick every step that must be done.",
@@ -5208,9 +5208,9 @@
           },
           {
             "id": "k3",
-            "label": "Re-test the affected rails with sandbox credentials and Fake Rails",
+            "label": "Re-test the affected rails with the separately provisioned Sandbox provider configuration and credentials",
             "shouldTick": true,
-            "why": "Credentials are never copied and the reference changed."
+            "why": "Credentials, provider versions and endpoints are never copied; emulated Sandbox providers come from seed sandbox-providers."
           },
           {
             "id": "k4",
@@ -5221,9 +5221,9 @@
           },
           {
             "id": "k5",
-            "label": "Re-apply any deliberate sandbox-only flag or gateway edit",
+            "label": "Re-apply any deliberate sandbox-only edit to a matched reference row",
             "shouldTick": true,
-            "why": "The Live reference overwrote the sandbox value."
+            "why": "The upsert updates matched rows from Live; it never truncates and does not delete sandbox-only rows."
           }
         ],
         "criticalWrong": [

@@ -4,12 +4,25 @@ import { useLocale } from "@/utils/vael-compat";
 import { useTheme } from "@/utils/vuetify-compat";
 import { useRoute, useRouter } from "vue-router";
 import { areChecklistsVisible } from "@/constants/env";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgStack, PgProviderBadge, providerClassOptions} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
+import { sandboxMode } from "@/state/sandbox";
+import {
+    buildRouteCreatePayload,
+    buildRoutePatchPayload,
+    defaultProviderClassForPlane,
+    formatProviderClassValue,
+    parseProviderClassValue,
+    providerValidationMessageKey,
+    routeEnvironmentFromRecord,
+    routeEnvironmentPlane,
+    routeProviderIdentity,
+    validateRouteProviderSelection,
+} from "@/utils/providerIdentity";
 import {MonoRef} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
 import type { MetricItem } from "@pg/ui";
@@ -106,6 +119,14 @@ type GatewayRoute = {
     scope: unknown;
     mismatchPolicy?: unknown;
     maintenanceWindows?: unknown;
+    environment?: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
+    gatewayProviderSource?: string | null;
+    gatewayProviderEnvironment?: string | null;
+    gateway?: Record<string, unknown> | null;
 };
 
 type RouteSummary = {
@@ -159,6 +180,9 @@ const RoutesPage = dc(() => {
         maxAmount: "",
         dailyCapAmount: "",
         status: "ACTIVE",
+        environment: "",
+        providerSource: "",
+        providerEnvironment: "",
     });
     const costState = ref<CostModelState>(parseCostModel({}));
     const scopeState = ref<RouteScopeState>(parseRouteScope({}));
@@ -167,9 +191,42 @@ const RoutesPage = dc(() => {
     const routeCaps = ref<Record<string, RouteCapView>>({});
     const createOpen = ref(false);
     const creating = ref(false);
-    const routeForm = ref({ railId: "", gatewayId: "", priority: 100, limitAmount: "" });
+    const createError = ref<string | null>(null);
+    const routeForm = ref({
+        railId: "",
+        gatewayId: "",
+        priority: 100,
+        limitAmount: "",
+        environment: sandboxMode.value ? "sandbox" : "live",
+        providerSource: "",
+        providerEnvironment: "",
+    });
     const railOptions = ref<{ title: string; value: string }[]>([]);
-    const gatewayOptions = ref<{ title: string; value: string }[]>([]);
+    const gatewayOptions = ref<Array<{ title: string; value: string; providerSource?: string | null; providerEnvironment?: string | null }>>([]);
+    const providerClassItems = computed(() => {
+        const plane = routeEnvironmentPlane(routeForm.value.environment);
+        return providerClassOptions(plane).map((entry) => ({
+            title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+            value: `${entry.source}|${entry.environment}`,
+        }));
+    });
+    const editProviderClassItems = computed(() => {
+        const plane = routeEnvironmentPlane(routeEditForm.value.environment);
+        return providerClassOptions(plane).map((entry) => ({
+            title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+            value: `${entry.source}|${entry.environment}`,
+        }));
+    });
+    const selectedGatewayOption = computed(() => gatewayOptions.value.find((entry) => entry.value === routeForm.value.gatewayId) ?? null);
+    const createProviderErrors = computed(() =>
+        validateRouteProviderSelection({
+            environment: routeForm.value.environment,
+            providerSource: routeForm.value.providerSource,
+            providerEnvironment: routeForm.value.providerEnvironment,
+            gatewayProviderSource: selectedGatewayOption.value?.providerSource ?? "",
+            gatewayProviderEnvironment: selectedGatewayOption.value?.providerEnvironment ?? "",
+        }),
+    );
 
     const filterDefinitions = computed(() => tableRegistry.GatewayRoutes?.filters ?? []);
 
@@ -203,6 +260,10 @@ const RoutesPage = dc(() => {
             railCode: row.railCode,
             gatewayCode: row.gatewayCode,
             credentialPolicy: row.credentialPolicy,
+            environment: routeEnvironmentFromRecord(row as unknown as Record<string, unknown>) || null,
+            providerSource: row.providerSource ?? null,
+            providerEnvironment: row.providerEnvironment ?? null,
+            executionPlane: row.executionPlane ?? null,
             priority: row.priority,
             weight: row.weight,
             minAmount: row.minAmount,
@@ -245,7 +306,7 @@ const RoutesPage = dc(() => {
                 return;
             }
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-            const columns = ["id", "railCode", "railName", "gatewayCode", "gatewayName", "credentialPolicy", "priority", "weight", "minAmount", "maxAmount", "dailyCapAmount", "status", "healthState"];
+            const columns = ["id", "railCode", "railName", "gatewayCode", "gatewayName", "credentialPolicy", "environment", "providerSource", "providerEnvironment", "priority", "weight", "minAmount", "maxAmount", "dailyCapAmount", "status", "healthState"];
             const lines = [
                 columns.map(escape).join(","),
                 ...rowsData.map((row) =>
@@ -256,6 +317,9 @@ const RoutesPage = dc(() => {
                         row.gatewayCode,
                         row.gatewayName ?? "",
                         row.credentialPolicy,
+                        routeEnvironmentFromRecord(row as unknown as Record<string, unknown>),
+                        row.providerSource ?? "",
+                        row.providerEnvironment ?? "",
                         row.priority,
                         row.weight,
                         row.minAmount,
@@ -334,15 +398,28 @@ const RoutesPage = dc(() => {
                 title: `${rail.nameEn ?? rail.code} (${rail.code})`,
                 value: rail.id,
             }));
-            gatewayOptions.value = gateways.map((gateway: { id: string; code: string; name: string }) => ({
+            gatewayOptions.value = gateways.map((gateway: { id: string; code: string; name: string; providerSource?: string | null; providerEnvironment?: string | null }) => ({
                 title: `${gateway.name} (${gateway.code})`,
                 value: gateway.id,
+                providerSource: gateway.providerSource ?? null,
+                providerEnvironment: gateway.providerEnvironment ?? null,
             }));
+            const defaultEnvironment = sandboxMode.value ? "sandbox" : "live";
+            const firstGateway = gatewayOptions.value[0];
+            const plane = routeEnvironmentPlane(defaultEnvironment);
+            const defaultClass =
+                firstGateway?.providerSource && firstGateway?.providerEnvironment
+                    ? { providerSource: firstGateway.providerSource, providerEnvironment: firstGateway.providerEnvironment }
+                    : defaultProviderClassForPlane(plane);
+            createError.value = null;
             routeForm.value = {
                 railId: railOptions.value[0]?.value ?? "",
                 gatewayId: gatewayOptions.value[0]?.value ?? "",
                 priority: 100,
                 limitAmount: "",
+                environment: defaultEnvironment,
+                providerSource: defaultClass.providerSource,
+                providerEnvironment: defaultClass.providerEnvironment,
             };
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
@@ -353,22 +430,23 @@ const RoutesPage = dc(() => {
         if (creating.value || !routeForm.value.railId || !routeForm.value.gatewayId) {
             return;
         }
-        if (!(await routeSafeguard.confirm())) return;
-        creating.value = true;
+        createError.value = null;
         try {
-            await api.post(urlsMap.routesList, {
-                railId: routeForm.value.railId,
-                gatewayId: routeForm.value.gatewayId,
-                credentialPolicy: "PLATFORM",
-                environment: "live",
-                priority: Number(routeForm.value.priority) || 0,
-                ...(routeForm.value.limitAmount.trim() ? { limitAmount: routeForm.value.limitAmount.trim() } : {}),
+            const payload = buildRouteCreatePayload({
+                ...routeForm.value,
+                gatewayProviderSource: selectedGatewayOption.value?.providerSource ?? "",
+                gatewayProviderEnvironment: selectedGatewayOption.value?.providerEnvironment ?? "",
             });
+            if (!(await routeSafeguard.confirm())) return;
+            creating.value = true;
+            await api.post(urlsMap.routesList, payload);
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Saved") });
             refreshAll();
         } catch (e) {
-            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+            const localError = e instanceof Error && !(e as any).isAxiosError;
+            createError.value = localError ? t(e.message) : extractApiErrorMessage(e);
+            showSnackBar({ type: "error", message: createError.value });
         } finally {
             creating.value = false;
         }
@@ -376,6 +454,7 @@ const RoutesPage = dc(() => {
 
     const openEditRoute = (route: GatewayRoute) => {
         editingRoute.value = route;
+        const environment = routeEnvironmentFromRecord(route as unknown as Record<string, unknown>) || (sandboxMode.value ? "sandbox" : "live");
         routeEditForm.value = {
             priority: Number(route.priority ?? 0),
             weight: Number(route.weight ?? 100),
@@ -383,6 +462,9 @@ const RoutesPage = dc(() => {
             maxAmount: route.maxAmount ?? "",
             dailyCapAmount: route.dailyCapAmount ?? "",
             status: route.status,
+            environment,
+            providerSource: route.providerSource ?? "",
+            providerEnvironment: route.providerEnvironment ?? "",
         };
         costState.value = parseCostModel(route.costModel);
         scopeState.value = parseRouteScope(route.scope);
@@ -403,6 +485,7 @@ const RoutesPage = dc(() => {
             railName: detail.railName ?? detail.rail?.nameEn ?? "",
             gatewayCode: detail.gatewayCode ?? detail.gateway?.code ?? "",
             gatewayName: detail.gatewayName ?? detail.gateway?.name ?? "",
+            environment: routeEnvironmentFromRecord(detail as Record<string, unknown>) || null,
         } as GatewayRoute;
     };
 
@@ -452,23 +535,50 @@ const RoutesPage = dc(() => {
             showSnackBar({ type: "warning", message: t("Complete all route checklist items before saving") });
             return;
         }
+        const hasRouteClassification = Boolean(
+            routeEditForm.value.providerSource || routeEditForm.value.providerEnvironment ||
+            routeEditForm.value.environment,
+        );
+        const routeValidationErrors =
+            routeEditForm.value.providerSource || routeEditForm.value.providerEnvironment
+                ? validateRouteProviderSelection({
+                      environment: routeEditForm.value.environment,
+                      providerSource: routeEditForm.value.providerSource,
+                      providerEnvironment: routeEditForm.value.providerEnvironment,
+                      gatewayProviderSource: editingRoute.value.gatewayProviderSource ?? "",
+                      gatewayProviderEnvironment: editingRoute.value.gatewayProviderEnvironment ?? "",
+                  })
+                : [];
+        if (hasRouteClassification && routeValidationErrors.length > 0) {
+            showSnackBar({ type: "error", message: t(providerValidationMessageKey(routeValidationErrors[0]!)) });
+            return;
+        }
         if (!(await routeSafeguard.confirm())) return;
         actionLoading.value = true;
         try {
             const form = routeEditForm.value;
-            await api.patch(urlsMap.routeDetail(editingRoute.value.id), {
-                priority: Number(form.priority) || 0,
-                weight: Number(form.weight) || 1,
-                ...(form.minAmount.trim() ? { minAmount: form.minAmount.trim() } : {}),
-                ...(form.maxAmount.trim() ? { maxAmount: form.maxAmount.trim() } : {}),
-                ...(form.dailyCapAmount.trim() ? { dailyCapAmount: form.dailyCapAmount.trim() } : {}),
-                ...(Object.keys(costModel).length ? { costModel } : {}),
-                ...(Object.keys(scope).length ? { scope } : {}),
-                // Both are sent even when empty: an empty list / policy is how an operator clears them.
-                mismatchPolicy: serializeMismatchPolicy(mismatchState.value),
-                maintenanceWindows: serializeMaintenanceWindows(windowRows.value),
-                checklist: ROUTE_EDIT_CHECKS.filter((check) => routeEditChecklist.value[check.key]).map((check) => check.key),
-            });
+            const payload = buildRoutePatchPayload(
+                {
+                    priority: Number(form.priority) || 0,
+                    weight: Number(form.weight) || 1,
+                    minAmount: form.minAmount,
+                    maxAmount: form.maxAmount,
+                    dailyCapAmount: form.dailyCapAmount,
+                    status: form.status,
+                    environment: form.environment,
+                    providerSource: form.providerSource,
+                    providerEnvironment: form.providerEnvironment,
+                },
+                {
+                    ...(Object.keys(costModel).length ? { costModel } : {}),
+                    ...(Object.keys(scope).length ? { scope } : {}),
+                    // Both are sent even when empty: an empty list / policy is how an operator clears them.
+                    mismatchPolicy: serializeMismatchPolicy(mismatchState.value),
+                    maintenanceWindows: serializeMaintenanceWindows(windowRows.value),
+                    checklist: ROUTE_EDIT_CHECKS.filter((check) => routeEditChecklist.value[check.key]).map((check) => check.key),
+                },
+            );
+            await api.patch(urlsMap.routeDetail(editingRoute.value.id), payload);
             if (form.status !== editingRoute.value.status) {
                 await api.post(urlsMap.routeState(editingRoute.value.id), {
                     status: form.status,
@@ -562,6 +672,42 @@ const RoutesPage = dc(() => {
     const headers: TableHeader<GatewayRoute>[] = [
         { key: "railCode", label: "Rail Code", value: (row) => row.railCode, Value: ({ row }) => <MonoRef value={row.railCode} /> },
         { key: "gatewayCode", label: "Gateway Code", value: (row) => row.gatewayCode, Value: ({ row }) => <MonoRef value={row.gatewayCode} /> },
+        {
+            key: "environment",
+            label: t("Environment"),
+            value: (row) => routeEnvironmentFromRecord(row as unknown as Record<string, unknown>),
+            Value: ({ row }: { row: GatewayRoute }) => {
+                const env = routeEnvironmentFromRecord(row as unknown as Record<string, unknown>);
+                return env ? (
+                    <StatusBadge
+                        status={env.toUpperCase()}
+                        label={env}
+                        toneOverride={env === "live" ? "success" : "warning"}
+                        showDot={false}
+                    />
+                ) : (
+                    <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
+                );
+            },
+        },
+        {
+            key: "provider",
+            label: t("Provider identity"),
+            value: (row) => {
+                const identity = routeProviderIdentity(row as unknown as Record<string, unknown>);
+                return identity
+                    ? [identity.providerSource, identity.providerEnvironment, identity.executionPlane].filter(Boolean).join(" · ")
+                    : "";
+            },
+            Value: ({ row }: { row: GatewayRoute }) => (
+                <PgProviderBadge
+                    provider={routeProviderIdentity(row as unknown as Record<string, unknown>)}
+                    showEnvironment={true}
+                    showPlane={true}
+                    size="sm"
+                />
+            ),
+        },
         { key: "credentialPolicy", label: "Credential Policy", value: (row) => row.credentialPolicy },
         { key: "priority", label: "Priority", value: (row) => String(row.priority ?? "") },
         {
@@ -824,6 +970,45 @@ const RoutesPage = dc(() => {
                     <StatusBadge status={editingRoute.value?.healthState ?? "-"} toneOverride={healthTone(editingRoute.value?.healthState ?? "") === "error" ? "danger" : (healthTone(editingRoute.value?.healthState ?? "") as any)} />
                 </ThemedView>
                 <SectionFields title={t("Routing controls")}>
+                    <FormField label={t("Environment")} sensitiveMakerChecker>
+                        <PgAutocomplete
+                            items={["sandbox", "test", "uat", "live"]}
+                            modelValue={routeEditForm.value.environment}
+                            onUpdate:modelValue={(v: string) => {
+                                routeEditForm.value.environment = v;
+                                const plane = routeEnvironmentPlane(v);
+                                if (!routeEditForm.value.providerSource || !routeEditForm.value.providerEnvironment) {
+                                    const defaults = defaultProviderClassForPlane(plane);
+                                    routeEditForm.value.providerSource = defaults.providerSource;
+                                    routeEditForm.value.providerEnvironment = defaults.providerEnvironment;
+                                }
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("Provider class")} sensitiveMakerChecker>
+                        <PgAutocomplete
+                            items={editProviderClassItems.value}
+                            modelValue={formatProviderClassValue({
+                                providerSource: routeEditForm.value.providerSource,
+                                providerEnvironment: routeEditForm.value.providerEnvironment,
+                            })}
+                            onUpdate:modelValue={(v: string) => {
+                                const parsed = parseProviderClassValue(v);
+                                routeEditForm.value.providerSource = parsed.providerSource;
+                                routeEditForm.value.providerEnvironment = parsed.providerEnvironment;
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("Provider identity preview")}>
+                        <PgProviderBadge
+                            providerSource={routeEditForm.value.providerSource}
+                            providerEnvironment={routeEditForm.value.providerEnvironment}
+                            executionPlane={routeEnvironmentPlane(routeEditForm.value.environment)}
+                            showEnvironment={true}
+                            showPlane={true}
+                            size="sm"
+                        />
+                    </FormField>
                     <FormField label={t("Priority")} sensitiveMakerChecker>
                         <PgTextField
                             type="number"
@@ -933,7 +1118,50 @@ const RoutesPage = dc(() => {
                         <PgAutocomplete
                             items={gatewayOptions.value}
                             modelValue={routeForm.value.gatewayId}
-                            onUpdate:modelValue={(v: string) => (routeForm.value.gatewayId = v)}
+                            onUpdate:modelValue={(v: string) => {
+                                routeForm.value.gatewayId = v;
+                                const gateway = gatewayOptions.value.find((entry) => entry.value === v);
+                                if (gateway?.providerSource && gateway?.providerEnvironment) {
+                                    routeForm.value.providerSource = gateway.providerSource;
+                                    routeForm.value.providerEnvironment = gateway.providerEnvironment;
+                                }
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("Environment")} required sensitiveMakerChecker>
+                        <PgAutocomplete
+                            items={["sandbox", "test", "uat", "live"]}
+                            modelValue={routeForm.value.environment}
+                            onUpdate:modelValue={(v: string) => {
+                                routeForm.value.environment = v;
+                                const defaults = defaultProviderClassForPlane(routeEnvironmentPlane(v));
+                                routeForm.value.providerSource = defaults.providerSource;
+                                routeForm.value.providerEnvironment = defaults.providerEnvironment;
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("Provider class")} required sensitiveMakerChecker>
+                        <PgAutocomplete
+                            items={providerClassItems.value}
+                            modelValue={formatProviderClassValue({
+                                providerSource: routeForm.value.providerSource,
+                                providerEnvironment: routeForm.value.providerEnvironment,
+                            })}
+                            onUpdate:modelValue={(v: string) => {
+                                const parsed = parseProviderClassValue(v);
+                                routeForm.value.providerSource = parsed.providerSource;
+                                routeForm.value.providerEnvironment = parsed.providerEnvironment;
+                            }}
+                        />
+                    </FormField>
+                    <FormField label={t("Provider identity preview")}>
+                        <PgProviderBadge
+                            providerSource={routeForm.value.providerSource}
+                            providerEnvironment={routeForm.value.providerEnvironment}
+                            executionPlane={routeEnvironmentPlane(routeForm.value.environment)}
+                            showEnvironment={true}
+                            showPlane={true}
+                            size="sm"
                         />
                     </FormField>
                     <FormField label={t("Priority")} sensitiveMakerChecker>
@@ -950,6 +1178,12 @@ const RoutesPage = dc(() => {
                         />
                     </FormField>
                 </SectionFields>
+                {createProviderErrors.value.length > 0 && (
+                    <PgAlert tone="danger" density="compact" messages={createProviderErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
+                )}
+                {createError.value && (
+                    <PgAlert tone="danger" density="compact">{createError.value}</PgAlert>
+                )}
             </FormModal>
         </ScreenContainer>
     );

@@ -41,10 +41,16 @@ export type WizardCredentialSet = {
     id?: string;
     label: string;
     ownerType: "PLATFORM" | "MERCHANT";
+    ownerMerchantId?: string;
     settlementTarget: "PLATFORM_CLEARING" | "MERCHANT_DIRECT" | "PROVIDER_HELD";
     env: "SANDBOX" | "LIVE";
     secret: string;
     secretRef: string;
+};
+
+export type WizardProviderClassification = {
+    providerSource: "EMULATED_FAKE_RAILS" | "OFFICIAL_PROVIDER" | "";
+    providerEnvironment: "EMULATOR" | "SANDBOX" | "PRODUCTION" | "";
 };
 
 export type WizardRailField = {
@@ -223,6 +229,8 @@ export type WizardDraft = {
     identity: WizardIdentity;
     environments: WizardEnvironment[];
     auth: WizardAuth;
+    authByEnv: Record<"SANDBOX" | "LIVE", WizardAuth>;
+    provider: WizardProviderClassification;
     credentialSets: WizardCredentialSet[];
     rails: WizardRail[];
     cryptoProfiles: WizardCryptoProfile[];
@@ -251,7 +259,18 @@ export const FLOW_PHASES: WizardFlowStep["phase"][] = [
     "SETTLEMENT_FETCH",
 ];
 
+export const defaultAuth = (): WizardAuth => ({
+    method: "API_KEY",
+    username: "",
+    keyRef: "",
+    tokenUrl: "",
+    clientIdRef: "",
+    clientSecretRef: "",
+    extraHeaders: [],
+});
+
 export const emptyDraft = (): WizardDraft => ({
+    // Each environment owns its own auth configuration; `auth` is the legacy view.
     identity: {
         code: "",
         name: "",
@@ -278,15 +297,9 @@ export const emptyDraft = (): WizardDraft => ({
             enabled: false,
         },
     ],
-    auth: {
-        method: "API_KEY",
-        username: "",
-        keyRef: "",
-        tokenUrl: "",
-        clientIdRef: "",
-        clientSecretRef: "",
-        extraHeaders: [],
-    },
+    auth: defaultAuth(),
+    authByEnv: { SANDBOX: defaultAuth(), LIVE: defaultAuth() },
+    provider: { providerSource: "", providerEnvironment: "" },
     credentialSets: [],
     rails: [],
     cryptoProfiles: [],

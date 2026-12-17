@@ -2,9 +2,16 @@ import { dc } from "@/utils/dc";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute } from "vue-router";
-import {PgAlert, PgButton, PgIcon, PgSpinner} from "@pg/ui";
+import {PgAlert, PgButton, PgIcon, PgProviderBadge, PgSpinner} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StateView} from "@pg/ui";
+import {
+    paySummaryProviderInput,
+    paySummaryTestModeNotice,
+    resolveCheckoutPlane,
+    resolveSandboxInspectorVisibility,
+    resolveTestMode,
+} from "@/utils/sandboxCapability";
 import CheckoutLayout from "@/layouts/checkout";
 import { RailCards } from "@/components/rail-cards";
 import { RailFieldForm } from "@/components/rail-fields";
@@ -778,9 +785,11 @@ const PayPage = dc(() => {
         showSnackBar({ type: "success", message: t(key) });
     };
 
-    const sandboxEnabled = computed(
-        () => summary.value?.env === "SANDBOX" || linkKey.value.startsWith("sbx_"),
-    );
+    const sandboxEnabled = computed(() => resolveSandboxInspectorVisibility(summary.value, linkKey.value));
+    const executionPlane = computed(() => resolveCheckoutPlane(summary.value, linkKey.value));
+    const testMode = computed(() => resolveTestMode(summary.value, linkKey.value));
+    const providerInput = computed(() => paySummaryProviderInput(summary.value));
+    const serverTestModeNotice = computed(() => paySummaryTestModeNotice(summary.value));
 
     const autoFillSandboxAccount = (account: SandboxAccountItem) => {
         const rail = selectedRail.value;
@@ -1018,6 +1027,14 @@ const PayPage = dc(() => {
                     >
                         {summary.value?.merchantTradeName ?? ""}
                     </span>
+                    {providerInput.value && (
+                        <PgProviderBadge
+                            provider={providerInput.value}
+                            showEnvironment={true}
+                            showPlane={true}
+                            size="sm"
+                        />
+                    )}
                     <div style={{ display: "flex", alignItems: "center", gap: "2px", flexShrink: 0 }}>
                         <ThemeMenu />
                         <PgButton
@@ -1064,6 +1081,15 @@ const PayPage = dc(() => {
                     </SurfaceCard>
                 ) : (
                     <>
+                        {testMode.value && (
+                            <PgAlert
+                                tone="warning"
+                                density="compact"
+                                title={t(serverTestModeNotice.value || "Test mode — no real money will be charged")}
+                            >
+                                {t("This is a test payment. No real money will be charged.")}
+                            </PgAlert>
+                        )}
                         <SurfaceCard title={t("Payment Summary")}>
                             <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
                                 {(summary.value?.description ||
@@ -1340,6 +1366,9 @@ const PayPage = dc(() => {
                                 selectedRailCode={selectedRail.value?.code ?? null}
                                 attemptId={attempt.value?.attemptId ?? null}
                                 phase={phase.value}
+                                providerSource={(providerInput.value as any)?.providerSource ?? undefined}
+                                providerEnvironment={(providerInput.value as any)?.providerEnvironment ?? undefined}
+                                executionPlane={executionPlane.value}
                                 onAutoFillAccount={autoFillSandboxAccount}
                                 onAutoConfirmOtp={(otp: string) => void confirmOtp(otp)}
                                 onRefreshAttempt={refreshAttempt}

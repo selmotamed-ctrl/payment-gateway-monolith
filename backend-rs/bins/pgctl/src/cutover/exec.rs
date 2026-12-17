@@ -1494,7 +1494,14 @@ mod tests {
 
     fn secrets_file(dir: &Path) -> PathBuf {
         let path = dir.join("secrets.env");
-        util::write_atomic(&path, b"KMS_MASTER_KEY=fixture-key\n", 0o600).expect("secrets");
+        // Fake Rails is mandatory in every deployment, so its required credentials are present
+        // in the fixture store alongside the core key.
+        let body = "KMS_MASTER_KEY=fixture-key\n\
+                    FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
+                    FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
+                    FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
+                    FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n";
+        util::write_atomic(&path, body.as_bytes(), 0o600).expect("secrets");
         path
     }
 

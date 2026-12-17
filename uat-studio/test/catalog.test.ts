@@ -135,17 +135,17 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     expect(check!.command).toContain("/health");
   });
 
-  test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 10 bugs, 10 deviation/501 entries, 27 Data Lab actions, 138 portal routes, and 9 Evolution features", () => {
+  test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 9 bugs, 10 deviation/501 entries, 27 Data Lab actions, 138 portal routes, and 9 Evolution features", () => {
     const summary = getCatalogSummary();
     expect(summary.totalActs).toBe(17);
     expect(summary.totalSteps).toBe(70);
     expect(summary.totalSteps).toBe(ALL_STEPS.length);
-    expect(summary.totalChecks).toBe(486);
+    expect(summary.totalChecks).toBe(489);
     expect(summary.totalWorkers).toBe(33);
     expect(summary.totalTranscripts).toBe(26);
     expect(summary.totalSafeguards).toBe(25);
     expect(summary.totalRoutes).toBe(138);
-    expect(summary.totalKnownBugs).toBe(10);
+    expect(summary.totalKnownBugs).toBe(9);
     expect(summary.totalRustDeviations).toBe(10);
     expect(summary.totalDataActions).toBe(27);
     expect(summary.totalEvolutionFeatures).toBe(9);
@@ -153,7 +153,7 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     expect(WORKER_COVERAGE.length).toBe(33);
     expect(TRANSCRIPT_COVERAGE.length).toBe(26);
     expect(SAFEGUARD_COVERAGE.length).toBe(25);
-    expect(KNOWN_BUGS.length).toBe(10);
+    expect(KNOWN_BUGS.length).toBe(9);
     expect(RUST_DEVIATIONS.length).toBe(10);
     expect(DATA_LAB_ACTIONS.length).toBe(27);
     expect(PORTAL_ROUTE_COVERAGE.length).toBe(138);
@@ -252,5 +252,41 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
       }
     }
     expect(checkedCommands).toBeGreaterThanOrEqual(100);
+  });
+});
+
+describe("Fake Rails + Sandbox redesign truth guards", () => {
+  test("catalog contains only current provider-policy, portal API and mirror truths", () => {
+    const act4 = STORY_ACTS.find((act) => act.id === "act-04");
+    expect(act4).toBeDefined();
+    const act4Text = JSON.stringify(act4);
+    expect(act4Text).toContain("EMULATED_FAKE_RAILS");
+    expect(act4Text).toContain("OFFICIAL_PROVIDER");
+    expect(act4Text).toContain("TESTING_SERVER_ATTESTATION");
+    expect(act4Text).toContain("provider-contracts");
+    expect(act4Text).toContain("PROVIDER_POLICY_VIOLATION");
+    expect(act4Text).toContain("35");
+    expect(act4Text).not.toContain("34-route");
+    expect(act4Text).not.toContain("BUG-09");
+    expect(JSON.stringify(STORY_ACTS)).not.toContain("/portal/auth/");
+    expect(JSON.stringify(STORY_ACTS)).not.toContain("/portal/chaos");
+
+    const s03 = STEP_BY_ID.get("act04-s03");
+    expect(s03).toBeDefined();
+    expect(s03!.apis).toContain("POST /portal-api/auth/login (Fake Rails)");
+    expect(s03!.apis).toContain("GET /portal-api/scenarios (Fake Rails)");
+    expect(s03!.apis.some((api) => api.includes("/portal/auth") || api.includes("/portal/chaos"))).toBe(false);
+    expect(s03!.knownBugIds ?? []).toEqual([]);
+    expect(KNOWN_BUGS.map((bug) => bug.id)).not.toContain("BUG-09");
+
+    const s17 = STEP_BY_ID.get("act17-s04");
+    expect(s17).toBeDefined();
+    const text17 = JSON.stringify(s17);
+    expect(text17).toMatch(/never truncat|never a truncate/i);
+    expect(text17).toContain("seed sandbox-providers");
+    expect(text17).toContain("PROVIDER_POLICY_VIOLATION");
+
+    const mirrorRoute = PORTAL_ROUTE_COVERAGE.find((route) => route.route === "/sandbox/mirror/*");
+    expect(mirrorRoute?.screenName).toContain("35 Mirror Routes");
   });
 });

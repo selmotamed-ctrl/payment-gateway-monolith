@@ -3,8 +3,8 @@ id: deploy.backup
 title: Backup Daemon
 status: implemented
 confidence: high
-last_verified: 2026-12-12
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/backup-daemon-rs/src/**
   - backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs
@@ -28,6 +28,7 @@ tests:
   - backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs
   - backend-rs/bins/pgctl/src/commands_provision.rs
 gaps:
+  - Backup/reset semantics for the mandatory Sandbox plane and Fake Rails are unresolved: logical backup targets exclude the Sandbox database and the Fake Rails SQLite store, but a physical cluster backup of the shared PostgreSQL cluster still includes `payment_gateway_sandbox` (and must never be restored into Live). Fake Rails state is not backed up; deterministic rebuild/reset is the assumed recovery path. A dedicated Sandbox backup target/KEK-isolated policy is not implemented.
   - "The two-host laboratory was run for the pg-native engine on one LAN pair; WAL-G and Barman are retained as explicit options but have no live run, and a multi-node/replica/PgBouncer topology is unexercised."
   - "The Rust provisioners do not render database-side `archive_mode`/`archive_command`; pg-native relies on `pg_receivewal`, while the `PUT /v1/wal` route and the WAL-G/Barman modes need an operator/Patroni archive command."
   - "The labs are manual (`LAB_*`, `pgctl lab`), not part of CI."
@@ -79,7 +80,7 @@ A pid lock (`<catalog>/daemon.lock`) refuses a second daemon on the same state d
 | `wal-g` | the primary's host (reads `PGDATA`, peer auth as `postgres`) | `wal-g`, S3 |
 | `barman` | a dedicated backup host | `barman`, `barman-cloud-*`, S3 |
 
-`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005).
+`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005). The Sandbox database and Fake Rails SQLite are not logical backup targets; a physical `pg_basebackup` of a shared primary cluster still captures the Sandbox database, so restore drills/restores must treat Sandbox data as rebuildable and never promote it into Live.
 
 **pg-native full backup.** `pg_basebackup --format=tar --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256` — verified with `pg_verifybackup --format=tar --no-parse-wal` — then `tar -> zstd -> AES-256-GCM` into every configured tier. A cluster with non-default tablespaces is refused before any backup is produced; a backup containing anything beyond `base.tar`, `pg_wal.tar` and `backup_manifest` is refused. A logical `pg_dump --format=custom --compress=zstd:6` of the core and audit databases is stored with every full backup and checked with `pg_restore --list`. Redis is dumped with `redis-cli --rdb`.
 
@@ -287,3 +288,5 @@ The daemon suite covers the HTTP contract and roles, queue/idempotency, restart 
 - 2026-12-08: WAL segment sealing uses `zstd -3 -T1` (full-cluster tars keep level 6/`-T0`); the
   S3/SSH-primary WAL mirror deletes its download temp on success and failure; the drill decrypt
   preallocation is capped at 8 MiB. Envelope/AAD/tag bytes are unchanged.
+
+- 2026-12-17 — Documentation clarified backup/reset semantics for mandatory Sandbox/Fake Rails; no daemon backup-target change.

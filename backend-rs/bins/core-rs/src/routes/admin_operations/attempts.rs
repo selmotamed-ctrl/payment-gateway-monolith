@@ -74,7 +74,7 @@ const ATTEMPT_REDACTED_FIELDS: &[&str] = &[
 
 const MERCHANT_BRIEF: &str =
     "jsonb_build_object('id', m.id, 'tradeName', m.trade_name, 'legalName', m.legal_name)";
-const GATEWAY_BRIEF: &str = "jsonb_build_object('id', g.id, 'code', g.code, 'name', g.name)";
+const GATEWAY_BRIEF: &str = "jsonb_build_object('id', g.id, 'code', g.code, 'name', g.name, 'providerFamily', g.provider_family, 'providerSource', g.provider_source::text, 'providerEnvironment', g.provider_environment::text)";
 
 /// Routes owned by this module.
 #[must_use]
@@ -229,6 +229,16 @@ fn list_columns() -> ColumnMap {
         .with("gatewayId", "rr.gateway_id", ColumnKind::Uuid)
         .with("merchantId", "a.merchant_id", ColumnKind::Uuid)
         .with("applicationId", "a.application_id", ColumnKind::Uuid)
+        .with(
+            "providerSource",
+            "a.provider_source::text",
+            ColumnKind::Text,
+        )
+        .with(
+            "providerEnvironment",
+            "a.provider_environment::text",
+            ColumnKind::Text,
+        )
 }
 
 fn list_spec(support: bool) -> ListSpec {
@@ -238,6 +248,8 @@ fn list_spec(support: bool) -> ListSpec {
         .with_in("gatewayId", "gatewayId")
         .with_in("merchantId", "merchantId")
         .with_in("applicationId", "applicationId")
+        .with_equals("providerSource", "providerSource")
+        .with_equals("providerEnvironment", "providerEnvironment")
         .with_range(RangeFilter::new(
             "amount",
             "requestedAmount",
@@ -357,6 +369,8 @@ async fn list(
         "a.id, a.created_at, a.status::text AS status, a.terminal_at, a.requested_amount,
          a.currency, a.reference, a.gateway_reference, a.provider_reference, a.network_reference,
          a.merchant_id, a.application_id, a.rail_id, a.ledger_entry_id,
+         a.provider_source::text AS provider_source,
+         a.provider_environment::text AS provider_environment,
          {MERCHANT_BRIEF} AS merchant_json,
          {GATEWAY_BRIEF} AS gateway_json,
          jsonb_build_object('id', ap.id, 'name', ap.name) AS application_json,
@@ -404,6 +418,8 @@ async fn list(
                 "rail": super::support::jsonb(row, "rail_json"),
                 "gatewayId": uuid_json(row, "gateway_id"),
                 "gateway": super::support::jsonb(row, "gateway_json"),
+                "providerSource": super::support::text_value(row, "provider_source"),
+                "providerEnvironment": super::support::text_value(row, "provider_environment"),
                 "reference": text(row, "reference"),
                 "gatewayReference": if support { Value::Null } else { super::support::text_value(row, "gateway_reference") },
                 "providerReference": if support { Value::Null } else { super::support::text_value(row, "provider_reference") },
@@ -642,6 +658,14 @@ pub(super) async fn detail(
     ] {
         attempt.insert(name.to_owned(), Value::String(text(&row, column)));
     }
+    attempt.insert(
+        "providerSource".to_owned(),
+        super::support::text_value(&row, "provider_source"),
+    );
+    attempt.insert(
+        "providerEnvironment".to_owned(),
+        super::support::text_value(&row, "provider_environment"),
+    );
     for (name, column) in [
         ("linkId", "link_id"),
         ("attemptGroupId", "attempt_group_id"),

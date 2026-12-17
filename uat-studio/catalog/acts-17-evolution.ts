@@ -513,7 +513,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
         sceneTitle: "Scene 4 · Safe LIVE -> SANDBOX Reference Sync",
         title: "Plan, filter, and execute a LIVE-to-SANDBOX reference-data sync with `pgctl`",
         narrative:
-          "Developers notice that new currencies and feature flags added in LIVE have drifted out of sync with SANDBOX. Instead of taking risky manual database dumps that might copy customer PII or financial ledger entries, Tariq uses the `pgctl sandbox sync` CLI to inspect a safe dry-run plan, narrow it to specific reference tables, execute the merge into SANDBOX, verify the audit trail in the Admin Portal, and confirm the safety fence refuses to overwrite a LIVE database.",
+          "Developers notice that new currencies and feature flags added in LIVE have drifted out of sync with SANDBOX. Instead of taking risky manual database dumps that might copy customer PII or financial ledger entries, Tariq uses the `pgctl sandbox sync` CLI to inspect a safe dry-run plan, narrow it to specific reference tables, execute a transactional upsert merge into SANDBOX (never a truncate), verify the audit trail in the Admin Portal, and confirm the plane and provider-policy fences refuse forbidden writes. Provider integrations are provisioned separately with `core-rs seed sandbox-providers` (Sandbox database only) or the normal admin provider flow.",
         portal: "cli-backend",
         routePath: "pgctl sandbox sync",
         persona: "Tariq (GATEWAY_ADMIN)",
@@ -538,7 +538,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           {
             term: "Reference-Table Allowlist",
             meaning:
-              "A hard-coded list of non-sensitive catalog tables (such as `currencies`, `gateways`, `feature_flags`) permitted for sandbox sync. Personal data (PII), credentials, tokens, audit logs, and ledger tables are permanently forbidden.",
+              "A compiled-in list of non-sensitive catalog tables (`currencies`, `config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles`, `gateways`) permitted for sandbox sync. Personal data (PII), credentials, tokens, audit logs, and ledger tables are permanently forbidden. `gateways` is allowed by the planner, but schema-51 provider-policy triggers refuse merging a Live official-production gateway row into the Sandbox plane with `PROVIDER_POLICY_VIOLATION`, rolling the transaction back; provider versions, environments, auth, routes and credentials are not copied.",
           },
           {
             term: "Dry-Run Plan",
@@ -550,17 +550,19 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
           whyItExists:
             "A sandbox environment loses value when its currencies, rails, and policies drift behind production, yet copying production databases manually risks catastrophic privacy breaches or ledger corruption. An allowlisted, plane-fenced sync tool gives developers fresh reference data with zero PII exposure.",
           underTheHood:
-            "`pgctl sandbox sync` builds a sync plan against the compiled-in safe-table allowlist and defaults to dry-run mode. Passing `--execute` verifies that the source database is tagged `LIVE` and the target is tagged `SANDBOX`, introspects schemas, merges rows via a transactional staging table (`INSERT ... ON CONFLICT DO UPDATE` — never `TRUNCATE CASCADE`), bumps the sandbox sync revision, and records an audit entry readable via `GET /v1/admin/sandbox/sync`.",
+            "`pgctl sandbox sync` builds a sync plan against the compiled-in safe-table allowlist and defaults to dry-run mode. Passing `--execute` verifies that the source database is tagged `LIVE` and the target is tagged `SANDBOX` (and that they are distinct), introspects both schemas, copies allowlisted rows into a staging table and merges them via `INSERT ... ON CONFLICT (primary key) DO UPDATE` — never `TRUNCATE` — commits the merge with the `sandbox_sync_audits` row and `live_sync_revision` bump in one transaction, and skips tables that are missing, drift or lack a primary key. Trigger/audit history is readable via `GET /v1/admin/sandbox/sync`.",
           keyInvariants: [
             "PII, user credentials, API tokens, payments, journal/ledger, and audit tables are never permitted in the sync allowlist and are refused before copying.",
             "Dry-run is always the default; database writes require the explicit `--execute` flag.",
-            "Every executed sync commits its merged rows and `sandbox_sync_audits` history record atomically.",
+            "Every executed sync commits its merged rows, the `sandbox_sync_audits` history record and the revision bump atomically; it never truncates a table.",
+            "Provider versions, environments, auth, routes and credentials are never copied; use `core-rs seed sandbox-providers` for emulated Sandbox providers and the normal admin integration flow for official sandbox providers. A semantic provider-configuration bundle sync is a planned follow-up.",
             "The tool inspects `system_execution_plane` on both connections and refuses to sync into a `LIVE` database or sync a database onto itself.",
           ],
           guideRefs: [...EVOLUTION_DESIGN_REFS, "/guide/book/evolution"],
           academyRefs: ["academy/evolution/sandbox-sync"],
           watchOutFor: [
             "Never point `--sandbox-url` at a production or LIVE database. Even though the plane-marker guard will abort the write, always double-check your connection URLs before passing `--execute`.",
+            "Do not expect gateway versions, credentials or provider configuration to sync. The allowlist includes only the raw `gateways` table, and provider-policy triggers reject Live official-production classes in Sandbox; provision Sandbox provider integrations separately.",
             "If you run the CLI without setting `LIVE_DATABASE_URL` and `SANDBOX_DATABASE_URL`, `--execute` will tell you which URL argument or environment variable is missing.",
           ],
         },
@@ -583,11 +585,11 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
             "Verify the allowlist excludes PII, credentials, and ledger tables",
             "Confirm that no sensitive customer, auth, payment, journal, or audit tables appear in the allowed list — and that requesting one is rejected.",
             [
-              "Review every table name printed by Check 1 and verify none of `users`, `merchants`, `access_tokens`, `payments`, `journal_entries`, `ledger_*`, or `audit_*` appear.",
-              "Run the command below explicitly asking to sync `payments` (a forbidden transactional table) and inspect the output.",
+              "Review every table name printed by Check 1 and verify none of `users`, `merchants`, `wallets`, `api_tokens`, `payment_attempts`, `payment_links`, `journal_entries`, `journal_lines`, `credential_sets`, or `audit_logs` appear.",
+              "Run the command below explicitly asking to sync `users` (a forbidden PII table) and inspect the output.",
             ],
-            "None of the sensitive PII, token, payment, or ledger tables appear in the safe allowlist, and explicitly requesting `payments` flags it as rejected/skipped rather than allowed.",
-            "pgctl sandbox sync --tables payments",
+            "None of the sensitive PII, token, payment, or ledger tables appear in the safe allowlist, and explicitly requesting `users` is rejected (`SANDBOX_SYNC_FORBIDDEN_TABLE`) rather than allowed.",
+            "pgctl sandbox sync --tables users",
           ),
           check(
             "c3",
@@ -611,7 +613,7 @@ export const ACT_17_EVOLUTION: StoryAct[] = [
               "Run the copy-pasteable command below and wait for the merge summary.",
               "Review the per-table merged row counts and updated `blueprint_revision`.",
             ],
-            "Command exits 0, merges reference rows into SANDBOX using upsert (`ON CONFLICT DO UPDATE`), increments the sandbox sync revision, and leaves the LIVE database completely untouched.",
+            "Command exits 0, merges reference rows into SANDBOX using upsert (`ON CONFLICT DO UPDATE`, never truncating), commits the revision bump and audit, and leaves the LIVE database completely untouched. If a copied table includes Live gateway rows whose provider class is forbidden in Sandbox, the provider-policy trigger refuses the merge with `PROVIDER_POLICY_VIOLATION` and the whole transaction rolls back; use `core-rs seed sandbox-providers` for emulated provider integrations.",
             "pgctl sandbox sync --execute",
           ),
           check(

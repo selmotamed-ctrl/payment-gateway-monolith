@@ -9,7 +9,13 @@ import {
     PgButton,
     PgStack,
     PgTextarea,
+    PgProviderBadge,
+    PgProviderSummaryCard,
 } from "@pg/ui";
+import {
+    gatewayProviderIdentity,
+    providerIdentityInputFrom,
+} from "@/utils/providerIdentity";
 import { PgPage as ScreenContainer } from "@pg/ui";
 import { PageHeader } from "@pg/ui";
 import { ThemedView } from "@pg/ui";
@@ -98,6 +104,11 @@ type CredentialSet = {
     status: string;
     lastVerifiedAt?: string | null;
     expiresAt?: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    provenance?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
 };
 
 type GatewayDetail = {
@@ -113,6 +124,14 @@ type GatewayDetail = {
     verificationState: string;
     riskClass: string;
     metadata?: unknown;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    provenance?: string | null;
+    provenanceDetail?: string | null;
+    credentialState?: string | null;
+    readiness?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
     createdAt: string;
     updatedAt: string;
     health?: GatewayHealth | null;
@@ -841,6 +860,11 @@ const GatewayDetailPage = dc(() => {
 
     const renderOverview = (g: GatewayDetail) => (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(360px, 100%), 1fr))", gap: "18px", alignItems: "start" }}>
+            <PgProviderSummaryCard
+                title={t("Provider identity")}
+                subtitle={t("Provider source, environment, execution plane and provenance for this gateway.")}
+                provider={gatewayProviderIdentity({ ...(g as unknown as Record<string, unknown>), name: g.name } as Record<string, unknown>)}
+            />
             <SurfaceCard title={t("Gateway profile")} subtitle={t("Identity, verification and risk posture of this payment partner.")}>
                 <DescriptionList
                     items={[
@@ -1205,6 +1229,7 @@ const GatewayDetailPage = dc(() => {
                         <thead>
                             <tr>
                                 {th(t("Environment"))}
+                                {th(t("Provider identity"))}
                                 {th(t("Owner"))}
                                 {th(t("Settlement target"))}
                                 {th(t("Status"))}
@@ -1217,6 +1242,14 @@ const GatewayDetailPage = dc(() => {
                             {(g.credentialSets ?? []).map((credential) => (
                                 <tr key={credential.id}>
                                     <td><StatusBadge status={credential.env} /></td>
+                                    <td>
+                                        <PgProviderBadge
+                                            provider={providerIdentityInputFrom(credential as unknown as Record<string, unknown>)}
+                                            showEnvironment={true}
+                                            showPlane={true}
+                                            size="sm"
+                                        />
+                                    </td>
                                     <td>{credential.ownerType}{credential.ownerMerchantId ? ` · ${credential.ownerMerchantId}` : credential.externalMerchantId ? ` · ${credential.externalMerchantId}` : ""}</td>
                                     <td>{credential.settlementTarget}</td>
                                     <td><StatusBadge status={credential.status} /></td>

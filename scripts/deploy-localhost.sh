@@ -79,6 +79,7 @@ DB_HOST="${DB_HOST:-127.0.0.1}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USER="${DB_USER:-postgres}"
 DB_NAME="${DB_NAME:-payment_gateway_monolith}"
+SANDBOX_DB_NAME="${SANDBOX_DB_NAME:-${DB_NAME}_sandbox}"
 if [[ -z "${DATABASE_URL:-}" ]]; then
   if [[ -n "${DB_PASSWORD:-}" ]]; then
     DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
@@ -88,6 +89,24 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
 fi
 export DATABASE_URL
 grep -q '^DATABASE_URL=' "$SECRETS_FILE" || printf 'DATABASE_URL=%q\n' "$DATABASE_URL" >> "$SECRETS_FILE"
+# The Sandbox execution plane is permanent; derive its database URL from the Live base URL.
+if [[ -z "${SANDBOX_DATABASE_URL:-}" ]]; then
+  if [[ -n "${DB_PASSWORD:-}" ]]; then
+    SANDBOX_DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${SANDBOX_DB_NAME}"
+  else
+    SANDBOX_DATABASE_URL="postgresql://${DB_USER}@${DB_HOST}:${DB_PORT}/${SANDBOX_DB_NAME}"
+  fi
+fi
+export SANDBOX_DATABASE_URL
+export SANDBOX_DB_NAME
+if [[ "$SANDBOX_DATABASE_URL" == *"options="* ]]; then
+  SANDBOX_MIGRATE_URL="$SANDBOX_DATABASE_URL"
+elif [[ "$SANDBOX_DATABASE_URL" == *"?"* ]]; then
+  SANDBOX_MIGRATE_URL="${SANDBOX_DATABASE_URL}&options=-c%20app.execution_plane%3DSANDBOX"
+else
+  SANDBOX_MIGRATE_URL="${SANDBOX_DATABASE_URL}?options=-c%20app.execution_plane%3DSANDBOX"
+fi
+export SANDBOX_MIGRATE_URL
 
 step "Building Rust workspace binaries"
 if [[ "$FAST" = "1" ]]; then
@@ -107,13 +126,25 @@ fi
 CORE_BIN="$BIN_DIR/core-rs"
 PGCTL_BIN="$BIN_DIR/pgctl"
 
-step "Preparing dev mTLS certificates & database"
+step "Preparing dev mTLS certificates & databases"
 [[ -f "$CERTS/core-back.crt" ]] || "$PGCTL_BIN" pki dev --dir "$CERTS"
+# The Sandbox database is mandatory. Create it when missing (psql/createdb on PATH).
+if command -v psql >/dev/null 2>&1; then
+  PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+    -tAc "SELECT 1 FROM pg_database WHERE datname = '$SANDBOX_DB_NAME'" | grep -q 1 \
+    || PGPASSWORD="${DB_PASSWORD:-}" psql --host="$DB_HOST" --port="$DB_PORT" --username="$DB_USER" --dbname=postgres \
+      -c "CREATE DATABASE \"$SANDBOX_DB_NAME\"" >/dev/null
+fi
 "$CORE_BIN" migrate deploy
+DATABASE_URL="$SANDBOX_MIGRATE_URL" "$CORE_BIN" migrate deploy
 if [[ "$RESEED" = "1" || ! -f "$SEED_MARKER" ]]; then
   KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
+  MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
   DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
-  KMS_MASTER_KEY="$KMS_MASTER_KEY" FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:4104" FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" "$CORE_BIN" seed fake-rails
+  MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" EXECUTION_PLANE=SANDBOX \
+    KMS_MASTER_KEY="$KMS_MASTER_KEY" FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
+    FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:4104" FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" \
+    "$CORE_BIN" seed sandbox-providers
   touch "$SEED_MARKER"
 else
   echo "seed marker present ($SEED_MARKER); pass --reseed to reseed"

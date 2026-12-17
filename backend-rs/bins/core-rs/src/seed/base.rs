@@ -119,7 +119,10 @@ impl Default for SeedOptions {
     fn default() -> Self {
         Self {
             plaintext: false,
-            blueprints: true,
+            // Base seeding is safe for Live and Sandbox: it seeds reference/template data only.
+            // Provider integrations are provisioned explicitly (`seed sandbox-providers` on the
+            // Sandbox DB or the normal admin integration flow), never as a side effect of base.
+            blueprints: false,
             guides: true,
             chrome: true,
             reconcile_chrome: true,

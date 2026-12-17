@@ -38,7 +38,13 @@ pub fn is_sensitive_header(name: &str) -> bool {
             | "x-fake-rails-control-signature"
             | "x-fake-rails-seeder-signature"
             | "x-hosted-action-token"
-    ) || lower.contains("api-key")
+            | "x-api-secret"
+            | "x-provider-api-secret"
+            | "x-fake-rails-api-secret"
+            | "x-provider-api-key"
+            | "x-fake-rails-api-key"
+    ) || lower.contains("secret")
+        || lower.contains("api-key")
         || lower.contains("apikey")
         || lower.contains("cookie")
         || lower.contains("authorization")
@@ -92,13 +98,134 @@ pub fn redact_headers_json(raw: &str) -> Option<String> {
     serde_json::to_string(&Value::Object(redacted)).ok()
 }
 
-/// Redacts the stored header JSON field of one step-event row (used by the read path).
+/// Whether a body field name carries a payment credential, OTP, PIN, PAN or secret.
+#[must_use]
+pub fn is_sensitive_field(name: &str) -> bool {
+    let compact: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if compact.is_empty() {
+        return false;
+    }
+    matches!(
+        compact.as_str(),
+        "otp"
+            | "pin"
+            | "pan"
+            | "cvv"
+            | "cvc"
+            | "secret"
+            | "password"
+            | "passcode"
+            | "token"
+            | "accesstoken"
+            | "refreshtoken"
+            | "idtoken"
+            | "sessiontoken"
+            | "apikey"
+            | "authorization"
+            | "cookie"
+            | "setcookie"
+            | "card"
+            | "cardnumber"
+            | "cardno"
+            | "cardnum"
+            | "cardholder"
+            | "secretpin"
+            | "securitycode"
+    ) || compact.ends_with("otp")
+        || compact.starts_with("otp")
+        || compact.ends_with("pin")
+        || compact.starts_with("pin")
+        || compact.ends_with("pan")
+        || compact.starts_with("pan")
+        || compact.ends_with("cvv")
+        || compact.ends_with("cvc")
+        || compact.contains("secret")
+        || compact.contains("password")
+        || compact.contains("passcode")
+        || compact.contains("token")
+        || compact.contains("apikey")
+        || compact.contains("cardnumber")
+        || compact.contains("cardno")
+        || compact.contains("cvv")
+        || compact.contains("cvc")
+        || compact.contains("authorization")
+}
+
+fn redact_json_in_place(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if is_sensitive_field(key) {
+                    *entry = Value::String(REDACTED.to_owned());
+                } else {
+                    redact_json_in_place(entry);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_in_place(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Field-aware redaction of a raw request/response body before it is stored or displayed.
+///
+/// JSON bodies are parsed and every credential-bearing field (`otp`, `pin`, `pan`,
+/// `card_number`, `cvv`, tokens, secrets, passwords, cookies, authorization values) is replaced
+/// recursively, including nested objects (for example `transAmount`, `payment`, `headers`).
+/// `application/x-www-form-urlencoded` bodies are redacted key by key. Unparseable bodies are
+/// returned unchanged so request evidence for non-credential payloads is preserved.
+#[must_use]
+pub fn redact_body(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return raw.to_owned();
+    }
+    if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
+        redact_json_in_place(&mut parsed);
+        return parsed.to_string();
+    }
+    // Form-encoded or `key=value&...` payloads.
+    if raw.contains('=') && !raw.contains('\n') {
+        let mut changed = false;
+        let pairs: Vec<String> = raw
+            .split('&')
+            .map(|pair| {
+                if let Some((key, value)) = pair.split_once('=') {
+                    let key_decoded = crate::rails::percent_decode(key);
+                    if is_sensitive_field(&key_decoded) && !value.is_empty() {
+                        changed = true;
+                        return format!("{key}={REDACTED}");
+                    }
+                }
+                pair.to_owned()
+            })
+            .collect();
+        if changed {
+            return pairs.join("&");
+        }
+    }
+    raw.to_owned()
+}
+
+/// Redacts the stored header/body JSON fields of one step-event row (used by the read path).
 pub fn redact_step_event(value: &mut Value) {
-    let Some(Value::String(raw)) = value.get_mut("request_headers_json") else {
-        return;
-    };
-    if let Some(redacted) = redact_headers_json(raw) {
-        *raw = redacted;
+    if let Some(Value::String(raw)) = value.get_mut("request_headers_json") {
+        if let Some(redacted) = redact_headers_json(raw) {
+            *raw = redacted;
+        }
+    }
+    for field in ["request_body_raw", "response_body_raw"] {
+        if let Some(Value::String(raw)) = value.get_mut(field) {
+            *raw = redact_body(raw);
+        }
     }
 }
 
@@ -152,6 +279,47 @@ mod tests {
     }
 
     #[test]
+    fn body_fields_are_redacted_recursively_for_json_and_forms() {
+        let raw = r#"{
+            "reference":"ORDER-1","amount":"10.00",
+            "otp":"123456","pin":"9999","pan":"6280000100000017",
+            "card_number":"5123450000000008","cvv":"123",
+            "customer":{"mobile_number":"0910000001","password":"pw-secret","access_token":"tok-abc"},
+            "payment":{"status":"PENDING","accept":"ok"},
+            "nested":[{"expected_otp":"777777","api_key":"key-123"}]
+        }"#;
+        let redacted = redact_body(raw);
+        for secret in [
+            "123456",
+            "9999",
+            "6280000100000017",
+            "5123450000000008",
+            "\"123\"",
+            "pw-secret",
+            "tok-abc",
+            "777777",
+            "key-123",
+        ] {
+            assert!(!redacted.contains(secret), "leaked {secret}: {redacted}");
+        }
+        let parsed: Value = serde_json::from_str(&redacted).expect("json");
+        assert_eq!(parsed["reference"], "ORDER-1");
+        assert_eq!(parsed["amount"], "10.00");
+        assert_eq!(parsed["otp"], REDACTED);
+        assert_eq!(parsed["customer"]["mobile_number"], "0910000001");
+        assert_eq!(parsed["customer"]["access_token"], REDACTED);
+        assert_eq!(parsed["payment"]["status"], "PENDING");
+        assert_eq!(parsed["nested"][0]["expected_otp"], REDACTED);
+        // Shipping is not a PIN field.
+        assert!(!is_sensitive_field("shipping_address"));
+        assert_eq!(
+            redact_body("otp=1234&amount=10.00&pin=9999"),
+            format!("otp={REDACTED}&amount=10.00&pin={REDACTED}")
+        );
+        assert_eq!(redact_body("plain-body"), "plain-body");
+    }
+
+    #[test]
     fn stored_step_event_rows_are_redacted_on_read() {
         let mut row = serde_json::json!({
             "id": "event",
@@ -163,6 +331,19 @@ mod tests {
         assert!(!raw.contains("Bearer x"), "{raw}");
         assert!(raw.contains("[REDACTED]"), "{raw}");
         assert!(raw.contains("application/json"), "{raw}");
+        let mut body_row = serde_json::json!({
+            "id": "event",
+            "request_body_raw": r#"{"reference":"R1","otp":"123456","pan":"6280000100000017"}"#,
+            "response_body_raw": r#"{"status":"AWAITING_CUSTOMER","expected_otp":"123456"}"#,
+        });
+        redact_step_event(&mut body_row);
+        let bodies = format!(
+            "{} {}",
+            body_row["request_body_raw"], body_row["response_body_raw"]
+        );
+        assert!(!bodies.contains("123456"), "{bodies}");
+        assert!(!bodies.contains("6280000100000017"), "{bodies}");
+        assert!(bodies.contains("R1"), "{bodies}");
         // A row without the field, or a non-string field, is left alone.
         let mut untouched = serde_json::json!({"id": "event"});
         redact_step_event(&mut untouched);

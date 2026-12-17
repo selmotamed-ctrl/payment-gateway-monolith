@@ -1,21 +1,20 @@
 import { dc } from "@/utils/dc";
 import { computed } from "vue";
-import {PgAlert} from "@pg/ui";
-import {TableRowActions} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
+import { PgAlert, PgCard, PgStatusBadge, TableRowActions, useLocale } from "@pg/ui";
 import { postHostedAction } from "@/utils/api";
 import { resolveCheckoutOrigin } from "@/utils/security";
 
 const WidgetFramePage = dc(() => {
+  const { t } = useLocale();
   const params = new URLSearchParams(window.location.search);
   const reference =
-    params.get("MerchantReference")
-    ?? params.get("merchantReference")
-    ?? params.get("merchant_reference")
-    ?? params.get("reference")
-    ?? params.get("our_reference")
-    ?? params.get("merchantTransInfo")
-    ?? "";
+    params.get("MerchantReference") ??
+    params.get("merchantReference") ??
+    params.get("merchant_reference") ??
+    params.get("reference") ??
+    params.get("our_reference") ??
+    params.get("merchantTransInfo") ??
+    "";
   const amount = params.get("AmountTrxn") ?? params.get("amount") ?? "0.00";
   const rail = params.get("rail") ?? "moamalat";
 
@@ -37,7 +36,7 @@ const WidgetFramePage = dc(() => {
       try {
         await postHostedAction(reference, "APPROVE");
       } catch {
-        // The widget still reports completion so the T-06 spoof test is possible.
+        // The widget still reports completion so the spoof test is possible.
       }
     }
     // The checkout edge rejects monetary fields anywhere in a client-event payload
@@ -58,36 +57,42 @@ const WidgetFramePage = dc(() => {
 
   const cancel = () => post("fake-rails:cancel", { reference, status: "CANCELLED" });
 
-  const badge = computed(() => (rail === "mpgs" ? "MPGS 3-D Secure" : "Moamalat Lightbox"));
+  const badge = computed(() => (rail === "mpgs" ? t("MPGS 3-D Secure") : t("Moamalat Lightbox")));
 
   return () => (
-    <div style={{ padding: "18px", fontFamily: "system-ui, sans-serif", color: "var(--pg-ink-primary)" }}>
-      <div class="d-flex align-center mb-3 ga-2">
-        <strong>{badge.value}</strong>
-        <StatusBadge status={rail} label={rail} toneOverride="neutral" showDot={false} />
-      </div>
-      <div class="d-flex justify-space-between mb-1">
-        <span>Reference</span><span class="pg-mono">{reference || "-"}</span>
-      </div>
-      <div class="d-flex justify-space-between mb-4">
-        <span>Amount</span><strong class="pg-money pg-tabular">{amount}</strong>
-      </div>
-      <PgAlert tone="info" density="compact" class="mb-3">
-        Sandbox card: 4111 1111 1111 1111 · any future expiry · CVV 123
-      </PgAlert>
-      <div class="d-flex justify-end">
-        <TableRowActions
-          primaryAction={{
-            label: "Complete card payment",
-            icon: "mdi-credit-card-check-outline",
-            onClick: () => complete(true),
-          }}
-          items={[
-            { key: "spoof", label: "Spoof browser callback without server payment", icon: "mdi-call-split", onClick: () => complete(false) },
-            { key: "decline", label: "Trigger card decline", icon: "mdi-credit-card-off-outline", danger: true, dividerBefore: true, onClick: decline },
-            { key: "cancel", label: "Cancel", icon: "mdi-close", onClick: cancel },
-          ]}
-        />
+    <div class="pg-hosted">
+      <div class="pg-hosted__card">
+        <PgCard>
+          <div class="d-flex align-center mb-3 ga-2 flex-wrap">
+            <strong>{badge.value}</strong>
+            <PgStatusBadge status={rail} label={rail} toneOverride="neutral" showDot={false} />
+          </div>
+          <div class="d-flex justify-space-between mb-1">
+            <span>{t("Reference")}</span>
+            <span class="pg-mono">{reference || "-"}</span>
+          </div>
+          <div class="d-flex justify-space-between mb-4">
+            <span>{t("Amount")}</span>
+            <strong class="pg-money pg-tabular">{amount}</strong>
+          </div>
+          <PgAlert tone="info" density="compact" class="mb-3">
+            {t("Sandbox card: 4111 1111 1111 1111 · any future expiry · CVV 123")}
+          </PgAlert>
+          <div class="d-flex justify-end">
+            <TableRowActions
+              primaryAction={{
+                label: t("Complete card payment"),
+                icon: "mdi-credit-card-check-outline",
+                onClick: () => complete(true),
+              }}
+              items={[
+                { key: "spoof", label: t("Spoof browser callback without server payment"), icon: "mdi-call-split", onClick: () => complete(false) },
+                { key: "decline", label: t("Trigger card decline"), icon: "mdi-credit-card-off-outline", danger: true, dividerBefore: true, onClick: decline },
+                { key: "cancel", label: t("Cancel"), icon: "mdi-close", onClick: cancel },
+              ]}
+            />
+          </div>
+        </PgCard>
       </div>
     </div>
   );

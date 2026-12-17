@@ -501,7 +501,7 @@ pub fn lab_pgctl_config(doc: &LabDocument, topology: &DerivedTopology) -> PgctlC
         })
         .unwrap_or_default();
     config.services.core.storage_shard_count = topology.shard_count;
-    config.services.core.is_test_server = true;
+    config.deployment.testing_server = true;
     config
 }
 

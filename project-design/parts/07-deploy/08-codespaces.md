@@ -3,8 +3,8 @@ id: deploy.codespaces
 title: GitHub Codespaces and One-Command Local Launcher
 status: partial
 confidence: high
-last_verified: 2026-12-05
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - .devcontainer/devcontainer.json
   - .devcontainer/docker-compose.yml
@@ -31,6 +31,7 @@ tests:
   - .github/workflows/ci.yml
   - tests/unit/codespaces-workflow.test.ts
 gaps:
+  - Both launchers now create/migrate the Sandbox database, seed `seed base` on both planes and run `seed sandbox-providers` against the Sandbox database only; the previously documented `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE` and `x-pg-environment` shortcuts are removed.
   - "The dev container (image build, compose services, port forwarding) is statically validated in CI; it has not been exercised inside a real GitHub Codespace by the authors of this part (TRACKER GAP-079)."
   - "Only the OTP-pull rails (Edfali, Sadad) were verified end to end through the launcher; the other seeded rails may still have contract drift (TRACKER GAP-080)."
   - "The launcher supervises plain child processes through `pgctl local up`; it is not a production process manager and does not restart a crashed service."
@@ -91,7 +92,7 @@ Start sequence:
 3. PostgreSQL 18 readiness gate;
 4. `pgctl pki dev --dir .local/certs` when the core leaf is missing;
 5. `core-rs migrate deploy` on the Live and Sandbox databases (the Sandbox URL carries the plane option);
-6. guarded `MTLS_REQUIRED=false core-rs seed base` on both databases, `MTLS_REQUIRED=false core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `MTLS_REQUIRED=false core-rs seed fake-rails`; the one-shot CLIs must not require the service mTLS listener variables; the generated `KMS_KEYS_JSON` ring carries the `credential-set` key the base seeder encrypts with;
+6. guarded `MTLS_REQUIRED=false core-rs seed base` on both databases, `MTLS_REQUIRED=false core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), and `MTLS_REQUIRED=false DATABASE_URL=$SANDBOX_DATABASE_URL EXECUTION_PLANE=SANDBOX core-rs seed sandbox-providers` against the Sandbox database; the one-shot CLIs must not require the service mTLS listener variables; the generated `KMS_KEYS_JSON` ring carries the `credential-set` key the base seeder encrypts with;
 7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
 8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`; with `--detach` the supervisor runs in the background (log `.local/codespaces/logs/pgctl-local-up.log`) and the launcher returns once core answers its mTLS health endpoint.
 
@@ -118,12 +119,12 @@ The launcher delegates supervision to `pgctl local up` (`commands_local.rs`):
 
 Fake Rails defaults an unlabelled transaction to `env: "SANDBOX"`, and the engine's trusted-success check requires the response environment to equal the attempt's. The core sends `x-pg-environment` (the attempt's `LIVE`/`SANDBOX`) on every Fake-Rails-targeted request, and the emulator echoes it in success and inquiry bodies, so a Live attempt in the local stack can settle too.
 
-The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLANE=SANDBOX`, port 4005) on `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise the plane stamp says LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true` (a development-only flag) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: a `merchant-demo` run has no vault, and when `full` starts one, a plane-local sweep must never touch a vault another plane may use. The demo normally exercises the Sandbox plane (`sbx_*` links).
+The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLANE=SANDBOX`, port 4005) on `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise the plane stamp says LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with the removed development-only plane escape (the fence is now unconditional; the local Live core receives no Fake Rails environment, and emulated providers live in Sandbox) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: a `merchant-demo` run has no vault, and when `full` starts one, a plane-local sweep must never touch a vault another plane may use. The demo normally exercises the Sandbox plane (`sbx_*` links).
 
 ### 3.5 Fake Rails wiring
 
-- Core reaches the emulator at `http://127.0.0.1:4104` (seeded gateway base URL); the payer's browser uses the forwarded Fake Rails *portal* origin (`FAKE_RAILS_BROWSER_BASE_URL`), because hosted redirect pages live in the portal.
-- `core-rs seed fake-rails` creates the demo credential manifest on empty credential sets (API key, token, username/password, secret, client id/secret plus crypto profile refs); values derive from the seeder token. The emulator does not check key values; mutual-TLS gateways stay empty.
+- The Sandbox core reaches the emulator at `http://127.0.0.1:4104` (seeded Sandbox gateway base URL); the payer's browser uses the forwarded Fake Rails *portal* origin (`FAKE_RAILS_BROWSER_BASE_URL`), because hosted redirect pages live in the portal.
+- `core-rs seed sandbox-providers` (alias `seed fake-rails`) creates the Sandbox provider blueprints and demo credential manifest on the Sandbox database only; values derive from the seeder token. The emulator now supports provider authentication when required; mutual-TLS gateway demo credential sets stay empty. Both launchers now target the Sandbox database for this step.
 - `FAKE_RAILS_CONTROL_TOKEN` is generated and shared by the Sandbox core and `fake-rails-rs` (the control plane requires it in production mode).
 
 ## 4. Contracts and invariants
@@ -149,7 +150,7 @@ The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLA
 | `PGCTL_SECRETS_FILE` | `pgctl local up` | Resolves `secret:<name>`; set to the launcher's `secrets.env`. |
 | `PGCTL_LOCAL_BIN_DIR`, `PGCTL_LOCAL_STATE_DIR`, `PGCTL_LOCAL_READY_TIMEOUT_MS`, `PGCTL_LOCAL_STOP_TIMEOUT_MS` | `pgctl local` | Binary/state roots and timeouts. |
 | `REDIS_URL` | core | Optional cache/velocity store (compose sets `redis://redis:6379`). |
-| `FAKE_RAILS_BROWSER_BASE_URL` | `core-rs seed fake-rails` | Browser-reachable origin for SDK script URLs. |
+| `FAKE_RAILS_BROWSER_BASE_URL` | `core-rs seed sandbox-providers` | Browser-reachable origin for SDK script URLs. |
 | `DEV_MERCHANT_UNSCOPED` | `core-rs admin dev-users` | `true` leaves the dev merchant unrestricted (all applications). |
 
 Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 Fake Rails portal, 4102 merchant API (`pg_live_`/`pg_test_` tokens), 5101 admin portal (`full` only). Port visibility is set from the Ports tab, not `devcontainer.json`.
@@ -232,3 +233,5 @@ CI parses the devcontainer/compose files, boots the `core` profile detached, pro
 - 2026-11-26: initial canonical part (Bun/PM2 launcher).
 - 2026-12-02: rewritten for the Rust stack (`core-rs`, `pgctl pki dev`, `pgctl local up`); the launcher no longer starts Bun backends with `bun run`.
 - 2026-12-05: added `--detach` and fixed the CI `codespaces` job. `pgctl local up` supervises in the foreground, so the job's bare `start core` blocked until the 30-minute job timeout and the mTLS/idempotence steps never ran. `--detach` starts the supervisor with `nohup`, waits for core's mTLS health endpoint, and `stop` terminates the supervisor before `pgctl local down`; the CI job now proves mTLS in both directions and checks the base seed marker before and after the second start.
+
+- 2026-12-17 — Documentation updated for mandatory Fake Rails/Sandbox and provider policy; local launcher seeding/plane wiring identified as needing an update.

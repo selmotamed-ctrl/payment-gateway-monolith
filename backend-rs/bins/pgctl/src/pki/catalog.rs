@@ -303,28 +303,36 @@ pub const STATIC_CLIENTS: &[(&str, &str, CertKind, &[&str])] = &[
 ];
 
 /// IP and DNS identities of a host role.
+fn add_host_identities(
+    host: &pg_deploy_config::Host,
+    ips: &mut Vec<String>,
+    dns: &mut Vec<String>,
+) {
+    let peer = host.peer_address();
+    match peer.parse::<IpAddr>() {
+        Ok(_) => ips.push(peer.to_owned()),
+        Err(_) => dns.push(peer.to_owned()),
+    }
+    // The node name is stable and resolvable on managed LANs; `verify-full` may use it. A name
+    // that is itself an IP literal must stay an IP SAN, or the certificate encodes it as an IP
+    // while the catalogue expects a DNS entry.
+    match host.name.parse::<IpAddr>() {
+        Ok(_) => ips.push(host.name.clone()),
+        Err(_) => dns.push(host.name.clone()),
+    }
+    if !host.public_ip.trim().is_empty() {
+        match host.public_ip.parse::<IpAddr>() {
+            Ok(_) => ips.push(host.public_ip.clone()),
+            Err(_) => dns.push(host.public_ip.clone()),
+        }
+    }
+}
+
 fn host_identities(config: &PgctlConfig, role: Role) -> (Vec<String>, Vec<String>) {
     let mut ips = Vec::new();
     let mut dns = Vec::new();
     for host in config.hosts.iter().filter(|host| host.has_role(role)) {
-        let peer = host.peer_address();
-        match peer.parse::<IpAddr>() {
-            Ok(_) => ips.push(peer.to_owned()),
-            Err(_) => dns.push(peer.to_owned()),
-        }
-        // The node name is stable and resolvable on managed LANs; `verify-full` may use it. A name
-        // that is itself an IP literal must stay an IP SAN, or the certificate encodes it as an IP
-        // while the catalogue expects a DNS entry.
-        match host.name.parse::<IpAddr>() {
-            Ok(_) => ips.push(host.name.clone()),
-            Err(_) => dns.push(host.name.clone()),
-        }
-        if !host.public_ip.trim().is_empty() {
-            match host.public_ip.parse::<IpAddr>() {
-                Ok(_) => ips.push(host.public_ip.clone()),
-                Err(_) => dns.push(host.public_ip.clone()),
-            }
-        }
+        add_host_identities(host, &mut ips, &mut dns);
     }
     (ips, dns)
 }
@@ -404,21 +412,18 @@ pub fn db_client_roles(config: &PgctlConfig) -> Vec<String> {
 pub fn topology_specs(config: &PgctlConfig, leaf_days: u16) -> Vec<CertificateSpec> {
     let mut specs: Vec<CertificateSpec> = Vec::new();
 
-    // Core server: every core private IP plus the sandbox host the edges reach.
-    let (mut core_ips, mut core_dns) = host_identities(config, Role::Core);
+    // Core server: every core private IP plus the resolved Sandbox core host the edges reach
+    // (including a dedicated Sandbox host that carries no `core` role).
+    let mut core_ips = Vec::new();
+    let mut core_dns = Vec::new();
+    for host in config.core_plane_hosts() {
+        add_host_identities(host, &mut core_ips, &mut core_dns);
+    }
     if core_ips.is_empty() && core_dns.is_empty() {
         if let Some(fallback) = fallback_identity(config) {
             match fallback.parse::<IpAddr>() {
                 Ok(_) => core_ips.push(fallback),
                 Err(_) => core_dns.push(fallback),
-            }
-        }
-    }
-    if config.sandbox.enabled {
-        if let Some(host) = config.sandbox.host.as_deref() {
-            match host.trim().parse::<IpAddr>() {
-                Ok(_) => core_ips.push(host.trim().to_owned()),
-                Err(_) => core_dns.push(host.trim().to_owned()),
             }
         }
     }
@@ -437,12 +442,21 @@ pub fn topology_specs(config: &PgctlConfig, leaf_days: u16) -> Vec<CertificateSp
     core.dns_sans = core_dns;
     push_spec(&mut specs, core);
 
-    // Fake Rails: its Nginx vhost is a TLS server for the tester portal.
+    // Fake Rails: its Nginx vhost is a TLS server for the tester portal. Multi-replica
+    // deployments cover every Fake Rails host; a document with no Fake Rails role falls back to
+    // the host where the planner places the mandatory service (the first core host).
     let mut fake_ips = vec!["127.0.0.1".to_owned(), "::1".to_owned()];
     let mut fake_dns = vec!["localhost".to_owned()];
-    let (role_ips, role_dns) = host_identities(config, Role::FakeRails);
-    fake_ips.extend(role_ips);
-    fake_dns.extend(role_dns);
+    let fake_hosts = config.hosts_with_role(Role::FakeRails);
+    if fake_hosts.is_empty() {
+        if let Some(host) = config.first_core_host().or_else(|| config.hosts.first()) {
+            add_host_identities(host, &mut fake_ips, &mut fake_dns);
+        }
+    } else {
+        for host in fake_hosts {
+            add_host_identities(host, &mut fake_ips, &mut fake_dns);
+        }
+    }
     let fake_cn = config
         .services
         .fake_rails
@@ -904,6 +918,45 @@ mod tests {
         assert!(specs
             .iter()
             .all(|spec| !spec.san_values().is_empty() || spec.kind == CertKind::Client));
+    }
+
+    #[test]
+    fn a_dedicated_sandbox_host_and_multi_replica_fake_rails_are_covered() {
+        let mut sandbox_host = host("sbx-1", "10.0.0.70", &[Role::Admin]);
+        sandbox_host.roles.clear(); // dedicated Sandbox host carries no core role
+        let mut config = config_with(vec![
+            host("core-1", "10.0.0.11", &[Role::Core]),
+            sandbox_host,
+            host("rails-1", "10.0.0.61", &[Role::FakeRails]),
+            host("rails-2", "10.0.0.62", &[Role::FakeRails]),
+        ]);
+        config.sandbox.host = Some("sbx-1".to_owned());
+        let specs = topology_specs(&config, 90);
+        let core = specs
+            .iter()
+            .find(|spec| spec.name == "core-back")
+            .expect("core-back");
+        assert!(core.ip_sans.contains(&"10.0.0.11".to_owned()));
+        assert!(
+            core.ip_sans.contains(&"10.0.0.70".to_owned()),
+            "the dedicated Sandbox host private IP must be in the core server SAN: {core:?}"
+        );
+        assert!(core.dns_sans.contains(&"sbx-1".to_owned()));
+        let fake = specs
+            .iter()
+            .find(|spec| spec.name == "fake-rails")
+            .expect("fake-rails");
+        assert!(fake.ip_sans.contains(&"10.0.0.61".to_owned()));
+        assert!(fake.ip_sans.contains(&"10.0.0.62".to_owned()));
+        assert!(fake.dns_sans.contains(&"rails-1".to_owned()));
+        assert!(fake.dns_sans.contains(&"rails-2".to_owned()));
+        // The internal-control client leaf remains part of the catalogue for the Sandbox core.
+        let client = specs
+            .iter()
+            .find(|spec| spec.name == "fake-rails-client")
+            .expect("fake-rails-client");
+        assert_eq!(client.cn, "fake-rails-client");
+        assert_eq!(client.kind, CertKind::Client);
     }
 
     #[test]

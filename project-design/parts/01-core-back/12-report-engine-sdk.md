@@ -154,9 +154,9 @@ The staff catalog is the generated snapshot `routes/admin_report_engine/admin_re
 | GET | `/studio/usage` | Codes, runs, DB time, hourly limits and suspension. |
 | POST | `/studio/templates/:code/clone` | Clone a platform template into the merchant registry. |
 
-## 6. Schema (current version 48)
+## 6. Schema (current version 51)
 
-The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and remain inside the current schema 48. They are:
+The report engine tables were introduced by migrations 26, 27, 33, 34 and 35 and remain inside the current schema 51. They are:
 
 - enums `ReportSpecStatus`, `ReportChromeType`, `ReportAudienceScope`, `ReportAuthorityMode`;
 - `report_asset_bundles` (bundle SHA-256, storage object, total bytes, file count, manifest, uploader);

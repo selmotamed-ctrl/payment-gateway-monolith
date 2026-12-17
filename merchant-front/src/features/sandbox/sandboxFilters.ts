@@ -35,6 +35,24 @@ export const linkFilters = (applications: Array<{ id: string; name: string }> = 
 export const paymentFilters = (applications: Array<{ id: string; name: string }> = []): TableFilter[] => [
     { key: "status", label: "Status", type: "data-autocomplete", options: options(PAYMENT_STATUS), multiple: true },
     ...(applications.length > 0 ? [{ key: "applicationId", label: "Application", type: "data-autocomplete" as const, options: applications.map((application) => ({ title: application.name, value: application.id })) }] : []),
+    {
+        key: "providerSource",
+        label: "Provider source",
+        type: "data-autocomplete",
+        options: [
+            { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+            { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+        ],
+    },
+    {
+        key: "providerEnvironment",
+        label: "Provider environment",
+        type: "data-autocomplete",
+        options: [
+            { title: "Emulator", value: "EMULATOR", tone: "warning" },
+            { title: "Provider test API", value: "SANDBOX", tone: "info" },
+        ],
+    },
     { key: "amount", label: "Amount", type: "number-range" },
     { key: "created", label: "Created", type: "date", queryFrom: "from", queryTo: "to" },
 ];
@@ -42,6 +60,24 @@ export const paymentFilters = (applications: Array<{ id: string; name: string }>
 export const accountFilters = (): TableFilter[] => [
     { key: "railCode", label: "Rail", type: "text", placeholder: "e.g. sadad" },
     { key: "gatewayCode", label: "Gateway", type: "text", placeholder: "e.g. fake-rails" },
+    {
+        key: "providerSource",
+        label: "Provider source",
+        type: "data-autocomplete",
+        options: [
+            { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+            { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+        ],
+    },
+    {
+        key: "providerEnvironment",
+        label: "Provider environment",
+        type: "data-autocomplete",
+        options: [
+            { title: "Emulator", value: "EMULATOR", tone: "warning" },
+            { title: "Provider test API", value: "SANDBOX", tone: "info" },
+        ],
+    },
     { key: "scope", label: "Scope", type: "data-autocomplete", options: options(ACCOUNT_SCOPE) },
     { key: "status", label: "Status", type: "data-autocomplete", options: options(ACCOUNT_STATUS) },
     { key: "instrumentType", label: "Type", type: "data-autocomplete", options: options(ACCOUNT_TYPE) },

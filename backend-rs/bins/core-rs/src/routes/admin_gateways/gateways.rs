@@ -39,6 +39,12 @@ const GATEWAY_LIST_COLUMNS: &[&str] = &[
     "g.verification_state::text AS verification_state",
     "g.risk_class::text AS risk_class",
     "g.metadata",
+    "g.provider_family",
+    "g.provider_source::text AS provider_source",
+    "g.provider_environment::text AS provider_environment",
+    "g.provenance",
+    "g.contract_version",
+    "g.contract_hash",
     "g.health_state::text AS health_state",
     "g.health_computed_state::text AS health_computed_state",
     "g.health_computed_reason",
@@ -76,6 +82,18 @@ fn gateway_columns() -> ColumnMap {
         )
         .with("riskClass", "g.risk_class::text", ColumnKind::Text)
         .with("country", "g.country::text", ColumnKind::Text)
+        .with("providerFamily", "g.provider_family", ColumnKind::Text)
+        .with(
+            "providerSource",
+            "g.provider_source::text",
+            ColumnKind::Text,
+        )
+        .with(
+            "providerEnvironment",
+            "g.provider_environment::text",
+            ColumnKind::Text,
+        )
+        .with("provenance", "g.provenance", ColumnKind::Text)
         .with("activeVersionId", "g.active_version_id", ColumnKind::Uuid)
         .with("createdAt", "g.created_at", ColumnKind::Timestamp)
         .with("updatedAt", "g.updated_at", ColumnKind::Timestamp)
@@ -89,6 +107,10 @@ fn gateway_spec() -> ListSpec {
         .with_equals("verificationState", "verificationState")
         .with_equals("riskClass", "riskClass")
         .with_equals("country", "country")
+        .with_equals("providerFamily", "providerFamily")
+        .with_equals("providerSource", "providerSource")
+        .with_equals("providerEnvironment", "providerEnvironment")
+        .with_equals("provenance", "provenance")
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_sortable("code", "code")
         .with_sortable("name", "name")
@@ -138,6 +160,30 @@ pub(super) fn gateway_scalars(row: &sqlx::postgres::PgRow) -> Result<Map<String,
     map.insert(
         "metadata".to_owned(),
         col_opt_json(row, "metadata")?.unwrap_or(Value::Null),
+    );
+    map.insert(
+        "providerFamily".to_owned(),
+        Value::String(col_text(row, "provider_family")?),
+    );
+    map.insert(
+        "providerSource".to_owned(),
+        Value::String(col_text(row, "provider_source")?),
+    );
+    map.insert(
+        "providerEnvironment".to_owned(),
+        Value::String(col_text(row, "provider_environment")?),
+    );
+    map.insert(
+        "provenance".to_owned(),
+        Value::String(col_text(row, "provenance")?),
+    );
+    map.insert(
+        "contractVersion".to_owned(),
+        col_opt_text(row, "contract_version")?.map_or(Value::Null, Value::String),
+    );
+    map.insert(
+        "contractHash".to_owned(),
+        col_opt_text(row, "contract_hash")?.map_or(Value::Null, Value::String),
     );
     map.insert(
         "health".to_owned(),
@@ -452,7 +498,9 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         "SELECT id, created_at, updated_at, code, name, operator, country::text AS country,
                 aliases, kind::text AS kind, status::text AS status, active_version_id,
                 verification_state::text AS verification_state, risk_class::text AS risk_class,
-                metadata,
+                metadata, provider_family, provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment, provenance,
+                contract_version, contract_hash,
                 health_state::text AS health_state,
                 health_computed_state::text AS health_computed_state,
                 health_computed_reason, health_computed_at,
@@ -486,7 +534,9 @@ async fn gateway_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     let credential_rows = sqlx::query(
         "SELECT c.id, c.env::text AS env, c.owner_type::text AS owner_type,
                 c.owner_merchant_id, c.external_merchant_id, c.settlement_target::text AS settlement_target,
-                c.status::text AS status, c.last_verified_at, c.expires_at, g.code AS gateway_code
+                c.status::text AS status, c.last_verified_at, c.expires_at, g.code AS gateway_code,
+                g.provider_source::text AS provider_source,
+                g.provider_environment::text AS provider_environment
            FROM credential_sets c
            JOIN gateways g ON g.id = c.gateway_id
           WHERE c.gateway_id = $1
@@ -734,6 +784,8 @@ async fn gateway_wire_logs(state: &AppState, request: &HttpRequest) -> Result<Va
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
     let rows = sqlx::query(
         "SELECT id, attempt_id, gateway_id, route_id, phase, method, url,
+                provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment,
                 request_headers_json, request_body_redacted, response_status,
                 response_headers_json, response_body_redacted, latency_ms, error_code,
                 created_at
@@ -777,6 +829,14 @@ async fn gateway_wire_logs(state: &AppState, request: &HttpRequest) -> Result<Va
             ("phase", Value::String(col_text(row, "phase")?)),
             ("method", Value::String(col_text(row, "method")?)),
             ("url", Value::String(col_text(row, "url")?)),
+            (
+                "providerSource",
+                col_opt_text(row, "provider_source")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "providerEnvironment",
+                col_opt_text(row, "provider_environment")?.map_or(Value::Null, Value::String),
+            ),
             (
                 "requestHeadersJson",
                 row.get::<Value, _>("request_headers_json"),

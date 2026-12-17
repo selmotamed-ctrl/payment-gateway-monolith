@@ -3,8 +3,8 @@ id: checkout-ui.flow
 title: Checkout Payer Flow
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - checkout-front/src/router/index.ts
   - checkout-front/src/layouts/checkout.tsx
@@ -17,6 +17,10 @@ code:
   - checkout-front/src/components/renderers/**
   - checkout-front/src/components/help/**
   - checkout-front/src/features/sandbox/SandboxCheckoutInspector.tsx
+  - checkout-front/src/utils/sandboxCapability.ts
+  - checkout-front/index.html
+  - checkout-front/src/components/rail-cards/index.tsx
+  - checkout-front/src/components/renderers/types.ts
   - checkout-front/src/utils/**
   - checkout-front/src/constants/urlsMap/index.ts
   - backend-rs/bins/checkout-edge/src/**
@@ -35,6 +39,8 @@ tests:
   - backend-rs/bins/core-rs/tests/**
   - backend-rs/bins/checkout-edge/src/service.rs
 gaps:
+  - The checkout payer flow consumes `executionPlane`/provider/test-mode/sandbox-capability fields and renders provider badges/test notice, but has no recorded live browser journey against a real official provider sandbox integration; `testModeNotice` comes from the server only when supplied (default localized notice otherwise).
+  - The separate help-center drawer/banner content remains provider-agnostic; provider badges, the test-mode notice and the server-gated Sandbox inspector are rendered on the payer page.
   - The `SUMMARY` phase is declared but never rendered as a distinct state; a successful load goes directly to `FORM`.
   - Embedded scripts require SRI for external https providers; the loopback Fake Rails emulator is exempt because its script is dynamic.
   - The page has no dedicated home route; `/` redirects to the 404 page.
@@ -170,7 +176,7 @@ On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows
 
 ### 3.12 Sandbox inspector
 
-On an `sbx_` link (summary `env: "SANDBOX"`) the payer page renders `SandboxCheckoutInspector`: Fake Rails test-account picker with auto-fill, live balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, the live OTP with auto-confirm, and push/QR approve/decline/variance/duplicate/tampered-webhook simulation. It is never rendered for a Live `pl_*` checkout.
+On an `sbx_` link the payer page renders `SandboxCheckoutInspector` only when the server grants the capability (`sandboxInspectorEnabled`/enabled inspector payload) and the provider is not `OFFICIAL_PROVIDER`; explicit server denials hide it even on `sbx_` links, and official-sandbox providers never receive emulator-specific tools. The summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled`; the page shows a `PgProviderBadge` and a localized test-mode notice from those fields (never inferred from names/URLs; legacy `env`/`sbx_` fallback only when capability fields are absent). `checkout-front/index.html` now loads `/runtime-config.js` before the app. The inspector still provides Fake Rails test-account picker/auto-fill, balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, live OTP/auto-confirm and push/QR approve/decline/variance/duplicate/tampered-webhook simulation; all new copy has EN/AR entries.
 
 ## 4. Contracts and invariants
 
@@ -213,7 +219,7 @@ Environment: `VITE_API_URL` (edge base), `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VI
 
 ## 7. Status and deviations
 
-Implemented: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
+Implemented (2026-12-17 additions): explicit provider badge and server-gated umbrella — `runtime-config.js` loading, `sandboxCapability.ts` normalisation, provider/test-mode fields, server-gated inspector hiding for official providers/denials, EN/AR keys. Earlier: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
 
 Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
@@ -252,3 +258,5 @@ The Playwright suites need the preview stack; the unit/static tests do not.
 - 2026-11-16 — Degraded-route canary note.
 - 2026-11-13 — Sandbox checkout inspector.
 - 2026-11-03 — Initial canonical payer-flow part.
+
+- 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; help drawer/banner copy remains provider-agnostic.

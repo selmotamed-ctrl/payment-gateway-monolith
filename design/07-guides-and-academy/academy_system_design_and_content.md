@@ -506,7 +506,7 @@ Questions: c-l-m0-2-1, c-l-m0-2-2
 - Explain why you write the reason before you press the button.
 
 ### Key ideas
-- **Read the SANDBOX or LIVE badge first.** The platform has two separate worlds. `SANDBOX` is a practice world where nothing real moves. `LIVE` is the real world with real money and real customers. Acting on live data while you believe it is practice, or the reverse, is a classic mistake. The colour theme and the screen language do not tell you which world you are in, so they are never the first check.
+- **Read the SANDBOX or LIVE badge first, then the provider badge.** The platform has two execution planes: `SANDBOX` is a separate practice core and database where nothing real moves; `LIVE` carries real money and real customers. The provider badge names the provider class: Emulated · Fake Rails, Official sandbox, or Official provider live. Acting on live data while you believe it is practice, or the reverse, is a classic mistake. The colour theme and the screen language do not tell you which world you are in, so they are never the first check.
 - **Read the whole row, not just one cell.** Check the merchant name, the amount, the currency, the status and the date. Amounts show three decimals for LYD, so never round in your head. Status chips use colour, but read the word.
 - **Work one task at a time.** Most wrong-merchant and wrong-amount mistakes happen when two tabs are open. The platform does not forbid a second tab, and it does not slow the browser. The danger is that you mix up two screens that look the same.
 - **Say the action in one sentence before you approve.** Use this shape: "I am approving X for merchant Y because Z." If you cannot say it, you do not understand the request yet.
@@ -1016,7 +1016,7 @@ Questions: c-l-m3-4-1, c-l-m3-4-2
 - Decide what happens to a payment that is already running when a merchant is suspended.
 
 ### Key ideas
-- **A merchant is always in exactly one state.** The states are `PENDING`, `ACTIVE`, `SUSPENDED`, `REJECTED` and `CLOSED`. The state decides whether payments, cash-outs and API keys work. Only `ACTIVE` allows new live payments. A `PENDING` merchant may use the sandbox only.
+- **A merchant is always in exactly one state.** The states are `PENDING`, `ACTIVE`, `SUSPENDED`, `REJECTED` and `CLOSED`. The state decides whether payments, cash-outs and API keys work. Only `ACTIVE` allows new live payments. A `PENDING` merchant may use the Sandbox plane only, where it can route to either emulated Fake Rails or an official provider sandbox integration (both use `pg_test_` tokens).
 - **`SUSPENDED` blocks new business but keeps the balance.** New payments and cash-outs are blocked. API keys return a generic error and POS screens show a neutral message. A payment that is still pending finishes on the configuration it started with.
 - **Every suspension carries one reason code.** The only codes are `AML`, `FRAUD`, `KYB_EXPIRED`, `COMMISSION_CEILING`, `MERCHANT_REQUEST` and `OTHER`. AML means anti-money-laundering. The merchant gets a generic notice, and for an AML cause the notice gives no reason at all.
 - **KYB status is not the lifecycle state.** KYB means Know Your Business: the checking of a business. The KYB statuses are `UNVERIFIED`, `PENDING`, `VERIFIED` and `REJECTED`. They are separate from the five merchant states.
@@ -1333,8 +1333,8 @@ Questions: c-l-m5-4-1, c-l-m5-4-2
 - Say where the money goes when a late confirmation arrives for a link that is already paid.
 
 ### Key ideas
-- **A webhook is a message a partner sends us about a payment.** It arrives at a secret address that belongs to one gateway and one environment. The platform stores the raw message first, exactly as received, and answers the partner quickly. The platform checks the signature, the sender's IP address and the timestamp in the same request. A duplicate is refused by the permanent unique `(channel, dedupeKey)` pair; there is no seven-day window. An out-of-order message never downgrades `SUCCEEDED`.
-- **Few webhook situations need you to act.** If a transient processing error stops the worker (for example the channel lookup itself fails), it retries up to the worker's attempt limit. A message for a reference we do not recognise is different: it is stored with no attempt link and has no effect. A spike of messages about unknown references may be an attack or a partner mix-up, so tell the Security Admin. A sandbox webhook that arrives at the live address is rejected, so it cannot change a live payment.
+- **A webhook is a message a partner sends us about a payment.** It arrives at a secret address that belongs to one gateway, one execution plane and one provider environment. The platform stores the raw message first, exactly as received, and answers the partner quickly. The platform checks the signature, the sender's IP address and the timestamp in the same request. A duplicate is refused by the permanent unique `(channel, dedupeKey)` pair; there is no seven-day window. An out-of-order message never downgrades `SUCCEEDED`. Signatures follow the provider contract: an emulated Fake Rails webhook is signed per the emulated provider manifest, while an official provider integration uses its configured crypto profile.
+- **Few webhook situations need you to act.** If a transient processing error stops the worker (for example the channel lookup itself fails), it retries up to the worker's attempt limit. A message for a reference we do not recognise is different: it is stored with no attempt link and has no effect. A spike of messages about unknown references may be an attack or a partner mix-up, so tell the Security Admin. A webhook for the wrong execution plane or provider environment (for example a Sandbox or emulator webhook sent to the Live address) is rejected by the bound confirmation channel and cannot change a live payment.
 - **A slot is reserved before an attempt starts.** The slot is the place on the link for one payment. It stops one invoice from being paid twice. While it is reserved, another customer sees "Payment in progress". `UNKNOWN` keeps the slot.
 - **An attempt expires at the smaller of two limits.** The limits are the partner's session time and the platform's ceiling for that mode. The platform then makes one last inquiry, if the partner can be asked, and moves the attempt to `EXPIRED`.
 - **The grace window is enforced before expiry.** The platform records `grace_expires_at` on the attempt, normally 24 hours after the attempt's own limit. The expiry worker waits until `COALESCE(grace_expires_at, expires_at)` before it runs the last inquiry and marks a stalled attempt `EXPIRED`. A late confirmation that arrives inside the grace is handled normally. After expiry, if the slot is still free, the attempt becomes `SUCCEEDED` and a priority-2 alert is raised. If another attempt already paid the single-use link, the money goes to the `SUSPENSE` account and a refund is drafted. The merchant wallet is wrong because it would credit the invoice twice. `TREASURY` is wrong because it is our own money, and this money does not belong to anyone yet.
@@ -1882,6 +1882,7 @@ Questions: c-l-m7-5-1, c-l-m7-5-2
 
 ### Key ideas
 - **Four layers keep changes small.** Think of a restaurant with several card terminals. The **Gateway** is one terminal and its manual: one technical door to one partner. The **Credential Set** is whose account and key card sits in that terminal. The **Rail** is the sign the customer picks, such as "Mobile wallet". The **Route** is the rule that links a rail to a gateway. Because they are separate, one can change without touching the others.
+- **Every gateway has an explicit, immutable provider class.** The pair of provider source (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) and provider environment (`EMULATOR`, `SANDBOX` or `PRODUCTION`) is chosen when the gateway is created and is never guessed from a name or URL. Only three pairs are legal: Emulated · Fake Rails, Official sandbox, and Official provider live. Sandbox accepts Emulated Fake Rails and Official sandbox; production Live accepts only Official provider live; an attested non-production testing server may also allow Emulated Fake Rails on Live. Routes and credentials must match the gateway class and the execution plane.
 - **A gateway has one of four kinds.** `DIRECT` means we connect to the payment company itself (Moamalat, Sadad). `AGGREGATOR` means one company offers many methods through one door (DPay, Plutu, MyPay). `NATIVE_ADAPTER` is a built-in adapter for something that does not fit the normal model, and it is rare. `INTERNAL` is a first-party system we operate ourselves (NeomPay). Only these four kinds exist, so a word such as `SANDBOX` is not a kind.
 - **A gateway with no way to check payments is not automatically `HIGH_RISK`.** The risk class is `NORMAL` or `HIGH_RISK`, and it is a manual choice, not derived from the configured channels. `HIGH_RISK` is not set automatically when a gateway offers neither a signed webhook nor a status question. If an operator selects `HIGH_RISK`, going live needs a signed executive risk acceptance.
 - **A live version is never edited.** All the settings of a gateway are stored as a version, which is a sealed snapshot. Nobody can change it in place, not even a Gateway Admin and not even in the wizard. Editing creates a new `DRAFT`. The stages are `DRAFT`, `SANDBOX_VERIFIED` (passed the sandbox tests), `PENDING_APPROVAL` (waits for a `SECURITY_ADMIN`), `LIVE`, `SUPERSEDED` (replaced) and `ROLLED_BACK` (withdrawn).
@@ -1924,7 +1925,7 @@ Questions: c-l-m8-1-1, c-l-m8-1-2
 - **A collection mode is the way the customer proves the payment, and each mode has a trap.** In `OTP_PULL`, the customer types a code from an SMS. The confirm step is the money step. A timeout there is `UNKNOWN`, which means we cannot tell whether the money moved. It is never "failed". In `REDIRECT` and `EMBEDDED`, the customer pays on the partner's page or in a small window on ours, and the customer's return is only a hint. In `PUSH_APPROVAL` and `QR_DISPLAY`, the customer taps Approve or scans a code, and may approve after our time limit.
 - **A hint is a message that makes us ask, not proof.** The partner is the payment company that really moves the money. A "success" that arrives through the customer's browser can be faked, so we must ask the partner. This is why a customer who closes the browser after a redirect may still have paid.
 - **A channel is a way for the result to reach us.** A signed `WEBHOOK` (the partner calls our secret address) is strong. `POLL` (we ask repeatedly) is strong because we asked the source. A `STATEMENT` is strong but slow. A synchronous answer, the reply to our own confirm call, is strong if it is clear. An `OPERATOR` decision under two-person control is the last resort. `RETURN_URL` and `BROWSER_CALLBACK` are hints only.
-- **We believe only what we can verify ourselves.** Five facts must all match: the status is success, our reference, the amount within the route's tolerance, the currency and the environment (sandbox or live). If any one fails, we do not believe the message.
+- **We believe only what we can verify ourselves.** Five facts must all match: the status is success, our reference, the amount within the route's tolerance, the currency and the environment (the attempt's execution plane/environment, sandbox or live). The attempt also freezes its provider source and provider environment at start so an emulated or official integration cannot silently change underneath it. If any fact fails, we do not believe the message.
 - **Weak methods are forced to ask the partner first.** The weak ones are `SHARED_TOKEN`, `IP_ONLY`, return URLs and browser callbacks. For them the switch `must_inquire` is on, so nothing is believed until the partner answers. This adds a check; it never skips one.
 - **The wizard enforces the rule.** If someone saves a weak channel with `must_inquire` off, the wizard refuses to save.
 
@@ -2162,7 +2163,7 @@ Questions: c-l-m9-1-1, c-l-m9-1-2
 - **Inspect each problem line, and start with the serious ones.** `MISSING_AT_GATEWAY` is the most serious, because we may have credited money we did not receive. Re-run the statement ingest and check that the file and its time zone are right. Post fee variances through the true-up, and resolve unmatched items through approved adjustments only.
 - **Never edit a number to make it balance.** Corrections are approved adjustments. Allow cash-outs again only when the drift is understood and zero, and your manager agrees.
 - **A `FAILING` credential set removes its route from selection.** A credential set holds the secrets for one gateway. When it turns `FAILING`, customers no longer see the route, and failures mention authentication. The route is not deleted and not promoted. Payments already running continue on their original credentials.
-- **Replace the secret and run the credential check.** Enter the new secret in the write-only credential field (or use **Rotate secrets**). Run **Verify**. When it passes, the set becomes `VERIFIED` and the route returns. A user with `credential:write` (for example a Security Admin) updates the credential set directly; no maker-checker approval is involved.
+- **Replace the secret and run the credential check.** Enter the new secret in the write-only credential field (or use **Rotate secrets**). Run **Verify**. Verify runs the gateway version's `CREDENTIAL_CHECK` steps or an authenticated base-URL probe through the real provider policy and egress for the set's configured provider class, environment and credentials; a wrong secret, wrong host or forbidden provider class fails. When it passes, the set becomes `VERIFIED` and the route returns. A user with `credential:write` (for example a Security Admin) updates the credential set directly; no maker-checker approval is involved.
 
 ### A worked example
 Huda in finance sees the invariant drift is not zero and a P1 ledger case has opened.
@@ -2313,7 +2314,7 @@ Questions: c-l-m10-2-1, c-l-m10-2-2
 - Describe the five server roles and who may connect to each.
 - Explain who holds which key and why a hacked edge host gains little.
 - Explain how `pgctl` installs a release under systemd and when a rollback happens (only by an operator, unless the watch window's `auto_rollback` is on).
-- Explain Fake Rails and why it never runs in production.
+- Explain where Fake Rails runs and how production stays isolated from it.
 
 ### Key ideas
 - **The platform has five server roles, which may share hosts.** The roles are database, core, admin, merchant and checkout. The core is the service that holds the rules and the money records. The three outer services (admin, merchant, checkout) are called edge hosts. A single-box deployment runs all five roles on one machine; larger deployments spread them out. Separation comes from firewall rules, mutual TLS and keys, not from a rule that every role must have its own address.
@@ -2321,7 +2322,7 @@ Questions: c-l-m10-2-1, c-l-m10-2-2
 - **Mutual TLS means both sides show an identity card.** Our own authority signs the cards. The authority's private key never leaves the deployment workstation. There is one internal CA, a core server certificate, one client certificate per edge host, and separate service certificates for Fake Rails, the backup daemon and the object-storage daemon. Each edge host gets the authority's public certificate and only its own client certificate and key. So a hacked checkout host cannot pose as the admin or merchant service.
 - **Only the core holds the database credentials and the master key.** The master key protects every stored secret. Edge hosts never receive either. Deployment is driven by `pgctl.toml` (converted once from the legacy `deploy.env` with `pgctl config import`) and the encrypted secrets store managed with `pgctl secrets`. The legacy `deploy.env`, any plaintext secrets file and the store's key are never committed to a repository and never pasted into chat.
 - **A deployment is a signed release handed over under systemd.** Every service (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `backup-daemon-rs`, `object-storage-daemon-rs`, `fake-rails-rs`) is a systemd unit; there is no PM2. A release archive is built and signed (`pgctl release build`, `pgctl release sign`) and verified before install (`pgctl release verify`: signature and SHA-256). `pgctl deploy` records the release; with `--execute` it hands each changed single-instance service over: it starts `pg-<service>@next`, checks the release id, switches the current link, drains the old unit and stops `@next`. Database migrations are never rolled back automatically (the N-1 rule), so take a fresh backup before a release that changes the schema. After the switch, `pgctl watch` judges the post-deploy watch window. A breach recommends a rollback only when the deployment's `auto_rollback` setting is on; otherwise it alerts and an operator decides, then runs `pgctl rollback --to <release>`, which checks the current schema against the target release's manifest. The previous releases stay on disk for that.
-- **Fake Rails imitates payment companies for drills and never runs in production.** It can behave badly on purpose, with timeouts, wrong codes or forged messages. Production needs explicit switches to run it, and must leave them off. Never point live credentials at it, and always check the SANDBOX/LIVE badge.
+- **Fake Rails imitates payment companies and runs in every deployment, isolated to Sandbox.** It is mandatory infrastructure in development, test, staging and production, but only the Sandbox plane can reach it; production Live never points at Fake Rails or an official sandbox API. It can behave badly on purpose, with timeouts, wrong codes or forged messages. Production requires strong, distinct Fake Rails credentials, `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and its control token, and network isolation. An explicit non-production **testing server** can integrate the emulator on its Live plane through the normal path, but only with a signed Ed25519 attestation verified by the core; production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`. Always check the execution-plane badge and the provider badge.
 
 ### A worked example
 Layla pays 25.500 LYD at Noon Mart. The checkout host handles her page.
@@ -2329,14 +2330,14 @@ Layla pays 25.500 LYD at Noon Mart. The checkout host handles her page.
 2. He tries to act as the admin service. The host has only the checkout client certificate, so the core refuses.
 3. A Gateway Admin deploys a new release that changes the database schema. She verifies the signed archive and takes a fresh backup first, because migrations are never rolled back automatically.
 4. In the watch window the error rate breaches the limit. `auto_rollback` is off, so `pgctl watch` only alerts. The new release stays live, and the operators decide whether to run `pgctl rollback` by hand.
-5. For a drill, the team uses Fake Rails with sandbox values. It is off in production.
+5. For a drill, the team uses Fake Rails in the Sandbox plane with sandbox values. Fake Rails also runs in production, but only as isolated Sandbox infrastructure that the Live plane never calls.
 
 Notice that each protection limits the damage from one failure. None depends on a single secret staying safe.
 
 ### Common mistakes
 - **Committing `deploy.env` or a plaintext secrets file to a repository.** They hold secrets, which are then exposed to everyone who can read it. Secrets belong in the encrypted `pgctl secrets` store.
 - **Keeping the authority's private key on every server.** Anyone who held it could create identity cards for any service.
-- **Running Fake Rails in production, or giving it live secrets.** It is a test tool, and production must leave it off.
+- **Pointing the Live plane at Fake Rails in production, or giving Fake Rails live secrets.** Fake Rails runs in production only as Sandbox infrastructure; production Live must stay on official production providers.
 - **Opening the Back Office to a café or the internet.** Only the office network or approved VPN is allowed.
 
 ### Read now
@@ -2365,6 +2366,7 @@ Questions: c-l-m10-3-1, c-l-m10-3-2
 - **The backup daemon makes and stores the copies.** It is a separate service. Depending on the engine, it runs on the primary's host or on a separate host. It keeps compressed, AES-256-GCM encrypted copies in a local repository, an S3 or MinIO bucket and an optional off-site vault. The vault never deletes by default, so an attacker who controls the daemon cannot erase the off-site history.
 - **A backup nobody has restored is only a hope.** The **restore drill** restores into an isolated scratch cluster and replays WAL to a target time. It runs three database checks on the restored data: **Double-entry zero drift**, **Sharded balance parity** and **Audit hash chain**. When the shared object vault is configured, it also runs an **object-storage** check: the restored ACTIVE object set is compared with the backup manifest (missing, extra or changed rows fail) and a bounded sample is decrypted with the escrowed KEK. All configured checks must pass. Then it destroys the scratch cluster, so production is never touched.
 - **A failed check is a priority-1 incident.** Follow the card. If a ledger check failed, tell Finance and the Security Admin. If the audit chain failed, escalate to the Security Admin and never delete, prune or alter any backup or audit record.
+- **Backups are Live-authoritative.** Logical backup targets cover the Live core, audit and optional Redis, not the Sandbox database or Fake Rails state; if Sandbox shares a physical cluster with Live, a physical base backup can still include it. Treat Sandbox and Fake Rails as rebuildable test data and never restore them over Live.
 - **The five tiles are WAL archive lag, Daemon status, Storage targets, Last backup and Latest restore drill.** WAL archive lag is healthy up to the threshold (default 300 s), Attention above it and Critical above twice the threshold. A green Last backup tile does not prove the copy can be restored. Only a passed restore drill does.
 - **Policy changes need two Security Admins.** **Edit policy** creates a `BACKUP_POLICY` approval request. A different Security Admin or Finance user must approve it, so one stolen account cannot shorten retention and erase history.
 
@@ -2541,11 +2543,11 @@ Why: Browser and return messages can be faked.
 @@end
 
 @@q id=q-m1-009 module=m1 type=single difficulty=2 critical=false exam=true tracks=FOUNDATION refs=b01-08
-Stem: A sandbox webhook reaches the live address. What happens?
-- [x] It is rejected and cannot change a live payment.
+Stem: A Sandbox webhook reaches the Live address. What happens?
+- [x] It is rejected because the channel is bound to the wrong execution plane and provider environment.
 - [ ] It is processed as a live payment.
 - [ ] It is stored as a successful live event.
-Why: Sandbox and Live are separate execution planes; the wrong environment is refused.
+Why: Sandbox and Live are separate execution planes; each confirmation channel is bound to its gateway, plane and provider environment, so a wrong-plane message cannot change a live payment.
 @@end
 
 @@q id=q-m1-010 module=m1 type=single difficulty=2 critical=false exam=true tracks=FOUNDATION refs=b01-06
@@ -2937,7 +2939,7 @@ Stem: Which state allows new live payments?
 - [x] ACTIVE
 - [ ] PENDING
 - [ ] SUSPENDED
-Why: Pending merchants may use sandbox only.
+Why: Pending merchants may use the Sandbox plane only (with emulated Fake Rails or an official sandbox provider), not Live.
 @@end
 
 @@q id=q-m4-002 module=m4 type=single difficulty=2 critical=false exam=true tracks=OPERATOR,COMPLIANCE,MLRO refs=b05-03
@@ -4453,12 +4455,12 @@ Stem: Can a live gateway be edited in place?
 Why: Versions are immutable.
 @@end
 
-@@q id=c-l-m8-1-2 module=m8 type=single difficulty=1 critical=false exam=false lesson=l-m8-1 tracks=OPERATOR,SUPPORT,GATEWAY_ADMIN,SECURITY_ADMIN refs=b06-11
-Stem: A rail that was ever used is
-- [x] blocked, never deleted.
-- [ ] deleted.
-- [ ] renamed.
-Why: History must remain.
+@@q id=c-l-m8-1-2 module=m8 type=single difficulty=2 critical=false exam=false lesson=l-m8-1 tracks=OPERATOR,SUPPORT,GATEWAY_ADMIN,SECURITY_ADMIN refs=b06-18
+Stem: Which provider class is allowed on the production Live plane?
+- [x] `OFFICIAL_PROVIDER` with environment `PRODUCTION` only.
+- [ ] `EMULATED_FAKE_RAILS` with environment `EMULATOR`.
+- [ ] `OFFICIAL_PROVIDER` with environment `SANDBOX`.
+Why: Production Live never allows the emulator or an official provider sandbox API; Sandbox allows Emulated Fake Rails and Official sandbox.
 @@end
 
 @@q id=c-l-m8-2-1 module=m8 type=single difficulty=1 critical=false exam=false lesson=l-m8-2 tracks=OPERATOR,GATEWAY_ADMIN refs=b06-07
@@ -4822,11 +4824,11 @@ Why: The N-1 rule: `pgctl rollback` switches binaries back but never reverses a 
 @@end
 
 @@q id=q-m10-109 module=m10 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-06
-Stem: Fake Rails in production requires
-- [x] explicit switches; production must leave them off.
-- [ ] nothing.
-- [ ] a phone call.
-Why: It is protected by guards.
+Stem: In production, Fake Rails is
+- [x] mandatory infrastructure isolated to the Sandbox plane; production Live never points at it.
+- [ ] forbidden from running, leaving production Sandbox without an emulator.
+- [ ] allowed on the Live plane without any attestation.
+Why: Fake Rails runs in every deployment including production but only answers the Sandbox plane. Production Live accepts only official production providers; an attested testing server is non-production only.
 @@end
 
 @@q id=q-m10-110 module=m10 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-07
@@ -4933,12 +4935,12 @@ Stem: Where does the certificate authority's private key stay?
 Why: The core gets only the authority's public certificate.
 @@end
 
-@@q id=c-l-m10-3-2 module=m10 type=single difficulty=1 critical=false exam=false lesson=l-m10-3 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-06
-Stem: Fake Rails must
-- [x] never run in production.
-- [ ] run in production.
-- [ ] hold live secrets.
-Why: It imitates payment companies for drills.
+@@q id=c-l-m10-3-2 module=m10 type=single difficulty=2 critical=false exam=false lesson=l-m10-3 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-06
+Stem: In a production deployment, Fake Rails must
+- [x] run as mandatory infrastructure isolated to the Sandbox plane; the Live plane never reaches it.
+- [ ] be disabled everywhere so the Sandbox has no emulator.
+- [ ] accept live credentials from the Live plane.
+Why: Fake Rails is mandatory in every deployment but isolated to Sandbox; production Live accepts only official production providers, and a testing server is non-production only.
 @@end
 
 @@q id=c-l-m10-4-1 module=m10 type=single difficulty=1 critical=false exam=false lesson=l-m10-4 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-09
@@ -10651,7 +10653,7 @@ Why is one drill pass worth more than a green **Last backup** tile? Why did the 
 A badge says you passed the programme. It does not give you any permission. Your manager decides about authorities.
 
 ## Nothing here is real
-Labs and lessons use made-up data and the sandbox. Nothing you do in the Academy touches real money or real people.
+Labs and lessons use made-up data and the Sandbox plane. Nothing you do in the Academy touches real money or real people.
 @@end
 
 @@page id=page-scoring title="How scoring works"
@@ -10742,7 +10744,7 @@ Treat it as a coaching signal, not a disciplinary one. Look at the module scores
 Badges last 12 months. When the Academy's major version changes, the team view shows **Recertification required**. Allow time in the calendar.
 
 ## Live drills (optional)
-On staging only, a trainer can run the live drills of section III-F with the Fake Rails service. They are never run in production.
+A trainer can run the live drills of section III-F in the Sandbox plane (or on an attested testing server), using Fake Rails where an emulated provider is configured. They must never touch real money or real customer data.
 @@end
 
 @@lesson id=l-m10-5 module=m10 order=5 title="Shared Object & Asset Storage: multi-node vault, locks, quarantine and legal holds" minutes=20 tracks=GATEWAY_ADMIN,SECURITY_ADMIN,COMPLIANCE reading=b12-12,b12-13
@@ -10963,27 +10965,27 @@ Questions: c-l-m11-4-1, c-l-m11-4-2
 - Recognise the data that must never cross the plane boundary.
 
 ### Key ideas
-- **The sandbox is a separate plane with a separate database.** It exists so a tester can break things without touching Live money. Reference data drifts: a new currency, a changed retry policy, a new gateway. The sync copies only the reference and catalogue tables that both planes can share.
+- **The sandbox is a separate plane with a separate database.** It exists so a tester can break things without touching Live money. Reference data drifts: a new currency, a changed retry policy, a new gateway. The sync merges only the reference and catalogue tables on the compiled-in allowlist; it never truncates a table.
 - **The safe list is closed.** It is `currencies`, `config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles` and `gateways`. An unknown table is reported as skipped, not copied.
 - **The forbidden list is absolute.** It includes `users`, `merchants`, `wallets`, `gl_accounts`, `journal_entries`, `journal_lines`, `payment_attempts`, `payment_attempt_details`, `payment_links`, `api_tokens`, `refresh_token_families`, `credential_sets`, `audit_logs` and `pii_access_logs`. A requested forbidden table is rejected and the plan does not proceed with it. There is no override flag.
-- **Dry run is the default.** `pgctl sandbox sync` prints the plan: allowed, skipped and rejected tables. `--execute` is required to write, and it needs both the Live and Sandbox database URLs. The admin route `POST /sandbox/sync` evaluates the same plan behind an authority check and writes a `sandbox_sync_audits` row for the run; the cross-database copy itself is performed by `pgctl sandbox sync --execute`. The **Jobs & Outbox** runtime view exposes **Dry run** and **Run sandbox sync**.
-- **Every executed sync leaves an audit row.** `sandbox_sync_audits` records the sync type, the actor role and a summary. Credentials are not in the safe list, so after a sync check that each sandbox gateway still points at a sandbox credential set and Fake Rails; if a copied reference names an ID that does not exist in Sandbox, re-bind it before testing.
-- **A sync overwrites sandbox-local reference edits.** If a tester deliberately changed a sandbox flag or gateway, the Live version wins. Record local test changes somewhere else, or re-apply them after the sync.
+- **Dry run is the default.** `pgctl sandbox sync` prints the plan: allowed, skipped and rejected tables. `--execute` is required to write, and it needs both the Live and Sandbox database URLs. It checks that the source database is tagged `LIVE` and the target is tagged `SANDBOX` (and that they are not the same database), introspects both schemas, streams rows into a staging table and merges them with `INSERT … ON CONFLICT (primary key) DO UPDATE` in one transaction. It never truncates. The audit row in `sandbox_sync_audits` and the revision bump commit with the merge. The admin route `POST /sandbox/sync` evaluates the same plan behind an authority check and writes a sync audit; the cross-database merge itself is performed by `pgctl sandbox sync --execute`. The **Jobs & Outbox** runtime view exposes **Dry run** and **Run sandbox sync**.
+- **Every executed sync leaves an audit row.** `sandbox_sync_audits` records the sync type, the actor role and a summary, including skipped tables. Credentials, gateway versions, environments, auth rows and routes are not on the safe list. The allowlist contains the `gateways` table, but schema version 51 makes provider classification immutable and plane-checked, so merging a Live `OFFICIAL_PROVIDER`/`PRODUCTION` gateway into Sandbox is refused with `PROVIDER_POLICY_VIOLATION` and the whole merge rolls back. Provision emulated Sandbox providers with `core-rs seed sandbox-providers` (Sandbox database only) and configure official sandbox integrations through the admin flow; a semantic provider-configuration bundle sync is a planned follow-up.
+- **A sync updates matched rows and inserts missing rows; it does not delete sandbox-only rows.** If a tester deliberately changed a matched sandbox flag or reference row, the Live value wins. Record local test changes somewhere else, or re-apply them after the sync.
 
 ### A worked example
 A new currency and a new gateway version were added in Live. A tester asks for both databases to be "made the same".
 1. The operator runs `pgctl sandbox sync` without `--execute`. The plan allows `currencies` and `gateways`, rejects `users`, `wallets` and `journal_entries`, and skips an unknown table.
-2. The operator runs `--execute` with the Live and Sandbox URLs. The safe tables are copied; the rejected tables are not touched.
+2. The operator runs `--execute` with the Live and Sandbox URLs. The safe tables are merged by primary key and the rejected tables are not touched.
 3. `sandbox_sync_audits` records the run. The admin screen shows the allowed list and the recent audits; it reads the control-plane record and does not copy rows.
-4. The tester opens a sandbox link on the new currency. The sandbox gateway still uses its sandbox credential set and Fake Rails, so the test does not call the real partner.
-5. A sandbox-only flag edit is gone. The tester re-applies it and records why.
+4. The tester opens a sandbox link on the new currency. The Sandbox provider integration is provisioned separately (`core-rs seed sandbox-providers` for emulated Fake Rails, or the normal admin flow for official sandbox) and keeps its own sandbox credentials.
+5. A sandbox-only edit to a matched flag row is overwritten; the tester re-applies it and records why. Provider configuration was never copied by the sync.
 
 Notice that the sync is a reference copy, not a database clone.
 
 ### Common mistakes
 - **Copying a merchant and its wallet "to reproduce a balance bug".** Those tables are forbidden; reproduce the shape with sandbox data instead.
 - **Expecting the admin button to copy rows between databases.** The copy is `pgctl sandbox sync --execute`; the admin route evaluates and audits the plan.
-- **Expecting credentials to sync.** They never do. Sandbox rails use sandbox credentials.
+- **Expecting credentials or provider configuration to sync.** They never do. Use `core-rs seed sandbox-providers` for emulated Sandbox providers and the normal admin flow for official sandbox providers.
 - **Running `--execute` without a plan review.** A dry run costs nothing and shows the rejected tables.
 - **Trusting a test immediately after a sync.** The gateway and policy changed; re-test the rail and re-apply local test edits.
 
@@ -11143,7 +11145,7 @@ Stem: A requested sandbox sync lists `currencies`, `feature_flags`, `users` and 
 - [x] Allows currencies and feature flags, rejects users and wallets, and does not copy them.
 - [ ] Copies all four because the caller has `settings:write`.
 - [ ] Copies users but not wallets.
-Why: The safe list allows reference tables; users, wallets, ledger, tokens and credentials are on the absolute forbidden list with no override.
+Why: The safe list allows reference tables; users, wallets, ledger, tokens and credentials are on the absolute forbidden list with no override. Executed merges use upsert and never truncate.
 @@end
 
 @@q id=c-l-m11-5-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-5 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
@@ -11151,7 +11153,7 @@ Stem: What does `pgctl sandbox sync` do by default?
 - [x] Prints the plan (allowed, skipped, rejected) without writing; `--execute` is required to copy.
 - [ ] Copies every safe table immediately.
 - [ ] Drops the sandbox database first.
-Why: Dry run is the default. `--execute` needs both database URLs, and every executed sync writes a `sandbox_sync_audits` row.
+Why: Dry run is the default. `--execute` needs both database URLs, verifies the LIVE source and SANDBOX target planes, merges by primary key without truncating, bumps the revision and writes a `sandbox_sync_audits` row in the same transaction.
 @@end
 
 @@q id=c-l-m11-6-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-6 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-06
@@ -11285,7 +11287,7 @@ Why: The `pgw_tenant_isolation` policy is bound to `app.tenant_id`; an unbound t
     {"id": "a", "label": "currencies", "correct": true, "feedback": "Reference data."},
     {"id": "b", "label": "feature_flags", "correct": true, "feedback": "Reference data."},
     {"id": "c", "label": "sla_policies", "correct": true, "feedback": "Reference data."},
-    {"id": "d", "label": "gateways", "correct": true, "feedback": "Reference data."},
+    {"id": "d", "label": "gateways", "correct": true, "feedback": "On the safe-list planner; note that a Live official-production gateway row is refused by the Sandbox provider-policy trigger during merge."},
     {"id": "e", "label": "users", "correct": false, "feedback": "Forbidden: PII.", "critical": true},
     {"id": "f", "label": "wallets", "correct": false, "feedback": "Forbidden: money.", "critical": true}
    ],
@@ -11468,16 +11470,16 @@ Why: The `pgw_tenant_isolation` policy is bound to `app.tenant_id`; an unbound t
    "kind": "checklist",
    "title": "After a sandbox sync",
    "panels": [
-    {"title": "Situation", "text": "A sync copied currencies, gateways and policies from Live to Sandbox."}
+    {"title": "Situation", "text": "A sync merged safe reference tables from Live to Sandbox; Sandbox provider integrations were provisioned separately."}
    ],
    "prompt": "Tick every step that must be done.",
    "points": 15,
    "items": [
     {"id": "k1", "label": "Confirm the plan rejected users, wallets, ledger and token tables", "shouldTick": true, "why": "The forbidden list is the plane boundary."},
     {"id": "k2", "label": "Open the audit row and record the sync in the change log", "shouldTick": true, "why": "Every executed sync is audited."},
-    {"id": "k3", "label": "Re-test the affected rails with sandbox credentials and Fake Rails", "shouldTick": true, "why": "Credentials are never copied and the reference changed."},
+    {"id": "k3", "label": "Re-test the affected rails with the separately provisioned Sandbox provider configuration and credentials", "shouldTick": true, "why": "Credentials, provider versions and endpoints are never copied; emulated Sandbox providers come from seed sandbox-providers."},
     {"id": "k4", "label": "Copy a production API token so the test is realistic", "shouldTick": false, "why": "Tokens are forbidden and production secrets must never enter sandbox.", "critical": true},
-    {"id": "k5", "label": "Re-apply any deliberate sandbox-only flag or gateway edit", "shouldTick": true, "why": "The Live reference overwrote the sandbox value."}
+    {"id": "k5", "label": "Re-apply any deliberate sandbox-only edit to a matched reference row", "shouldTick": true, "why": "The upsert updates matched rows from Live; it never truncates and does not delete sandbox-only rows."}
    ],
    "criticalWrong": ["k4"]
   }
@@ -11595,18 +11597,18 @@ Why: `pausedUntil` is a bounded pause; `enabled: false` stays off until changed,
 
 @@q id=q-m11-110 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
 Stem: A sandbox sync request includes `users` and `wallets`. What does the planner do?
-- [x] Rejects both and copies only the allowed reference tables.
+- [x] Rejects both and merges only the allowed reference tables by primary key, without truncating.
 - [ ] Copies them because the caller is a security administrator.
 - [ ] Copies users but not wallets.
-Why: The forbidden list is absolute: PII, credentials, tokens, merchants, wallets, ledger and audit tables never cross from Live to Sandbox.
+Why: The forbidden list is absolute: PII, credentials, tokens, merchants, wallets, ledger and audit tables never cross from Live to Sandbox. Allowed tables are upserted, never truncated.
 @@end
 
 @@q id=q-m11-111 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
 Stem: What is required to execute a sandbox reference sync?
-- [x] A reviewed plan plus `--execute` with the Live and Sandbox database URLs; the run is audited.
+- [x] A reviewed plan plus `--execute` with distinct LIVE and SANDBOX database URLs; rows merge by primary key without truncation and the run is audited.
 - [ ] Only `settings:write`; no plan or URL is needed.
-- [ ] A full copy of the Live database.
-Why: Dry run is the default, `--execute` writes the plan, and every executed run writes a `sandbox_sync_audits` row.
+- [ ] A full copy of the Live database including credentials and provider configuration.
+Why: Dry run is the default, `--execute` checks both plane tags, merges with `ON CONFLICT DO UPDATE` in one transaction, bumps the revision and writes a `sandbox_sync_audits` row.
 @@end
 
 @@q id=q-m11-112 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-06

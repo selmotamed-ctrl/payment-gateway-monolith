@@ -69,8 +69,8 @@ pub use observability::{
     UnitFile, OBSERVABILITY_PLAN_SCHEMA,
 };
 pub use plan::{
-    check_kind_for, plan, plan_codes, role_order, slug, CorePool, Plan, PlanWarning, Plane,
-    PlannedHost, PlannedService,
+    check_kind_for, is_nginx_service, plan, plan_codes, role_order, slug, CorePool, Plan,
+    PlanWarning, Plane, PlannedHost, PlannedService,
 };
 pub use route::{
     route_table, route_table_json, workers_document, workers_json, CoreRoutes, EdgeRoutes,
@@ -226,22 +226,41 @@ pub fn credentials_for_config(
                 "backup-client.key",
             ));
         }
-        if config.services.fake_rails.enabled
-            && config
+        // One shared policy: only the Sandbox core receives Fake Rails control/seeder
+        // credentials and, for a remote Fake Rails host, the internal-TLS client leaf. The Live
+        // core never receives Fake Rails credentials (production/non-testing and testing-server
+        // alike; testing-server Live gets only the signed attestation below).
+        let policy = pg_deploy_config::core_provider_policy(config, sandbox);
+        if policy.fake_rails_credentials_enabled {
+            if config
                 .services
                 .fake_rails
                 .control_token
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty())
-        {
-            // The sandbox control routes call the Fake Rails control API from the core process.
-            credentials.push(Credential::new(
-                "FAKE_RAILS_CONTROL_TOKEN",
-                service_name,
-                "fake_rails_control_token",
-            ));
+            {
+                // The sandbox control routes call the Fake Rails control API from the core process.
+                credentials.push(Credential::new(
+                    "FAKE_RAILS_CONTROL_TOKEN",
+                    service_name,
+                    "fake_rails_control_token",
+                ));
+            }
+            if config
+                .services
+                .fake_rails
+                .seeder_token
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                credentials.push(Credential::new(
+                    "FAKE_RAILS_SEEDER_TOKEN",
+                    service_name,
+                    "fake_rails_seeder_token",
+                ));
+            }
         }
-        if fake_rails::remote_topology(config) {
+        if policy.fake_rails_credentials_enabled && fake_rails::remote_topology(config) {
             // A remote Fake Rails host exposes /control only through the internal-TLS Nginx
             // vhost with `ssl_verify_client on`. The co-located path is loopback plain HTTP and
             // deliberately receives no extra material.
@@ -254,6 +273,21 @@ pub fn credentials_for_config(
                 "fake-rails-client-key",
                 service_name,
                 "fake-rails-client.key",
+            ));
+        }
+        if policy.attestation_enabled {
+            // Non-production testing server: the deploy control host signs an Ed25519
+            // attestation bound to deployment name/environment/config fingerprint/expiry. The
+            // token and public key are delivered only through LoadCredential.
+            credentials.push(Credential::new(
+                "TESTING_SERVER_ATTESTATION",
+                service_name,
+                "testing_server_attestation",
+            ));
+            credentials.push(Credential::new(
+                "TESTING_SERVER_ATTESTATION_PUBKEY",
+                service_name,
+                "testing_server_attestation_pubkey",
             ));
         }
         // Communication bootstrap secrets are read from the process environment on first run.
@@ -361,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_fake_rails_adds_the_client_leaf_and_environment_to_every_core() {
+    fn remote_fake_rails_adds_the_client_leaf_and_environment_to_the_sandbox_core() {
         let mut config = example();
         config.services.fake_rails.enabled = true;
         config.hosts.push(Host {
@@ -371,7 +405,7 @@ mod tests {
             roles: vec![Role::FakeRails],
             ..Host::default()
         });
-        let credentials = credentials_for_config(&config, "pg-core-back");
+        let credentials = credentials_for_config(&config, "pg-core-sandbox");
         assert!(credentials
             .iter()
             .any(|credential| credential.id == "fake-rails-client-cert"));
@@ -380,7 +414,7 @@ mod tests {
             .any(|credential| credential.id == "fake-rails-client-key"));
 
         let desired = plan(&config);
-        let service = desired.service("pg-core-back").expect("core service");
+        let service = desired.service("pg-core-sandbox").expect("sandbox service");
         let unit = render_systemd_unit_with_options(
             service,
             &UnitOptions {
@@ -398,6 +432,24 @@ mod tests {
             ),
             "{unit}"
         );
+
+        // The Live core never gets the Fake Rails client leaf or control environment.
+        let live_credentials = credentials_for_config(&config, "pg-core-back");
+        assert!(!live_credentials
+            .iter()
+            .any(|credential| credential.id == "fake-rails-client-cert"));
+        let live = desired.service("pg-core-back").expect("live core service");
+        let live_unit = render_systemd_unit_with_options(
+            live,
+            &UnitOptions {
+                credentials: Some(live_credentials.as_slice()),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(
+            !live_unit.contains("FAKE_RAILS_CONTROL_CA_PATH"),
+            "{live_unit}"
+        );
     }
 
     #[test]
@@ -414,7 +466,7 @@ mod tests {
         config.database.host = Some("10.0.0.21".to_owned());
         config.database.tls = true;
         config.services.fake_rails.enabled = true;
-        let credentials = credentials_for_config(&config, "pg-core-back");
+        let credentials = credentials_for_config(&config, "pg-core-sandbox");
         assert!(!credentials
             .iter()
             .any(|credential| credential.id == "fake-rails-client-cert"));

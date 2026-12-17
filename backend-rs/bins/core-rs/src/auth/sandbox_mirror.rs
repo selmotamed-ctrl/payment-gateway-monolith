@@ -53,6 +53,9 @@ pub(crate) struct MirrorClaims {
     pub merchant_id: Option<Uuid>,
     pub authorities: Vec<String>,
     pub app_scope_ids: Vec<String>,
+    /// True when the signed session already completed MFA. Mirror rows fail closed: a Live
+    /// account whose MFA requirement is not proven by the token remains MFA-gated on Sandbox.
+    pub mfa_completed: bool,
     /// `iat` in milliseconds; `None` never refreshes an existing row.
     pub issued_at_ms: Option<i128>,
 }
@@ -75,12 +78,17 @@ impl MirrorClaims {
             merchant_id,
             authorities: claims.authorities.clone(),
             app_scope_ids: claims.app_scope_ids.clone(),
+            mfa_completed: claims.mfa,
             issued_at_ms: claims.issued_at_millis(),
         })
     }
 
     fn is_checker(&self) -> bool {
         MIRROR_CHECKER_ROLES.contains(&self.role.as_str())
+    }
+
+    fn mfa_required(&self) -> bool {
+        !self.mfa_completed
     }
 }
 
@@ -104,6 +112,7 @@ pub(crate) fn should_refresh(
         || existing.merchant_id != claims.merchant_id
         || authorities != claims.authorities
         || scopes != claims.app_scope_ids
+        || existing.mfa_required != claims.mfa_required()
 }
 
 /// Find the Sandbox user for `claims`, creating or refreshing the mirror row.
@@ -155,7 +164,7 @@ async fn refresh(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErr
     sqlx::query(
         "UPDATE users
             SET role = $2::\"UserRole\", merchant_id = $3, authorities_map = $4,
-                app_scope_ids = $5, is_maker = true, is_checker = $6,
+                app_scope_ids = $5, is_checker = $6, mfa_required = $7,
                 updated_at = now() AT TIME ZONE 'UTC'
           WHERE id = $1 AND status = 'ACTIVE'",
     )
@@ -165,6 +174,7 @@ async fn refresh(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErr
     .bind(serde_json::json!(claims.authorities))
     .bind(serde_json::json!(claims.app_scope_ids))
     .bind(claims.is_checker())
+    .bind(claims.mfa_required())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -180,7 +190,7 @@ async fn create(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErro
         "INSERT INTO users (id, updated_at, email, role, merchant_id, authorities_map,
                             app_scope_ids, is_maker, is_checker, mfa_required, status)
          VALUES ($1, now() AT TIME ZONE 'UTC', $2, $3::\"UserRole\", $4, $5, $6, true, $7,
-                 false, 'ACTIVE'::\"UserStatus\")
+                 $8, 'ACTIVE'::\"UserStatus\")
          ON CONFLICT DO NOTHING",
     )
     .bind(claims.user_id)
@@ -190,6 +200,7 @@ async fn create(pool: &sqlx::PgPool, claims: &MirrorClaims) -> Result<(), DbErro
     .bind(serde_json::json!(claims.authorities))
     .bind(serde_json::json!(claims.app_scope_ids))
     .bind(claims.is_checker())
+    .bind(claims.mfa_required())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -233,6 +244,7 @@ mod tests {
                 .map(|value| (*value).to_owned())
                 .collect(),
             app_scope_ids: Vec::new(),
+            mfa_completed: true,
             issued_at_ms,
         }
     }
@@ -431,7 +443,10 @@ mod tests {
             .expect("read")
             .expect("row");
         assert!(mirrored.is_active());
-        assert!(!mirrored.mfa_required);
+        assert!(
+            mirrored.mfa_required,
+            "a token without the MFA claim must keep the mirror MFA-gated (fail closed)"
+        );
 
         // A newer login with changed authorities refreshes the mirror …
         let second = headers(

@@ -59,6 +59,8 @@ pub(crate) struct RouteRecord {
     pub id: Uuid,
     pub rail_id: Uuid,
     pub gateway_id: Uuid,
+    pub provider_source: String,
+    pub provider_environment: String,
     pub gateway_status: String,
     pub gateway_health_state: String,
     pub gateway_health_computed_state: Option<String>,
@@ -415,6 +417,8 @@ async fn load_routes(pool: &PgPool) -> Result<Vec<RouteRecord>, ApiError> {
                 rr.health_computed_state::text AS health_computed_state,
                 rr.health_override_state::text AS health_override_state,
                 rr.health_override_expires_at, rr.maintenance_windows, rr.scope,
+                rr.provider_source::text AS provider_source,
+                rr.provider_environment::text AS provider_environment,
                 COALESCE(g.status::text, 'LIVE') AS gateway_status,
                 COALESCE(g.health_state::text, 'HEALTHY') AS gateway_health_state,
                 g.health_computed_state::text AS gateway_health_computed_state,
@@ -433,6 +437,8 @@ async fn load_routes(pool: &PgPool) -> Result<Vec<RouteRecord>, ApiError> {
                 id: read_uuid(&row, "id")?,
                 rail_id: read_uuid(&row, "rail_id")?,
                 gateway_id: read_uuid(&row, "gateway_id")?,
+                provider_source: read_string(&row, "provider_source")?,
+                provider_environment: read_string(&row, "provider_environment")?,
                 gateway_status: read_string(&row, "gateway_status")?,
                 gateway_health_state: read_string(&row, "gateway_health_state")?,
                 gateway_health_computed_state: read_opt_string(
@@ -1500,6 +1506,8 @@ mod tests {
             id,
             rail_id,
             gateway_id,
+            provider_source: "OFFICIAL_PROVIDER".to_owned(),
+            provider_environment: "PRODUCTION".to_owned(),
             gateway_status: "LIVE".to_owned(),
             gateway_health_state: "HEALTHY".to_owned(),
             gateway_health_computed_state: Some("HEALTHY".to_owned()),
@@ -1654,20 +1662,27 @@ mod tests {
         record.gateway_health_override_state = None;
         record.gateway_health_override_expires_at = None;
         record.gateway_health_computed_state = Some("DEGRADED".to_owned());
-        let mut zero_canary = RouteHealthRouting::default();
-        zero_canary.canary_percent = Decimal::ZERO;
+        let zero_canary = RouteHealthRouting {
+            canary_percent: Decimal::ZERO,
+            ..RouteHealthRouting::default()
+        };
         assert_eq!(
             route_exclusion(&record, &input, &zero_canary, now)
                 .expect("no canary")
                 .0,
             "GATEWAY_NOT_HEALTHY"
         );
-        let mut full_canary = RouteHealthRouting::default();
-        full_canary.canary_percent = Decimal::from(100);
+        let full_canary = RouteHealthRouting {
+            canary_percent: Decimal::from(100),
+            ..RouteHealthRouting::default()
+        };
         assert!(route_exclusion(&record, &input, &full_canary, now).is_none());
-        full_canary.canary_max_amount = Some(Decimal::from(5));
+        let capped_canary = RouteHealthRouting {
+            canary_max_amount: Some(Decimal::from(5)),
+            ..full_canary
+        };
         assert_eq!(
-            route_exclusion(&record, &input, &full_canary, now)
+            route_exclusion(&record, &input, &capped_canary, now)
                 .expect("canary cap")
                 .0,
             "GATEWAY_DEGRADED_CANARY_EXCLUDED"

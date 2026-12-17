@@ -1,8 +1,14 @@
 import { dc } from "@/utils/dc";
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import {PgList, PgListItem, PgListItemSubtitle, PgListItemTitle} from "@pg/ui";
-import {SurfaceCard} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
+import {
+  PgCard,
+  PgList,
+  PgListItem,
+  PgListItemSubtitle,
+  PgListItemTitle,
+  PgStatusBadge,
+  useLocale,
+} from "@pg/ui";
 import { streamUrl } from "@/utils/api";
 
 export interface LiveEvent {
@@ -13,6 +19,7 @@ export interface LiveEvent {
 
 export const LiveTransactionFeed = dc(
   (props: { max?: number; compact?: boolean }, _expose, _ctx) => {
+    const { t } = useLocale();
     const events = ref<LiveEvent[]>([]);
     const connected = ref(false);
     let source: EventSource | undefined;
@@ -22,9 +29,13 @@ export const LiveTransactionFeed = dc(
     const push = (type: string, data: string) => {
       try {
         const parsed = JSON.parse(data) as LiveEvent;
-        events.value = [parsed, ...events.value].slice(0, props.max ?? 50);
+        const payload = parsed.payload ?? (parsed as unknown as Record<string, any>);
+        events.value = [{ type: parsed.type ?? type, at: parsed.at ?? new Date().toISOString(), payload }, ...events.value].slice(
+          0,
+          props.max ?? 50,
+        );
       } catch {
-        // ignore malformed frames
+        /* ignore malformed frames */
       }
     };
 
@@ -34,23 +45,34 @@ export const LiveTransactionFeed = dc(
         // The ticket is single-use, so every reconnect needs a fresh one.
         source = new EventSource(await streamUrl());
       } catch {
-        reconnectTimer = setTimeout(connect, 5_000);
+        reconnectTimer = setTimeout(() => void connect(), 5_000);
         return;
       }
-      source.addEventListener("ready", () => { connected.value = true; });
-      source.addEventListener("rail.request", (event) => push("rail.request", (event as MessageEvent).data));
-      source.addEventListener("webhook.sent", (event) => push("webhook.sent", (event as MessageEvent).data));
-      source.addEventListener("webhook.failed", (event) => push("webhook.failed", (event as MessageEvent).data));
-      source.addEventListener("transaction.action", (event) => push("transaction.action", (event as MessageEvent).data));
+      source.addEventListener("ready", () => {
+        connected.value = true;
+      });
+      for (const eventName of [
+        "rail.request",
+        "webhook.sent",
+        "webhook.failed",
+        "transaction.action",
+        "transaction.updated",
+        "scenario.updated",
+        "credential.issued",
+      ]) {
+        source.addEventListener(eventName, (event) => push(eventName, (event as MessageEvent).data));
+      }
       source.onerror = () => {
         connected.value = false;
         source?.close();
         source = undefined;
-        if (!stopped) reconnectTimer = setTimeout(connect, 2_000);
+        if (!stopped) reconnectTimer = setTimeout(() => void connect(), 3_000);
       };
     };
 
-    onMounted(() => { void connect(); });
+    onMounted(() => {
+      void connect();
+    });
 
     onBeforeUnmount(() => {
       stopped = true;
@@ -59,35 +81,47 @@ export const LiveTransactionFeed = dc(
     });
 
     return () => (
-      <SurfaceCard
-        title="Live wire feed"
+      <PgCard
+        title={t("Live wire feed")}
+        subtitle={t("Server-Sent Events from the Fake Rails service")}
+        noPadding
         v-slots={{
           headerActions: () => (
-            <StatusBadge
+            <PgStatusBadge
               status={connected.value ? "CONNECTED" : "RECONNECTING"}
-              label={connected.value ? "SSE connected" : "reconnecting"}
-              toneOverride={connected.value ? "success" : "danger"}
+              label={connected.value ? t("Stream connected") : t("Reconnecting")}
+              toneOverride={connected.value ? "success" : "warning"}
               showDot={false}
+              size="sm"
             />
           ),
         }}
       >
-        <PgList density="compact" style={{ maxHeight: props.compact ? "240px" : "520px", overflowY: "auto" }}>
+        <PgList density="compact" style={{ maxHeight: props.compact ? "240px" : "420px", overflowY: "auto" }}>
           {events.value.length === 0 ? (
-            <PgListItem><PgListItemTitle class="text-medium-emphasis">Waiting for gateway calls…</PgListItemTitle></PgListItem>
+            <PgListItem>
+              <PgListItemTitle>
+                <span class="fr-muted">{t("Waiting for gateway calls…")}</span>
+              </PgListItemTitle>
+            </PgListItem>
           ) : null}
           {events.value.map((event, index) => (
             <PgListItem key={`${event.at}-${index}`}>
-              <PgListItemTitle class="pg-mono">
-                {event.payload?.method ?? event.type} {event.payload?.path ?? event.payload?.gatewayCode ?? ""}
+              <PgListItemTitle>
+                <span class="fr-mono">
+                  {event.payload?.method ?? event.type} {event.payload?.path ?? event.payload?.gatewayCode ?? ""}
+                </span>
               </PgListItemTitle>
-              <PgListItemSubtitle class="pg-mono">
-                {event.payload?.gatewayCode ?? event.payload?.gateway_code ?? ""} · {event.payload?.status ?? event.payload?.state ?? ""} · {event.payload?.ourReference ?? event.payload?.transactionId ?? ""}
+              <PgListItemSubtitle>
+                <span class="fr-mono">
+                  {event.payload?.gatewayCode ?? event.payload?.gateway_code ?? ""} · {event.payload?.status ?? event.payload?.state ?? ""} ·{" "}
+                  {event.payload?.ourReference ?? event.payload?.transactionId ?? event.payload?.id ?? ""}
+                </span>
               </PgListItemSubtitle>
             </PgListItem>
           ))}
         </PgList>
-      </SurfaceCard>
+      </PgCard>
     );
   },
   { props: ["max", "compact"] },

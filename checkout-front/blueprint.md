@@ -6,7 +6,7 @@ Generated from: `checkout-ui.flow`, `checkout-ui.help`.
 
 ## Checkout Payer Flow
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -136,7 +136,7 @@ On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows
 
 ### 3.12 Sandbox inspector
 
-On an `sbx_` link (summary `env: "SANDBOX"`) the payer page renders `SandboxCheckoutInspector`: Fake Rails test-account picker with auto-fill, live balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, the live OTP with auto-confirm, and push/QR approve/decline/variance/duplicate/tampered-webhook simulation. It is never rendered for a Live `pl_*` checkout.
+On an `sbx_` link the payer page renders `SandboxCheckoutInspector` only when the server grants the capability (`sandboxInspectorEnabled`/enabled inspector payload) and the provider is not `OFFICIAL_PROVIDER`; explicit server denials hide it even on `sbx_` links, and official-sandbox providers never receive emulator-specific tools. The summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled`; the page shows a `PgProviderBadge` and a localized test-mode notice from those fields (never inferred from names/URLs; legacy `env`/`sbx_` fallback only when capability fields are absent). `checkout-front/index.html` now loads `/runtime-config.js` before the app. The inspector still provides Fake Rails test-account picker/auto-fill, balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, live OTP/auto-confirm and push/QR approve/decline/variance/duplicate/tampered-webhook simulation; all new copy has EN/AR entries.
 
 ## 4. Contracts and invariants
 
@@ -179,7 +179,7 @@ Environment: `VITE_API_URL` (edge base), `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VI
 
 ## 7. Status and deviations
 
-Implemented: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
+Implemented (2026-12-17 additions): explicit provider badge and server-gated umbrella — `runtime-config.js` loading, `sandboxCapability.ts` normalisation, provider/test-mode fields, server-gated inspector hiding for official providers/denials, EN/AR keys. Earlier: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
 
 Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
@@ -219,9 +219,11 @@ The Playwright suites need the preview stack; the unit/static tests do not.
 - 2026-11-13 — Sandbox checkout inspector.
 - 2026-11-03 — Initial canonical payer-flow part.
 
+- 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; help drawer/banner copy remains provider-agnostic.
+
 ## Checkout Help Center
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -416,5 +418,6 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 
 ## 10. Change history
 
-- 2026-12-02 — Current: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
+- 2026-12-02 — Historical: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
+- 2026-12-17 — Provider identity/testing-mode badges and server-gated Sandbox inspector live on the payer page; help drawer/banner configuration and guide shape unchanged.
 - 2026-11-03 — Initial canonical checkout help part.

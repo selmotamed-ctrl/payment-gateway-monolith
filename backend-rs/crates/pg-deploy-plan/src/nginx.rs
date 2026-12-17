@@ -43,7 +43,7 @@ use std::net::IpAddr;
 use serde::Serialize;
 
 use pg_deploy_config::{
-    is_cidr, is_fqdn, is_safe_abs_path, validate, ConfigProblem, PgctlConfig, Role, TlsMode,
+    is_cidr, is_fqdn, is_safe_abs_path, validate, ConfigProblem, PgctlConfig, TlsMode,
 };
 
 use crate::plan::{plan, slug, Plan, PlannedHost, PlannedService};
@@ -439,22 +439,6 @@ pub fn plan_nginx(config: &PgctlConfig, mode: ProvisionMode) -> NginxPlan {
     };
 
     let edges = &config.services.edges;
-    let any_edge_portal =
-        edges.enabled && (edges.admin.enabled || edges.merchant.enabled || edges.checkout.enabled);
-    let any_portal = any_edge_portal || config.services.fake_rails.enabled;
-
-    if !any_portal {
-        nginx_plan.findings.push(ProvisionFinding::warning(
-            codes::DISABLED,
-            "services.edges",
-            "all edge portals and fake-rails are disabled; no Nginx sites are planned",
-        ));
-        nginx_plan
-            .notes
-            .push("no edge or fake-rails portals are enabled; nothing is planned".to_owned());
-        finalize_plan(&mut nginx_plan);
-        return nginx_plan;
-    }
 
     if config.hosts.is_empty() {
         nginx_plan.findings.push(ProvisionFinding::error(
@@ -525,15 +509,14 @@ pub fn plan_nginx(config: &PgctlConfig, mode: ProvisionMode) -> NginxPlan {
         );
     }
 
-    if config.services.fake_rails.enabled {
-        plan_fake_rails_sites(
-            config,
-            &desired,
-            &fake_rails_allow_cidrs,
-            &mut sites_by_host,
-            &mut nginx_plan.findings,
-        );
-    }
+    // Fake Rails is mandatory infrastructure: always plan its vhosts and internal control proxy.
+    plan_fake_rails_sites(
+        config,
+        &desired,
+        &fake_rails_allow_cidrs,
+        &mut sites_by_host,
+        &mut nginx_plan.findings,
+    );
 
     // Emit hosts in the deterministic deploy order of `plan.rs`.
     let mut any_certbot = false;
@@ -1055,14 +1038,15 @@ fn plan_fake_rails_sites(
             .or_default()
             .push(site);
 
-        // A core on another host cannot reach the loopback control listener. Publish a dedicated
+        // A core plane process on another host (Live core or a dedicated Sandbox host that may
+        // carry no Role::Core) cannot reach the loopback control listener. Publish a dedicated
         // internal-TLS `/control/` vhost with `ssl_verify_client on`; the co-located path keeps
         // the plain loopback URL and gets no extra listener.
         let mut remote_core_ips = Vec::new();
         for core in config
-            .hosts
-            .iter()
-            .filter(|core| core.has_role(Role::Core) && core.name != host.name)
+            .core_plane_hosts()
+            .into_iter()
+            .filter(|core| core.name != host.name)
         {
             let address = core.peer_address();
             if let Ok(ip) = address.parse::<IpAddr>() {
@@ -2695,7 +2679,7 @@ mod tests {
     fn full_production_config() -> PgctlConfig {
         let mut config = PgctlConfig::new(Environment::Production);
         config.hosts = vec![
-            host("core-1", "10.0.0.11", vec![Role::Core]),
+            host("core-1", "10.0.0.11", vec![Role::Core, Role::FakeRails]),
             host("admin-1", "10.0.0.30", vec![Role::Admin]),
             host("merchant-1", "10.0.0.40", vec![Role::Merchant]),
             host("checkout-1", "10.0.0.50", vec![Role::Checkout]),
@@ -2703,10 +2687,22 @@ mod tests {
         config.services.edges.admin.domain = Some("admin.internal.ly".to_owned());
         config.services.edges.merchant.public_host = Some("merchant.example.ly".to_owned());
         config.services.edges.checkout.public_host = Some("pay.example.ly".to_owned());
+        config.services.fake_rails.public_host = Some("fakerails.example.ly".to_owned());
+        config.services.fake_rails.public_base_url = "https://fakerails.example.ly:8444".to_owned();
+        config.services.fake_rails.ssl = true;
+        config.services.fake_rails.ssl_mode = TlsMode::Custom;
+        config.services.fake_rails.allowed_cidrs = vec!["10.0.0.0/24".to_owned()];
+        config.services.fake_rails.admin_password =
+            Some("secret:fake_rails_admin_password".to_owned());
+        config.services.fake_rails.jwt_secret = Some("secret:fake_rails_jwt_secret".to_owned());
+        config.services.fake_rails.seeder_token = Some("secret:fake_rails_seeder_token".to_owned());
+        config.services.fake_rails.control_token =
+            Some("secret:fake_rails_control_token".to_owned());
         config.tls.mode = TlsMode::Certbot;
         config.tls.certbot_domains = vec![
             "merchant.example.ly".to_owned(),
             "pay.example.ly".to_owned(),
+            "fakerails.example.ly".to_owned(),
         ];
         config
     }
@@ -2740,7 +2736,9 @@ mod tests {
         assert!(!plan.has_errors(), "unexpected errors: {:?}", plan.findings);
         assert!(plan.is_applicable());
         assert!(plan.certbot_enabled);
-        assert_eq!(plan.hosts.len(), 3);
+        // core-1 also hosts the mandatory Fake Rails vhost, plus the admin/merchant/checkout hosts.
+        assert_eq!(plan.hosts.len(), 4);
+        assert!(plan.site(NginxSiteKind::FakeRails).is_some());
 
         // Admin LAN separation on port 8443 -> upstream 4101
         let admin = plan.site(NginxSiteKind::AdminLan).expect("admin-lan site");
@@ -2922,6 +2920,55 @@ mod tests {
         assert!(control.rendered_config.contains("allow 10.0.0.11/32;"));
         assert!(!control.rendered_config.contains("location /sdk/"));
         assert!(control.rendered_config.contains("location /control/"));
+    }
+
+    #[test]
+    fn fake_rails_replicas_and_a_dedicated_sandbox_host_each_get_vhosts_and_control_allowlists() {
+        let mut config = dev_config_with_fake_rails();
+        config
+            .hosts
+            .iter_mut()
+            .find(|host| host.name == "rails-1")
+            .expect("rails-1")
+            .roles = vec![Role::FakeRails];
+        config
+            .hosts
+            .push(host("rails-2", "10.0.0.61", vec![Role::FakeRails]));
+        config.hosts.push(host("sbx-1", "10.0.0.70", Vec::new()));
+        config.sandbox.host = Some("sbx-1".to_owned());
+        let plan = plan_nginx(&config, ProvisionMode::Update);
+        assert!(
+            !plan.has_errors(),
+            "unexpected findings: {:?}",
+            plan.findings
+        );
+        let fake_sites: Vec<&NginxSite> = plan
+            .sites
+            .iter()
+            .filter(|site| site.site == NginxSiteKind::FakeRails)
+            .collect();
+        assert_eq!(fake_sites.len(), 2);
+        let control_sites: Vec<&NginxSite> = plan
+            .sites
+            .iter()
+            .filter(|site| site.site == NginxSiteKind::FakeRailsControl)
+            .collect();
+        assert_eq!(control_sites.len(), 2);
+        for site in control_sites {
+            assert!(
+                site.rendered_config.contains("allow 10.0.0.11/32;"),
+                "Live core must be allowed on {}: {}",
+                site.host,
+                site.rendered_config
+            );
+            assert!(
+                site.rendered_config.contains("allow 10.0.0.70/32;"),
+                "dedicated Sandbox host without Role::Core must be allowed on {}: {}",
+                site.host,
+                site.rendered_config
+            );
+            assert!(!site.rendered_config.contains("allow 10.0.0.61/32;"));
+        }
     }
 
     #[test]
@@ -3198,16 +3245,19 @@ mod tests {
             .any(|finding| finding.code == crate::storage::codes::HOST_MISSING));
         assert!(no_hosts.hosts.is_empty());
 
+        // Fake Rails is mandatory: a disabled document is refused, yet the planner still renders
+        // the mandatory Fake Rails vhost instead of silently skipping it.
         let mut disabled = full_production_config();
         disabled.services.edges.enabled = false;
         disabled.services.fake_rails.enabled = false;
         let disabled_plan = plan_nginx(&disabled, ProvisionMode::Update);
-        assert!(!disabled_plan.has_errors());
-        assert!(disabled_plan.hosts.is_empty());
+        assert!(disabled_plan.has_errors());
+        assert!(!disabled_plan.hosts.is_empty());
+        assert!(disabled_plan.site(NginxSiteKind::FakeRails).is_some());
         assert!(disabled_plan
             .findings
             .iter()
-            .any(|finding| finding.code == codes::DISABLED));
+            .any(|finding| finding.code == "FAKE_RAILS_MANDATORY"));
     }
 
     #[test]

@@ -41,7 +41,7 @@ This part documents the verification surface of the repository: what suites exis
 
 It covers:
 
-- the Rust workspace (`backend-rs`): 30 crates and 9 binaries;
+- the Rust workspace (`backend-rs`): 31 crates and 9 binaries;
 - golden vectors, route inventory and the live-shadow/VM lab;
 - the live-shadow runner, the VM lab and the allocator benchmark;
 - `packages/ui` and the four portals;
@@ -67,7 +67,7 @@ The historical master exhaustive test plan targets roughly 38,500 test cases/ass
 10. full-surface Playwright UI, filter, dialog, RTL/LTR and geometry matrix;
 11. cross-service E2E journeys, synthetic seeder and deploy engine.
 
-The working tree reaches **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds. The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
+The 2026-12-02 gate recorded **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds; the current tree adds the provider-redesign suites (including `fake-rails-front`'s 11 unit tests and `exhaustive-fake-rails-portal.spec.ts`) and the spec counts are now 41 admin / 8 merchant / 4 checkout / 6 exhaustive. The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
 
 The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer exists; storage and backup coverage lives in the real crates' `tests/` directories and the daemon suites.
 
@@ -97,22 +97,22 @@ The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer ex
 
 ### 3.2 Frontend, portal and UAT suites
 
-- `packages/ui` — 26 files / 437 tests and a typecheck; includes the governance audit (forbidden raw controls, token usage, overlay ownership) and Vapor reactivity regressions.
+- `packages/ui` — 29 test files and a typecheck; includes the governance audit (forbidden raw controls, token usage, overlay ownership), provider-identity and Vapor reactivity regressions.
 - `admin-front` — `type-check`, 3 content tests + 38 Vitest tests and a production build.
 - `merchant-front` — `type-check`, 23 content tests and a build.
-- `checkout-front`, `fake-rails-front` — typecheck and build (the payer and tester flows are covered by Playwright).
-- `tests/unit` — 44 files / 570 Vitest tests (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, system finalization static contracts).
-- `tests/e2e` — 34 admin, 5 merchant and 3 checkout Playwright specs. `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
-- `uat-studio` — 7 tests / 2,777 assertions over the 17-act/70-step/485-check catalogue, the 138 portal routes, the 27 Data Lab actions and the 9 Evolution features.
+- `checkout-front` — typecheck and build (payer flow covered by Playwright); `fake-rails-front` — typecheck, build, 11 unit tests (`bun run test:unit`: catalogue/helper coverage) and mocked-API Playwright specs.
+- `tests/unit` — 60 files (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, provider contracts, sandbox-provider UI and system finalization static contracts).
+- `tests/e2e` — 41 admin, 8 merchant, 4 checkout and 6 exhaustive Playwright specs (including `exhaustive-fake-rails-portal.spec.ts`). `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
+- `uat-studio` — tests over the 17-act/70-step/489-check catalogue, the 138 portal routes, the 27 Data Lab actions and the 9 Evolution features.
 - `companion-app` — content check, typecheck, 72 tests and a build.
 
 ### 3.3 Schema, migration and route gates
 
 The deploy/CI gate runs:
 
-- `core-rs migrate lint` (71 migrations, 0 failing);
+- `core-rs migrate lint` (80 migrations, 0 failing);
 - `core-rs routes check` (653 mounted routes against `routes-policy.json`);
-- `core-rs schema check-sql-objects --strict` (527 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
+- `core-rs schema check-sql-objects --strict` (538 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
 - `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
 
@@ -248,7 +248,7 @@ cd uat-studio && bun test
 
 ### Implemented
 
-- A 5,301-test Rust workspace across 30 crates and 9 binaries, with live PostgreSQL 18 and Redis coverage.
+- The 2026-12-02 gate recorded a 5,301-test Rust workspace across 30 crates and 9 binaries (now 31 library crates including `pg-provider-policy`), with live PostgreSQL 18 and Redis coverage.
 - Route, schema, migration, SQL-only-object, codegen and golden-vector gates in CI.
 - Live-shadow release-binary smoke matrix (32/32 on 2026-12-01).
 - Backup daemon unit, mTLS, PGBKv2 and live PostgreSQL 18 PITR tests.

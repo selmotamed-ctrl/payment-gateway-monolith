@@ -59,6 +59,8 @@ const ROUTE_COLUMNS: &[&str] = &[
     "rr.health_next_probe_at",
     "rr.maintenance_windows",
     "rr.scope",
+    "rr.provider_source::text AS provider_source",
+    "rr.provider_environment::text AS provider_environment",
     "r.code AS rail_code",
     "r.name_en AS rail_name",
     "g.code AS gateway_code",
@@ -79,6 +81,16 @@ fn columns() -> ColumnMap {
         .with("id", "rr.id", ColumnKind::Uuid)
         .with("rail.code", "r.code", ColumnKind::Text)
         .with("gateway.code", "g.code", ColumnKind::Text)
+        .with(
+            "providerSource",
+            "rr.provider_source::text",
+            ColumnKind::Text,
+        )
+        .with(
+            "providerEnvironment",
+            "rr.provider_environment::text",
+            ColumnKind::Text,
+        )
         .with("railId", "rr.rail_id", ColumnKind::Uuid)
         .with("gatewayId", "rr.gateway_id", ColumnKind::Uuid)
         .with(
@@ -100,6 +112,8 @@ fn spec() -> ListSpec {
         .with_in("status", "status")
         .with_equals("railId", "railId")
         .with_equals("gatewayId", "gatewayId")
+        .with_equals("providerSource", "providerSource")
+        .with_equals("providerEnvironment", "providerEnvironment")
         .with_equals("credentialPolicy", "credentialPolicy")
         .with_equals("healthState", "healthState")
         .with_range(RangeFilter::new("amount", "minAmount", RangeKind::Decimal))
@@ -124,6 +138,14 @@ pub(super) fn route_scalars(row: &sqlx::postgres::PgRow) -> Result<Map<String, V
         ("updatedAt", Value::String(col_date(row, "updated_at")?)),
         ("railId", Value::String(col_uuid(row, "rail_id")?)),
         ("gatewayId", Value::String(col_uuid(row, "gateway_id")?)),
+        (
+            "providerSource",
+            Value::String(col_text(row, "provider_source")?),
+        ),
+        (
+            "providerEnvironment",
+            Value::String(col_text(row, "provider_environment")?),
+        ),
         (
             "credentialPolicy",
             Value::String(col_text(row, "credential_policy")?),
@@ -375,6 +397,14 @@ async fn route_list(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
             ("name", Value::String(col_text(row, "gateway_name")?)),
             ("status", Value::String(gateway_status.clone())),
             (
+                "providerSource",
+                Value::String(col_text(row, "provider_source")?),
+            ),
+            (
+                "providerEnvironment",
+                Value::String(col_text(row, "provider_environment")?),
+            ),
+            (
                 "effectiveHealthState",
                 Value::String(gateway_health.clone()),
             ),
@@ -531,6 +561,8 @@ async fn route_detail(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 rr.health_changed_at, rr.health_consecutive_failures, rr.health_probe_successes,
                 rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
                 rr.maintenance_windows, rr.scope,
+                rr.provider_source::text AS provider_source,
+                rr.provider_environment::text AS provider_environment,
                 g.status::text AS gateway_status,
                 g.health_state::text AS gateway_health_state,
                 g.health_computed_state::text AS gateway_health_computed_state,
@@ -613,7 +645,9 @@ async fn load_gateway(state: &AppState, id: Uuid) -> Result<sqlx::postgres::PgRo
         "SELECT id, created_at, updated_at, code, name, operator, country::text AS country,
                 aliases, kind::text AS kind, status::text AS status, active_version_id,
                 verification_state::text AS verification_state, risk_class::text AS risk_class,
-                metadata,
+                metadata, provider_family, provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment, provenance,
+                contract_version, contract_hash,
                 health_state::text AS health_state,
                 health_computed_state::text AS health_computed_state,
                 health_computed_reason, health_computed_at,
@@ -642,6 +676,8 @@ async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 rr.health_override_expires_at, rr.health_override_approval_id, rr.health_reason,
                 rr.health_changed_at, rr.health_consecutive_failures, rr.health_probe_successes,
                 rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
+                rr.provider_source::text AS provider_source,
+                rr.provider_environment::text AS provider_environment,
                 r.code AS rail_code, r.name_en AS rail_name_en,
                 g.code AS gateway_code, g.name AS gateway_name,
                 g.status::text AS gateway_status,
@@ -831,6 +867,14 @@ async fn route_health(state: &AppState, request: &HttpRequest) -> Result<Value, 
                 ("code", Value::String(col_text(&route, "gateway_code")?)),
                 ("name", Value::String(col_text(&route, "gateway_name")?)),
                 ("status", Value::String(col_text(&route, "gateway_status")?)),
+                (
+                    "providerSource",
+                    Value::String(col_text(&route, "provider_source")?),
+                ),
+                (
+                    "providerEnvironment",
+                    Value::String(col_text(&route, "provider_environment")?),
+                ),
                 (
                     "effectiveHealthState",
                     Value::String(col_text(&route, "gateway_health_state")?),

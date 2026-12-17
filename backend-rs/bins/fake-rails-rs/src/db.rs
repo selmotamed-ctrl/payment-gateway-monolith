@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, RwLock};
 
 use chrono::{SecondsFormat, Utc};
@@ -21,6 +21,7 @@ use crate::chaos::Scenario;
 use crate::clock::BusinessZone;
 use crate::error::{ApiError, ApiResult};
 
+/// Legacy baseline SQL (kept for documentation; the runtime applies versioned migrations).
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 /// RFC 3339 with milliseconds and `Z`, the exact shape of JS `new Date().toISOString()`.
@@ -125,11 +126,13 @@ pub struct Db {
     /// The configured business calendar. The emulator has a single store per process, so the
     /// zone travels with the handle instead of being re-read from the environment per request.
     business_zone: BusinessZone,
+    /// Default execution-plane namespace (`SANDBOX` unless configured to `LIVE`).
+    default_plane: String,
     /// In-memory scenario cache keyed by canonical rail code, invalidated on save/reset.
     scenario_cache: Arc<RwLock<HashMap<String, Arc<Scenario>>>>,
-    /// Guards `ensure_default_accounts` so it only seeds once at startup or after reset.
-    default_accounts_seeded: Arc<AtomicBool>,
-    /// Guards `ensure_merchant_presets` so each merchant_id is only seeded once or after reset.
+    /// Guards default account seeding per execution plane (cleared after a plane-scoped reset).
+    default_accounts_seeded: Arc<RwLock<HashSet<String>>>,
+    /// Guards `ensure_merchant_presets` per (plane, merchant_id).
     seeded_merchants: Arc<RwLock<HashSet<String>>>,
 }
 
@@ -146,6 +149,23 @@ impl Db {
 
     /// Opens (and migrates) the store with the process's configured business calendar.
     pub fn open_with_zone(path: &str, business_zone: BusinessZone) -> ApiResult<Self> {
+        Self::open_with_zone_and_plane(path, business_zone, "SANDBOX")
+    }
+
+    /// Opens (and migrates) the store with the process calendar and default plane namespace.
+    pub fn open_with_zone_and_plane(
+        path: &str,
+        business_zone: BusinessZone,
+        default_plane: &str,
+    ) -> ApiResult<Self> {
+        let default_plane = default_plane.trim().to_ascii_uppercase();
+        if !matches!(default_plane.as_str(), "SANDBOX" | "LIVE") {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "execution plane must be SANDBOX or LIVE",
+            ));
+        }
         if path != ":memory:" {
             if let Some(parent) = Path::new(path).parent() {
                 if !parent.as_os_str().is_empty() {
@@ -177,7 +197,6 @@ impl Db {
              PRAGMA temp_store = MEMORY;\n\
              PRAGMA mmap_size = 268435456;",
         )?;
-        connection.execute_batch(SCHEMA_SQL)?;
         if fast_sync {
             connection.execute_batch(
                 "PRAGMA synchronous = OFF;\n\
@@ -187,7 +206,30 @@ impl Db {
                  PRAGMA cache_size = -64000;",
             )?;
         }
-        migrate_legacy_schema(&mut connection)?;
+        let previous_schema_version = crate::migrations::schema_version(&connection)?;
+        crate::migrations::apply_sqlite_migrations(&mut connection)?;
+        // Existing pre-namespace rows inherit the configured default plane on upgrade.
+        if default_plane == "LIVE" && previous_schema_version > 0 && previous_schema_version < 5 {
+            for table in [
+                "fake_transactions",
+                "fake_step_events",
+                "fake_webhook_deliveries",
+                "fake_statements",
+                "fake_portal_audit",
+                "fake_accounts",
+                "fake_account_holds",
+                "fake_account_movements",
+                "fake_clearing_entries",
+                "fake_account_resets",
+                "fake_merchant_clearing_pools",
+                "fake_rail_scenarios",
+                "fake_provider_credentials",
+            ] {
+                connection.execute_batch(&format!(
+                    "UPDATE {table} SET execution_plane = 'LIVE' WHERE execution_plane = 'SANDBOX'"
+                ))?;
+            }
+        }
         let connection = Arc::new(Mutex::new(connection));
         let (writer_tx, writer_rx) = mpsc::channel::<WriteJob>();
         let writer_conn = Arc::clone(&connection);
@@ -207,8 +249,9 @@ impl Db {
             read_pool: Arc::new(Vec::new()),
             read_cursor: Arc::new(AtomicUsize::new(0)),
             business_zone,
+            default_plane,
             scenario_cache: Arc::new(RwLock::new(HashMap::new())),
-            default_accounts_seeded: Arc::new(AtomicBool::new(false)),
+            default_accounts_seeded: Arc::new(RwLock::new(HashSet::new())),
             seeded_merchants: Arc::new(RwLock::new(HashSet::new())),
         };
         if path != ":memory:" {
@@ -246,6 +289,17 @@ impl Db {
     #[must_use]
     pub fn business_zone(&self) -> BusinessZone {
         self.business_zone
+    }
+
+    /// The default execution-plane namespace for unscoped helpers.
+    #[must_use]
+    pub fn plane(&self) -> &str {
+        &self.default_plane
+    }
+
+    /// Current applied SQLite schema version.
+    pub fn schema_version(&self) -> ApiResult<i64> {
+        self.with(|connection| crate::migrations::schema_version(connection))
     }
 
     /// The current business date (`YYYY-MM-DD`) in the configured zone.
@@ -299,37 +353,46 @@ impl Db {
         }
     }
 
-    pub(crate) fn default_accounts_seeded(&self) -> bool {
-        self.default_accounts_seeded.load(Ordering::Acquire)
+    pub(crate) fn default_accounts_seeded(&self, plane: &str) -> bool {
+        self.default_accounts_seeded
+            .read()
+            .ok()
+            .is_some_and(|guard| guard.contains(plane))
     }
 
-    pub(crate) fn mark_default_accounts_seeded(&self) {
-        self.default_accounts_seeded.store(true, Ordering::Release);
-    }
-
-    pub(crate) fn clear_default_accounts_seeded(&self) {
-        self.default_accounts_seeded.store(false, Ordering::Release);
-        if let Ok(mut guard) = self.seeded_merchants.write() {
-            guard.clear();
+    pub(crate) fn mark_default_accounts_seeded(&self, plane: &str) {
+        if let Ok(mut guard) = self.default_accounts_seeded.write() {
+            guard.insert(plane.to_owned());
         }
     }
 
-    pub(crate) fn is_merchant_seeded(&self, merchant_id: &str) -> bool {
+    pub(crate) fn clear_default_accounts_seeded(&self, plane: &str) {
+        if let Ok(mut guard) = self.default_accounts_seeded.write() {
+            guard.remove(plane);
+        }
+        let prefix = format!("{plane}\0");
+        if let Ok(mut guard) = self.seeded_merchants.write() {
+            guard.retain(|key| !key.starts_with(&prefix));
+        }
+    }
+
+    pub(crate) fn is_merchant_seeded(&self, plane: &str, merchant_id: &str) -> bool {
+        let key = format!("{plane}\0{merchant_id}");
         self.seeded_merchants
             .read()
             .ok()
-            .is_some_and(|guard| guard.contains(merchant_id))
+            .is_some_and(|guard| guard.contains(&key))
     }
 
-    pub(crate) fn mark_merchant_seeded(&self, merchant_id: String) {
+    pub(crate) fn mark_merchant_seeded(&self, plane: &str, merchant_id: String) {
         if let Ok(mut guard) = self.seeded_merchants.write() {
-            guard.insert(merchant_id);
+            guard.insert(format!("{plane}\0{merchant_id}"));
         }
     }
 
-    pub(crate) fn clear_merchant_seeded(&self, merchant_id: &str) {
+    pub(crate) fn clear_merchant_seeded(&self, plane: &str, merchant_id: &str) {
         if let Ok(mut guard) = self.seeded_merchants.write() {
-            guard.remove(merchant_id);
+            guard.remove(&format!("{plane}\0{merchant_id}"));
         }
     }
 
@@ -513,61 +576,6 @@ impl Db {
     }
 }
 
-/// Adds the v2 columns to a database created by the stateless v1 emulator. `CREATE TABLE IF NOT
-/// EXISTS` never alters an existing table, so each column is added idempotently.
-fn migrate_legacy_schema(connection: &mut Connection) -> ApiResult<()> {
-    for (table, column, definition) in [
-        ("fake_transactions", "account_id", "TEXT"),
-        ("fake_transactions", "held_amount_lyd", "TEXT"),
-        ("fake_transactions", "merchant_id", "TEXT"),
-        ("fake_transactions", "qr_payload", "TEXT"),
-        ("fake_transactions", "deep_link_url", "TEXT"),
-        ("fake_transactions", "redirect_url", "TEXT"),
-        ("fake_account_holds", "expires_at", "TEXT"),
-        ("fake_accounts", "daily_spent_date", "TEXT"),
-        ("fake_clearing_entries", "our_reference", "TEXT"),
-        ("fake_clearing_entries", "provider_reference", "TEXT"),
-        (
-            "fake_clearing_entries",
-            "currency",
-            "TEXT NOT NULL DEFAULT 'LYD'",
-        ),
-        (
-            "fake_clearing_entries",
-            "status",
-            "TEXT NOT NULL DEFAULT 'PAID'",
-        ),
-        ("fake_clearing_entries", "statement_included_at", "TEXT"),
-        ("fake_clearing_entries", "statement_run_id", "TEXT"),
-    ] {
-        let exists = {
-            let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
-            let names = statement.query_map([], |row| row.get::<_, String>(1))?;
-            let mut found = false;
-            for name in names {
-                if name? == column {
-                    found = true;
-                    break;
-                }
-            }
-            found
-        };
-        if !exists {
-            connection.execute_batch(&format!(
-                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
-            ))?;
-        }
-    }
-    // `schema.sql` already inserts 3 on a fresh store; for an existing store it adds the new row
-    // beside the old one, so drop the older versions before normalising instead of colliding on
-    // the primary key.
-    connection.execute_batch(
-        "DELETE FROM fake_schema_version WHERE version < 3;
-         INSERT OR IGNORE INTO fake_schema_version (version) VALUES (3);",
-    )?;
-    Ok(())
-}
-
 fn row_to_json(row: &rusqlite::Row<'_>) -> ApiResult<Value> {
     let names = row.as_ref().column_names();
     let mut object = Map::new();
@@ -622,6 +630,7 @@ pub struct Transaction {
     pub id: String,
     pub gateway_code: String,
     pub rail_code: String,
+    pub execution_plane: String,
     pub env: String,
     pub our_reference: String,
     pub provider_reference: String,
@@ -659,6 +668,7 @@ impl Transaction {
             id: row.get("id")?,
             gateway_code: row.get("gateway_code")?,
             rail_code: row.get("rail_code")?,
+            execution_plane: row.get("execution_plane")?,
             env: row.get("env")?,
             our_reference: row.get("our_reference")?,
             provider_reference: row.get("provider_reference")?,
@@ -703,18 +713,19 @@ pub fn insert_transaction_conn(
 ) -> ApiResult<()> {
     let mut statement = connection.prepare_cached(
         "INSERT OR REPLACE INTO fake_transactions (
-            id, gateway_code, rail_code, env, our_reference, provider_reference, network_reference,
+            id, gateway_code, rail_code, execution_plane, env, our_reference, provider_reference, network_reference,
             idempotency_key, requested_amount_wire, normalized_amount_lyd, settled_amount_lyd,
             gateway_fee_lyd, currency, collection_mode, customer_identifier_masked, expected_otp,
             merchant_id, qr_payload, deep_link_url, redirect_url, account_id, held_amount_lyd,
             status, assigned_fail_phase, assigned_failure_mode, inquiry_override_status,
             return_url, cancel_url, webhook_url, is_seeded_historical, created_at, updated_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?;
     statement.execute(rusqlite::params![
         row.id,
         row.gateway_code,
         row.rail_code,
+        row.execution_plane,
         row.env,
         row.our_reference,
         row.provider_reference,
@@ -797,6 +808,71 @@ pub fn find_transaction_by_reference_conn(
     )
 }
 
+pub fn find_transaction_by_reference_in_plane_conn(
+    connection: &Connection,
+    gateway_code: &str,
+    reference: &str,
+    execution_plane: &str,
+) -> ApiResult<Option<Transaction>> {
+    if let Some(tx) = find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND execution_plane = ? AND our_reference = ?
+         ORDER BY created_at DESC LIMIT 1",
+        vec![text(gateway_code), text(execution_plane), text(reference)],
+    )? {
+        return Ok(Some(tx));
+    }
+    if let Some(tx) = find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND execution_plane = ? AND provider_reference = ?
+         LIMIT 1",
+        vec![text(gateway_code), text(execution_plane), text(reference)],
+    )? {
+        return Ok(Some(tx));
+    }
+    find_transaction_conn(
+        connection,
+        "SELECT * FROM fake_transactions
+         WHERE gateway_code = ? AND execution_plane = ? AND network_reference = ?
+         ORDER BY created_at DESC LIMIT 1",
+        vec![text(gateway_code), text(execution_plane), text(reference)],
+    )
+}
+
+pub fn find_transaction_any_in_plane(
+    db: &Db,
+    reference: &str,
+    execution_plane: &str,
+) -> ApiResult<Option<Transaction>> {
+    find_transaction(
+        db,
+        "SELECT * FROM fake_transactions
+         WHERE execution_plane = ? AND (our_reference = ? OR provider_reference = ? OR network_reference = ? OR id = ?)
+         ORDER BY created_at DESC LIMIT 1",
+        vec![
+            text(execution_plane),
+            text(reference),
+            text(reference),
+            text(reference),
+            text(reference),
+        ],
+    )
+}
+
+pub fn find_transaction_by_id_in_plane(
+    db: &Db,
+    id: &str,
+    execution_plane: &str,
+) -> ApiResult<Option<Transaction>> {
+    find_transaction(
+        db,
+        "SELECT * FROM fake_transactions WHERE id = ? AND execution_plane = ? LIMIT 1",
+        vec![text(id), text(execution_plane)],
+    )
+}
+
 pub fn find_transaction_by_reference(
     db: &Db,
     gateway_code: &str,
@@ -842,6 +918,7 @@ pub fn find_transaction_by_id(db: &Db, id: &str) -> ApiResult<Option<Transaction
 const TRANSACTION_COLUMNS: &[&str] = &[
     "gateway_code",
     "rail_code",
+    "execution_plane",
     "env",
     "our_reference",
     "provider_reference",
@@ -942,6 +1019,20 @@ pub struct SeedStepEvent {
     pub created_at: String,
 }
 
+fn step_event_plane(connection: &Connection, transaction_id: Option<&str>) -> ApiResult<String> {
+    let Some(transaction_id) = transaction_id else {
+        return Ok("SANDBOX".to_owned());
+    };
+    let plane: Option<String> = connection
+        .query_row(
+            "SELECT execution_plane FROM fake_transactions WHERE id = ?",
+            rusqlite::params![transaction_id],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(plane.unwrap_or_else(|| "SANDBOX".to_owned()))
+}
+
 pub fn insert_step_event_new_conn(
     connection: &Connection,
     event: &NewStepEvent<'_>,
@@ -950,23 +1041,28 @@ pub fn insert_step_event_new_conn(
     // S-SEC-10: the write layer enforces redaction too, so a future caller cannot bypass it.
     let request_headers_json = crate::redact::redact_headers_json(event.request_headers_json)
         .unwrap_or_else(|| event.request_headers_json.to_owned());
+    let request_body_raw = crate::redact::redact_body(event.request_body_raw);
+    let response_body_raw = event.response_body_raw.map(crate::redact::redact_body);
+    let plane =
+        step_event_plane(connection, event.transaction_id).unwrap_or_else(|_| "SANDBOX".to_owned());
     let mut statement = connection.prepare_cached(
         "INSERT OR REPLACE INTO fake_step_events (
-            id, transaction_id, gateway_code, phase, method, path, request_headers_json,
+            id, transaction_id, execution_plane, gateway_code, phase, method, path, request_headers_json,
             request_body_raw, response_status, response_body_raw, injected_fault, duration_ms, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )?;
     statement.execute(params_from_iter(vec![
         text(id.clone()),
         event.transaction_id.map_or(SqlValue::Null, text),
+        text(plane),
         text(event.gateway_code),
         text(event.phase),
         text(event.method),
         text(event.path),
         text(request_headers_json),
-        text(event.request_body_raw),
+        text(request_body_raw),
         event.response_status.map_or(SqlValue::Null, int),
-        event.response_body_raw.map_or(SqlValue::Null, text),
+        response_body_raw.map_or(SqlValue::Null, text),
         event.injected_fault.map_or(SqlValue::Null, text),
         int(event.duration_ms),
         text(now_iso()),
@@ -983,25 +1079,33 @@ pub fn insert_step_event_conn(
     connection: &rusqlite::Connection,
     event: &SeedStepEvent,
 ) -> ApiResult<()> {
-    // S-SEC-10: seeded history goes through the same header redaction as live events.
+    // S-SEC-10: seeded history goes through the same header/body redaction as live events.
     let request_headers_json = crate::redact::redact_headers_json(&event.request_headers_json)
         .unwrap_or_else(|| event.request_headers_json.clone());
+    let request_body_raw = crate::redact::redact_body(&event.request_body_raw);
+    let response_body_raw = event
+        .response_body_raw
+        .as_deref()
+        .map(crate::redact::redact_body);
+    let plane = step_event_plane(connection, event.transaction_id.as_deref())
+        .unwrap_or_else(|_| "SANDBOX".to_owned());
     connection.execute(
         "INSERT OR REPLACE INTO fake_step_events (
-            id, transaction_id, gateway_code, phase, method, path, request_headers_json,
+            id, transaction_id, execution_plane, gateway_code, phase, method, path, request_headers_json,
             request_body_raw, response_status, response_body_raw, injected_fault, duration_ms, created_at
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         rusqlite::params![
             event.id,
             event.transaction_id,
+            plane,
             event.gateway_code,
             event.phase,
             event.method,
             event.path,
             request_headers_json,
-            event.request_body_raw,
+            request_body_raw,
             event.response_status,
-            event.response_body_raw,
+            response_body_raw,
             event.injected_fault,
             event.duration_ms,
             event.created_at,
@@ -1025,6 +1129,7 @@ pub fn list_step_events(db: &Db, transaction_id: &str) -> ApiResult<Vec<Value>> 
 
 #[derive(Debug, Default, Clone)]
 pub struct TransactionFilters {
+    pub execution_plane: Option<String>,
     pub rail_code: Option<String>,
     pub gateway_code: Option<String>,
     pub status: Option<String>,
@@ -1038,6 +1143,10 @@ pub struct TransactionFilters {
 pub fn list_transactions(db: &Db, filters: &TransactionFilters) -> ApiResult<(Vec<Value>, i64)> {
     let mut clauses: Vec<&str> = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
+    if let Some(value) = &filters.execution_plane {
+        clauses.push("execution_plane = ?");
+        params.push(text(value));
+    }
     if let Some(value) = &filters.rail_code {
         clauses.push("rail_code = ?");
         params.push(text(value));
@@ -1111,6 +1220,7 @@ mod tests {
             id: uuid_v7(),
             gateway_code: "edfali".to_owned(),
             rail_code: "edfali".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
             env: "SANDBOX".to_owned(),
             our_reference: reference.to_owned(),
             provider_reference: format!("FK-EDFALI-{reference}"),

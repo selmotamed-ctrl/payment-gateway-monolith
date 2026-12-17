@@ -1,36 +1,25 @@
-import { defineComponent } from "@/utils/dc";
-import { RouterLink } from "vue-router/experimental/vapor";
-import {PgAlert, StatusBadge} from "@pg/ui";
+import { dc } from "@/utils/dc";
+import { useRouter } from "vue-router";
+import { useLocale } from "@/utils/vael-compat";
+import { PgExecutionPlaneBanner } from "@pg/ui";
 
-export const SandboxBanner = defineComponent({
-    name: "AdminSandboxBanner",
-    props: {
-        subtitle: {
-            type: String,
-            default: "This section controls pg-core-sandbox (payment_gateway_sandbox). It never reads or writes Live data.",
-        },
-    },
-    setup(props) {
+const DEFAULT_SUBTITLE =
+    "This section controls pg-core-sandbox (payment_gateway_sandbox). It never reads or writes Live data.";
+
+export const SandboxBanner = dc(
+    (props: { subtitle?: string }) => {
+        const { t } = useLocale();
+        const router = useRouter();
         return () => (
-            <PgAlert
-                tone="warning"
-                title="SANDBOX EXECUTION PLANE"
-                v-slots={{
-                    actions: () => (
-                        <>
-                            <StatusBadge status="SANDBOX" toneOverride="warning" />
-                            <RouterLink
-                                to="/dashboard?live=1"
-                                style={{ color: "inherit", fontSize: "12px", fontWeight: 700, textDecoration: "underline" }}
-                            >
-                                Exit sandbox
-                            </RouterLink>
-                        </>
-                    ),
-                }}
-            >
-                <span>{props.subtitle}</span>
-            </PgAlert>
+            <PgExecutionPlaneBanner
+                plane="SANDBOX"
+                subtitle={t(props.subtitle || DEFAULT_SUBTITLE)}
+                exitLabel={t("Exit sandbox")}
+                onExit={() => void router.push({ path: "/dashboard", query: { live: "1" } })}
+            />
         );
     },
-});
+    {
+        props: { subtitle: { type: String, default: "" } },
+    },
+);

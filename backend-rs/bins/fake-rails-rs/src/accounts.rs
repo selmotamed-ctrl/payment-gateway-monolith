@@ -37,6 +37,7 @@ pub struct Account {
     pub id: String,
     pub rail_code: String,
     pub gateway_code: String,
+    pub execution_plane: String,
     pub merchant_id: Option<String>,
     pub instrument_type: String,
     pub identifier: String,
@@ -63,6 +64,7 @@ impl Account {
             id: row.get("id")?,
             rail_code: row.get("rail_code")?,
             gateway_code: row.get("gateway_code")?,
+            execution_plane: row.get("execution_plane")?,
             merchant_id: row.get("merchant_id")?,
             instrument_type: row.get("instrument_type")?,
             identifier: row.get("identifier")?,
@@ -208,9 +210,9 @@ fn persona(rail: &RailDescriptor, index: usize) -> Persona {
     }
 }
 
-/// Seeds the five test personas of every rail and its clearing pool, idempotently.
-pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
-    if db.default_accounts_seeded() {
+/// Seeds the five test personas of every rail and its clearing pool for one execution plane.
+pub fn ensure_default_accounts_in_plane(db: &Db, plane: &str) -> ApiResult<()> {
+    if db.default_accounts_seeded(plane) {
         return Ok(());
     }
     let now = now_iso();
@@ -219,25 +221,27 @@ pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
         for (rail_index, rail) in RAIL_DESCRIPTORS.iter().enumerate() {
             connection.execute(
                 "INSERT OR IGNORE INTO fake_merchant_clearing_pools (
-                    id, gateway_code, rail_code, pending_settlement_lyd, settled_lyd,
-                    accumulated_gateway_fee_lyd, tx_count, updated_at
-                 ) VALUES (?, ?, ?, '0.0000', '0.0000', '0.0000', 0, ?)",
-                params![uuid_v7(), rail.gateway_code, rail.rail_code, now],
+                    id, gateway_code, rail_code, execution_plane, currency,
+                    pending_settlement_lyd, settled_lyd, accumulated_gateway_fee_lyd,
+                    tx_count, updated_at
+                 ) VALUES (?, ?, ?, ?, 'LYD', '0.0000', '0.0000', '0.0000', 0, ?)",
+                params![uuid_v7(), rail.gateway_code, rail.rail_code, plane, now],
             )?;
             let spec = instrument_for_rail(rail, rail_index, rail.gateway_code);
             for (persona_index, identifier) in spec.identifiers.iter().enumerate() {
                 let p = persona(rail, persona_index);
                 connection.execute(
                     "INSERT OR IGNORE INTO fake_accounts (
-                        id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                        id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type, identifier,
                         holder_name, secret_pin, expiry, currency, available_balance_lyd,
                         reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date, status,
                         static_otp, preset_fault, notes, created_at, updated_at
-                     ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, '12/28', 'LYD', ?, '0.0000', ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                     ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, '12/28', 'LYD', ?, '0.0000', ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
                     params![
                         uuid_v7(),
                         rail.rail_code,
                         rail.gateway_code,
+                        plane,
                         spec.instrument_type,
                         identifier,
                         p.holder,
@@ -257,8 +261,13 @@ pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
         }
         Ok(())
     })?;
-    db.mark_default_accounts_seeded();
+    db.mark_default_accounts_seeded(plane);
     Ok(())
+}
+
+pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
+    let plane = db.plane().to_owned();
+    ensure_default_accounts_in_plane(db, &plane)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -277,9 +286,10 @@ pub struct AccountFilters {
     pub include_global: bool,
 }
 
-fn account_where(filters: &AccountFilters) -> (String, Vec<SqlValue>) {
+fn account_where(filters: &AccountFilters, execution_plane: &str) -> (String, Vec<SqlValue>) {
     let mut clauses: Vec<&str> = Vec::new();
-    let mut params: Vec<SqlValue> = Vec::new();
+    let mut params: Vec<SqlValue> = vec![text(execution_plane)];
+    clauses.push("execution_plane = ?");
     if let Some(value) = &filters.rail_code {
         clauses.push("rail_code = ?");
         params.push(text(value));
@@ -334,18 +344,27 @@ fn account_where(filters: &AccountFilters) -> (String, Vec<SqlValue>) {
     )
 }
 
-pub fn list_accounts(db: &Db, filters: &AccountFilters) -> ApiResult<Vec<Value>> {
-    ensure_default_accounts(db)?;
+pub fn list_accounts_in_plane(
+    db: &Db,
+    filters: &AccountFilters,
+    plane: &str,
+) -> ApiResult<Vec<Value>> {
+    ensure_default_accounts_in_plane(db, plane)?;
     if let Some(merchant_id) = &filters.merchant_id {
-        ensure_merchant_presets(db, merchant_id)?;
+        ensure_merchant_presets_in_plane(db, merchant_id, plane)?;
     }
-    let (where_clause, params) = account_where(filters);
+    let (where_clause, params) = account_where(filters, plane);
     db.query_json(
         &format!(
             "SELECT * FROM fake_accounts {where_clause} ORDER BY created_at ASC, identifier ASC"
         ),
         params,
     )
+}
+
+pub fn list_accounts(db: &Db, filters: &AccountFilters) -> ApiResult<Vec<Value>> {
+    let plane = db.plane().to_owned();
+    list_accounts_in_plane(db, filters, &plane)
 }
 
 pub struct AccountPage {
@@ -355,12 +374,16 @@ pub struct AccountPage {
     pub page_size: i64,
 }
 
-pub fn list_accounts_page(db: &Db, filters: &AccountFilters) -> ApiResult<AccountPage> {
-    ensure_default_accounts(db)?;
+pub fn list_accounts_page_in_plane(
+    db: &Db,
+    filters: &AccountFilters,
+    plane: &str,
+) -> ApiResult<AccountPage> {
+    ensure_default_accounts_in_plane(db, plane)?;
     if let Some(merchant_id) = &filters.merchant_id {
-        ensure_merchant_presets(db, merchant_id)?;
+        ensure_merchant_presets_in_plane(db, merchant_id, plane)?;
     }
-    let (where_clause, params) = account_where(filters);
+    let (where_clause, params) = account_where(filters, plane);
     let page = filters.page.unwrap_or(1).max(1);
     let page_size = filters.page_size.unwrap_or(50).clamp(1, 200);
     let total = db.count(
@@ -384,12 +407,17 @@ pub fn list_accounts_page(db: &Db, filters: &AccountFilters) -> ApiResult<Accoun
     })
 }
 
-pub fn get_account(db: &Db, account_id: &str) -> ApiResult<Option<Account>> {
+pub fn list_accounts_page(db: &Db, filters: &AccountFilters) -> ApiResult<AccountPage> {
+    let plane = db.plane().to_owned();
+    list_accounts_page_in_plane(db, filters, &plane)
+}
+
+pub fn get_account_in_plane(db: &Db, account_id: &str, plane: &str) -> ApiResult<Option<Account>> {
     db.with(|connection| {
         let account = connection
             .query_row(
-                "SELECT * FROM fake_accounts WHERE id = ?",
-                params![account_id],
+                "SELECT * FROM fake_accounts WHERE id = ? AND execution_plane = ?",
+                params![account_id, plane],
                 Account::from_row,
             )
             .optional()?;
@@ -397,18 +425,27 @@ pub fn get_account(db: &Db, account_id: &str) -> ApiResult<Option<Account>> {
     })
 }
 
+pub fn get_account(db: &Db, account_id: &str) -> ApiResult<Option<Account>> {
+    let plane = db.plane().to_owned();
+    get_account_in_plane(db, account_id, &plane)
+}
+
 fn by_rail_identifier(
     connection: &Connection,
     rail_code: &str,
     identifier: &str,
     merchant_id: Option<&str>,
+    execution_plane: &str,
 ) -> ApiResult<Option<Account>> {
     let account = if let Some(merchant_id) = merchant_id {
         connection
             .prepare_cached(
-                "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
+                "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
             )?
-            .query_row(params![rail_code, identifier, merchant_id], Account::from_row)
+            .query_row(
+                params![execution_plane, rail_code, identifier, merchant_id],
+                Account::from_row,
+            )
             .optional()?
     } else {
         None
@@ -417,44 +454,48 @@ fn by_rail_identifier(
         return Ok(account);
     }
     let sql = if merchant_id.is_some() {
-        "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1"
+        "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1"
     } else {
-        "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? LIMIT 1"
+        "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? LIMIT 1"
     };
     Ok(connection
         .prepare_cached(sql)?
-        .query_row(params![rail_code, identifier], Account::from_row)
+        .query_row(
+            params![execution_plane, rail_code, identifier],
+            Account::from_row,
+        )
         .optional()?)
 }
 
-/// Creates the merchant-owned copies of the shared presets (idempotent, same identifiers).
-pub fn ensure_merchant_presets(db: &Db, merchant_id: &str) -> ApiResult<()> {
-    if merchant_id.is_empty() || db.is_merchant_seeded(merchant_id) {
+/// Creates the merchant-owned copies of the shared presets for one plane (idempotent).
+pub fn ensure_merchant_presets_in_plane(db: &Db, merchant_id: &str, plane: &str) -> ApiResult<()> {
+    if merchant_id.is_empty() || db.is_merchant_seeded(plane, merchant_id) {
         return Ok(());
     }
-    ensure_default_accounts(db)?;
+    ensure_default_accounts_in_plane(db, plane)?;
     let now = now_iso();
     let today = db.business_date();
     db.transaction(|connection| {
         let mut statement = connection.prepare_cached(
-            "SELECT * FROM fake_accounts WHERE merchant_id IS NULL ORDER BY created_at ASC, identifier ASC",
+            "SELECT * FROM fake_accounts WHERE execution_plane = ? AND merchant_id IS NULL ORDER BY created_at ASC, identifier ASC",
         )?;
         let globals: Vec<Account> = statement
-            .query_map([], Account::from_row)?
+            .query_map(params![plane], Account::from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         for account in globals {
             connection.execute(
                 "INSERT OR IGNORE INTO fake_accounts (
-                    id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                    id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type, identifier,
                     holder_name, secret_pin, expiry, currency, available_balance_lyd,
                     reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
                     status, static_otp, preset_fault, notes, created_at, updated_at
-                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?, '0.0000', ?, '0.0000', ?, ?, ?, ?, ?, ?, ?)",
+                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, '0.0000', ?, '0.0000', ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     uuid_v7(),
                     account.rail_code,
                     account.gateway_code,
+                    plane,
                     merchant_id,
                     account.instrument_type,
                     account.identifier,
@@ -476,8 +517,13 @@ pub fn ensure_merchant_presets(db: &Db, merchant_id: &str) -> ApiResult<()> {
         }
         Ok(())
     })?;
-    db.mark_merchant_seeded(merchant_id.to_owned());
+    db.mark_merchant_seeded(plane, merchant_id.to_owned());
     Ok(())
+}
+
+pub fn ensure_merchant_presets(db: &Db, merchant_id: &str) -> ApiResult<()> {
+    let plane = db.plane().to_owned();
+    ensure_merchant_presets_in_plane(db, merchant_id, &plane)
 }
 
 fn materialize_global_for_merchant(
@@ -490,16 +536,17 @@ fn materialize_global_for_merchant(
     connection
         .prepare_cached(
             "INSERT OR IGNORE INTO fake_accounts (
-                id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type, identifier,
                 holder_name, secret_pin, expiry, currency, available_balance_lyd,
                 reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
                 status, static_otp, preset_fault, notes, created_at, updated_at
-             ) VALUES (?,?,?,?,?,?,?,?,?,?,?, '0.0000', ?, '0.0000', ?, ?, ?, ?, ?, ?, ?)",
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, '0.0000', ?, '0.0000', ?, ?, ?, ?, ?, ?, ?)",
         )?
         .execute(params![
             uuid_v7(),
             global.rail_code,
             global.gateway_code,
+            global.execution_plane,
             merchant_id,
             global.instrument_type,
             global.identifier,
@@ -519,10 +566,10 @@ fn materialize_global_for_merchant(
         ])?;
     Ok(connection
         .prepare_cached(
-            "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id = ?",
+            "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id = ?",
         )?
         .query_row(
-            params![global.rail_code, global.identifier, merchant_id],
+            params![global.execution_plane, global.rail_code, global.identifier, merchant_id],
             Account::from_row,
         )
         .optional()?
@@ -548,9 +595,10 @@ pub struct AutoCreate<'a> {
     pub merchant_id: Option<&'a str>,
 }
 
-pub fn find_or_auto_create_account_conn(
+pub fn find_or_auto_create_account_conn_in_plane(
     connection: &Connection,
     today: &str,
+    execution_plane: &str,
     input: &AutoCreate<'_>,
 ) -> ApiResult<Account> {
     let merchant_id = input
@@ -564,7 +612,13 @@ pub fn find_or_auto_create_account_conn(
         .filter(|ch| !ch.is_whitespace())
         .collect();
     if !clean.is_empty() {
-        if let Some(exact) = by_rail_identifier(connection, input.rail_code, &clean, merchant_id)? {
+        if let Some(exact) = by_rail_identifier(
+            connection,
+            input.rail_code,
+            &clean,
+            merchant_id,
+            execution_plane,
+        )? {
             if let Some(merchant_id) = merchant_id {
                 if exact.merchant_id.is_none() {
                     return materialize_global_for_merchant(connection, &exact, merchant_id, today);
@@ -575,16 +629,22 @@ pub fn find_or_auto_create_account_conn(
         let by_gateway = if let Some(merchant_id) = merchant_id {
             connection
                 .prepare_cached(
-                    "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
+                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND gateway_code = ? AND identifier = ? AND merchant_id = ? LIMIT 1",
                 )?
-                .query_row(params![input.gateway_code, clean, merchant_id], Account::from_row)
+                .query_row(
+                    params![execution_plane, input.gateway_code, clean, merchant_id],
+                    Account::from_row,
+                )
                 .optional()?
         } else {
             connection
                 .prepare_cached(
-                    "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? LIMIT 1",
+                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND gateway_code = ? AND identifier = ? LIMIT 1",
                 )?
-                .query_row(params![input.gateway_code, clean], Account::from_row)
+                .query_row(
+                    params![execution_plane, input.gateway_code, clean],
+                    Account::from_row,
+                )
                 .optional()?
         };
         if let Some(account) = by_gateway {
@@ -593,9 +653,12 @@ pub fn find_or_auto_create_account_conn(
         if let Some(merchant_id) = merchant_id {
             let shared = connection
                 .prepare_cached(
-                    "SELECT * FROM fake_accounts WHERE gateway_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
+                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND gateway_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
                 )?
-                .query_row(params![input.gateway_code, clean], Account::from_row)
+                .query_row(
+                    params![execution_plane, input.gateway_code, clean],
+                    Account::from_row,
+                )
                 .optional()?;
             if let Some(shared) = shared {
                 return materialize_global_for_merchant(connection, &shared, merchant_id, today);
@@ -607,19 +670,22 @@ pub fn find_or_auto_create_account_conn(
                 connection
                     .prepare_cached(
                         "SELECT * FROM fake_accounts
-                         WHERE rail_code = ? AND status = 'ACTIVE' AND merchant_id = ?
+                         WHERE execution_plane = ? AND rail_code = ? AND status = 'ACTIVE' AND merchant_id = ?
                          ORDER BY created_at ASC, identifier ASC LIMIT 1",
                     )?
-                    .query_row(params![input.rail_code, merchant_id], Account::from_row)
+                    .query_row(
+                        params![execution_plane, input.rail_code, merchant_id],
+                        Account::from_row,
+                    )
                     .optional()?
             } else {
                 connection
                     .prepare_cached(
                         "SELECT * FROM fake_accounts
-                         WHERE rail_code = ? AND status = 'ACTIVE'
+                         WHERE execution_plane = ? AND rail_code = ? AND status = 'ACTIVE'
                          ORDER BY created_at ASC, identifier ASC LIMIT 1",
                     )?
-                    .query_row(params![input.rail_code], Account::from_row)
+                    .query_row(params![execution_plane, input.rail_code], Account::from_row)
                     .optional()?
             };
             if let Some(account) = reused {
@@ -634,16 +700,17 @@ pub fn find_or_auto_create_account_conn(
         connection
             .prepare_cached(
                 "INSERT INTO fake_accounts (
-                    id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                    id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type, identifier,
                     holder_name, secret_pin, expiry, currency, available_balance_lyd,
                     reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date,
                     status, static_otp, preset_fault, notes, created_at, updated_at
-                 ) VALUES (?,?,?,?,?,?,?,?, '12/28', 'LYD', '2500.0000', '0.0000', '5000.0000', '0.0000', ?, 'ACTIVE', NULL, NULL, 'Auto-created on checkout', ?, ?)",
+                 ) VALUES (?,?,?,?,?,?,?,?,?, '12/28', 'LYD', '2500.0000', '0.0000', '5000.0000', '0.0000', ?, 'ACTIVE', NULL, NULL, 'Auto-created on checkout', ?, ?)",
             )?
             .execute(params![
                 id,
                 input.rail_code,
                 input.gateway_code,
+                execution_plane,
                 merchant_id,
                 spec.as_ref().map_or("MOBILE_WALLET", |s| s.instrument_type),
                 clean,
@@ -662,11 +729,11 @@ pub fn find_or_auto_create_account_conn(
         connection
             .prepare_cached(
                 "SELECT * FROM fake_accounts
-                 WHERE (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE' AND merchant_id = ?
+                 WHERE execution_plane = ? AND (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE' AND merchant_id = ?
                  ORDER BY created_at ASC, identifier ASC LIMIT 1",
             )?
             .query_row(
-                params![input.rail_code, input.gateway_code, merchant_id],
+                params![execution_plane, input.rail_code, input.gateway_code, merchant_id],
                 Account::from_row,
             )
             .optional()?
@@ -674,11 +741,11 @@ pub fn find_or_auto_create_account_conn(
         connection
             .prepare_cached(
                 "SELECT * FROM fake_accounts
-                 WHERE (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE'
+                 WHERE execution_plane = ? AND (rail_code = ? OR gateway_code = ?) AND status = 'ACTIVE'
                  ORDER BY created_at ASC, identifier ASC LIMIT 1",
             )?
             .query_row(
-                params![input.rail_code, input.gateway_code],
+                params![execution_plane, input.rail_code, input.gateway_code],
                 Account::from_row,
             )
             .optional()?
@@ -692,16 +759,27 @@ pub fn find_or_auto_create_account_conn(
     })
 }
 
+pub fn find_or_auto_create_account_conn(
+    connection: &Connection,
+    today: &str,
+    input: &AutoCreate<'_>,
+) -> ApiResult<Account> {
+    find_or_auto_create_account_conn_in_plane(connection, today, "SANDBOX", input)
+}
+
 pub fn find_or_auto_create_account(db: &Db, input: &AutoCreate<'_>) -> ApiResult<Account> {
+    let plane = db.plane().to_owned();
     let merchant_id = input
         .merchant_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
     if let Some(merchant_id) = merchant_id {
-        ensure_merchant_presets(db, merchant_id)?;
+        ensure_merchant_presets_in_plane(db, merchant_id, &plane)?;
     }
     let today = db.business_date();
-    db.transaction(|connection| find_or_auto_create_account_conn(connection, &today, input))
+    db.transaction(|connection| {
+        find_or_auto_create_account_conn_in_plane(connection, &today, &plane, input)
+    })
 }
 
 fn rail_index(rail: &RailDescriptor) -> usize {
@@ -731,6 +809,20 @@ pub fn list_all_accounts(db: &Db) -> ApiResult<Vec<Account>> {
         }
         Ok(accounts)
     })
+}
+
+fn get_account_in_plane_conn(
+    connection: &Connection,
+    id: &str,
+    plane: &str,
+) -> ApiResult<Option<Account>> {
+    Ok(connection
+        .query_row(
+            "SELECT * FROM fake_accounts WHERE id = ? AND execution_plane = ?",
+            params![id, plane],
+            Account::from_row,
+        )
+        .optional()?)
 }
 
 fn get_account_in(connection: &Connection, id: &str) -> ApiResult<Option<Account>> {
@@ -797,19 +889,29 @@ fn insert_movement(
     reason: &str,
     actor: &str,
 ) -> ApiResult<()> {
+    let (execution_plane, currency): (String, String) = connection
+        .query_row(
+            "SELECT execution_plane, currency FROM fake_accounts WHERE id = ?",
+            params![account_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_else(|| ("SANDBOX".to_owned(), "LYD".to_owned()));
     connection
         .prepare_cached(
             "INSERT INTO fake_account_movements (
-                id, account_id, transaction_id, direction, amount_lyd,
+                id, account_id, transaction_id, execution_plane, direction, amount_lyd, currency,
                 available_before_lyd, available_after_lyd, reason, actor, created_at
-             ) VALUES (?,?,?,?,?,?,?,?,?,?)",
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         )?
         .execute(params![
             uuid_v7(),
             account_id,
             transaction_id,
+            execution_plane,
             direction,
             amount_lyd,
+            currency,
             before,
             after,
             reason,
@@ -835,9 +937,18 @@ pub fn reserve_account_funds_conn(
     today: &str,
     input: &Reserve<'_>,
 ) -> ApiResult<HoldResult> {
-    let account = find_or_auto_create_account_conn(
+    let execution_plane: String = connection
+        .query_row(
+            "SELECT execution_plane FROM fake_transactions WHERE id = ?",
+            params![input.transaction_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "SANDBOX".to_owned());
+    let account = find_or_auto_create_account_conn_in_plane(
         connection,
         today,
+        &execution_plane,
         &AutoCreate {
             rail_code: input.rail_code,
             gateway_code: input.gateway_code,
@@ -896,10 +1007,20 @@ pub fn reserve_account_funds_conn(
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         connection
             .prepare_cached(
-                "INSERT INTO fake_account_holds (id, account_id, transaction_id, amount_lyd, state, expires_at, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, 'HELD', ?, ?, ?)",
+                "INSERT INTO fake_account_holds (id, account_id, transaction_id, execution_plane, amount_lyd, currency, state, expires_at, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'HELD', ?, ?, ?)",
             )?
-            .execute(params![uuid_v7(), account.id, input.transaction_id, lyd(requested), expires_at, now, now])?;
+            .execute(params![
+                uuid_v7(),
+                account.id,
+                input.transaction_id,
+                execution_plane,
+                lyd(requested),
+                account.currency,
+                expires_at,
+                now,
+                now
+            ])?;
         insert_movement(
             connection,
             &account.id,
@@ -914,9 +1035,9 @@ pub fn reserve_account_funds_conn(
     }
     connection
         .prepare_cached(
-            "UPDATE fake_transactions SET account_id = ?, held_amount_lyd = ?, updated_at = ? WHERE id = ?",
+            "UPDATE fake_transactions SET account_id = ?, held_amount_lyd = ?, updated_at = ? WHERE id = ? AND execution_plane = ?",
         )?
-        .execute(params![account.id, lyd(requested), now_iso(), input.transaction_id])?;
+        .execute(params![account.id, lyd(requested), now_iso(), input.transaction_id, execution_plane])?;
     let refreshed = get_account_in(connection, &account.id)?.unwrap_or(account.clone());
     Ok(HoldResult {
         allowed: true,
@@ -955,19 +1076,28 @@ fn add_clearing_entry(
     amount_lyd: &str,
     gateway_fee_lyd: &str,
 ) -> ApiResult<()> {
+    let execution_plane: String = connection
+        .query_row(
+            "SELECT execution_plane FROM fake_transactions WHERE id = ?",
+            params![transaction_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "SANDBOX".to_owned());
     connection
         .prepare_cached(
             "INSERT INTO fake_clearing_entries (
-                id, transaction_id, gateway_code, rail_code, account_id,
+                id, transaction_id, gateway_code, rail_code, execution_plane, account_id,
                 our_reference, provider_reference, currency, status, entry_type,
                 amount_lyd, gateway_fee_lyd, settled_at, created_at
-             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
         )?
         .execute(params![
             uuid_v7(),
             transaction_id,
             gateway_code,
             rail_code,
+            execution_plane,
             account_id,
             our_reference,
             provider_reference,
@@ -991,25 +1121,34 @@ fn add_clearing_entry(
     connection
         .prepare_cached(
             "INSERT OR IGNORE INTO fake_merchant_clearing_pools (
-                id, gateway_code, rail_code, pending_settlement_lyd, settled_lyd,
-                accumulated_gateway_fee_lyd, tx_count, updated_at
-             ) VALUES (?,?,?,'0.0000','0.0000','0.0000',0,?)",
+                id, gateway_code, rail_code, execution_plane, currency, pending_settlement_lyd,
+                settled_lyd, accumulated_gateway_fee_lyd, tx_count, updated_at
+             ) VALUES (?,?,?,?,?,'0.0000','0.0000','0.0000',0,?)",
         )?
-        .execute(params![uuid_v7(), gateway_code, rail_code, now_iso()])?;
+        .execute(params![
+            uuid_v7(),
+            gateway_code,
+            rail_code,
+            execution_plane,
+            currency,
+            now_iso()
+        ])?;
     let (pending, accumulated): (String, String) = connection
         .prepare_cached(
             "SELECT pending_settlement_lyd, accumulated_gateway_fee_lyd
-             FROM fake_merchant_clearing_pools WHERE gateway_code = ? AND rail_code = ?",
+             FROM fake_merchant_clearing_pools
+             WHERE gateway_code = ? AND rail_code = ? AND execution_plane = ? AND currency = ?",
         )?
-        .query_row(params![gateway_code, rail_code], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+        .query_row(
+            params![gateway_code, rail_code, execution_plane, currency],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
     connection
         .prepare_cached(
             "UPDATE fake_merchant_clearing_pools
                 SET pending_settlement_lyd = ?, accumulated_gateway_fee_lyd = ?,
                     tx_count = tx_count + ?, updated_at = ?
-              WHERE gateway_code = ? AND rail_code = ?",
+              WHERE gateway_code = ? AND rail_code = ? AND execution_plane = ? AND currency = ?",
         )?
         .execute(params![
             lyd(micros(&pending) + delta),
@@ -1017,7 +1156,9 @@ fn add_clearing_entry(
             i64::from(entry_type == "CAPTURE"),
             now_iso(),
             gateway_code,
-            rail_code
+            rail_code,
+            execution_plane,
+            currency
         ])?;
     Ok(())
 }
@@ -1040,12 +1181,19 @@ pub fn capture_hold_conn(
     let Some((hold_id, account_id, hold_state, hold_amount)) = hold else {
         return Ok(None);
     };
+    if hold_state == "CAPTURED" {
+        return get_account_in(connection, &account_id);
+    }
+    if hold_state != "HELD" {
+        return Err(ApiError::new(
+            409,
+            "HOLD_NOT_CAPTURABLE",
+            format!("Only HELD holds can be captured (hold is {hold_state})"),
+        ));
+    }
     let Some(found) = get_account_in(connection, &account_id)? else {
         return Ok(None);
     };
-    if hold_state == "CAPTURED" {
-        return Ok(Some(found));
-    }
     let account = roll_daily_spent(connection, &found, today)?;
     let transaction = connection
         .prepare_cached(
@@ -1334,16 +1482,21 @@ pub struct AdjustAccount<'a> {
     pub reason: Option<&'a str>,
 }
 
-pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> {
+pub fn adjust_account_in_plane(
+    db: &Db,
+    input: &AdjustAccount<'_>,
+    plane: &str,
+) -> ApiResult<Account> {
     let today = db.business_date();
     db.transaction(|connection| {
-        let found = get_account_in(connection, input.account_id)?.ok_or_else(|| {
-            ApiError::new(
-                404,
-                "FAKE_ACCOUNT_NOT_FOUND",
-                format!("Fake account {} not found", input.account_id),
-            )
-        })?;
+        let found = get_account_in_plane_conn(connection, input.account_id, plane)?
+            .ok_or_else(|| {
+                ApiError::new(
+                    404,
+                    "FAKE_ACCOUNT_NOT_FOUND",
+                    format!("Fake account {} not found", input.account_id),
+                )
+            })?;
         let account = roll_daily_spent(connection, &found, &today)?;
         let next_available = if let Some(value) = input.available_balance_lyd {
             micros(value)
@@ -1386,7 +1539,7 @@ pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> 
             "UPDATE fake_accounts
                 SET available_balance_lyd = ?, daily_limit_lyd = ?, daily_spent_lyd = ?, daily_spent_date = ?,
                     status = ?, static_otp = ?, preset_fault = ?, updated_at = ?
-              WHERE id = ?",
+              WHERE id = ? AND execution_plane = ?",
             params![
                 lyd(next_available),
                 lyd(next_limit),
@@ -1396,7 +1549,8 @@ pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> 
                 next_otp,
                 next_fault,
                 now,
-                account.id
+                account.id,
+                plane
             ],
         )?;
         if next_available != micros(&account.available_balance_lyd) {
@@ -1418,6 +1572,11 @@ pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> 
     })
 }
 
+pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> {
+    let plane = db.plane().to_owned();
+    adjust_account_in_plane(db, input, &plane)
+}
+
 pub fn list_account_movements(db: &Db, account_id: &str, limit: i64) -> ApiResult<Vec<Value>> {
     db.query_json(
         "SELECT * FROM fake_account_movements WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
@@ -1433,8 +1592,12 @@ pub fn list_account_holds(db: &Db, account_id: &str, limit: i64) -> ApiResult<Ve
 }
 
 /// Restores a merchant-owned copy from its shared preset.
-pub fn restore_preset_account(db: &Db, account_id: &str) -> ApiResult<Account> {
-    let account = get_account(db, account_id)?.ok_or_else(|| {
+pub fn restore_preset_account_in_plane(
+    db: &Db,
+    account_id: &str,
+    plane: &str,
+) -> ApiResult<Account> {
+    let account = get_account_in_plane(db, account_id, plane)?.ok_or_else(|| {
         ApiError::new(
             404,
             "FAKE_ACCOUNT_NOT_FOUND",
@@ -1452,8 +1615,8 @@ pub fn restore_preset_account(db: &Db, account_id: &str) -> ApiResult<Account> {
         .with(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT * FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
-                    params![account.rail_code, account.identifier],
+                    "SELECT * FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id IS NULL LIMIT 1",
+                    params![plane, account.rail_code, account.identifier],
                     Account::from_row,
                 )
                 .optional()?)
@@ -1465,7 +1628,7 @@ pub fn restore_preset_account(db: &Db, account_id: &str) -> ApiResult<Account> {
                 "This account has no shared preset to restore",
             )
         })?;
-    adjust_account(
+    adjust_account_in_plane(
         db,
         &AdjustAccount {
             account_id,
@@ -1479,60 +1642,88 @@ pub fn restore_preset_account(db: &Db, account_id: &str) -> ApiResult<Account> {
             actor: Some("sandbox-user"),
             reason: Some("Restored from the shared Fake Rails preset"),
         },
+        plane,
     )
 }
 
-pub fn reset_accounts(db: &Db, merchant_id: Option<&str>) -> ApiResult<i64> {
-    ensure_default_accounts(db)?;
+pub fn restore_preset_account(db: &Db, account_id: &str) -> ApiResult<Account> {
+    let plane = db.plane().to_owned();
+    restore_preset_account_in_plane(db, account_id, &plane)
+}
+
+pub fn reset_accounts_in_plane(db: &Db, merchant_id: Option<&str>, plane: &str) -> ApiResult<i64> {
+    ensure_default_accounts_in_plane(db, plane)?;
     let removed = db.transaction(|connection| {
         let rows: Vec<String> = {
             let mut statement = if merchant_id.is_some() {
-                connection.prepare_cached("SELECT id FROM fake_accounts WHERE merchant_id = ?")?
+                connection.prepare_cached(
+                    "SELECT id FROM fake_accounts WHERE execution_plane = ? AND merchant_id = ?",
+                )?
             } else {
-                connection.prepare_cached("SELECT id FROM fake_accounts WHERE merchant_id IS NOT NULL")?
+                connection.prepare_cached(
+                    "SELECT id FROM fake_accounts WHERE execution_plane = ? AND merchant_id IS NOT NULL",
+                )?
             };
             let mapped = if let Some(merchant_id) = merchant_id {
-                statement.query_map(params![merchant_id], |row| row.get::<_, String>(0))?
+                statement
+                    .query_map(params![plane, merchant_id], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?
             } else {
                 statement
-                    .query_map([], |row| row.get::<_, String>(0))?
+                    .query_map(params![plane], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?
             };
             mapped
         };
         for id in &rows {
-            connection.execute("DELETE FROM fake_accounts WHERE id = ?", params![id])?;
+            connection.execute(
+                "DELETE FROM fake_accounts WHERE id = ? AND execution_plane = ?",
+                params![id, plane],
+            )?;
         }
         if merchant_id.is_none() {
-            connection.execute("DELETE FROM fake_accounts WHERE merchant_id IS NULL", [])?;
+            connection.execute(
+                "DELETE FROM fake_accounts WHERE execution_plane = ? AND merchant_id IS NULL",
+                params![plane],
+            )?;
         }
         connection.execute(
-            "INSERT INTO fake_account_resets (id, merchant_id, actor, summary_json, created_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO fake_account_resets (id, execution_plane, merchant_id, actor, summary_json, created_at) VALUES (?,?,?,?,?,?)",
             params![
                 uuid_v7(),
+                plane,
                 merchant_id,
                 "sandbox-control",
-                json!({ "removed": rows.len() }).to_string(),
+                json!({ "removed": rows.len(), "plane": plane }).to_string(),
                 now_iso()
             ],
         )?;
         Ok(rows.len() as i64)
     })?;
     if let Some(merchant_id) = merchant_id {
-        db.clear_merchant_seeded(merchant_id);
+        db.clear_merchant_seeded(plane, merchant_id);
     } else {
-        db.clear_default_accounts_seeded();
-        ensure_default_accounts(db)?;
+        db.clear_default_accounts_seeded(plane);
+        ensure_default_accounts_in_plane(db, plane)?;
     }
     Ok(removed)
 }
 
-pub fn list_clearing_pools(db: &Db) -> ApiResult<Vec<Value>> {
+pub fn reset_accounts(db: &Db, merchant_id: Option<&str>) -> ApiResult<i64> {
+    let plane = db.plane().to_owned();
+    reset_accounts_in_plane(db, merchant_id, &plane)
+}
+
+pub fn list_clearing_pools_in_plane(db: &Db, plane: &str) -> ApiResult<Vec<Value>> {
     db.query_json(
-        "SELECT * FROM fake_merchant_clearing_pools ORDER BY gateway_code ASC",
-        vec![],
+        "SELECT * FROM fake_merchant_clearing_pools WHERE execution_plane = ? ORDER BY gateway_code ASC, currency ASC",
+        vec![text(plane)],
     )
+}
+
+pub fn list_clearing_pools(db: &Db) -> ApiResult<Vec<Value>> {
+    let plane = db.plane().to_owned();
+    list_clearing_pools_in_plane(db, &plane)
 }
 
 pub struct ClearingStatement {
@@ -1553,12 +1744,13 @@ pub struct ClearingFilters<'a> {
     pub include_included: bool,
 }
 
-pub fn generate_clearing_statement(
+pub fn generate_clearing_statement_in_plane(
     db: &Db,
     input: &ClearingFilters<'_>,
+    plane: &str,
 ) -> ApiResult<ClearingStatement> {
-    let mut clauses: Vec<&str> = Vec::new();
-    let mut params: Vec<SqlValue> = Vec::new();
+    let mut clauses: Vec<&str> = vec!["execution_plane = ?"];
+    let mut params: Vec<SqlValue> = vec![text(plane)];
     if !input.include_settled {
         clauses.push("settled_at IS NULL");
     }
@@ -1632,46 +1824,29 @@ pub fn generate_clearing_statement(
             "gatewayFeeLyd": fee,
             "createdAt": row.get("created_at").cloned().unwrap_or(Value::Null),
         });
-        csv_lines.push(
-            [
-                row.get("our_reference")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                row.get("provider_reference")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                row.get("gateway_code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                row.get("rail_code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                row.get("currency")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                row.get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                match entry_type {
-                    "CAPTURE" => "SETTLEMENT".to_owned(),
-                    "REFUND" => "REVERSAL".to_owned(),
-                    other => other.to_owned(),
-                },
-                amount.to_owned(),
-                fee.to_owned(),
-                row.get("created_at")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-            ]
-            .join(","),
-        );
+        let entry_label = match entry_type {
+            "CAPTURE" => "SETTLEMENT",
+            "REFUND" => "REVERSAL",
+            other => other,
+        };
+        csv_lines.push(crate::statements::csv_row(&[
+            row.get("our_reference")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            row.get("provider_reference")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            row.get("gateway_code")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            row.get("rail_code").and_then(Value::as_str).unwrap_or(""),
+            row.get("currency").and_then(Value::as_str).unwrap_or(""),
+            row.get("status").and_then(Value::as_str).unwrap_or(""),
+            entry_label,
+            amount,
+            fee,
+            row.get("created_at").and_then(Value::as_str).unwrap_or(""),
+        ]));
         lines.push(line);
     }
     let csv = format!(
@@ -1688,7 +1863,20 @@ pub fn generate_clearing_statement(
     })
 }
 
-pub fn mark_statement_included(db: &Db, entry_ids: &[String], run_id: &str) -> ApiResult<i64> {
+pub fn generate_clearing_statement(
+    db: &Db,
+    input: &ClearingFilters<'_>,
+) -> ApiResult<ClearingStatement> {
+    let plane = db.plane().to_owned();
+    generate_clearing_statement_in_plane(db, input, &plane)
+}
+
+pub fn mark_statement_included_in_plane(
+    db: &Db,
+    entry_ids: &[String],
+    run_id: &str,
+    plane: &str,
+) -> ApiResult<i64> {
     if entry_ids.is_empty() {
         return Ok(0);
     }
@@ -1698,12 +1886,17 @@ pub fn mark_statement_included(db: &Db, entry_ids: &[String], run_id: &str) -> A
         for id in entry_ids {
             changed += connection.execute(
                 "UPDATE fake_clearing_entries SET statement_included_at = ?, statement_run_id = ?
-                 WHERE id = ? AND statement_included_at IS NULL",
-                params![now, run_id, id],
+                 WHERE id = ? AND execution_plane = ? AND statement_included_at IS NULL",
+                params![now, run_id, id, plane],
             )? as i64;
         }
         Ok(changed)
     })
+}
+
+pub fn mark_statement_included(db: &Db, entry_ids: &[String], run_id: &str) -> ApiResult<i64> {
+    let plane = db.plane().to_owned();
+    mark_statement_included_in_plane(db, entry_ids, run_id, &plane)
 }
 
 pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
@@ -1723,40 +1916,53 @@ pub fn release_expired_holds(db: &Db, now: &str) -> ApiResult<i64> {
     Ok(released)
 }
 
-pub fn mark_clearing_settled(db: &Db, gateway_code: Option<&str>) -> ApiResult<i64> {
+pub fn mark_clearing_settled_in_plane(
+    db: &Db,
+    gateway_code: Option<&str>,
+    plane: &str,
+) -> ApiResult<i64> {
     db.transaction(|connection| {
         let changed = if let Some(gateway_code) = gateway_code {
             connection.execute(
-                "UPDATE fake_clearing_entries SET settled_at = ? WHERE settled_at IS NULL AND gateway_code = ?",
-                params![now_iso(), gateway_code],
+                "UPDATE fake_clearing_entries SET settled_at = ?
+                 WHERE settled_at IS NULL AND gateway_code = ? AND execution_plane = ?",
+                params![now_iso(), gateway_code, plane],
             )?
         } else {
             connection.execute(
-                "UPDATE fake_clearing_entries SET settled_at = ? WHERE settled_at IS NULL",
-                params![now_iso()],
+                "UPDATE fake_clearing_entries SET settled_at = ?
+                 WHERE settled_at IS NULL AND execution_plane = ?",
+                params![now_iso(), plane],
             )?
         };
         if let Some(gateway_code) = gateway_code {
             connection.execute(
                 "UPDATE fake_merchant_clearing_pools
                     SET settled_lyd = pending_settlement_lyd, pending_settlement_lyd = '0.0000', updated_at = ?
-                  WHERE gateway_code = ?",
-                params![now_iso(), gateway_code],
+                  WHERE gateway_code = ? AND execution_plane = ?",
+                params![now_iso(), gateway_code, plane],
             )?;
         } else {
             connection.execute(
                 "UPDATE fake_merchant_clearing_pools
-                    SET settled_lyd = pending_settlement_lyd, pending_settlement_lyd = '0.0000', updated_at = ?",
-                params![now_iso()],
+                    SET settled_lyd = pending_settlement_lyd, pending_settlement_lyd = '0.0000', updated_at = ?
+                  WHERE execution_plane = ?",
+                params![now_iso(), plane],
             )?;
         }
         Ok(changed as i64)
     })
 }
 
+pub fn mark_clearing_settled(db: &Db, gateway_code: Option<&str>) -> ApiResult<i64> {
+    let plane = db.plane().to_owned();
+    mark_clearing_settled_in_plane(db, gateway_code, &plane)
+}
+
 pub struct NewAccount<'a> {
     pub rail_code: &'a str,
     pub gateway_code: &'a str,
+    pub currency: &'a str,
     pub merchant_id: Option<&'a str>,
     pub instrument_type: &'a str,
     pub identifier: &'a str,
@@ -1770,24 +1976,24 @@ pub struct NewAccount<'a> {
     pub notes: Option<&'a str>,
 }
 
-pub fn create_account(db: &Db, input: &NewAccount<'_>) -> ApiResult<Account> {
-    ensure_default_accounts(db)?;
+pub fn create_account_in_plane(db: &Db, input: &NewAccount<'_>, plane: &str) -> ApiResult<Account> {
+    ensure_default_accounts_in_plane(db, plane)?;
     let identifier = input.identifier.trim();
     let today = db.business_date();
     db.transaction(|connection| {
         let existing: Option<String> = if let Some(merchant_id) = input.merchant_id {
             connection
                 .query_row(
-                    "SELECT id FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND (merchant_id = ? OR merchant_id IS NULL)",
-                    params![input.rail_code, identifier, merchant_id],
+                    "SELECT id FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND (merchant_id = ? OR merchant_id IS NULL)",
+                    params![plane, input.rail_code, identifier, merchant_id],
                     |row| row.get(0),
                 )
                 .optional()?
         } else {
             connection
                 .query_row(
-                    "SELECT id FROM fake_accounts WHERE rail_code = ? AND identifier = ? AND merchant_id IS NULL",
-                    params![input.rail_code, identifier],
+                    "SELECT id FROM fake_accounts WHERE execution_plane = ? AND rail_code = ? AND identifier = ? AND merchant_id IS NULL",
+                    params![plane, input.rail_code, identifier],
                     |row| row.get(0),
                 )
                 .optional()?
@@ -1803,21 +2009,23 @@ pub fn create_account(db: &Db, input: &NewAccount<'_>) -> ApiResult<Account> {
         let now = now_iso();
         connection.execute(
             "INSERT INTO fake_accounts (
-                id, rail_code, gateway_code, merchant_id, instrument_type, identifier,
+                id, rail_code, gateway_code, execution_plane, merchant_id, instrument_type, identifier,
                 holder_name, secret_pin, expiry, currency, available_balance_lyd,
                 reserved_balance_lyd, daily_limit_lyd, daily_spent_lyd, daily_spent_date, status,
                 static_otp, preset_fault, notes, created_at, updated_at
-             ) VALUES (?,?,?,?,?,?,?,?,?, 'LYD', ?, '0.0000', ?, '0.0000', ?, ?, ?, NULL, ?, ?, ?)",
+             ) VALUES (?,?,?,?,?,?,?,?,?,?, ?, ?, '0.0000', ?, '0.0000', ?, ?, ?, NULL, ?, ?, ?)",
             params![
                 id,
                 input.rail_code,
                 input.gateway_code,
+                plane,
                 input.merchant_id,
                 input.instrument_type,
                 identifier,
                 input.holder_name.trim(),
                 input.secret_pin,
                 input.expiry.unwrap_or("12/28"),
+                input.currency,
                 lyd(micros(input.available_balance_lyd)),
                 lyd(micros(input.daily_limit_lyd)),
                 today,
@@ -1831,6 +2039,11 @@ pub fn create_account(db: &Db, input: &NewAccount<'_>) -> ApiResult<Account> {
         get_account_in(connection, &id)?
             .ok_or_else(|| ApiError::new(500, "FAKE_ACCOUNT_CREATE_FAILED", "account not created"))
     })
+}
+
+pub fn create_account(db: &Db, input: &NewAccount<'_>) -> ApiResult<Account> {
+    let plane = db.plane().to_owned();
+    create_account_in_plane(db, input, &plane)
 }
 
 #[cfg(test)]
@@ -1864,6 +2077,7 @@ mod tests {
                 id: id.to_owned(),
                 gateway_code: rail.to_owned(),
                 rail_code: rail.to_owned(),
+                execution_plane: "SANDBOX".to_owned(),
                 env: "SANDBOX".to_owned(),
                 our_reference: reference.to_owned(),
                 provider_reference: format!("PROV-{reference}"),

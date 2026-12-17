@@ -327,13 +327,13 @@
     "id": "q-055",
     "article": "b12-06",
     "question": "What is Fake Rails?",
-    "answer": "Our emulator of the payment companies. It answers every rail in the Sandbox plane. It must never run in production."
+    "answer": "Our standalone emulator of payment companies. It is deployed in every environment, including production, but isolated to the Sandbox plane. Production Live never points at it; an attested non-production testing server may integrate it on Live through the normal path."
   },
   {
     "id": "q-056",
     "article": "b01-08",
     "question": "What is the difference between sandbox and live?",
-    "answer": "Sandbox is a separate practice plane with its own core service, database and test money. Live is real money. Nothing created in one can post to the other; always check the badge before acting."
+    "answer": "Four separate ideas: the deployment environment (development/test/staging/production), the execution plane (LIVE or SANDBOX, with separate cores and databases), the provider source (Emulated Fake Rails or Official provider) and the provider environment (Emulator, provider Sandbox or Production). Sandbox supports both provider sources; production Live accepts only official production. Always check both the badge and the provider badge before acting."
   },
   {
     "id": "q-057",
@@ -405,7 +405,7 @@
     "id": "q-068",
     "article": "b14-05",
     "question": "Does sandbox reference sync copy real merchants or money?",
-    "answer": "No. It copies only catalog and policy tables such as currencies, configuration definitions, flags, policies, jurisdictions and gateways. Users, merchants, wallets, ledger rows, attempts, links, tokens, credentials and audit logs are refused. The console plans and audits; `pgctl sandbox sync --execute` performs the copy."
+    "answer": "No. It merges only the allowlisted catalog and policy tables with a transactional upsert (`ON CONFLICT … DO UPDATE`); it never truncates the tables. Users, merchants, wallets, ledger rows, attempts, links, tokens, credentials and audit logs are refused. The console plans and audits; `pgctl sandbox sync --execute` performs the merge. Provider versions, credentials and endpoint configuration are not copied: provision emulated Sandbox integrations with `core-rs seed sandbox-providers` and configure official sandbox integrations separately."
   },
   {
     "id": "q-069",
@@ -436,5 +436,17 @@
     "article": "b14-10",
     "question": "Why can't I copy an encrypted value to another record?",
     "answer": "Vault v2 binds the ciphertext to the table, column, row id and key version. A copied value fails authentication instead of decrypting. To move data, re-encrypt it in the target record; never copy ciphertext."
+  },
+  {
+    "id": "q-074",
+    "article": "b06-18",
+    "question": "What are the three provider classes?",
+    "answer": "Emulated Fake Rails (`EMULATED_FAKE_RAILS`/`EMULATOR`), Official sandbox (`OFFICIAL_PROVIDER`/`SANDBOX`) and Official provider live (`OFFICIAL_PROVIDER`/`PRODUCTION`). Sandbox accepts emulated and official sandbox; production Live accepts only official production; an attested non-production testing server may also allow emulated on Live."
+  },
+  {
+    "id": "q-075",
+    "article": "b01-08",
+    "question": "What is a testing server?",
+    "answer": "A non-production deployment marked `deployment.testing_server` (`TESTING_SERVER=true`) with a signed Ed25519 attestation verified by the core at boot. It may integrate emulated providers on its Live plane through the normal path; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`. Production refuses the designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`."
   }
 ]

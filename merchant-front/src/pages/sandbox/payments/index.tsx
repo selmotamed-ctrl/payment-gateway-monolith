@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton} from "@pg/ui";
+import {PgAlert, PgButton, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -86,6 +86,18 @@ const SandboxPaymentsPage = dc(() => {
         { key: "reference", label: "Reference", sortKey: "reference", Value: ({ row }) => <div class="d-flex flex-column"><MonoRef value={row.reference} truncate={22} /><span class="text-caption text-medium-emphasis">{row.createdAt}</span></div> },
         { key: "status", label: "Status", sortKey: "status", Value: ({ row }) => <div class="d-flex flex-column ga-1"><StatusBadge status={row.status} />{row.substatus ? <span class="text-caption text-medium-emphasis">{row.substatus}</span> : null}</div> },
         { key: "rail", label: "Rail / gateway", value: (row) => `${row.railCode} / ${row.gatewayCode}` },
+        {
+            key: "provider",
+            label: t("Provider identity"),
+            value: (row) => [row.providerSource, row.providerEnvironment, row.executionPlane].filter(Boolean).join(" · "),
+            Value: ({ row }) => (
+                row.providerSource || row.providerEnvironment || row.providerIdentity ? (
+                    <PgProviderBadge provider={row.providerIdentity ?? row} showEnvironment={true} showPlane={true} size="sm" />
+                ) : (
+                    <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
+                )
+            ),
+        },
         { key: "applicationName", label: "Application / link", value: (row) => `${row.applicationName} / ${row.linkKey}` },
         { key: "totalChargedAmount", label: "Charged", sortKey: "amount", Value: ({ row }) => <MoneyDisplay amount={row.totalChargedAmount} currency={row.currency} size="sm" /> },
         { key: "settledAmount", label: "Settled", Value: ({ row }) => <MoneyDisplay amount={row.settledAmount ?? "0.0000"} currency={row.currency} size="sm" /> },

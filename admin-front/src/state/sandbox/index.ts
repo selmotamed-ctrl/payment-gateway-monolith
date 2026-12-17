@@ -51,6 +51,7 @@ export const SANDBOX_ROUTE_ALIASES: Record<string, string> = {
     Invariant: "SandboxMirrorInvariant",
     CredentialSets: "SandboxMirrorCredentialSets",
     Gateways: "SandboxMirrorGateways",
+    GatewayDetail: "SandboxMirrorGatewayDetail",
     GatewayWizard: "SandboxMirrorGatewayWizard",
     Rails: "SandboxMirrorRails",
     GatewayRoutes: "SandboxMirrorGatewayRoutes",

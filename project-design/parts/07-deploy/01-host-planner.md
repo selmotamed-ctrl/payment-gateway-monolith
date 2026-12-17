@@ -3,8 +3,8 @@ id: deploy.planner
 title: Host Planner
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-deploy-plan/src/plan.rs
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
@@ -24,6 +24,8 @@ tests:
   - backend-rs/crates/pg-deploy-plan/tests/**
   - backend-rs/bins/pgctl/src/**
 gaps:
+  - Verification now exposes `MANDATORY_SERVICE_PREFIXES` (`pg-core-back`, `pg-core-sandbox`, `pg-fake-rails-back`) and `missing_mandatory_services`; `pgctl verify` refuses an incomplete plan (`MANDATORY_SERVICE_MISSING`). Production mTLS checks refuse the listener-only fallback.
+  - A dedicated Sandbox host without the `core` role is included in core-plane host discovery for firewall, Nginx `/control` allowlist, PKI SANs and dependencies.
   - "`PlannedService.host` is `unassigned` when no host carries a role; the plan is printed with a warning (`NO_HOST_FOR_ROLE`, or `NO_HOSTS` when the document has no hosts) and the verification list skips that service."
   - "Service env is not part of the plan: the planner renders names, ports and dependencies; the per-service `config.env` is rendered only by `pgctl local up`."
   - "`remote_dir` from the document is validated but not used by the Rust release layout (`/opt/pg/releases`, `/opt/pg/services/<service>/current`)."
@@ -49,7 +51,7 @@ The rendered topology is the operator's first confirmation that the `[[hosts]]` 
 
 ### 3.1 Inputs
 
-`plan(&PgctlConfig) -> Plan`. The builder starts from `[[hosts]]` in document order and runs five placement passes: storage, core (Live and Sandbox), edges, Fake Rails, object storage, backup, observability. Every validation problem is copied into `Plan::warnings` with its severity; planner-only codes are added for missing hosts and disabled tiers.
+`plan(&PgctlConfig) -> Plan`. The builder starts from `[[hosts]]` in document order and runs five placement passes: storage, Fake Rails, core (Live and Sandbox), edges, object storage, backup, observability (Fake Rails is planned before core so dependency names resolve). Every validation problem is copied into `Plan::warnings` with its severity; planner-only codes are added for missing hosts and disabled tiers.
 
 The planner never fails. An invalid document is planned from its defaults with the errors attached, so `pgctl plan` can print a diagnostic instead of an empty page.
 
@@ -63,7 +65,7 @@ The planner never fails. An invalid document is planned from its defaults with t
 - more than one host → every node is suffixed, including the first (`pg-core-back-core-1`, `pg-core-back-core-2`), so no two tiers share a name;
 - one host with `replicas > 1` → numbered names (`pg-core-back-1`, `pg-core-back-2`) on the same host.
 
-The Sandbox core is always the single name `pg-core-sandbox`. Its host is `[sandbox].host` when it names a host (name, address or private IP), else the first core host, else the first host; an unknown `sandbox.host` adds a `NO_HOST_FOR_ROLE` warning.
+The Sandbox core is mandatory and always the single name `pg-core-sandbox`. Its host is `[sandbox].host` when it names a host (name, address or private IP, including a dedicated host that carries no `core` role), else the first core host, else the first host; an unknown `sandbox.host` adds a `NO_HOST_FOR_ROLE` warning. Fake Rails is always planned (validation refuses disabled), with replicas resolved by `pg-fake-rails-back*` prefix.
 
 ### 3.3 Services and names
 
@@ -87,7 +89,7 @@ The Sandbox core is always the single name `pg-core-sandbox`. Its host is `[sand
 
 A service carries `host`, `impl` (`rs`; `ts` survives only in historical `both` documents), `port`, `systemd_unit`, `depends_on`, `replicas` and — for edge backends only — `upstreams`/`sandbox_upstreams` (the core pool URLs). `depends_on` is filtered to names that exist in the plan and sorted.
 
-Dependencies are deliberate, not inferred: Live core depends on PgBouncer (or PostgreSQL) and Redis; the Sandbox core additionally depends on Fake Rails and PgBouncer/PostgreSQL; edges depend on every core name; the backup daemon depends on PostgreSQL and the object-storage daemon.
+Dependencies are deliberate, not inferred: Live core depends on PgBouncer (or PostgreSQL) and Redis; the mandatory Sandbox core additionally depends on Fake Rails and PgBouncer/PostgreSQL and is always planned even on a co-located host; edges depend on every core name; the backup daemon depends on PostgreSQL and the object-storage daemon. `key_pool`/pool rendering includes both core planes.
 
 ### 3.4 Core pools and topology
 
@@ -235,3 +237,5 @@ The plan crate's tests cover single-host, split and multi-host placements, multi
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust planner (`pg-deploy-plan::plan`); PM2 and TS service names are historical only.
+
+- 2026-12-17 — Mandatory Fake Rails/Sandbox planning, Fake Rails planned before core, dedicated Sandbox-host discovery, mandatory-service verification guard and production fail-closed mTLS verification.

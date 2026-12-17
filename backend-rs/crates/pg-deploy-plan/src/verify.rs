@@ -8,6 +8,8 @@
 
 use serde::Serialize;
 
+use pg_deploy_config::PgctlConfig;
+
 use crate::plan::{check_kind_for, Plan};
 
 /// The probe to run.
@@ -53,6 +55,94 @@ pub struct VerificationCheck {
     pub address: Option<String>,
 }
 
+/// Error code emitted when a mandatory service family is absent from the verification plan.
+pub const MANDATORY_SERVICE_MISSING: &str = "MANDATORY_SERVICE_MISSING";
+
+/// Mandatory service prefixes that every planned deployment must contain: the Live core, the
+/// Sandbox core and the Fake Rails emulator. Used by `pgctl verify` / tests as a fail-closed
+/// policy check in addition to the per-service health checks.
+pub const MANDATORY_SERVICE_PREFIXES: &[&str] =
+    &["pg-core-back", "pg-core-sandbox", "pg-fake-rails-back"];
+
+/// Names of mandatory service families missing from a plan (empty when all are planned).
+#[must_use]
+pub fn missing_mandatory_services(plan: &Plan) -> Vec<&'static str> {
+    MANDATORY_SERVICE_PREFIXES
+        .iter()
+        .copied()
+        .filter(|prefix| {
+            !plan.services.iter().any(|service| {
+                service.name == *prefix || service.name.starts_with(&format!("{prefix}-"))
+            })
+        })
+        .collect()
+}
+
+/// Fail-closed verification policy checks that run before the health probes: mandatory service
+/// families, Sandbox/Fake Rails mandatory flags, core-plane host placement (including a dedicated
+/// Sandbox host without `Role::Core`), testing-server production refusal and production Fake
+/// Rails TLS/HTTPS requirements.
+#[must_use]
+pub fn verification_policy_problems(config: &PgctlConfig, plan: &Plan) -> Vec<String> {
+    let mut problems = Vec::new();
+    let missing = missing_mandatory_services(plan);
+    if !missing.is_empty() {
+        problems.push(format!(
+            "[{MANDATORY_SERVICE_MISSING}] verification plan is missing mandatory service(s): {}",
+            missing.join(", ")
+        ));
+    }
+    if !config.sandbox.enabled {
+        problems.push(
+            "[SANDBOX_MANDATORY] verification refuses a deployment with sandbox.enabled = false"
+                .to_owned(),
+        );
+    }
+    if !config.services.fake_rails.enabled {
+        problems.push(
+            "[FAKE_RAILS_MANDATORY] verification refuses a deployment with services.fake_rails.enabled = false"
+                .to_owned(),
+        );
+    }
+    if let Err(denial) = pg_deploy_config::validate_testing_server_flag(config) {
+        problems.push(format!("[{}] {}", denial.code, denial.message));
+    }
+    let core_plane_hosts = config.core_plane_host_names();
+    if let Some(sandbox) = plan
+        .services
+        .iter()
+        .find(|service| service.name.starts_with("pg-core-sandbox"))
+    {
+        if !core_plane_hosts.iter().any(|host| host == &sandbox.host) {
+            problems.push(format!(
+                "[MANDATORY_SERVICE_MISSING] Sandbox core is planned on '{}', which is not a configured core-plane host",
+                sandbox.host
+            ));
+        }
+    }
+    if config.is_production() {
+        if !config
+            .services
+            .fake_rails
+            .public_base_url
+            .trim_start()
+            .starts_with("https://")
+        {
+            problems.push(
+                "[FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS] production Fake Rails public_base_url must be https://"
+                    .to_owned(),
+            );
+        }
+        if !config.services.fake_rails.ssl {
+            problems.push(
+                "[FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION] production Fake Rails must serve TLS (ssl = true)"
+                    .to_owned(),
+            );
+        }
+    }
+    problems
+}
+
 /// Build the verification list for a plan.
 ///
 /// Port of the endpoint list of `deploy/lib/healthVerifier.ts`. Services planned on `unassigned`
@@ -68,7 +158,8 @@ pub fn verification_checks(plan: &Plan) -> Vec<VerificationCheck> {
         // Nginx vhosts rendered without TLS listen over plain HTTP (the public edge vhost on
         // `http_port`, the admin LAN vhost on its single `nginx_port`); probing them with https
         // fails even though the vhost is healthy.
-        let kind = if service.name.ends_with("-nginx") {
+        let nginx = crate::plan::is_nginx_service(&service.name);
+        let kind = if nginx {
             if service.tls {
                 CheckKind::HttpsHealth
             } else {
@@ -77,7 +168,7 @@ pub fn verification_checks(plan: &Plan) -> Vec<VerificationCheck> {
         } else {
             check_kind_for(&service.name)
         };
-        let use_public = service.name.ends_with("-nginx") && !host.public_ip.is_empty();
+        let use_public = nginx && !host.public_ip.is_empty();
         let ip: &str = if use_public {
             &host.public_ip
         } else if service.name.starts_with("pg-fake-rails-back") {
@@ -283,6 +374,11 @@ mod tests {
     #[test]
     fn every_service_has_exactly_one_check() {
         let plan = plan(&fixture());
+        assert!(
+            missing_mandatory_services(&plan).is_empty(),
+            "mandatory Sandbox/Fake Rails services must be planned: {:?}",
+            missing_mandatory_services(&plan)
+        );
         let checks = verification_checks(&plan);
         assert_eq!(checks.len(), plan.services.len());
         let mut names = std::collections::BTreeSet::new();
@@ -335,6 +431,73 @@ mod tests {
         };
         let checks = verification_checks(&plan);
         assert_eq!(checks[0].url.as_deref(), Some("https://[::1]:4000/health"));
+    }
+
+    #[test]
+    fn mandatory_services_fake_rails_replicas_and_dedicated_sandbox_host_are_verified() {
+        let mut cfg = fixture();
+        cfg.sandbox.host = Some("sbx-1".to_owned());
+        cfg.hosts.push(Host {
+            name: "sbx-1".to_owned(),
+            address: "10.0.0.70".to_owned(),
+            private_ip: "10.0.0.70".to_owned(),
+            roles: Vec::new(),
+            ..Host::default()
+        });
+        cfg.hosts
+            .push(host("rails-1", Role::FakeRails, "10.0.0.61"));
+        cfg.hosts
+            .push(host("rails-2", Role::FakeRails, "10.0.0.62"));
+        let desired = plan(&cfg);
+        assert!(
+            verification_policy_problems(&cfg, &desired).is_empty(),
+            "{:?}",
+            verification_policy_problems(&cfg, &desired)
+        );
+        let checks = verification_checks(&desired);
+        let sandbox = by_name(&checks, "pg-core-sandbox.health");
+        assert_eq!(sandbox.kind, CheckKind::MtlsHealth);
+        assert_eq!(
+            sandbox.url.as_deref(),
+            Some("https://10.0.0.70:4005/health")
+        );
+        for host_name in ["rails-1", "rails-2"] {
+            let backend = by_name(&checks, &format!("pg-fake-rails-back-{host_name}.health"));
+            assert_eq!(backend.kind, CheckKind::HttpHealth);
+            assert_eq!(backend.url.as_deref(), Some("http://127.0.0.1:4104/health"));
+            let nginx = by_name(&checks, &format!("pg-fake-rails-nginx-{host_name}.health"));
+            assert_eq!(nginx.kind, CheckKind::HttpHealth);
+            assert!(nginx
+                .url
+                .as_deref()
+                .is_some_and(|url| url.ends_with(":8444/health")));
+        }
+
+        let mut missing = desired.clone();
+        missing
+            .services
+            .retain(|service| !service.name.starts_with("pg-core-sandbox"));
+        let problems = verification_policy_problems(&cfg, &missing);
+        assert!(problems
+            .iter()
+            .any(|problem| problem.contains(MANDATORY_SERVICE_MISSING)
+                && problem.contains("pg-core-sandbox")));
+
+        let mut production = fixture();
+        production.deployment.environment = Environment::Production;
+        production.deployment.testing_server = true;
+        production.services.fake_rails.public_base_url = "http://10.0.0.11:8444".to_owned();
+        production.services.fake_rails.ssl = false;
+        let problems = verification_policy_problems(&production, &plan(&production));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.contains("TESTING_SERVER_PRODUCTION_FORBIDDEN")));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.contains("FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS")));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.contains("FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION")));
     }
 
     #[test]

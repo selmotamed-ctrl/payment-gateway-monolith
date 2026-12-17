@@ -2,7 +2,7 @@
   "generatedBy": "backend-rs/tools/seed-snapshot/gen.ts",
   "gatewayVersionNumber": 1,
   "files": {
-    "admin-users.json": "178c92dcc87165150e7449f41034624baf3281ec1af45770b47c35b7d1aaee69",
+    "admin-users.json": "43f6913e94c5ac4690e1393642508bc08fea25ca8d815b772ea3a34f52e24802",
     "notification-templates.json": "8297938386a766823890431d2d18d1e033070edf6755c385f2472d3f9ead6b8f",
     "reporting-rules.json": "d3b084bdebd40584ec19a267c1498e0f3bbcf91df76b4ee5c7aac4be255cdd71",
     "platform-settings.json": "d95f07d28e8b1ab7e24e210b51f3b14a74ff804396fddd0cf6ae588dc933ac77",

@@ -33,8 +33,8 @@ use crate::routes::common::json_ok;
 use crate::routes::sandbox::control::{js_number_text, ControlClient};
 use crate::routes::sandbox::route;
 use crate::routes::sandbox::support::{
-    assert_control_access, ensure_plane, money, parse_decimal, principal, query_scalar,
-    require_staff,
+    assert_control_access_for, ensure_plane, money, parse_decimal, principal, query_scalar,
+    require_staff_for,
 };
 use crate::routes::{HandlerFuture, MountedRoute};
 use crate::state::AppState;
@@ -132,7 +132,7 @@ pub fn list_accounts<'a>(
         let result = (|| {
             ensure_plane(state)?;
             let principal = principal(principal_ref)?;
-            assert_control_access(principal, "GET")?;
+            assert_control_access_for(principal, "GET", request.path())?;
             let staff = principal.is_staff();
             let merchant_id = principal
                 .merchant_id
@@ -230,7 +230,7 @@ pub fn get_account<'a>(
         let result = (|| {
             ensure_plane(state)?;
             let principal = principal(principal_ref)?;
-            assert_control_access(principal, "GET")?;
+            assert_control_access_for(principal, "GET", request.path())?;
             Ok(principal)
         })();
         let principal = match result {
@@ -255,7 +255,7 @@ pub fn account_movements<'a>(
         let result = (|| {
             ensure_plane(state)?;
             let principal = principal(principal_ref)?;
-            assert_control_access(principal, "GET")?;
+            assert_control_access_for(principal, "GET", request.path())?;
             Ok(principal)
         })();
         let principal = match result {
@@ -289,7 +289,7 @@ pub fn account_holds<'a>(
         let result = (|| {
             ensure_plane(state)?;
             let principal = principal(principal_ref)?;
-            assert_control_access(principal, "GET")?;
+            assert_control_access_for(principal, "GET", request.path())?;
             Ok(principal)
         })();
         let principal = match result {
@@ -323,7 +323,7 @@ pub fn clearing_pools<'a>(
         let result = (|| {
             ensure_plane(state)?;
             let principal = principal(principal_ref)?;
-            assert_control_access(principal, "GET")?;
+            assert_control_access_for(principal, "GET", request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -346,7 +346,7 @@ pub fn accounts_summary<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -417,7 +417,7 @@ pub fn scenarios<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -440,7 +440,7 @@ pub fn transactions<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -507,7 +507,7 @@ pub fn transaction_summary<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -530,7 +530,7 @@ pub fn transaction<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -559,7 +559,7 @@ pub fn webhooks<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -584,7 +584,7 @@ pub fn statements<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {

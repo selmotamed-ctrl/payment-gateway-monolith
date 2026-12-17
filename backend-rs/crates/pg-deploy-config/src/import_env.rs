@@ -79,6 +79,11 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("DEPLOY_MODE", "deployment.mode"),
     ("KEEP_RELEASES", "deployment.keep_releases"),
     ("DEPLOY_NAME", "deployment.name"),
+    ("TESTING_SERVER", "deployment.testing_server"),
+    (
+        "ALLOW_OFFICIAL_SANDBOX_ON_LIVE",
+        "deployment.allow_official_sandbox_on_live",
+    ),
     ("ROTATE_MTLS_CERTS", "tls.rotate"),
     ("MTLS_VALIDITY_DAYS", "tls.leaf_days"),
     ("MTLS_RENEW_WITHIN_DAYS", "tls.renew_within_days"),
@@ -306,7 +311,10 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("KYB_RESCAN_DAYS", "services.core.kyb_rescan_days"),
     ("BASE_CURRENCY", "services.core.base_currency"),
     ("GATEWAY_TIMEZONE", "services.core.gateway_timezone"),
-    ("IS_TEST_SERVER", "services.core.is_test_server"),
+    (
+        "IS_TEST_SERVER",
+        "services.core.is_test_server (legacy non-production alias of deployment.testing_server)",
+    ),
     ("ADMIN_SSL", "services.edges.admin.ssl"),
     ("ADMIN_PUBLIC_HOST", "services.edges.admin.public_host"),
     ("ADMIN_EXPOSE_PUBLIC", "services.edges.admin.expose_public"),
@@ -1326,6 +1334,45 @@ fn import_deployment(
     if let Some(value) = take_bool(reader, "WATCH_AUTO_ROLLBACK", problems) {
         config.deployment.watch.auto_rollback = value;
     }
+    let testing_server_explicit = reader
+        .peek("TESTING_SERVER")
+        .is_some_and(|value| !value.trim().is_empty());
+    if let Some(value) = take_bool(reader, "TESTING_SERVER", problems) {
+        config.deployment.testing_server = value;
+    }
+    if let Some(value) = take_bool(reader, "ALLOW_OFFICIAL_SANDBOX_ON_LIVE", problems) {
+        config.deployment.allow_official_sandbox_on_live = value;
+    }
+    // Legacy `IS_TEST_SERVER` maps onto `deployment.testing_server` only on non-production
+    // deployments; production validation refuses both spellings with
+    // `TESTING_SERVER_PRODUCTION_FORBIDDEN`. An explicit `TESTING_SERVER` wins when both are set.
+    if let Some(value) = take_bool(reader, "IS_TEST_SERVER", problems) {
+        if testing_server_explicit {
+            if value && config.is_production() {
+                problems.push(ConfigProblem::error(
+                    codes::TESTING_SERVER_PRODUCTION_FORBIDDEN,
+                    "IS_TEST_SERVER",
+                    "IS_TEST_SERVER (services.core.is_test_server) is refused when the deployment environment is production",
+                ));
+            } else if value {
+                problems.push(ConfigProblem::warning(
+                    codes::DEPRECATED_IS_TEST_SERVER,
+                    "IS_TEST_SERVER",
+                    "IS_TEST_SERVER is deprecated and ignored because TESTING_SERVER is set",
+                ));
+            }
+        } else {
+            config.services.core.is_test_server = value;
+            if value && !config.is_production() {
+                config.deployment.testing_server = true;
+                problems.push(ConfigProblem::warning(
+                    codes::DEPRECATED_IS_TEST_SERVER,
+                    "IS_TEST_SERVER",
+                    "IS_TEST_SERVER is deprecated; use TESTING_SERVER (deployment.testing_server) on a non-production testing server",
+                ));
+            }
+        }
+    }
 }
 
 fn import_resources(
@@ -1447,9 +1494,8 @@ fn import_core_runtime(
     if let Some(value) = reader.raw("GATEWAY_TIMEZONE") {
         config.services.core.gateway_timezone = value;
     }
-    if let Some(value) = take_bool(reader, "IS_TEST_SERVER", problems) {
-        config.services.core.is_test_server = value;
-    }
+    // `IS_TEST_SERVER` is imported in `import_deployment` (legacy alias of
+    // `deployment.testing_server`, non-production only).
 }
 
 fn import_communication(
@@ -1653,10 +1699,16 @@ fn import_tls(
     if let Some(value) = reader.raw("TLS_PKI_DIR") {
         config.tls.pki_dir = value;
     }
+    let fake_rails_host = config
+        .services
+        .fake_rails
+        .public_host
+        .clone()
+        .or_else(|| reader.peek("FAKE_RAILS_DOMAIN").map(str::to_owned));
     for host in [
         config.services.edges.merchant.public_host.clone(),
         config.services.edges.checkout.public_host.clone(),
-        config.services.fake_rails.public_host.clone(),
+        fake_rails_host,
     ]
     .into_iter()
     .flatten()
@@ -3741,6 +3793,38 @@ pub fn compile_env(env: &BTreeMap<String, String>) -> CompiledEnv {
                 &mut generated_secrets,
             );
         }
+        // Fake Rails is mandatory infrastructure; non-production deployments auto-generate its
+        // portal/JWT/seeder/control secrets (production requires explicit strong secrets).
+        if config.services.fake_rails.enabled {
+            ensure(
+                &mut config.services.fake_rails.admin_password,
+                "fake_rails_admin_password",
+                || csprng_hex(24),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.services.fake_rails.jwt_secret,
+                "fake_rails_jwt_secret",
+                || csprng_hex(32),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.services.fake_rails.seeder_token,
+                "fake_rails_seeder_token",
+                || csprng_hex(32),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+            ensure(
+                &mut config.services.fake_rails.control_token,
+                "fake_rails_control_token",
+                || csprng_hex(32),
+                &mut secrets,
+                &mut generated_secrets,
+            );
+        }
     }
 
     let mut problems = outcome.problems;
@@ -3767,6 +3851,10 @@ pub fn generate_env_template(preset: EnvPreset) -> String {
 DEPLOY_NAME=payment-gateway
 DEPLOY_ENV=development
 DEPLOY_MODE=auto
+TESTING_SERVER=false
+ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false
+SANDBOX_ENABLED=true
+FAKE_RAILS_ENABLED=true
 DEPLOY_TARGET_HOST=127.0.0.1
 DEPLOY_SSH_USER=ubuntu
 DEPLOY_SSH_PORT=22
@@ -3808,6 +3896,10 @@ DEPLOY_STATE_GDRIVE_FOLDER_ID=
 DEPLOY_NAME=payment-gateway-staging
 DEPLOY_ENV=staging
 DEPLOY_MODE=auto
+TESTING_SERVER=false
+ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false
+SANDBOX_ENABLED=true
+FAKE_RAILS_ENABLED=true
 DEPLOY_SSH_USER=ubuntu
 SSH_KNOWN_HOSTS_POLICY=tofu
 AUTO_GENERATE_MISSING_SECRETS=true
@@ -3848,6 +3940,10 @@ DEPLOY_STATE_GDRIVE_FOLDER_ID=
 # Payment Gateway — Production HA Multi-Node Deployment
 DEPLOY_NAME=payment-gateway-prod
 DEPLOY_ENV=production
+TESTING_SERVER=false
+ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false
+SANDBOX_ENABLED=true
+FAKE_RAILS_ENABLED=true
 DEPLOY_MODE=auto
 DEPLOY_SSH_USER=deploy
 SSH_KNOWN_HOSTS_POLICY=strict
@@ -3880,6 +3976,11 @@ CHECKOUT_SSL_MODE=certbot
 CERTBOT_EMAIL=ops@example.com
 LAN_ALLOWED_CIDRS=10.10.0.0/16
 TRUSTED_PROXY_CIDRS=10.10.2.0/24
+# Mandatory Fake Rails production hardening
+FAKE_RAILS_SSL=true
+FAKE_RAILS_DOMAIN=fakerails.example.com
+FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.example.com:8444
+FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24
 
 # Supply strong production secrets here (never committed to git)
 # KMS_MASTER_KEY=...
@@ -3892,6 +3993,10 @@ TRUSTED_PROXY_CIDRS=10.10.2.0/24
 # REDIS_PASSWORD=...
 # OBJECT_STORAGE_KEK_KEYRING=...
 # BACKUP_ENCRYPTION_KEY_HEX=...
+# FAKE_RAILS_ADMIN_PASSWORD=...
+# FAKE_RAILS_JWT_SECRET=...
+# FAKE_RAILS_SEEDER_TOKEN=...
+# FAKE_RAILS_CONTROL_TOKEN=...
 
 # Mandatory Control-Host State Backup & Google Drive Mirror (non-bypassable in production)
 DEPLOY_STATE_BACKUP_ENABLED=true
@@ -4359,10 +4464,13 @@ EMPTY=
 
         let fake_rails = &config.services.fake_rails;
         assert_eq!(fake_rails.remote_dir, "/var/www/pg-fake-rails");
-        assert!(!fake_rails.ssl);
-        assert_eq!(fake_rails.ssl_mode, TlsMode::SelfSigned);
-        assert_eq!(fake_rails.public_base_url, "http://10.10.0.60:8444");
-        assert_eq!(fake_rails.allowed_cidrs.len(), 3);
+        assert!(fake_rails.ssl);
+        assert_eq!(fake_rails.ssl_mode, TlsMode::Certbot);
+        assert_eq!(
+            fake_rails.public_base_url,
+            "https://fakerails.internal:8444"
+        );
+        assert_eq!(fake_rails.allowed_cidrs.len(), 2);
         assert_eq!(fake_rails.allowed_hosts.len(), 4);
         assert_eq!(fake_rails.admin_user.as_deref(), Some("tester_admin"));
         assert_eq!(
@@ -4370,9 +4478,12 @@ EMPTY=
             Some("secret:fake_rails_admin_password")
         );
         assert_eq!(
-            fake_rails.control_token, None,
-            "an empty example value keeps the TS optional default"
+            fake_rails.control_token.as_deref(),
+            Some("secret:fake_rails_control_token")
         );
+        assert!(!config.deployment.testing_server);
+        assert!(!config.deployment.allow_official_sandbox_on_live);
+        assert!(!config.services.core.is_test_server);
         assert_eq!(fake_rails.ssh_host.as_deref(), Some("10.10.0.60"));
         assert_eq!(fake_rails.ssh_port, 22);
         assert_eq!(fake_rails.ssh_user, "ubuntu");
@@ -4865,6 +4976,61 @@ EMPTY=
         let parsed = parse_env_source(&example_source());
         let problems = validate(&import_env(&parsed));
         assert!(!crate::problem::has_errors(&problems), "{problems:?}");
+    }
+
+    #[test]
+    fn testing_server_import_maps_canonical_and_legacy_flags_with_precedence() {
+        let canonical = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("TESTING_SERVER", "true"),
+            ("ALLOW_OFFICIAL_SANDBOX_ON_LIVE", "true"),
+            ("AUTO_GENERATE_MISSING_SECRETS", "true"),
+        ]));
+        assert!(canonical.config.deployment.testing_server);
+        assert!(canonical.config.deployment.allow_official_sandbox_on_live);
+        assert!(canonical.config.is_testing_server());
+
+        // Legacy alias maps on non-production and emits a deprecation warning.
+        let legacy = compile_env(&env(&[
+            ("DEPLOY_ENV", "test"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("IS_TEST_SERVER", "true"),
+            ("AUTO_GENERATE_MISSING_SECRETS", "true"),
+        ]));
+        assert!(legacy.config.deployment.testing_server);
+        assert!(
+            legacy
+                .problems
+                .iter()
+                .any(|problem| problem.code == codes::DEPRECATED_IS_TEST_SERVER
+                    && !problem.is_error())
+        );
+
+        // Explicit TESTING_SERVER wins over a conflicting legacy alias.
+        let canonical_wins = compile_env(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("DEPLOY_TARGET_HOST", "127.0.0.1"),
+            ("TESTING_SERVER", "false"),
+            ("IS_TEST_SERVER", "true"),
+            ("AUTO_GENERATE_MISSING_SECRETS", "true"),
+        ]));
+        assert!(!canonical_wins.config.deployment.testing_server);
+        assert!(!canonical_wins.config.is_testing_server());
+        assert!(canonical_wins.problems.iter().any(|problem| {
+            problem.code == codes::DEPRECATED_IS_TEST_SERVER && problem.message.contains("ignored")
+        }));
+
+        // Legacy IS_TEST_SERVER is forbidden in production.
+        let production = compile_env(&env(&[
+            ("DEPLOY_ENV", "production"),
+            ("DEPLOY_TARGET_HOST", "10.0.1.10"),
+            ("IS_TEST_SERVER", "true"),
+        ]));
+        assert!(production
+            .problems
+            .iter()
+            .any(|problem| problem.code == codes::TESTING_SERVER_PRODUCTION_FORBIDDEN));
     }
 
     #[test]

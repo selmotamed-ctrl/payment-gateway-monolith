@@ -214,34 +214,49 @@ pub fn render_service_env_map(
         );
         env.insert("BASE_CURRENCY".to_owned(), core.base_currency.clone());
         env.insert("GATEWAY_TIMEZONE".to_owned(), core.gateway_timezone.clone());
+        let policy = pg_deploy_config::core_provider_policy(config, sandbox);
+        env.insert("DEPLOYMENT_NAME".to_owned(), config.deployment.name.clone());
+        env.insert(
+            "DEPLOYMENT_ENV".to_owned(),
+            config.deployment.environment.as_str().to_owned(),
+        );
+        env.insert(
+            "TESTING_SERVER".to_owned(),
+            bool_str(policy.testing_server).to_owned(),
+        );
+        env.insert(
+            "ALLOW_OFFICIAL_SANDBOX_ON_LIVE".to_owned(),
+            bool_str(policy.allow_official_sandbox_on_live).to_owned(),
+        );
+        // Compatibility alias for the existing core seeder CLI gate; computed from the single
+        // shared policy, never from an independent flag.
         env.insert(
             "IS_TEST_SERVER".to_owned(),
-            bool_str(core.is_test_server).to_owned(),
+            bool_str(policy.testing_server).to_owned(),
         );
         env.insert("WORKER_ENABLED".to_owned(), "true".to_owned());
         env.insert("LEDGER_STRICT_CONTEXT".to_owned(), "true".to_owned());
         if sandbox {
             env.insert("SANDBOX_DB_NAME".to_owned(), config.sandbox.db_name.clone());
         }
-        if config.services.fake_rails.enabled {
-            // Sandbox uses the same Fake Rails emulator for its rails and the control API; the
-            // Live plane additionally needs the explicit test-server fence allowance.
+        // One shared pure policy decides Fake Rails access: only the Sandbox core gets the
+        // scoped Fake Rails environment/credentials. The Live core gets none (production or
+        // non-test), and an attested testing-server Live core gets only the attestation plus the
+        // TESTING_SERVER flag above; emulator provider integrations on Live use normal provider
+        // configuration. There is no `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE` heuristic.
+        if policy.fake_rails_env_enabled {
             env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
-            if !sandbox
-                && !config.is_production()
-                && (core.is_test_server || config.services.fake_rails.allow_in_production)
-            {
-                env.insert(
-                    "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE".to_owned(),
-                    "true".to_owned(),
-                );
-            }
+            let fake_rails = &config.services.fake_rails;
+            env.insert(
+                "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
+                fake_rails.public_base_url.clone(),
+            );
+            env.insert("ALLOW_FAKE_RAILS_HOSTS".to_owned(), "true".to_owned());
             // The checkout egress adapter validates both the scheme and the host. A test
             // deployment that serves Fake Rails on plain HTTP needs the explicit insecure
             // switch and the same host allowlist the Fake Rails listener accepts, otherwise
             // every initiate/confirm and every route-health credential probe is refused with
             // "Only HTTPS endpoints are allowed" or a host-allowlist failure.
-            let fake_rails = &config.services.fake_rails;
             let mut fake_rails_hosts = fake_rails.allowed_hosts.clone();
             if fake_rails_hosts.is_empty() {
                 if let Some(authority) = fake_rails.public_base_url.split("://").nth(1) {
@@ -262,14 +277,7 @@ pub fn render_service_env_map(
                     fake_rails_hosts.join(","),
                 );
             }
-            let insecure_http = fake_rails
-                .public_base_url
-                .trim_start()
-                .starts_with("http://")
-                && (core.is_test_server
-                    || !config.is_production()
-                    || fake_rails.allow_in_production);
-            if insecure_http {
+            if policy.fake_rails_insecure_http_allowed {
                 env.insert(
                     "FAKE_RAILS_ALLOW_INSECURE_HTTP".to_owned(),
                     "true".to_owned(),
@@ -278,27 +286,27 @@ pub fn render_service_env_map(
             if let Some(fr) = plan
                 .services
                 .iter()
-                .find(|s| {
-                    s.name == "pg-fake-rails-back"
-                        && (s.host == service.host
-                            || crate::fake_rails::remote_control_for_host(config, &service.host))
-                })
-                .and_then(|s| {
-                    // Fake Rails binds loopback on its own host. A co-located core must therefore
-                    // use loopback too; using the host's public/private address gets
-                    // `ECONNREFUSED` because nothing listens there. A remote core goes through
-                    // the internal-TLS Nginx `/control/` vhost with a client certificate.
-                    if crate::fake_rails::remote_control_for_host(config, &service.host)
-                        && s.host != service.host
-                    {
-                        let peer = plan.host(&s.host).map(peer_ip)?;
-                        Some(format!(
-                            "https://{peer}:{}",
-                            crate::fake_rails::control_port(config)
-                        ))
-                    } else {
-                        Some(format!("http://127.0.0.1:{}", s.port))
-                    }
+                .filter(|s| s.name.starts_with("pg-fake-rails-back"))
+                .find(|s| s.host == service.host)
+                .map(|s| format!("http://127.0.0.1:{}", s.port))
+                .or_else(|| {
+                    plan.services
+                        .iter()
+                        .filter(|s| s.name.starts_with("pg-fake-rails-back"))
+                        .find_map(|s| {
+                            // Fake Rails binds loopback on its own host. A remote core goes through
+                            // the internal-TLS Nginx `/control/` vhost with a client certificate
+                            // (the advertised peer for a remote Fake Rails host).
+                            if s.host == service.host {
+                                Some(format!("http://127.0.0.1:{}", s.port))
+                            } else {
+                                let peer = plan.host(&s.host).map(peer_ip)?;
+                                Some(format!(
+                                    "https://{peer}:{}",
+                                    crate::fake_rails::control_port(config)
+                                ))
+                            }
+                        })
                 })
             {
                 env.insert("FAKE_RAILS_CONTROL_URL".to_owned(), fr);
@@ -361,14 +369,11 @@ pub fn render_service_env_map(
                 "OBJECT_STORAGE_GC_GRACE_HOURS".to_owned(),
                 config.object_storage.gc_grace_hours.to_string(),
             );
+            // Sandbox is mandatory and shares the vault; a plane-wide orphan sweep would list
+            // the other plane's objects as orphans (2026-11-15 incident), so it stays disabled.
             env.insert(
                 "OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED".to_owned(),
-                if config.sandbox.enabled {
-                    "false"
-                } else {
-                    "true"
-                }
-                .to_owned(),
+                "false".to_owned(),
             );
             env.insert(
                 "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
@@ -567,10 +572,6 @@ pub fn render_service_env_map(
         env.insert(
             "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
             config.services.fake_rails.public_base_url.clone(),
-        );
-        env.insert(
-            "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
-            bool_str(config.services.fake_rails.allow_in_production).to_owned(),
         );
         if !config.services.fake_rails.allowed_cidrs.is_empty() {
             env.insert(
@@ -802,7 +803,6 @@ mod tests {
     #[test]
     fn sandbox_shared_vault_disables_the_core_orphan_sweep() {
         let mut cfg = PgctlConfig::default();
-        cfg.sandbox.enabled = true;
         cfg.services.object_storage.enabled = true;
         cfg.hosts = vec![pg_deploy_config::Host {
             name: "core-1".to_owned(),
@@ -825,25 +825,17 @@ mod tests {
                 "deadbeef",
             )
         };
-        let sandbox = render(&cfg);
-        assert_eq!(
-            sandbox
-                .get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
-                .map(String::as_str),
-            Some("false"),
-            "Live and Sandbox share the vault; either plane sweeping it would trash the other's blobs"
-        );
-        assert!(sandbox.contains_key("OBJECT_STORAGE_ACTIVE_KEK_VERSION"));
-        assert!(sandbox.contains_key("OBJECT_STORAGE_TRASH_RETENTION_DAYS"));
-        assert!(sandbox.contains_key("OBJECT_STORAGE_GC_GRACE_HOURS"));
-
-        cfg.sandbox.enabled = false;
+        // Sandbox is mandatory and shares the vault; both planes keep the destructive sweep off.
         let live = render(&cfg);
         assert_eq!(
             live.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
                 .map(String::as_str),
-            Some("true")
+            Some("false"),
+            "Live and Sandbox share the vault; either plane sweeping it would trash the other's blobs"
         );
+        assert!(live.contains_key("OBJECT_STORAGE_ACTIVE_KEK_VERSION"));
+        assert!(live.contains_key("OBJECT_STORAGE_TRASH_RETENTION_DAYS"));
+        assert!(live.contains_key("OBJECT_STORAGE_GC_GRACE_HOURS"));
     }
 
     #[test]
@@ -954,7 +946,7 @@ mod tests {
         }];
         let p = plan(&cfg);
         let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
-        let svc = p.service("pg-core-back").expect("core");
+        let svc = p.service("pg-core-sandbox").expect("sandbox core");
         let env = render_service_env_map(
             &cfg,
             &p,
@@ -968,14 +960,36 @@ mod tests {
         assert_eq!(
             env.get("FAKE_RAILS_CONTROL_URL").map(String::as_str),
             Some(expected.as_str()),
-            "a co-located core must use loopback: Fake Rails binds 127.0.0.1 on its host"
+            "a co-located sandbox core must use loopback: Fake Rails binds 127.0.0.1 on its host"
+        );
+        // The Live core never gets the Fake Rails environment.
+        let live = p.service("pg-core-back").expect("live core");
+        let live_env = render_service_env_map(
+            &cfg,
+            &p,
+            live,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert!(!live_env.contains_key("FAKE_RAILS_ENABLED"));
+        assert!(!live_env.contains_key("FAKE_RAILS_CONTROL_URL"));
+        assert_eq!(
+            live_env.get("TESTING_SERVER").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            live_env.get("DEPLOYMENT_ENV").map(String::as_str),
+            Some("staging")
         );
     }
 
     #[test]
     fn fake_rails_http_test_deployment_allows_insecure_egress_and_hosts() {
         let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Staging);
-        cfg.services.core.is_test_server = true;
+        cfg.deployment.testing_server = true;
+        cfg.deployment.allow_official_sandbox_on_live = true;
         cfg.services.fake_rails.enabled = true;
         cfg.services.fake_rails.allow_in_production = true;
         cfg.services.fake_rails.public_base_url = "http://10.0.0.20:8444".to_owned();
@@ -990,7 +1004,7 @@ mod tests {
         }];
         let p = plan(&cfg);
         let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
-        let svc = p.service("pg-core-back").expect("core");
+        let svc = p.service("pg-core-sandbox").expect("sandbox core");
         let env = render_service_env_map(
             &cfg,
             &p,
@@ -1004,13 +1018,41 @@ mod tests {
             env.get("FAKE_RAILS_ALLOW_INSECURE_HTTP")
                 .map(String::as_str),
             Some("true"),
-            "the core egress must permit the HTTP Fake Rails test endpoint"
+            "the sandbox core egress must permit the HTTP Fake Rails test endpoint"
         );
         assert_eq!(
             env.get("FAKE_RAILS_ALLOWED_HOSTS").map(String::as_str),
             Some("10.0.0.20,127.0.0.1"),
             "the core egress must know the same Fake Rails host allowlist"
         );
+        // Testing-server Live renders the flag and attestation policy, but no Fake Rails flags.
+        let live = p.service("pg-core-back").expect("live core");
+        let live_env = render_service_env_map(
+            &cfg,
+            &p,
+            live,
+            &r,
+            EnvTargetMode::RemoteSystemd,
+            "0.1.0",
+            "deadbeef",
+        );
+        assert_eq!(
+            live_env.get("TESTING_SERVER").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            live_env.get("IS_TEST_SERVER").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            live_env
+                .get("ALLOW_OFFICIAL_SANDBOX_ON_LIVE")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert!(!live_env.contains_key("FAKE_RAILS_ENABLED"));
+        assert!(!live_env.contains_key("FAKE_RAILS_CONTROL_URL"));
+        assert!(!live_env.contains_key("PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE"));
     }
 
     #[test]
@@ -1027,6 +1069,13 @@ mod tests {
                 ..pg_deploy_config::Host::default()
             },
             pg_deploy_config::Host {
+                name: "sbx-1".to_owned(),
+                address: "10.0.0.12".to_owned(),
+                private_ip: "10.0.0.12".to_owned(),
+                roles: Vec::new(),
+                ..pg_deploy_config::Host::default()
+            },
+            pg_deploy_config::Host {
                 name: "rails-1".to_owned(),
                 address: "10.0.0.20".to_owned(),
                 private_ip: "10.0.0.20".to_owned(),
@@ -1034,9 +1083,11 @@ mod tests {
                 ..pg_deploy_config::Host::default()
             },
         ];
+        cfg.sandbox.host = Some("sbx-1".to_owned());
         let p = plan(&cfg);
         let r = ResourcePlan::compute(&cfg, &BTreeMap::new());
-        let svc = p.service("pg-core-back").expect("core");
+        let svc = p.service("pg-core-sandbox").expect("sandbox core");
+        assert_eq!(svc.host, "sbx-1");
         let env = render_service_env_map(
             &cfg,
             &p,
@@ -1053,8 +1104,71 @@ mod tests {
         assert_eq!(
             env.get("FAKE_RAILS_CONTROL_URL").map(String::as_str),
             Some(expected.as_str()),
-            "a remote core must use the internal-TLS /control proxy, never the bound loopback listener"
+            "a remote sandbox core must use the internal-TLS /control proxy, never the bound loopback listener"
         );
+        assert_eq!(
+            env.get("FAKE_RAILS_ENABLED").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            env.get("FAKE_RAILS_PUBLIC_BASE_URL").map(String::as_str),
+            Some(cfg.services.fake_rails.public_base_url.as_str())
+        );
+        assert!(env.contains_key("FAKE_RAILS_ALLOWED_HOSTS"));
+        let sandbox_creds = crate::credentials_for_config(&cfg, "pg-core-sandbox");
+        assert!(sandbox_creds
+            .iter()
+            .any(|credential| credential.id == "fake-rails-client-cert"));
+        let live_creds = crate::credentials_for_config(&cfg, "pg-core-back");
+        assert!(!live_creds
+            .iter()
+            .any(|credential| credential.id == "fake-rails-client-cert"));
+    }
+
+    #[test]
+    fn testing_server_live_core_gets_attestation_credentials_but_no_fake_rails_credentials() {
+        let mut cfg = PgctlConfig::new(pg_deploy_config::Environment::Test);
+        cfg.deployment.testing_server = true;
+        cfg.services.fake_rails.control_token = Some("secret:FAKE_RAILS_CONTROL_TOKEN".to_owned());
+        cfg.services.fake_rails.seeder_token = Some("secret:FAKE_RAILS_SEEDER_TOKEN".to_owned());
+        cfg.hosts = vec![
+            pg_deploy_config::Host {
+                name: "core-1".to_owned(),
+                address: "10.0.0.11".to_owned(),
+                private_ip: "10.0.0.11".to_owned(),
+                roles: vec![Role::Core],
+                ..pg_deploy_config::Host::default()
+            },
+            pg_deploy_config::Host {
+                name: "rails-1".to_owned(),
+                address: "10.0.0.20".to_owned(),
+                private_ip: "10.0.0.20".to_owned(),
+                roles: vec![Role::FakeRails],
+                ..pg_deploy_config::Host::default()
+            },
+        ];
+        let live = crate::credentials_for_config(&cfg, "pg-core-back");
+        let ids: Vec<&str> = live
+            .iter()
+            .map(|credential| credential.id.as_str())
+            .collect();
+        assert!(ids.contains(&"TESTING_SERVER_ATTESTATION"));
+        assert!(ids.contains(&"TESTING_SERVER_ATTESTATION_PUBKEY"));
+        assert!(!ids.contains(&"FAKE_RAILS_CONTROL_TOKEN"));
+        assert!(!ids.contains(&"FAKE_RAILS_SEEDER_TOKEN"));
+        assert!(!ids.contains(&"fake-rails-client-cert"));
+        assert!(!ids.contains(&"fake-rails-client-key"));
+
+        let sandbox = crate::credentials_for_config(&cfg, "pg-core-sandbox");
+        let ids: Vec<&str> = sandbox
+            .iter()
+            .map(|credential| credential.id.as_str())
+            .collect();
+        assert!(ids.contains(&"FAKE_RAILS_CONTROL_TOKEN"));
+        assert!(ids.contains(&"FAKE_RAILS_SEEDER_TOKEN"));
+        assert!(ids.contains(&"fake-rails-client-cert"));
+        assert!(ids.contains(&"fake-rails-client-key"));
+        assert!(ids.contains(&"TESTING_SERVER_ATTESTATION"));
     }
 
     #[test]

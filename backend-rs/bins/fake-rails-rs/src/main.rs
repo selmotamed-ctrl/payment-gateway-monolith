@@ -76,9 +76,10 @@ async fn main() -> std::io::Result<()> {
                 .db
                 .count("SELECT COUNT(*) FROM fake_accounts", vec![])
                 .map_err(io_err)?;
+            let version = state.db.schema_version().unwrap_or(0);
             println!(
-                "fake-rails-rs database migrated: {} scenarios, {} test accounts",
-                scenarios, accounts
+                "fake-rails-rs database migrated (schema v{}): {} scenarios, {} test accounts",
+                version, scenarios, accounts
             );
             Ok(())
         }

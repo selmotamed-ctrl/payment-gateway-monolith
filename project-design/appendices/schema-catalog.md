@@ -2,10 +2,10 @@
 
 <!-- GENERATED FILE. Edit backend-rs/db/report-schema-catalog.json, backend-rs/db/schema-snapshot.sql instead. Do not hand-edit this file. -->
 
-- Models: **156**
-- Enums: **131**
-- Schema version: **49**
-- Migrations: **77**
+- Models: **158**
+- Enums: **133**
+- Schema version: **51**
+- Migrations: **80**
 
 ## Models
 
@@ -165,6 +165,8 @@
 - `AccessRoleAuthority` (`access_role_authorities`)
 - `AccessRole` (`access_roles`)
 - `UserAccessRole` (`user_access_roles`)
+- `GatewayHealthEvent` (`gateway_health_events`)
+- `GatewayStatusEvent` (`gateway_status_events`)
 
 ## Enums
 
@@ -299,6 +301,8 @@
 - `StorageObjectStatus`
 - `StorageAvScanStatus`
 - `AcademyCertificateStatus`
+- `ProviderEnvironment`
+- `ProviderSource`
 
 ## Migrations
 
@@ -379,3 +383,6 @@
 - `20261210000000_access_roles_and_direct_authorities`
 - `20261210010000_schema_version_49`
 - `20261211140000_merchant_runtime_default_privileges`
+- `20261216090000_gateway_suspension_and_health`
+- `20261217090000_provider_identity_and_plane_policy`
+- `20261217091000_provider_identity_indexes`

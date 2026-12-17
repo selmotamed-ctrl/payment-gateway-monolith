@@ -118,28 +118,38 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
             });
         };
 
-        let core_sources = private_sources(&desired, &[Role::Core]);
+        // A dedicated Sandbox host may carry no Role::Core; both core planes are allowed to reach
+        // storage, the backup daemon and the object vault.
+        let core_plane_names = config.core_plane_host_names();
+        let core_sources = private_sources_for_host_names(&desired, &core_plane_names);
         let edge_sources =
             private_sources(&desired, &[Role::Admin, Role::Merchant, Role::Checkout]);
         let backup_sources = private_sources(&desired, &[Role::Backup]);
         let replica_sources = private_sources(&desired, &[Role::PgReplica]);
         let local = vec!["127.0.0.1/32".to_owned(), "::1/128".to_owned()];
 
+        // The Sandbox core is mandatory. Push its listener on whichever host plans it, including
+        // a dedicated Sandbox host without Role::Core.
+        if let Some(sandbox_service) = desired
+            .services
+            .iter()
+            .find(|service| service.name.starts_with("pg-core-sandbox"))
+        {
+            if sandbox_service.host == host.name {
+                push(
+                    sandbox_service.port,
+                    edge_sources.clone(),
+                    "sandbox core from edge hosts",
+                );
+            }
+        }
+
         for role in &host.roles {
             match role {
                 Role::Core => {
-                    let port = planned_port(&desired, host.name.as_str(), "pg-core-back")
+                    let port = planned_port_for(&desired, host.name.as_str(), "pg-core-back")
                         .unwrap_or(config.services.core.port);
                     push(port, edge_sources.clone(), "core-back mTLS from edge hosts");
-                    if config.sandbox.enabled {
-                        let sandbox = planned_port(&desired, &host.name, "pg-core-sandbox")
-                            .unwrap_or(config.services.core.sandbox_port);
-                        push(
-                            sandbox,
-                            edge_sources.clone(),
-                            "sandbox core from edge hosts",
-                        );
-                    }
                 }
                 Role::Admin => {
                     let port = planned_port(&desired, &host.name, "pg-admin-back")
@@ -202,27 +212,8 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                     }
                 }
                 Role::FakeRails => {
-                    let port = planned_port(&desired, &host.name, "pg-fake-rails-back")
-                        .unwrap_or(config.services.fake_rails.port);
-                    push(port, local.clone(), "fake-rails-back from local nginx");
-                    push(
-                        config.services.fake_rails.nginx_port,
-                        lan.clone(),
-                        "fake rails tester portal from the LAN allowlist",
-                    );
-                    // A remote core reaches /control through the internal-TLS vhost one port
-                    // above the tester portal. Without this rule nftables drops the handshake.
-                    if config
-                        .hosts
-                        .iter()
-                        .any(|core| core.has_role(Role::Core) && core.name != host.name)
-                    {
-                        push(
-                            crate::fake_rails::control_port(config),
-                            core_sources.clone(),
-                            "fake rails /control proxy from core hosts",
-                        );
-                    }
+                    // Handled below from the planned services so a multi-replica or
+                    // role-less fallback host still receives every Fake Rails rule.
                 }
                 Role::Db | Role::PgPrimary | Role::PgReplica => {
                     let port = planned_port(&desired, &host.name, "pg-postgres-primary")
@@ -274,6 +265,60 @@ pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
                         "object storage daemon (mTLS)",
                     );
                 }
+            }
+        }
+
+        // Mandatory Fake Rails: the backend listener stays loopback; the tester portal and
+        // internal-TLS /control proxy are opened on whichever host plans the (possibly
+        // multi-replica) service. Discovery by prefix covers `pg-fake-rails-back-<host|n>`.
+        let fake_rails_on_host = desired.services.iter().any(|service| {
+            service.host == host.name && service.name.starts_with("pg-fake-rails-back")
+        });
+        if fake_rails_on_host {
+            let port = planned_port_for(&desired, &host.name, "pg-fake-rails-back")
+                .unwrap_or(config.services.fake_rails.port);
+            push(port, local.clone(), "fake-rails-back from local nginx");
+        }
+        let fake_rails_nginx_on_host = desired.services.iter().any(|service| {
+            service.host == host.name && service.name.starts_with("pg-fake-rails-nginx")
+        });
+        if fake_rails_nginx_on_host {
+            // The tester portal/provider API exposure is scoped to the configured Fake Rails
+            // allowlist (production validation requires explicit narrow CIDRs), never silently
+            // widened to the deployment LAN allowlist.
+            let tester_sources = {
+                let configured = cidrs(&config.services.fake_rails.allowed_cidrs);
+                if configured.is_empty() {
+                    vec!["127.0.0.1/32".to_owned(), "::1/128".to_owned()]
+                } else {
+                    configured
+                }
+            };
+            push(
+                config.services.fake_rails.nginx_port,
+                tester_sources,
+                "fake rails tester portal from the configured Fake Rails allowlist",
+            );
+            // A remote core-plane host (Live core or a dedicated Sandbox host without the core
+            // role) reaches /control through the internal-TLS vhost one port above the portal.
+            let mut remote_core_sources = Vec::new();
+            for planned in &desired.hosts {
+                if planned.name == host.name || !core_plane_names.contains(&planned.name) {
+                    continue;
+                }
+                let address = planned.peer_address();
+                if let Some(cidr) = host_cidr(address) {
+                    remote_core_sources.push(cidr);
+                }
+            }
+            remote_core_sources.sort();
+            remote_core_sources.dedup();
+            if !remote_core_sources.is_empty() {
+                push(
+                    crate::fake_rails::control_port(config),
+                    remote_core_sources,
+                    "fake rails /control proxy from core-plane hosts",
+                );
             }
         }
 
@@ -403,10 +448,43 @@ fn planned_port(desired: &Plan, host: &str, service: &str) -> Option<u16> {
         .map(|candidate| candidate.port)
 }
 
+/// Port of a service planned on `host`, matching the exact base name or its multi-node/replica
+/// suffix (`pg-fake-rails-back-1`, `pg-core-back-core-1`).
+fn planned_port_for(desired: &Plan, host: &str, base: &str) -> Option<u16> {
+    let prefix = format!("{base}-");
+    desired
+        .services
+        .iter()
+        .find(|candidate| {
+            candidate.host == host
+                && (candidate.name == base || candidate.name.starts_with(&prefix))
+        })
+        .map(|candidate| candidate.port)
+}
+
 fn private_sources(desired: &Plan, roles: &[Role]) -> Vec<String> {
     let mut sources = Vec::new();
     for host in &desired.hosts {
         if host.roles.iter().any(|role| roles.contains(role)) {
+            let address = if host.private_ip.is_empty() {
+                &host.address
+            } else {
+                &host.private_ip
+            };
+            if let Some(cidr) = host_cidr(address) {
+                sources.push(cidr);
+            }
+        }
+    }
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+fn private_sources_for_host_names(desired: &Plan, names: &[String]) -> Vec<String> {
+    let mut sources = Vec::new();
+    for host in &desired.hosts {
+        if names.iter().any(|name| name == &host.name) {
             let address = if host.private_ip.is_empty() {
                 &host.address
             } else {
@@ -737,6 +815,70 @@ mod tests {
             .find(|plan| plan.host == "rails-1")
             .expect("local rails host");
         assert!(!local_rails.ruleset.contains("tcp dport 8445"));
+    }
+
+    #[test]
+    fn a_dedicated_sandbox_host_and_fake_rails_replicas_are_included() {
+        let mut cfg = config();
+        cfg.services.fake_rails.enabled = true;
+        cfg.services.fake_rails.allowed_cidrs = vec!["10.0.0.0/24".to_owned()];
+        cfg.sandbox.host = Some("sbx-1".to_owned());
+        cfg.hosts.push(host("sbx-1", &[], "10.0.0.70", None));
+        cfg.hosts
+            .push(host("rails-1", &[Role::FakeRails], "10.0.0.61", None));
+        cfg.hosts
+            .push(host("rails-2", &[Role::FakeRails], "10.0.0.62", None));
+
+        let desired = plan(&cfg);
+        assert_eq!(
+            desired.service("pg-core-sandbox").map(|s| s.host.as_str()),
+            Some("sbx-1")
+        );
+        assert!(desired
+            .services
+            .iter()
+            .any(|s| s.name == "pg-fake-rails-back-rails-1"));
+        assert!(desired
+            .services
+            .iter()
+            .any(|s| s.name == "pg-fake-rails-back-rails-2"));
+
+        let plans = plan_firewall(&cfg);
+        let db = plans.iter().find(|p| p.host == "db-1").expect("db");
+        assert!(
+            db.ruleset
+                .contains("tcp dport 5432 ip saddr { 10.0.0.11/32, 10.0.0.70/32, 127.0.0.1/32 }"),
+            "the dedicated Sandbox host must reach PostgreSQL: {}",
+            db.ruleset
+        );
+        let sandbox = plans.iter().find(|p| p.host == "sbx-1").expect("sbx");
+        assert!(
+            sandbox.ruleset.contains(
+                "tcp dport 4005 ip saddr { 10.0.0.30/32, 203.0.113.10/32, 203.0.113.20/32 }"
+            ),
+            "the dedicated Sandbox host must accept edges on its listener: {}",
+            sandbox.ruleset
+        );
+        for rails_name in ["rails-1", "rails-2"] {
+            let rails = plans
+                .iter()
+                .find(|p| p.host == rails_name)
+                .unwrap_or_else(|| panic!("{rails_name}"));
+            assert!(
+                rails
+                    .ruleset
+                    .contains("tcp dport 8445 ip saddr { 10.0.0.11/32, 10.0.0.70/32 }"),
+                "control proxy on {rails_name} must allow both core planes: {}",
+                rails.ruleset
+            );
+            assert!(
+                rails
+                    .ruleset
+                    .contains("tcp dport 8444 ip saddr { 10.0.0.0/24 }"),
+                "tester portal on {rails_name} must use the Fake Rails allowlist: {}",
+                rails.ruleset
+            );
+        }
     }
 
     #[test]

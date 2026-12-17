@@ -141,6 +141,8 @@ pub fn secret_name_for_file(file: &str) -> Option<&'static str> {
         "fake_rails_jwt_secret" => Some("FAKE_RAILS_JWT_SECRET"),
         "fake_rails_seeder_token" => Some("FAKE_RAILS_SEEDER_TOKEN"),
         "fake_rails_control_token" => Some("FAKE_RAILS_CONTROL_TOKEN"),
+        "testing_server_attestation" => Some("TESTING_SERVER_ATTESTATION"),
+        "testing_server_attestation_pubkey" => Some("TESTING_SERVER_ATTESTATION_PUBKEY"),
         "object_storage_kek_keyring" => Some("OBJECT_STORAGE_KEK_KEYRING"),
         "smtp_password" => Some("SMTP_PASSWORD"),
         "sms_webhook_secret" => Some("SMS_WEBHOOK_SECRET"),

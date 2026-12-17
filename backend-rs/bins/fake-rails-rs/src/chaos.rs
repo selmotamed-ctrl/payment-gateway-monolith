@@ -613,16 +613,22 @@ pub fn default_scenario(rail: &RailDescriptor) -> Scenario {
     }
 }
 
-pub fn ensure_default_scenarios(db: &Db) -> ApiResult<()> {
+fn scenario_cache_key(plane: &str, canonical_code: &str) -> String {
+    format!("{plane}:{canonical_code}")
+}
+
+pub fn ensure_default_scenarios_in_plane(db: &Db, plane: &str) -> ApiResult<()> {
     for rail in &RAIL_DESCRIPTORS {
         let scenario = default_scenario(rail);
         let config = serde_json::to_string(&scenario).unwrap_or_default();
         db.execute(
-            "INSERT OR IGNORE INTO fake_rail_scenarios (rail_code, gateway_code, config_json, updated_at)
-             VALUES (?,?,?,?)",
+            "INSERT OR IGNORE INTO fake_rail_scenarios
+               (rail_code, gateway_code, execution_plane, config_json, updated_at)
+             VALUES (?,?,?,?,?)",
             vec![
                 text(rail.rail_code),
                 text(rail.gateway_code),
+                text(plane),
                 text(config),
                 text(now_iso()),
             ],
@@ -631,11 +637,15 @@ pub fn ensure_default_scenarios(db: &Db) -> ApiResult<()> {
     Ok(())
 }
 
-pub fn list_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
-    ensure_default_scenarios(db)?;
+pub fn ensure_default_scenarios(db: &Db) -> ApiResult<()> {
+    ensure_default_scenarios_in_plane(db, db.plane())
+}
+
+pub fn list_scenarios_in_plane(db: &Db, plane: &str) -> ApiResult<Vec<Scenario>> {
+    ensure_default_scenarios_in_plane(db, plane)?;
     let rows = db.query_json(
-        "SELECT config_json FROM fake_rail_scenarios ORDER BY rail_code ASC",
-        vec![],
+        "SELECT config_json FROM fake_rail_scenarios WHERE execution_plane = ? ORDER BY rail_code ASC",
+        vec![text(plane)],
     )?;
     Ok(rows
         .iter()
@@ -644,13 +654,16 @@ pub fn list_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
         .collect())
 }
 
+pub fn list_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
+    list_scenarios_in_plane(db, db.plane())
+}
+
 /// Every scenario keyed by canonical rail code, read without seeding the defaults.
-///
-/// The scheduler calls this once per tick. It must not call [`get_scenario`] per pending row:
-/// that used to re-run [`ensure_default_scenarios`] (twenty `INSERT OR IGNORE` statements) for
-/// every row, which made an idle emulator execute thousands of statements per second.
-pub fn scenario_map(db: &Db) -> ApiResult<HashMap<String, Scenario>> {
-    let rows = db.query_json("SELECT config_json FROM fake_rail_scenarios", vec![])?;
+pub fn scenario_map_in_plane(db: &Db, plane: &str) -> ApiResult<HashMap<String, Scenario>> {
+    let rows = db.query_json(
+        "SELECT config_json FROM fake_rail_scenarios WHERE execution_plane = ?",
+        vec![text(plane)],
+    )?;
     let mut scenarios = HashMap::new();
     for row in rows {
         let Some(raw) = row.get("config_json").and_then(Value::as_str) else {
@@ -662,6 +675,10 @@ pub fn scenario_map(db: &Db) -> ApiResult<HashMap<String, Scenario>> {
         scenarios.insert(canonical_rail_code(&scenario.rail_code), scenario);
     }
     Ok(scenarios)
+}
+
+pub fn scenario_map(db: &Db) -> ApiResult<HashMap<String, Scenario>> {
+    scenario_map_in_plane(db, db.plane())
 }
 
 /// Auto-approval delay per canonical rail code, read without seeding the defaults.
@@ -679,19 +696,16 @@ pub fn auto_approval_delays(db: &Db) -> ApiResult<HashMap<String, f64>> {
         .collect())
 }
 
-/// Reads one rail scenario into the in-memory `Arc<Scenario>` cache.
-///
-/// This is a read-only lookup: the defaults are seeded once by `AppState::new` (and by
-/// [`list_scenarios`], [`save_scenario`] and [`reset_all_scenarios`]). A missing row falls back
-/// to the descriptor default, so callers never need a write.
-pub fn get_scenario_cached(db: &Db, code: &str) -> ApiResult<Arc<Scenario>> {
+/// Reads one rail scenario for a plane into the in-memory `Arc<Scenario>` cache.
+pub fn get_scenario_cached_in_plane(db: &Db, code: &str, plane: &str) -> ApiResult<Arc<Scenario>> {
     let canonical = canonical_rail_code(code);
-    if let Some(cached) = db.cached_scenario(&canonical) {
+    let cache_key = scenario_cache_key(plane, &canonical);
+    if let Some(cached) = db.cached_scenario(&cache_key) {
         return Ok(cached);
     }
     let row = db.query_one_json(
-        "SELECT config_json FROM fake_rail_scenarios WHERE rail_code = ?",
-        vec![text(canonical.clone())],
+        "SELECT config_json FROM fake_rail_scenarios WHERE rail_code = ? AND execution_plane = ?",
+        vec![text(canonical.clone()), text(plane)],
     )?;
     let scenario = row
         .and_then(|row| row.get("config_json").cloned())
@@ -702,17 +716,25 @@ pub fn get_scenario_cached(db: &Db, code: &str) -> ApiResult<Arc<Scenario>> {
                 .map_or_else(|| default_scenario(&RAIL_DESCRIPTORS[0]), default_scenario)
         });
     let arc = Arc::new(scenario);
-    db.cache_scenario(canonical, Arc::clone(&arc));
+    db.cache_scenario(cache_key, Arc::clone(&arc));
     Ok(arc)
 }
 
-/// Reads one rail scenario.
-pub fn get_scenario(db: &Db, code: &str) -> ApiResult<Scenario> {
-    Ok((*get_scenario_cached(db, code)?).clone())
+pub fn get_scenario_cached(db: &Db, code: &str) -> ApiResult<Arc<Scenario>> {
+    get_scenario_cached_in_plane(db, code, db.plane())
 }
 
-pub fn save_scenario(db: &Db, scenario: &Scenario) -> ApiResult<Scenario> {
-    ensure_default_scenarios(db)?;
+/// Reads one rail scenario for a plane.
+pub fn get_scenario_in_plane(db: &Db, code: &str, plane: &str) -> ApiResult<Scenario> {
+    Ok((*get_scenario_cached_in_plane(db, code, plane)?).clone())
+}
+
+pub fn get_scenario(db: &Db, code: &str) -> ApiResult<Scenario> {
+    get_scenario_in_plane(db, code, db.plane())
+}
+
+pub fn save_scenario_in_plane(db: &Db, plane: &str, scenario: &Scenario) -> ApiResult<Scenario> {
+    ensure_default_scenarios_in_plane(db, plane)?;
     let canonical = canonical_rail_code(&scenario.rail_code);
     let gateway = resolve_rail(&canonical)
         .map(|rail| rail.gateway_code.to_owned())
@@ -724,26 +746,42 @@ pub fn save_scenario(db: &Db, scenario: &Scenario) -> ApiResult<Scenario> {
         normalized.overall_failure_chance_percent.clamp(0.0, 100.0);
     let config = serde_json::to_string(&normalized)?;
     db.execute(
-        "INSERT INTO fake_rail_scenarios (rail_code, gateway_code, config_json, updated_at)
-         VALUES (?,?,?,?)
-         ON CONFLICT(rail_code) DO UPDATE SET gateway_code = excluded.gateway_code,
+        "INSERT INTO fake_rail_scenarios
+           (rail_code, gateway_code, execution_plane, config_json, updated_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(rail_code, execution_plane) DO UPDATE SET gateway_code = excluded.gateway_code,
            config_json = excluded.config_json, updated_at = excluded.updated_at",
         vec![
             text(normalized.rail_code.clone()),
             text(normalized.gateway_code.clone()),
+            text(plane),
             text(config),
             text(now_iso()),
         ],
     )?;
-    db.cache_scenario(canonical, Arc::new(normalized.clone()));
+    db.cache_scenario(
+        scenario_cache_key(plane, &canonical),
+        Arc::new(normalized.clone()),
+    );
     Ok(normalized)
 }
 
-pub fn reset_all_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
-    db.execute("DELETE FROM fake_rail_scenarios", vec![])?;
+pub fn save_scenario(db: &Db, scenario: &Scenario) -> ApiResult<Scenario> {
+    save_scenario_in_plane(db, db.plane(), scenario)
+}
+
+pub fn reset_all_scenarios_in_plane(db: &Db, plane: &str) -> ApiResult<Vec<Scenario>> {
+    db.execute(
+        "DELETE FROM fake_rail_scenarios WHERE execution_plane = ?",
+        vec![text(plane)],
+    )?;
     db.clear_scenario_cache();
-    ensure_default_scenarios(db)?;
-    list_scenarios(db)
+    ensure_default_scenarios_in_plane(db, plane)?;
+    list_scenarios_in_plane(db, plane)
+}
+
+pub fn reset_all_scenarios(db: &Db) -> ApiResult<Vec<Scenario>> {
+    reset_all_scenarios_in_plane(db, db.plane())
 }
 
 /// mulberry32, exactly as `engine/chaos/prng.ts`.

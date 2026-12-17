@@ -3,8 +3,8 @@ id: testing.strategy
 title: Testing Strategy
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/Cargo.toml
   - backend-rs/.config/nextest.toml
@@ -33,6 +33,8 @@ tests:
   - uat-studio/test
   - companion-app/tests
 gaps:
+  - The 2026-12-17 provider redesign added `pg-provider-policy` exhaustive tests, core config/plane-fence/sandbox-mirror/seed/migration tests, deploy policy/attestation tests, provider-contract generator tests (`tests/unit/provider-contracts.test.ts`), provider UI tests (`packages/ui/test/provider-identity.test.tsx`, `tests/unit/sandbox-provider-ui.test.ts`, `admin-front/src/pages/__tests__/providerIdentity.test.ts`) and provable migration contract updates; a full workspace/DB test run was NOT performed for the documentation change and live/multi-host/attested-testing-server matrices remain unrecorded.
+  - Fake Rails runtime has inline provider-auth/idempotency/lifecycle/plane/migration/redaction unit tests and expanded `tests/http.rs` (including idempotency replay/conflict and `/providers` auth) but no manifest-driven HTTP conformance suite across all 20 providers; the rebuilt `fake-rails-front` pages have 11 unit tests and mocked-API Playwright specs, but no live-stack portal journey; Playwright has no live provider/Sandbox provider-source journey.
   - The exhaustive runner (and CI) does not fail on skipped Playwright/live suites; only the Rust DB layers have an explicit `REQUIRE_DB_TESTS=1` guard.
   - Playwright suites still intercept every API with `tests/e2e/fixtures.ts`; they prove rendering, navigation and geometry, not permissions, persistence or payment state.
   - No Playwright journey covers the F1–F5 admin/merchant/checkout write flows end to end; the new coverage is Rust HTTP tests, live-shadow and UAT.
@@ -80,7 +82,7 @@ The rules that still apply:
 | `companion-app/tests` | Vitest | Offline Guide/Academy content, renderer, search, simulators, signed updates |
 | `uat-studio/test` | Bun | Story catalog integrity and the standalone UAT server |
 
-### 3.2 Executed volume (2026-12-02)
+### 3.2 Executed volume (historical baseline 2026-12-02; provider redesign not re-baselined)
 
 | Layer | Executed evidence |
 | :--- | :--- |
@@ -262,3 +264,5 @@ This part is verified by inspecting the runner, CI workflow, configs and suite f
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust-only tree; TypeScript test roots removed; executed counts and the current gate/CI sequence recorded.
+
+- 2026-12-17 — Provider redesign test layers/gaps recorded; execution baseline remains the 2026-12-02 run until a new workspace/DB run is recorded.

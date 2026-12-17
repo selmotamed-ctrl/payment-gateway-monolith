@@ -454,9 +454,10 @@
     ],
     "articles": [
       "b01-08",
-      "b06-10"
+      "b06-10",
+      "b06-18"
     ],
-    "body": "### What to do\nStop. Read the badge. If still unsure, ask before acting."
+    "body": "### What to do\nStop. Read the execution-plane badge (SANDBOX or LIVE) and the provider badge (Emulated · Fake Rails, Official sandbox, Official provider live). Remember that a Sandbox screen can be running either an emulated Fake Rails provider or an official provider sandbox integration, and only an attested testing server can put an emulator on the Live plane. Open the checkout test-mode notice if it is a payment page. If still unsure, ask before acting."
   },
   {
     "id": "s-gateway-live-bad",
@@ -583,9 +584,10 @@
     "articles": [
       "b14-05",
       "b12-06",
-      "b01-08"
+      "b01-08",
+      "b06-18"
     ],
-    "body": "### What you are seeing\nA rail, gateway, currency or policy that exists in Live is missing or different in the Sandbox plane.\n### What it means\nThe sandbox reference data is stale. It is not a Live incident, but a test on it proves nothing.\n### What to do\n1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync**.\n2. Run a **Dry run** and read the plan: the safe tables are listed and forbidden tables are refused.\n3. Run `pgctl sandbox sync --execute` from the deployment workstation.\n4. Open **Sandbox Studio** and confirm the rail or policy appears and points at Fake Rails.\n5. Attach the sync audit to the test ticket.\n### What not to do\nDo not copy the Live database or a Live credential. Do not point a sandbox route at a real partner; the plane refuses it."
+    "body": "### What you are seeing\nA rail, gateway, currency or policy that exists in Live is missing or different in the Sandbox plane.\n### What it means\nThe sandbox reference data is stale, or a provider integration was never provisioned. It is not a Live incident, but a test on it proves nothing.\n### What to do\n1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync** and attach the sync audit.\n2. Run a **Dry run** and read the plan: the safe tables are listed and forbidden tables are refused.\n3. Run `pgctl sandbox sync --execute` from the deployment workstation; it merges rows by primary key and never truncates.\n4. For emulated providers run `core-rs seed sandbox-providers` against the Sandbox database (Sandbox only), or configure official provider sandbox integrations through the admin gateway flow. The raw sync does not copy gateway versions, credentials or endpoints, and a Live official-production gateway row is refused by the Sandbox provider-policy trigger.\n5. Open **Sandbox Studio** and confirm the rail or policy appears with the expected provider badge (Emulated · Fake Rails or Official sandbox).\n### What not to do\nDo not copy the Live database or a Live credential. Do not point a sandbox route at a real partner production API; the policy refuses it."
   },
   {
     "id": "s-statement-source",

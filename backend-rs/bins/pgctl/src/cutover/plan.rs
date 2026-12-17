@@ -1038,7 +1038,8 @@ mod tests {
             plan.release_directory(),
             "/opt/pg/releases/2026.11.29-abc1234"
         );
-        assert_eq!(plan.coexistence.rs_ports, vec![4010]);
+        // Live + mandatory Sandbox Rust cores coexist beside the TypeScript Live core.
+        assert_eq!(plan.coexistence.rs_ports, vec![4010, 4015]);
         assert!(plan.coexistence.ts_ports.contains(&4000));
         // The switch targets are the three Rust edges, not the core.
         match &plan.switch {

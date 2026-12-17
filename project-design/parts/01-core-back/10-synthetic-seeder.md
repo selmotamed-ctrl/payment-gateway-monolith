@@ -3,8 +3,8 @@ id: core.seeder
 title: Synthetic Seeder
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: local-engine-fixes-2026-12-14
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/synthetic_seed/**
   - backend-rs/bins/core-rs/src/seed/**
@@ -21,6 +21,7 @@ tests:
   - backend-rs/bins/core-rs/tests/seed_base_db.rs
   - backend-rs/bins/fake-rails-rs/tests/**
 gaps:
+  - The synthetic history seeder still expects a testing-server deployment (`TESTING_SERVER=true`, non-production) with Fake Rails; it is not adapted to provision or validate provider classification itself, and base blueprints now require `seed sandbox-providers` on the Sandbox database (or the normal admin flow on an attested testing Live server) before seeding.
   - The DB-backed COMPACT fixture test (`db_tests.rs`) is opt-in through `SYNTHETIC_SEED_DB_TESTS`/`DATABASE_URL`; without it the writer, Vault/object-storage enrichment and SQL audit are only proven by the in-memory invariant suite.
   - Baseline gateway versions are created at deploy time, so attempts pinned to them predate the version row (`created_at`); the baseline rows are not backdated.
   - Reference collections (`rails`, `railFields`, `railRoutes`, `widgets`, `redirects`, `pollPolicies`) are read, never written (expected from the baseline seed).
@@ -35,7 +36,7 @@ gaps:
 
 ## 1. Purpose and scope
 
-The synthetic seeder builds a deterministic, multi-year operational history for a designated test/sandbox deployment wired to the Fake Payment Rails emulator. It exists so the portals, lists, filters, reconciliation, AML, operator cases, ledger checkpoints, daily-balance read models and dashboard views have realistic data without copying production records.
+The synthetic seeder builds a deterministic, multi-year operational history for a designated non-production testing-server deployment wired to the Fake Payment Rails emulator. It exists so the portals, lists, filters, reconciliation, AML, operator cases, ledger checkpoints, daily-balance read models and dashboard views have realistic data without copying production records.
 
 It owns:
 
@@ -51,7 +52,7 @@ It owns:
 - the completed-run registry in `platform_settings`;
 - the in-memory and post-seed invariant audit.
 
-It does not own the baseline seed (gateways, rails, flows, GL accounts and credential sets) or the Fake Rails emulator implementation. It depends on both. The seed is optional and must never run against a production or non-Fake-Rails environment.
+It does not own the baseline seed (reference data vs. provider blueprints) or the Fake Rails emulator implementation. Since 2026-12-17 `core-rs seed base` no longer seeds provider blueprints; the Sandbox database is provisioned by `core-rs seed sandbox-providers` (alias `seed fake-rails`), while an attested testing-server Live deployment configures emulated integrations through the normal admin integration flow. The seed is optional and must never run against production.
 
 The implementation is the Rust binary command `core-rs seed synthetic` (`bins/core-rs/src/synthetic_seed`, about 14k lines). The CLI is the execution path for both an operator and a deployment; the deploy configuration imports the historical seed flags, but `pgctl release` does not yet run the seeder automatically (see the gap below).
 
@@ -196,7 +197,7 @@ The seeder appends `journal_lines` directly; it does not run the posting path. A
 - provider references, OTP code selection, amounts, timestamps and gateway/rail codes;
 - the Live/Sandbox plane header is set so a Live history lands in the Live emulator store.
 
-Fake Rails stores the history so "Inquire now" on a seeded UNKNOWN attempt, refunds on seeded successes and statement reconciliation return coherent answers. The sync does not create refunds, disputes or cash-out records in Fake Rails; those remain core-side histories.
+Fake Rails stores the history in the plane namespace (`x-pg-plane`/`x-pg-environment` derived from the seeding plane) so "Inquire now" on a seeded UNKNOWN attempt, refunds on seeded successes and statement reconciliation return coherent answers. The sync does not create refunds, disputes or cash-out records in Fake Rails; those remain core-side histories.
 
 ### 3.10 KYB and reconciliation-statement enrichment
 
@@ -259,7 +260,7 @@ The console summary reports profile, span, phase timings, rows written, KYB/stat
 
 ## 4. Contracts and invariants
 
-- The seeder must never run unless `IS_TEST_SERVER=true`, Fake Rails is enabled with a public URL, the production guard is satisfied when applicable, every gateway host is allowed and the live handshake succeeds.
+- The seeder must never run unless `TESTING_SERVER=true` (non-production; legacy `IS_TEST_SERVER` is only a deploy/config alias), Fake Rails is enabled with a public URL, every gateway host is allowed and the live handshake succeeds.
 - The seeder requires the baseline seed (gateways, rails, routes, credential sets, GL accounts, statement sources) and Fake Rails blueprints. Empty gateways or rails abort.
 - The dataset must be deterministic for a given `seedKey`, profile and current time. The PRNG and the chronological clock are seeded from the key.
 - The generated ledger must satisfy `SUM(DEBIT) = SUM(CREDIT)` per entry and system-wide, exactly.
@@ -323,7 +324,8 @@ Both require the seeder token and are implemented in `fake-rails-rs`.
 - Use a new `SYNTHETIC_SEED_KEY` for every intentionally distinct history. Reusing a key is a no-op; changing the key does not clean the previous synthetic rows.
 - Run `core-rs seed synthetic` (or the deploy). Watch the phase timings and the final audit line. A nonzero drift, unbalanced entries, succeeded-without-ledger count or slot violation aborts before the completion marker.
 - If Fake Rails sync or the object-storage enrichment fails after the database write, fix the dependency and rerun with `--finalize-existing` (or set `SYNTHETIC_SEED_FINALIZE_EXISTING=true` in the deployment document). The graph is already written; the seeder verifies it, removes any orphan attempt groups left by a retry, and records the marker. Without that flag it refuses to layer a second history.
-- To rebuild cleanly, recreate the database and rerun the baseline seed, the Fake Rails bridge and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
+- To rebuild cleanly, recreate the database and rerun the baseline seed, the Sandbox provider/bootstrap stage (`seed sandbox-providers` on the Sandbox DB or normal admin configuration on a testing-server Live DB) and the synthetic seeder. Deleting only the marker is not a clean rebuild because the old synthetic rows remain.
+- The deploy `orchestrate.rs` seeding stage is not yet aligned with the Sandbox-only provider seed; verify the Sandbox DB has provider blueprints before a synthetic run on a fresh deploy.
 - Do not run the seeder against a production database or a non-Fake-Rails gateway set.
 - To give the Sandbox plane a copy of operator-customised reference data, use `pgctl sandbox sync` (Live → Sandbox, audited and plane-fenced). The seeder is for synthetic operational history, not for copying live reference configuration.
 
@@ -410,4 +412,5 @@ cd backend-rs && cargo run -p core-rs -- seed synthetic --dry-run
 - 2026-11-04 — Realism rework: engine-template ledger, lifecycle-valid attempts, profile volumes drive generation, Tripoli time, Vault-encrypted columns, approvals bound to real subjects, namespaced ids, derived route health, read models, full invariant suite and DB/dataset equality.
 - 2026-11-27 — Fixed the `approval_requests_maker_user_id_fkey` failure on a fresh deploy by reusing the runtime system-drafter id.
 - 2026-12-02 — Rewritten for the Rust seeder: `core-rs seed synthetic`, 56 collections / 48 write steps + 2 projection tables, daily-balance rebuild, object-vault statement/KYB enrichment, CLI safety and the opt-in DB fixture. Retired all `core-back/prisma/syntheticSeeder` paths.
+- 2026-12-17 — documentation updated for the provider redesign: testing-server naming, Sandbox-only provider seed, plane-scoped Fake Rails sync.
 - 2026-12-03 — Plane-aware credentials (`credential_sets.env` filtered by `system_execution_plane`) and a single transaction for the `journal_lines` step so the deferred balanced-entry trigger accepts chunk boundaries. Verified a COMPACT run through the real object vault: 14,831 attempts, 62,047 journal lines, 0 drift, 0 unbalanced entries, 616 ACTIVE blobs, Fake Rails sync 14,197 transactions / 37,296 events.

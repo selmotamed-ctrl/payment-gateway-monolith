@@ -1,0 +1,82 @@
+import { dc, PgButton, PgCard, useLocale } from "@pg/ui";
+import { copyToClipboard } from "@pg/ui";
+import { prettyJson } from "@/utils/format";
+
+export const JsonBlock = dc(
+  (props: { title?: string; value?: unknown; maxHeight?: number }, _expose, { attrs }) => {
+    const { t } = useLocale();
+    const copy = async () => {
+      await copyToClipboard(prettyJson(props.value ?? ""));
+    };
+    return () => (
+      <div {...attrs} class={attrs.class}>
+        {props.title ? (
+          <div class="d-flex align-center justify-space-between ga-2" style={{ marginBottom: "6px" }}>
+            <span class="pg-text pg-text--label" style={{ color: "var(--pg-ink-muted)" }}>
+              {props.title}
+            </span>
+            <PgButton size="sm" variant="text" prependIcon="mdi-content-copy" onClick={copy}>
+              {t("Copy")}
+            </PgButton>
+          </div>
+        ) : null}
+        <pre
+          class="pg-code-block"
+          dir="ltr"
+          style={{
+            margin: 0,
+            maxHeight: props.maxHeight ? `${props.maxHeight}px` : "260px",
+            overflow: "auto",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+          }}
+        >
+          {prettyJson(props.value ?? "")}
+        </pre>
+      </div>
+    );
+  },
+  { props: ["title", "value", "maxHeight"], inheritAttrs: true },
+);
+
+export const CodeCard = dc(
+  (props: { title?: string; value?: unknown; maxHeight?: number }, _expose, { attrs }) => {
+    const { t } = useLocale();
+    const copy = async () => {
+      await copyToClipboard(prettyJson(props.value ?? ""));
+    };
+    return () => (
+      <PgCard
+        {...attrs}
+        title={props.title ?? ""}
+        noPadding
+        class={attrs.class}
+        v-slots={{
+          headerActions: () => (
+            <PgButton size="sm" variant="text" prependIcon="mdi-content-copy" onClick={copy}>
+              {t("Copy")}
+            </PgButton>
+          ),
+        }}
+      >
+        <pre
+          class="pg-code-block"
+          dir="ltr"
+          style={{
+            margin: 0,
+            padding: "14px 16px",
+            maxHeight: props.maxHeight ? `${props.maxHeight}px` : "320px",
+            overflow: "auto",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+          }}
+        >
+          {prettyJson(props.value ?? "")}
+        </pre>
+      </PgCard>
+    );
+  },
+  { props: ["title", "value", "maxHeight"], inheritAttrs: true },
+);
+
+export default JsonBlock;

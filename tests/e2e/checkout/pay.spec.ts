@@ -43,3 +43,61 @@ test("the payer surface has no horizontal overflow on desktop", async ({ page })
   await expect(page.locator(".pg-checkout")).toBeVisible();
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
+
+test("a Sandbox pay summary shows the localized test-mode notice and provider identity", async ({ page }) => {
+  await page.route("**/api/v1/pay/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        summary: {
+          env: "SANDBOX",
+          executionPlane: "SANDBOX",
+          providerSource: "EMULATED_FAKE_RAILS",
+          providerEnvironment: "EMULATOR",
+          testMode: true,
+          sandboxInspector: { enabled: true, mode: "OPEN_IN_SANDBOX", unlocked: true, railAccounts: [], activeAttemptSecrets: null },
+          linkKey: "sbx_test",
+          merchantTradeName: "Acme Store",
+          amount: "10.0000",
+          currency: "LYD",
+          status: "ACTIVE",
+          visibleRails: [],
+          supportConfig: { enabled: false },
+        },
+      }),
+    }),
+  );
+  await page.goto("/pay/sbx_test");
+  await expect(page.locator(".pg-checkout")).toBeVisible();
+  await expect(page.getByText("Test mode — no real money will be charged")).toBeVisible();
+  await expect(page.locator(".pg-provider-badge").first()).toBeVisible();
+  await expect(page.getByText("Fake Rails Secret & Account Balance Inspector")).toBeVisible();
+});
+
+test("server denial hides the test helper even on an sbx_ link", async ({ page }) => {
+  await page.route("**/api/v1/pay/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        summary: {
+          env: "SANDBOX",
+          executionPlane: "SANDBOX",
+          testMode: true,
+          sandboxInspector: { enabled: false, mode: "NONE", unlocked: false, railAccounts: [], activeAttemptSecrets: null },
+          linkKey: "sbx_denied",
+          merchantTradeName: "Acme Store",
+          amount: "10.0000",
+          currency: "LYD",
+          status: "ACTIVE",
+          visibleRails: [],
+          supportConfig: { enabled: false },
+        },
+      }),
+    }),
+  );
+  await page.goto("/pay/sbx_denied");
+  await expect(page.locator(".pg-checkout")).toBeVisible();
+  await expect(page.getByText("Fake Rails Secret & Account Balance Inspector")).toHaveCount(0);
+});

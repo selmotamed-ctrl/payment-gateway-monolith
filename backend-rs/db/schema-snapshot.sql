@@ -1058,6 +1058,25 @@ CREATE TYPE public."PosStatus" AS ENUM (
 );
 
 --
+-- Name: ProviderEnvironment; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public."ProviderEnvironment" AS ENUM (
+    'EMULATOR',
+    'SANDBOX',
+    'PRODUCTION'
+);
+
+--
+-- Name: ProviderSource; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public."ProviderSource" AS ENUM (
+    'EMULATED_FAKE_RAILS',
+    'OFFICIAL_PROVIDER'
+);
+
+--
 -- Name: RailFieldSensitivity; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -1588,65 +1607,176 @@ CREATE FUNCTION public.enforce_execution_plane_env_fence() RETURNS trigger
     AS $$
 DECLARE
   v_plane VARCHAR(16);
-  v_strict BOOLEAN;
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW."env" IS NOT DISTINCT FROM OLD."env" THEN
-    RETURN NEW;
+  SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
+  IF v_plane IS NULL THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+      USING ERRCODE = 'P0001';
   END IF;
-
-  v_plane := current_setting('pgw.exec_plane', true);
-  IF v_plane IS NULL OR v_plane = '' THEN
-    SELECT "plane" INTO v_plane
-      FROM public."system_execution_plane"
-     WHERE "id" = 1;
-    IF v_plane IS NULL THEN
-      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
-        USING ERRCODE = 'P0001';
-    END IF;
-    PERFORM set_config('pgw.exec_plane', v_plane, true);
-  END IF;
-
-  v_strict := v_plane = 'SANDBOX'
-    OR LOWER(COALESCE(current_setting('app.plane_fence_strict', true), 'false')) IN ('1', 'true', 'yes', 'on');
-
-  IF v_strict AND NEW."env"::text <> v_plane THEN
+  IF NEW."env"::text <> v_plane THEN
     RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: Cannot write row with env=% into % database plane (table=%)',
       NEW."env", v_plane, TG_TABLE_NAME
       USING ERRCODE = 'P0001';
   END IF;
-
   RETURN NEW;
 END;
 $$;
 
 --
--- Name: enforce_no_fake_rails_on_live_plane(); Type: FUNCTION; Schema: public; Owner: -
+-- Name: enforce_provider_child_policy(); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.enforce_no_fake_rails_on_live_plane() RETURNS trigger
+CREATE FUNCTION public.enforce_provider_child_policy() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_plane VARCHAR(16);
+  v_source "ProviderSource";
+  v_environment "ProviderEnvironment";
+  v_gateway_id UUID;
+  v_version_id UUID;
+BEGIN
+  SELECT "plane" INTO v_plane FROM "system_execution_plane" WHERE "id" = 1;
+  IF v_plane IS NULL THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  IF TG_TABLE_NAME = 'gateway_environments' THEN
+    IF NEW."env"::text <> v_plane THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: gateway_environments.env=% must equal database plane %', NEW."env", v_plane
+        USING ERRCODE = 'P0001';
+    END IF;
+    SELECT v."gateway_id" INTO v_gateway_id FROM "gateway_versions" v WHERE v."id" = NEW."gateway_version_id";
+  ELSIF TG_TABLE_NAME = 'gateway_auth' THEN
+    IF NEW."env" <> v_plane THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: gateway_auth.env=% must equal database plane %', NEW."env", v_plane
+        USING ERRCODE = 'P0001';
+    END IF;
+    SELECT v."gateway_id" INTO v_gateway_id FROM "gateway_versions" v WHERE v."id" = NEW."gateway_version_id";
+  ELSIF TG_TABLE_NAME = 'credential_sets' THEN
+    IF NEW."env"::text <> v_plane THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: credential_sets.env=% must equal database plane %', NEW."env", v_plane
+        USING ERRCODE = 'P0001';
+    END IF;
+    v_gateway_id := NEW."gateway_id";
+  ELSIF TG_TABLE_NAME = 'confirmation_channels' THEN
+    IF NEW."execution_plane" IS NULL THEN
+      NEW."execution_plane" := v_plane::"GatewayEnvironmentType";
+    ELSIF NEW."execution_plane"::text <> v_plane THEN
+      RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: confirmation_channels.execution_plane=% must equal database plane %', NEW."execution_plane", v_plane
+        USING ERRCODE = 'P0001';
+    END IF;
+    SELECT v."gateway_id" INTO v_gateway_id FROM "gateway_versions" v WHERE v."id" = NEW."gateway_version_id";
+  ELSIF TG_TABLE_NAME = 'rail_routes' THEN
+    v_gateway_id := NEW."gateway_id";
+  END IF;
+
+  IF v_gateway_id IS NOT NULL THEN
+    SELECT g."provider_source", g."provider_environment" INTO v_source, v_environment
+      FROM "gateways" g WHERE g."id" = v_gateway_id;
+    IF TG_TABLE_NAME = 'rail_routes' THEN
+      IF NEW."provider_source" IS NULL THEN NEW."provider_source" := v_source; END IF;
+      IF NEW."provider_environment" IS NULL THEN NEW."provider_environment" := v_environment; END IF;
+      IF NEW."provider_source" IS DISTINCT FROM v_source OR NEW."provider_environment" IS DISTINCT FROM v_environment THEN
+        RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: rail route classification %/% must match its gateway %/%',
+          NEW."provider_source", NEW."provider_environment", v_source, v_environment
+          USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+--
+-- Name: enforce_provider_identity_gateways(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.enforce_provider_identity_gateways() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
   v_plane VARCHAR(16);
   v_allow_fake BOOLEAN;
+  v_allow_official_sandbox BOOLEAN;
 BEGIN
-  SELECT "plane", "allow_fake_rails" INTO v_plane, v_allow_fake
-  FROM "system_execution_plane" WHERE "id" = 1;
+  SELECT "plane", "allow_fake_rails", "allow_official_sandbox_on_live"
+    INTO v_plane, v_allow_fake, v_allow_official_sandbox
+    FROM "system_execution_plane"
+   WHERE "id" = 1;
+  IF v_plane IS NULL THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane row is missing'
+      USING ERRCODE = 'P0001';
+  END IF;
 
-  IF v_plane = 'LIVE'
-     AND COALESCE(v_allow_fake, FALSE) = FALSE
-     AND LOWER(COALESCE(current_setting('app.plane_fence_strict', true), 'false')) IN ('1', 'true', 'yes', 'on') THEN
-    IF TG_TABLE_NAME = 'gateways' THEN
-      IF NEW."code" ILIKE 'FAKE%' OR NEW."code" ILIKE '%FAKE_RAILS%' THEN
-        RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: Fake Rails gateway (%) cannot be registered on LIVE execution plane',
-          NEW."code"
-          USING ERRCODE = 'P0001';
+  IF TG_OP = 'INSERT' THEN
+    IF NEW."provider_family" IS NULL OR btrim(NEW."provider_family") = '' THEN
+      NEW."provider_family" := NEW."code";
+    END IF;
+    IF NEW."provider_source" IS NULL AND NEW."provider_environment" IS NULL THEN
+      IF v_plane = 'SANDBOX' THEN
+        NEW."provider_source" := 'EMULATED_FAKE_RAILS'::"ProviderSource";
+        NEW."provider_environment" := 'EMULATOR'::"ProviderEnvironment";
+      ELSE
+        NEW."provider_source" := 'OFFICIAL_PROVIDER'::"ProviderSource";
+        NEW."provider_environment" := 'PRODUCTION'::"ProviderEnvironment";
       END IF;
-    ELSIF TG_TABLE_NAME = 'gateway_environments' THEN
-      IF NEW."enabled" = TRUE AND NEW."base_urls"::text ILIKE '%fake-rails%' THEN
-        RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: a gateway environment pointed at Fake Rails cannot be enabled on LIVE execution plane'
-          USING ERRCODE = 'P0001';
-      END IF;
+    ELSIF NEW."provider_source" IS NULL THEN
+      NEW."provider_source" := CASE
+        WHEN NEW."provider_environment" = 'EMULATOR'::"ProviderEnvironment" THEN 'EMULATED_FAKE_RAILS'::"ProviderSource"
+        ELSE 'OFFICIAL_PROVIDER'::"ProviderSource" END;
+    ELSIF NEW."provider_environment" IS NULL THEN
+      NEW."provider_environment" := CASE
+        WHEN NEW."provider_source" = 'EMULATED_FAKE_RAILS'::"ProviderSource" THEN 'EMULATOR'::"ProviderEnvironment"
+        WHEN v_plane = 'SANDBOX' THEN 'SANDBOX'::"ProviderEnvironment"
+        ELSE 'PRODUCTION'::"ProviderEnvironment" END;
+    END IF;
+    IF NEW."provenance" IS NULL OR btrim(NEW."provenance") = '' THEN
+      NEW."provenance" := 'SEED';
+    END IF;
+  ELSE
+    -- Classification is immutable. A new source/environment requires a new integration row.
+    IF OLD."provider_source" IS DISTINCT FROM NEW."provider_source"
+       OR OLD."provider_environment" IS DISTINCT FROM NEW."provider_environment"
+       OR OLD."provider_family" IS DISTINCT FROM NEW."provider_family" THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: provider classification on gateway % is immutable; create a new integration instead', OLD."id"
+        USING ERRCODE = 'P0001';
+    END IF;
+    NEW."provenance" := COALESCE(NEW."provenance", OLD."provenance");
+    NEW."contract_version" := COALESCE(NEW."contract_version", OLD."contract_version");
+    NEW."contract_hash" := COALESCE(NEW."contract_hash", OLD."contract_hash");
+  END IF;
+
+  IF NOT (
+    (NEW."provider_source" = 'EMULATED_FAKE_RAILS'::"ProviderSource" AND NEW."provider_environment" = 'EMULATOR'::"ProviderEnvironment")
+    OR (NEW."provider_source" = 'OFFICIAL_PROVIDER'::"ProviderSource" AND NEW."provider_environment" IN ('SANDBOX'::"ProviderEnvironment", 'PRODUCTION'::"ProviderEnvironment"))
+  ) THEN
+    RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: illegal provider classification %/% for gateway %',
+      NEW."provider_source", NEW."provider_environment", NEW."code"
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_plane = 'SANDBOX' THEN
+    IF NOT (
+      (NEW."provider_source" = 'EMULATED_FAKE_RAILS'::"ProviderSource" AND NEW."provider_environment" = 'EMULATOR'::"ProviderEnvironment")
+      OR (NEW."provider_source" = 'OFFICIAL_PROVIDER'::"ProviderSource" AND NEW."provider_environment" = 'SANDBOX'::"ProviderEnvironment")
+    ) THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: provider class %/% is forbidden in the Sandbox execution plane',
+        NEW."provider_source", NEW."provider_environment"
+        USING ERRCODE = 'P0001';
+    END IF;
+  ELSE
+    IF NEW."provider_source" = 'EMULATED_FAKE_RAILS'::"ProviderSource"
+       AND NOT COALESCE(v_allow_fake, FALSE) THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: emulated Fake Rails providers require an explicitly attested testing-server Live plane'
+        USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW."provider_source" = 'OFFICIAL_PROVIDER'::"ProviderSource"
+       AND NEW."provider_environment" = 'SANDBOX'::"ProviderEnvironment"
+       AND NOT COALESCE(v_allow_official_sandbox, FALSE) THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: official provider sandbox APIs on the Live plane require allow_official_sandbox_on_live (testing server only)'
+        USING ERRCODE = 'P0001';
     END IF;
   END IF;
   RETURN NEW;
@@ -1888,6 +2018,27 @@ BEGIN
         NULL; -- a concurrent caller installed the truncate guard first
     END;
   END LOOP;
+END;
+$$;
+
+--
+-- Name: guard_system_execution_plane(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.guard_system_execution_plane() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_owner OID;
+BEGIN
+  SELECT c.relowner INTO v_owner
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relname = 'system_execution_plane';
+  IF NOT COALESCE(pg_has_role(current_user, v_owner, 'MEMBER'), FALSE) THEN
+    RAISE EXCEPTION 'SANDBOX_FENCE_VIOLATION: system_execution_plane is owner-maintained; runtime role % cannot modify execution-plane policy', current_user
+      USING ERRCODE = 'P0001';
+  END IF;
+  RETURN COALESCE(NEW, OLD);
 END;
 $$;
 
@@ -2284,6 +2435,89 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+--
+-- Name: populate_attempt_provider_identity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.populate_attempt_provider_identity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  v_plane VARCHAR(16);
+  v_allow_fake BOOLEAN;
+  v_allow_official_sandbox BOOLEAN;
+  v_source "ProviderSource";
+  v_environment "ProviderEnvironment";
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF (OLD."provider_source" IS DISTINCT FROM NEW."provider_source" AND NEW."provider_source" IS NOT NULL)
+       OR (OLD."provider_environment" IS DISTINCT FROM NEW."provider_environment" AND NEW."provider_environment" IS NOT NULL) THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: attempt provider identity snapshot is immutable'
+        USING ERRCODE = 'P0001';
+    END IF;
+    NEW."provider_source" := OLD."provider_source";
+    NEW."provider_environment" := OLD."provider_environment";
+    RETURN NEW;
+  END IF;
+  SELECT "plane", "allow_fake_rails", "allow_official_sandbox_on_live"
+    INTO v_plane, v_allow_fake, v_allow_official_sandbox
+    FROM "system_execution_plane" WHERE "id" = 1;
+  IF NEW."provider_source" IS NULL OR NEW."provider_environment" IS NULL THEN
+    SELECT g."provider_source", g."provider_environment" INTO v_source, v_environment
+      FROM "gateway_versions" v JOIN "gateways" g ON g."id" = v."gateway_id"
+     WHERE v."id" = NEW."gateway_version_id";
+    NEW."provider_source" := COALESCE(NEW."provider_source", v_source,
+      CASE WHEN v_plane = 'SANDBOX' THEN 'EMULATED_FAKE_RAILS'::"ProviderSource" ELSE 'OFFICIAL_PROVIDER'::"ProviderSource" END);
+    NEW."provider_environment" := COALESCE(NEW."provider_environment", v_environment,
+      CASE WHEN v_plane = 'SANDBOX' THEN 'EMULATOR'::"ProviderEnvironment" ELSE 'PRODUCTION'::"ProviderEnvironment" END);
+  END IF;
+  IF NOT (
+    (NEW."provider_source" = 'EMULATED_FAKE_RAILS'::"ProviderSource" AND NEW."provider_environment" = 'EMULATOR'::"ProviderEnvironment")
+    OR (NEW."provider_source" = 'OFFICIAL_PROVIDER'::"ProviderSource" AND NEW."provider_environment" IN ('SANDBOX'::"ProviderEnvironment", 'PRODUCTION'::"ProviderEnvironment"))
+  ) THEN
+    RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: illegal provider classification on payment attempt'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF v_plane = 'SANDBOX' THEN
+    IF NEW."provider_source" = 'OFFICIAL_PROVIDER' AND NEW."provider_environment" = 'PRODUCTION' THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: official production provider cannot be snapshotted in Sandbox'
+        USING ERRCODE = 'P0001';
+    END IF;
+  ELSE
+    IF NEW."provider_source" = 'EMULATED_FAKE_RAILS' AND NOT COALESCE(v_allow_fake, FALSE) THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: emulated provider cannot be snapshotted on the Live plane without a testing-server attestation'
+        USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW."provider_source" = 'OFFICIAL_PROVIDER' AND NEW."provider_environment" = 'SANDBOX'
+       AND NOT COALESCE(v_allow_official_sandbox, FALSE) THEN
+      RAISE EXCEPTION 'PROVIDER_POLICY_VIOLATION: official sandbox provider cannot be snapshotted on the Live plane without allow_official_sandbox_on_live'
+        USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+--
+-- Name: populate_wire_log_provider_identity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.populate_wire_log_provider_identity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW."provider_source" IS NULL OR NEW."provider_environment" IS NULL THEN
+    SELECT COALESCE(a."provider_source", g."provider_source"),
+           COALESCE(a."provider_environment", g."provider_environment")
+      INTO NEW."provider_source", NEW."provider_environment"
+      FROM (SELECT 1) AS _one
+      LEFT JOIN "payment_attempts" a ON a."id" = NEW."attempt_id"
+      LEFT JOIN "gateways" g ON g."id" = NEW."gateway_id";
+  END IF;
+  RETURN NEW;
+END;
+$$;
 
 --
 -- Name: prevent_merchant_report_audit_mutation(); Type: FUNCTION; Schema: public; Owner: -
@@ -3093,7 +3327,8 @@ CREATE TABLE public.confirmation_channels (
     event_map jsonb NOT NULL,
     must_inquire boolean DEFAULT false NOT NULL,
     ack_status integer DEFAULT 200 NOT NULL,
-    ack_body_template text
+    ack_body_template text,
+    execution_plane public."GatewayEnvironmentType" NOT NULL
 );
 
 --
@@ -3529,7 +3764,9 @@ CREATE TABLE public.gateway_wire_logs (
     response_headers_json jsonb,
     response_body_redacted text,
     latency_ms integer,
-    error_code text
+    error_code text,
+    provider_source public."ProviderSource",
+    provider_environment public."ProviderEnvironment"
 );
 
 --
@@ -3567,7 +3804,14 @@ CREATE TABLE public.gateways (
     health_probe_successes integer DEFAULT 0 NOT NULL,
     health_probe_failures integer DEFAULT 0 NOT NULL,
     health_last_probe_at timestamp(3) without time zone,
-    health_next_probe_at timestamp(3) without time zone
+    health_next_probe_at timestamp(3) without time zone,
+    provider_family text NOT NULL,
+    provider_source public."ProviderSource" NOT NULL,
+    provider_environment public."ProviderEnvironment" NOT NULL,
+    provenance text NOT NULL,
+    contract_version text,
+    contract_hash text,
+    CONSTRAINT gateways_provider_pair_check CHECK ((((provider_source = 'EMULATED_FAKE_RAILS'::public."ProviderSource") AND (provider_environment = 'EMULATOR'::public."ProviderEnvironment")) OR ((provider_source = 'OFFICIAL_PROVIDER'::public."ProviderSource") AND (provider_environment = ANY (ARRAY['SANDBOX'::public."ProviderEnvironment", 'PRODUCTION'::public."ProviderEnvironment"])))))
 );
 
 --
@@ -6231,7 +6475,9 @@ CREATE TABLE public.payment_attempts (
     created_at_tz timestamp(3) with time zone,
     updated_at_tz timestamp(3) with time zone,
     terminal_at_tz timestamp(3) with time zone,
-    otp_resend_attempts integer DEFAULT 0 NOT NULL
+    otp_resend_attempts integer DEFAULT 0 NOT NULL,
+    provider_source public."ProviderSource" NOT NULL,
+    provider_environment public."ProviderEnvironment" NOT NULL
 )
 WITH (fillfactor='80', autovacuum_vacuum_scale_factor='0.01');
 
@@ -6448,7 +6694,9 @@ CREATE TABLE public.rail_routes (
     health_probe_successes integer DEFAULT 0 NOT NULL,
     health_probe_failures integer DEFAULT 0 NOT NULL,
     health_last_probe_at timestamp(3) without time zone,
-    health_next_probe_at timestamp(3) without time zone
+    health_next_probe_at timestamp(3) without time zone,
+    provider_source public."ProviderSource" NOT NULL,
+    provider_environment public."ProviderEnvironment" NOT NULL
 );
 
 --
@@ -7223,6 +7471,7 @@ CREATE TABLE public.system_execution_plane (
     live_sync_revision integer DEFAULT 0 NOT NULL,
     last_synced_from_live timestamp(3) without time zone,
     updated_at timestamp(3) without time zone DEFAULT now() NOT NULL,
+    allow_official_sandbox_on_live boolean DEFAULT false NOT NULL,
     CONSTRAINT system_execution_plane_id_check CHECK ((id = 1)),
     CONSTRAINT system_execution_plane_plane_check CHECK (((plane)::text = ANY ((ARRAY['LIVE'::character varying, 'SANDBOX'::character varying])::text[])))
 );
@@ -10611,6 +10860,18 @@ CREATE INDEX idx_dispute_attachments_dispute ON public.dispute_attachments USING
 CREATE INDEX idx_dispute_attachments_object ON public.dispute_attachments USING btree (storage_object_id);
 
 --
+-- Name: idx_gateway_wire_logs_provider_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_gateway_wire_logs_provider_created ON public.gateway_wire_logs USING btree (provider_source, provider_environment, created_at DESC);
+
+--
+-- Name: idx_gateways_provider_classification; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_gateways_provider_classification ON public.gateways USING btree (provider_source, provider_environment, status);
+
+--
 -- Name: idx_kyb_documents_storage_object; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10629,10 +10890,22 @@ CREATE INDEX idx_merchant_report_asset_bundles_storage_object ON public.merchant
 CREATE INDEX idx_notifications_queued_login_mfa_user ON public.notifications USING btree (recipient_user_id) WHERE ((status = 'QUEUED'::public."NotificationStatus") AND (template_code = 'LOGIN_MFA'::text));
 
 --
+-- Name: idx_payment_attempts_provider_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_payment_attempts_provider_created ON public.payment_attempts USING btree (provider_source, provider_environment, created_at DESC);
+
+--
 -- Name: idx_payment_links_env_created; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_payment_links_env_created ON public.payment_links USING btree (env, created_at DESC);
+
+--
+-- Name: idx_rail_routes_provider_classification; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_rail_routes_provider_classification ON public.rail_routes USING btree (provider_source, provider_environment, status);
 
 --
 -- Name: idx_reconciliation_runs_storage_object; Type: INDEX; Schema: public; Owner: -
@@ -17481,18 +17754,6 @@ CREATE TRIGGER storage_objects_guard_trg BEFORE DELETE OR UPDATE ON public.stora
 CREATE TRIGGER trg_audit_chain_anchors_append_only BEFORE DELETE OR UPDATE ON public.audit_chain_anchors FOR EACH ROW EXECUTE FUNCTION public.audit_chain_anchors_append_only();
 
 --
--- Name: gateway_environments trg_fence_fake_rails_gateway_environments; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER trg_fence_fake_rails_gateway_environments BEFORE INSERT OR UPDATE ON public.gateway_environments FOR EACH ROW EXECUTE FUNCTION public.enforce_no_fake_rails_on_live_plane();
-
---
--- Name: gateways trg_fence_fake_rails_gateways; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER trg_fence_fake_rails_gateways BEFORE INSERT OR UPDATE ON public.gateways FOR EACH ROW EXECUTE FUNCTION public.enforce_no_fake_rails_on_live_plane();
-
---
 -- Name: access_tokens trg_fence_plane_access_tokens; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -17509,6 +17770,60 @@ CREATE TRIGGER trg_fence_plane_payment_attempts BEFORE INSERT OR UPDATE ON publi
 --
 
 CREATE TRIGGER trg_fence_plane_payment_links BEFORE INSERT OR UPDATE ON public.payment_links FOR EACH ROW EXECUTE FUNCTION public.enforce_execution_plane_env_fence();
+
+--
+-- Name: system_execution_plane trg_guard_system_execution_plane; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_guard_system_execution_plane BEFORE INSERT OR DELETE OR UPDATE ON public.system_execution_plane FOR EACH ROW EXECUTE FUNCTION public.guard_system_execution_plane();
+
+--
+-- Name: confirmation_channels trg_provider_child_confirmation_channels; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_child_confirmation_channels BEFORE INSERT OR UPDATE ON public.confirmation_channels FOR EACH ROW EXECUTE FUNCTION public.enforce_provider_child_policy();
+
+--
+-- Name: credential_sets trg_provider_child_credential_sets; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_child_credential_sets BEFORE INSERT OR UPDATE ON public.credential_sets FOR EACH ROW EXECUTE FUNCTION public.enforce_provider_child_policy();
+
+--
+-- Name: gateway_auth trg_provider_child_gateway_auth; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_child_gateway_auth BEFORE INSERT OR UPDATE ON public.gateway_auth FOR EACH ROW EXECUTE FUNCTION public.enforce_provider_child_policy();
+
+--
+-- Name: gateway_environments trg_provider_child_gateway_environments; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_child_gateway_environments BEFORE INSERT OR UPDATE ON public.gateway_environments FOR EACH ROW EXECUTE FUNCTION public.enforce_provider_child_policy();
+
+--
+-- Name: rail_routes trg_provider_child_rail_routes; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_child_rail_routes BEFORE INSERT OR UPDATE ON public.rail_routes FOR EACH ROW EXECUTE FUNCTION public.enforce_provider_child_policy();
+
+--
+-- Name: gateway_wire_logs trg_provider_identity_gateway_wire_logs; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_identity_gateway_wire_logs BEFORE INSERT ON public.gateway_wire_logs FOR EACH ROW EXECUTE FUNCTION public.populate_wire_log_provider_identity();
+
+--
+-- Name: gateways trg_provider_identity_gateways; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_identity_gateways BEFORE INSERT OR UPDATE ON public.gateways FOR EACH ROW EXECUTE FUNCTION public.enforce_provider_identity_gateways();
+
+--
+-- Name: payment_attempts trg_provider_identity_payment_attempts; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_provider_identity_payment_attempts BEFORE INSERT OR UPDATE ON public.payment_attempts FOR EACH ROW EXECUTE FUNCTION public.populate_attempt_provider_identity();
 
 --
 -- Name: regulatory_report_schemas trg_regulatory_schema_definition_guard; Type: TRIGGER; Schema: public; Owner: -

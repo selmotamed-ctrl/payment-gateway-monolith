@@ -340,7 +340,17 @@ pub async fn deliver(
     let body_bytes = body
         .as_ref()
         .map(|value| serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()));
-    send_to_core(app, prepared, spec, path, scalar_query(&query), body_bytes).await
+    send_to_core(
+        app,
+        prepared,
+        spec,
+        path,
+        scalar_query(&query),
+        body_bytes,
+        None,
+        false,
+    )
+    .await
 }
 
 /// Execute a route whose body was validated by a custom handler (token creation).
@@ -363,9 +373,96 @@ pub async fn deliver_with_body(
     let body_bytes = body
         .as_ref()
         .map(|value| serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()));
-    send_to_core(app, prepared, spec, path, Vec::new(), body_bytes).await
+    send_to_core(
+        app,
+        prepared,
+        spec,
+        path,
+        Vec::new(),
+        body_bytes,
+        None,
+        false,
+    )
+    .await
 }
 
+/// Execute the same validation/mapper pipeline as [`deliver`] but target the explicit execution
+/// plane with route parameters extracted from the mirrored Live path. Used by the Sandbox Live
+/// Mirror so a mirrored request can never bypass edge schemas or arbitrary raw `/internal/*`
+/// forwarding.
+pub async fn deliver_on_plane(
+    app: &AppState,
+    prepared: &Prepared,
+    spec: &ForwardSpec,
+    route_params: &BTreeMap<String, String>,
+    plane: Plane,
+) -> Result<EdgeResponse, EdgeApiError> {
+    if spec.require_auth && prepared.authorization.is_none() {
+        return Err(EdgeApiError::auth_required());
+    }
+    let mut params = route_params.clone();
+    if let Some(schema) = &spec.params_schema {
+        let value = Value::Object(
+            params
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect(),
+        );
+        let validated = validate_to_error(schema, &value)?;
+        if let Value::Object(object) = validated {
+            params = object
+                .into_iter()
+                .filter_map(|(key, value)| value.as_str().map(|value| (key, value.to_owned())))
+                .collect();
+        }
+    }
+    let query = if let Some(schema) = &spec.query_schema {
+        let value = Value::Object(prepared.query_object.clone());
+        match validate_to_error(schema, &value)? {
+            Value::Object(object) => object,
+            _ => Map::new(),
+        }
+    } else {
+        Map::new()
+    };
+    let read_only = matches!(spec.method, CoreMethod::Get | CoreMethod::Head);
+    let mut body = if read_only {
+        None
+    } else {
+        Some(prepared.json_body.clone())
+    };
+    if let Some(body_value) = body.as_mut() {
+        if let Some(schema) = &spec.body_schema {
+            *body_value = validate_to_error(schema, body_value)?;
+        }
+        if let Some(enrich) = spec.enrich {
+            *body_value = enrich(body_value.clone())?;
+        }
+        if let Some(mapper) = spec.mapper {
+            *body_value = mapper(body_value);
+        }
+        if let Some(schema) = &spec.core_schema {
+            *body_value = validate_to_error(schema, body_value)?;
+        }
+    }
+    let path = spec.path.render(&params);
+    let body_bytes = body
+        .as_ref()
+        .map(|value| serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()));
+    send_to_core(
+        app,
+        prepared,
+        spec,
+        path,
+        scalar_query(&query),
+        body_bytes,
+        Some(plane),
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn send_to_core(
     app: &AppState,
     prepared: &Prepared,
@@ -373,8 +470,11 @@ async fn send_to_core(
     path: String,
     query: Vec<(String, QueryValue)>,
     body_bytes: Option<Vec<u8>>,
+    plane_override: Option<Plane>,
+    preserve_response_headers: bool,
 ) -> Result<EdgeResponse, EdgeApiError> {
-    let plane = plane_for_authorization(prepared.authorization.as_deref());
+    let plane = plane_override
+        .unwrap_or_else(|| plane_for_authorization(prepared.authorization.as_deref()));
     if plane == Plane::Sandbox && !app.sandbox_configured() {
         return Err(EdgeApiError::from_pool(
             &pg_upstream::PoolError::sandbox_unavailable(),
@@ -423,7 +523,19 @@ async fn send_to_core(
         spec.status
     };
     let mut set_cookie = None;
-    let mut edge = if spec.capture_cookie {
+    let mut edge = if preserve_response_headers {
+        let raw = std::mem::take(&mut response.body);
+        let content_type = response
+            .header("content-type")
+            .unwrap_or("application/json; charset=utf-8")
+            .to_owned();
+        let mut edge = EdgeResponse::bytes(status, raw);
+        edge.set_header("content-type", &content_type);
+        if let Some(disposition) = response.header("content-disposition") {
+            edge.set_header("content-disposition", disposition);
+        }
+        edge
+    } else if spec.capture_cookie {
         let mut body_value = response.json_body();
         if app.config.session_cookie_mode {
             let config = pg_edge::SessionCookieConfig::for_channel(

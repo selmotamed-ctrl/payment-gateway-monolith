@@ -260,6 +260,7 @@ fn override_expiry(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_status_event(
     conn: &mut PgConnection,
     gateway_id: Uuid,
@@ -292,6 +293,7 @@ async fn insert_status_event(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_health_event(
     conn: &mut PgConnection,
     gateway_id: Uuid,

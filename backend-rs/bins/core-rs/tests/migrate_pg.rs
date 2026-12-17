@@ -5,7 +5,7 @@
 //! server is unreachable (or the role cannot `CREATE DATABASE`) the test prints a skip line and
 //! returns, like the other live suites.
 //!
-//! The scratch database is a real empty database, so the full 78-migration history runs, including
+//! The scratch database is a real empty database, so the full 80-migration history runs, including
 //! the v38 `ALTER DATABASE` guard. Applying the history creates the cluster roles the append-only
 //! migration provisions if they do not already exist; that is the migration's own behaviour.
 
@@ -137,17 +137,17 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
     // A fresh database: history not initialized, all migrations pending.
     let before = migrator.status(&pool).await.expect("status before deploy");
     assert!(!before.persistence_initialized);
-    assert_eq!(before.pending.len(), 78);
+    assert_eq!(before.pending.len(), 80);
     assert_eq!(before.schema_version, None);
     assert!(!before.up_to_date);
 
     let report = migrator.deploy(&pool).await.expect("deploy fresh");
-    assert_eq!(report.applied.len(), 78);
-    assert_eq!(report.pending_before, 78);
+    assert_eq!(report.applied.len(), 80);
+    assert_eq!(report.pending_before, 80);
     assert_eq!(report.already_applied, 0);
     assert!(!report.no_op);
-    assert_eq!(report.schema_version, Some(50));
-    assert_eq!(report.required_schema_version, 50);
+    assert_eq!(report.schema_version, Some(51));
+    assert_eq!(report.required_schema_version, 51);
     assert!(report.schema_compatible);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
@@ -155,7 +155,7 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
         .fetch_one(&pool)
         .await
         .expect("row count");
-    assert_eq!(count, 78);
+    assert_eq!(count, 80);
     let stored: String =
         sqlx::query_scalar("SELECT checksum FROM _prisma_migrations WHERE migration_name = $1")
             .bind(&first_name)
@@ -174,7 +174,7 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
             .fetch_one(&pool)
             .await
             .expect("step count");
-    assert_eq!(steps, 78);
+    assert_eq!(steps, 80);
     let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM _prisma_migrations")
         .fetch_all(&pool)
         .await
@@ -210,15 +210,15 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
     let again = migrator.deploy(&pool).await.expect("second deploy");
     assert!(again.no_op);
     assert_eq!(again.applied.len(), 0);
-    assert_eq!(again.already_applied, 78);
+    assert_eq!(again.already_applied, 80);
     let after = migrator.status(&pool).await.expect("status after deploy");
     assert!(after.persistence_initialized);
     assert!(after.up_to_date);
-    assert_eq!(after.applied.len(), 78);
+    assert_eq!(after.applied.len(), 80);
     assert!(after.pending.is_empty());
     assert!(after.failed.is_empty());
     assert!(after.modified.is_empty());
-    assert_eq!(after.schema_version, Some(50));
+    assert_eq!(after.schema_version, Some(51));
     assert!(after.schema_compatible);
 
     if let Some(admin) = connect_or_skip(&database_url()).await {
@@ -267,15 +267,15 @@ async fn prisma_created_rows_are_accepted_and_not_reapplied() {
     let migrator = Migrator::new(history);
     let report = migrator.deploy(&pool).await.expect("deploy after Prisma");
     assert_eq!(report.already_applied, 1);
-    assert_eq!(report.pending_before, 77);
-    assert_eq!(report.applied.len(), 77);
+    assert_eq!(report.pending_before, 79);
+    assert_eq!(report.applied.len(), 79);
     assert_ne!(report.applied.first().expect("applied").name, first.name);
 
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _prisma_migrations")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(count, 78, "the copied row is not duplicated");
+    assert_eq!(count, 80, "the copied row is not duplicated");
     let status = migrator.status(&pool).await.expect("status");
     assert!(status.up_to_date);
     assert!(status.modified.is_empty());
@@ -388,15 +388,15 @@ async fn rehearse_keeps_and_drops_a_scratch_database() {
         Ok(report) => {
             assert_eq!(report.target, "database");
             assert_eq!(report.scratch, name);
-            assert_eq!(report.deploy.applied.len(), 78);
-            assert_eq!(report.deploy.schema_version, Some(50));
+            assert_eq!(report.deploy.applied.len(), 80);
+            assert_eq!(report.deploy.schema_version, Some(51));
             let scratch_url = with_database(&base, &report.scratch);
             let pool = connect_or_skip(&scratch_url).await.expect("scratch pool");
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _prisma_migrations")
                 .fetch_one(&pool)
                 .await
                 .expect("count");
-            assert_eq!(count, 78);
+            assert_eq!(count, 80);
             let _ = pool.close().await;
             drop_database(&admin, &name).await;
         }
@@ -434,6 +434,110 @@ async fn schema_rehearsal_refuses_database_level_side_effects() {
         "{error}"
     );
     let _ = admin.close().await;
+}
+
+#[tokio::test]
+async fn provider_policy_triggers_enforce_the_matrix_and_immutability() {
+    let _serial = SERIAL.lock().await;
+    let Some((pool, _url, name)) = scratch().await else {
+        return;
+    };
+    let history = MigrationHistory::load_default().expect("history");
+    let report = Migrator::new(history)
+        .deploy(&pool)
+        .await
+        .expect("migrate scratch");
+    assert_eq!(report.applied.len(), 80);
+
+    // The fresh scratch database is LIVE. Production/Live accepts only official production.
+    let insert = |code: &'static str, source: &'static str, environment: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO gateways (id, created_at, updated_at, code, name, operator, country, aliases, kind, provider_source, provider_environment)
+                 VALUES (gen_random_uuid(), now(), now(), $1, $1, 'Op', 'LY', '[]'::jsonb, 'DIRECT', $2::\"ProviderSource\", $3::\"ProviderEnvironment\")",
+            )
+            .bind(code)
+            .bind(source)
+            .bind(environment)
+            .execute(&pool)
+            .await
+        }
+    };
+    insert("live_official", "OFFICIAL_PROVIDER", "PRODUCTION")
+        .await
+        .expect("official production is legal on Live");
+    let error = insert("live_fake", "EMULATED_FAKE_RAILS", "EMULATOR")
+        .await
+        .expect_err("emulated provider requires a testing-server attestation on Live");
+    assert!(error.to_string().contains("PROVIDER_POLICY_VIOLATION"));
+    let error = insert("live_official_sandbox", "OFFICIAL_PROVIDER", "SANDBOX")
+        .await
+        .expect_err("official sandbox requires the explicit Live opt-in");
+    assert!(error.to_string().contains("PROVIDER_POLICY_VIOLATION"));
+    let error = insert("bad_pair", "EMULATED_FAKE_RAILS", "PRODUCTION")
+        .await
+        .expect_err("illegal pair");
+    assert!(error.to_string().contains("PROVIDER_POLICY_VIOLATION"));
+
+    // Classification is immutable.
+    let error = sqlx::query(
+        "UPDATE gateways SET provider_environment = 'PRODUCTION' WHERE code = 'live_official' AND provider_source = 'OFFICIAL_PROVIDER' AND provider_environment = 'PRODUCTION'",
+    )
+    .execute(&pool)
+    .await
+    .expect("no-op update is fine");
+    assert_eq!(error.rows_affected(), 1);
+    let error = sqlx::query(
+        "UPDATE gateways SET provider_source = 'EMULATED_FAKE_RAILS', provider_environment = 'EMULATOR' WHERE code = 'live_official'",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("classification mutation must fail");
+    assert!(error.to_string().contains("immutable"));
+
+    // Sandbox plane rejects production classes and child rows with the wrong plane env.
+    sqlx::query(
+        "UPDATE system_execution_plane SET plane = 'SANDBOX', allow_fake_rails = true WHERE id = 1",
+    )
+    .execute(&pool)
+    .await
+    .expect("switch scratch plane");
+    // The existing Live official gateway makes child inserts testable; deleting it here is owner maintenance,
+    // and the Sandbox policy trigger rejects adding an official production row.
+    sqlx::query("DELETE FROM gateways WHERE code = 'live_official'")
+        .execute(&pool)
+        .await
+        .expect("owner cleanup");
+    let error = insert("sbx_official", "OFFICIAL_PROVIDER", "PRODUCTION")
+        .await
+        .expect_err("production provider in Sandbox");
+    assert!(error.to_string().contains("PROVIDER_POLICY_VIOLATION"));
+    insert("sbx_emulated", "EMULATED_FAKE_RAILS", "EMULATOR")
+        .await
+        .expect("emulated provider in Sandbox");
+
+    // system_execution_plane is owner-only for runtime roles.
+    let mut tx = pool.begin().await.expect("tx");
+    sqlx::query("SET LOCAL ROLE pgw_app")
+        .execute(&mut *tx)
+        .await
+        .expect("assume runtime role");
+    let error =
+        sqlx::query("UPDATE system_execution_plane SET allow_fake_rails = false WHERE id = 1")
+            .execute(&mut *tx)
+            .await
+            .expect_err("runtime role cannot change plane metadata");
+    assert!(
+        error.to_string().contains("permission denied")
+            || error.to_string().contains("owner-maintained")
+    );
+    tx.rollback().await.expect("rollback");
+    let _ = pool.close().await;
+    if let Some(admin) = connect_or_skip(&database_url()).await {
+        drop_database(&admin, &name).await;
+        let _ = admin.close().await;
+    }
 }
 
 /// The `_prisma_migrations` row shape is also asserted through sqlx types: a mismatch here is a

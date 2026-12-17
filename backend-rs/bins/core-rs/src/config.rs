@@ -53,6 +53,15 @@ pub struct CoreConfig {
     /// `KMS_MASTER_KEY`, used to derive the session signing key.
     pub master_key: Option<String>,
     pub execution_plane: ExecutionPlane,
+    /// Deployment environment profile (`development`/`test`/`staging`/`production`), separate
+    /// from the PG execution plane and provider environments.
+    pub deployment_environment: pg_provider_policy::DeploymentEnvironment,
+    /// Deployment display name bound into the testing-server attestation.
+    pub deployment_name: String,
+    /// True only after a valid non-production Ed25519 testing-server attestation was verified.
+    pub testing_server_attested: bool,
+    /// Testing-server Live policy opt-in for official provider sandbox APIs.
+    pub allow_official_sandbox_on_live: bool,
     pub redis_url: Option<String>,
     pub redis_tls: Option<pg_redis::RedisTlsConfig>,
     pub release: Option<String>,
@@ -84,6 +93,13 @@ impl std::fmt::Debug for CoreConfig {
             .field("mtls_reload_seconds", &self.mtls_reload_seconds)
             .field("master_key", &redacted(self.master_key.is_some()))
             .field("execution_plane", &self.execution_plane)
+            .field("deployment_environment", &self.deployment_environment)
+            .field("deployment_name", &self.deployment_name)
+            .field("testing_server_attested", &self.testing_server_attested)
+            .field(
+                "allow_official_sandbox_on_live",
+                &self.allow_official_sandbox_on_live,
+            )
             .field("redis_url", &redacted(self.redis_url.is_some()))
             .field("release", &self.release)
             .field("commit", &self.commit)
@@ -168,6 +184,78 @@ impl CoreConfig {
                     ))
                 }
             };
+        let deployment_environment_name = env
+            .get_non_empty("DEPLOYMENT_ENV")
+            .or_else(|| env.get_non_empty("DEPLOYMENT_ENVIRONMENT"))
+            .or_else(|| env.get_non_empty("ENVIRONMENT"))
+            .unwrap_or_else(|| {
+                if env.get_non_empty("NODE_ENV").as_deref() == Some("production") {
+                    "production".to_owned()
+                } else {
+                    "development".to_owned()
+                }
+            });
+        let deployment_environment =
+            pg_provider_policy::DeploymentEnvironment::parse(&deployment_environment_name)
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        "DEPLOYMENT_ENV",
+                        "deployment environment must be development, test, staging or production",
+                    )
+                })?;
+        let deployment_name = env
+            .get_non_empty("DEPLOYMENT_NAME")
+            .unwrap_or_else(|| "payment-gateway".to_owned());
+        let testing_server_requested = env.bool("TESTING_SERVER", false)?;
+        let testing_server_attested = if testing_server_requested {
+            if deployment_environment.is_production() {
+                return Err(ConfigError::new(
+                    "TESTING_SERVER",
+                    "deployment.testing_server cannot be enabled in production",
+                ));
+            }
+            let raw = env
+                .get_non_empty("TESTING_SERVER_ATTESTATION")
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        "TESTING_SERVER_ATTESTATION",
+                        "TESTING_SERVER_ATTESTATION is required when TESTING_SERVER=true",
+                    )
+                })?;
+            let pubkey = env
+                .get_non_empty("TESTING_SERVER_ATTESTATION_PUBKEY")
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        "TESTING_SERVER_ATTESTATION_PUBKEY",
+                        "TESTING_SERVER_ATTESTATION_PUBKEY is required when TESTING_SERVER=true",
+                    )
+                })?;
+            let verifying_key =
+                pg_provider_policy::decode_verifying_key(&pubkey).map_err(|error| {
+                    ConfigError::new("TESTING_SERVER_ATTESTATION_PUBKEY", error.message)
+                })?;
+            pg_provider_policy::verify_testing_server_attestation(
+                &raw,
+                &verifying_key,
+                &deployment_name,
+                deployment_environment,
+                chrono::Utc::now().timestamp(),
+            )
+            .map_err(|error| ConfigError::new("TESTING_SERVER_ATTESTATION", error.message))?;
+            true
+        } else {
+            false
+        };
+        let allow_official_sandbox_on_live = env.bool("ALLOW_OFFICIAL_SANDBOX_ON_LIVE", false)?
+            || env.bool("PROVIDER_ALLOW_OFFICIAL_SANDBOX_ON_LIVE", false)?;
+        if allow_official_sandbox_on_live
+            && (deployment_environment.is_production() || !testing_server_attested)
+        {
+            return Err(ConfigError::new(
+                "ALLOW_OFFICIAL_SANDBOX_ON_LIVE",
+                "allow_official_sandbox_on_live requires an attested non-production testing server",
+            ));
+        }
 
         let redis_url = resolve_redis_url(env);
         let redis_ca = env
@@ -271,6 +359,10 @@ impl CoreConfig {
             mtls_reload_seconds: env.u64("MTLS_RELOAD_SECONDS", 60)?,
             master_key,
             execution_plane,
+            deployment_environment,
+            deployment_name,
+            testing_server_attested,
+            allow_official_sandbox_on_live,
             redis_url,
             redis_tls,
             release: env.get_non_empty("APP_RELEASE"),
@@ -346,6 +438,10 @@ impl CoreConfig {
             mtls_reload_seconds: 0,
             master_key: Some(master_key.to_owned()),
             execution_plane: ExecutionPlane::Live,
+            deployment_environment: pg_provider_policy::DeploymentEnvironment::Development,
+            deployment_name: "core-rs-tests".to_owned(),
+            testing_server_attested: false,
+            allow_official_sandbox_on_live: false,
             redis_url: None,
             redis_tls: None,
             release: None,

@@ -190,10 +190,7 @@ pub fn write_remote_state_script(state: &RemoteDeployState) -> Result<String, St
 /// Probe existing PG databases/rows, Redis keys, and Object Storage files without mutating anything.
 #[must_use]
 pub fn fresh_emptiness_probe_script(config: &PgctlConfig) -> String {
-    let mut db_names = vec![config.database.name.clone()];
-    if config.sandbox.enabled {
-        db_names.push(config.sandbox.db_name.clone());
-    }
+    let mut db_names = vec![config.database.name.clone(), config.sandbox.db_name.clone()];
     if !config.audit_database.name.trim().is_empty() {
         db_names.push(config.audit_database.name.clone());
     }
@@ -275,10 +272,7 @@ pub fn parse_fresh_emptiness_probe(host: &str, stdout: &str) -> FreshEmptinessRe
 /// Safety pre-wipe backup + clean reset script for `--force-fresh` (never touches backup repos).
 #[must_use]
 pub fn pre_wipe_backup_and_reset_script(config: &PgctlConfig, host: &Host, epoch: u64) -> String {
-    let mut dbs = vec![config.database.name.clone()];
-    if config.sandbox.enabled {
-        dbs.push(config.sandbox.db_name.clone());
-    }
+    let mut dbs = vec![config.database.name.clone(), config.sandbox.db_name.clone()];
     if !config.audit_database.name.trim().is_empty() {
         dbs.push(config.audit_database.name.clone());
     }

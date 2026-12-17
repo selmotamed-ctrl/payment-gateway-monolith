@@ -98,6 +98,12 @@ async fn create_fresh_schema(base: &PgPool) -> Result<(String, PgPool), sqlx::Er
     )))
     .execute(base)
     .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{schema}\".\"system_execution_plane\" (id, plane, allow_fake_rails, updated_at) \
+         VALUES (1, 'SANDBOX', true, now()) ON CONFLICT (id) DO UPDATE SET plane = 'SANDBOX', allow_fake_rails = true"
+    )))
+    .execute(base)
+    .await?;
 
     let search_path = format!("SET search_path TO \"{schema}\", public");
     let pool = PgPoolOptions::new()
@@ -209,7 +215,10 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
     };
 
     let result: Result<(), String> = async {
-        let options = SeedOptions::default();
+        let options = SeedOptions {
+            blueprints: true,
+            ..SeedOptions::default()
+        };
         let first: SeedSummary = seed_base(&pool, &options)
             .await
             .map_err(|error| format!("first base seed failed: {error}"))?;
@@ -228,7 +237,7 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
         assert_eq!(first.blueprints.flow_steps, 89);
         assert_eq!(first.blueprints.status_rules, 41);
         assert_eq!(first.blueprints.channels, 28);
-        assert_eq!(first.credential_sets_created, 26);
+        assert_eq!(first.credential_sets_created, 13);
         assert_eq!(first.reporting_rules_created, 1);
         assert_eq!(
             first.rail_help_guides, 13,
@@ -251,13 +260,13 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
             ("report_chrome_specs", 2),
             ("gateways", 13),
             ("gateway_versions", 13),
-            ("gateway_environments", 26),
-            ("gateway_auth", 26),
+            ("gateway_environments", 13),
+            ("gateway_auth", 13),
             ("gateway_settings", 13),
             ("crypto_profiles", 12),
             ("flows", 69),
             ("confirmation_channels", 28),
-            ("platform_credential_sets", 26),
+            ("platform_credential_sets", 13),
             ("reporting_rules", 1),
         ];
         for (name, value) in expected {
@@ -318,11 +327,11 @@ async fn the_base_seed_is_idempotent_on_a_fresh_schema() {
         let fake_first = seed_fake_rails(&pool, &fake)
             .await
             .map_err(|error| format!("first Fake Rails seed failed: {error}"))?;
-        assert_eq!(fake_first.environments, 26);
+        assert_eq!(fake_first.environments, 13);
         assert_eq!(fake_first.widgets, 2);
         assert!(fake_first.webhook_channels > 0);
         assert_eq!(
-            fake_first.credential_sets, 22,
+            fake_first.credential_sets, 11,
             "the two MUTUAL_TLS gateways keep their empty demo sets"
         );
         let after_fake = snapshot_counts(&pool)

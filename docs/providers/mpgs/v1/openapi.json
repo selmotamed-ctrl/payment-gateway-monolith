@@ -1,0 +1,3442 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "MPGS (Visa/Mastercard) Provider API",
+    "version": "v1",
+    "summary": "MPGS (Visa/Mastercard) (MPGS (فيزا وماستركارد)) emulated provider API contract.",
+    "description": "EMBEDDED and REDIRECT multi-currency card and wallet checkout.",
+    "x-provider-code": "mpgs",
+    "x-provider-family": "mpgs",
+    "x-contract-version": "v1",
+    "x-schema-version": "1.0"
+  },
+  "servers": [
+    {
+      "url": "/rails/mpgs",
+      "description": "Emulated Fake Rails provider base path."
+    },
+    {
+      "url": "/providers/mpgs/v1",
+      "description": "Versioned provider base path."
+    }
+  ],
+  "tags": [
+    {
+      "name": "INITIATE",
+      "description": "INITIATE lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "SUBMIT",
+      "description": "SUBMIT lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "CREDENTIAL_CHECK",
+      "description": "CREDENTIAL_CHECK lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "PRE_INITIATE",
+      "description": "PRE_INITIATE lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "CANCEL",
+      "description": "CANCEL lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "VOID",
+      "description": "VOID lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "CAPTURE",
+      "description": "CAPTURE lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "REFUND",
+      "description": "REFUND lifecycle endpoints for MPGS (Visa/Mastercard)."
+    },
+    {
+      "name": "SETTLEMENT_FETCH",
+      "description": "SETTLEMENT_FETCH lifecycle endpoints for MPGS (Visa/Mastercard)."
+    }
+  ],
+  "security": [
+    {
+      "basic_auth": []
+    }
+  ],
+  "paths": {
+    "/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "summary": "Cancel a pending/unpaid payment",
+        "description": "Cancel a pending/unpaid payment. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "CANCEL"
+        ],
+        "x-phase": "CANCEL",
+        "x-operation": "cancel",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "CANCELLED": "CANCELLED",
+          "VOIDED": "VOIDED",
+          "FAILED": "DECLINED",
+          "PAID": "CAPTURED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "UNKNOWN_REFERENCE": {
+            "httpStatus": 404,
+            "retryable": false,
+            "canonicalError": "NOT_FOUND",
+            "classification": "LOOKUP",
+            "description": "No payment exists for the supplied reference."
+          },
+          "INVALID_STATE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Operation is not valid for the payment's current lifecycle state."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/cancel",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": "idem-demo-001",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "reason": "customer_requested"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cancel a pending/unpaid payment response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "status": "CANCELLED",
+                  "success": true,
+                  "amount": "10.5000",
+                  "currency": "LYD"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider error response (UNKNOWN_REFERENCE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider error response (INVALID_STATE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/capture": {
+      "post": {
+        "operationId": "capture",
+        "summary": "Capture authorized/held funds explicitly (implicit on confirm for auto-capture rails)",
+        "description": "Capture authorized/held funds explicitly (implicit on confirm for auto-capture rails). Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "CAPTURE"
+        ],
+        "x-phase": "CAPTURE",
+        "x-operation": "capture",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "CAPTURED": "CAPTURED",
+          "PAID": "CAPTURED",
+          "ALREADY_CAPTURED": "CAPTURED",
+          "FAILED": "DECLINED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "UNKNOWN_REFERENCE": {
+            "httpStatus": 404,
+            "retryable": false,
+            "canonicalError": "NOT_FOUND",
+            "classification": "LOOKUP",
+            "description": "No payment exists for the supplied reference."
+          },
+          "INVALID_STATE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Operation is not valid for the payment's current lifecycle state."
+          },
+          "CAPTURE_EXCEEDS_AVAILABLE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Capture amount exceeds the remaining held/authorized amount."
+          },
+          "CAPTURE_HOLD_NOT_ACTIVE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "The hold is released/expired/not open and cannot be captured."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/capture",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": "idem-demo-001",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "amount": "10.50"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Capture authorized/held funds explicitly (implicit on confirm for auto-capture rails) response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "status": "CAPTURED",
+                  "success": true,
+                  "amount": "10.5000",
+                  "currency": "LYD"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider error response (UNKNOWN_REFERENCE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider error response (INVALID_STATE, CAPTURE_EXCEEDS_AVAILABLE, CAPTURE_HOLD_NOT_ACTIVE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/checkout/sessions": {
+      "post": {
+        "operationId": "initiate",
+        "summary": "Create a hosted/embedded checkout session",
+        "description": "Create a hosted/embedded checkout session. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "INITIATE"
+        ],
+        "x-phase": "INITIATE",
+        "x-operation": "initiate",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json",
+          "multipart/form-data"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "INITIATED": "INITIATED",
+          "AWAITING_ACTION": "AWAITING_CUSTOMER",
+          "AWAITING_CUSTOMER": "AWAITING_CUSTOMER",
+          "OTP_SENT": "AWAITING_CUSTOMER",
+          "REQUESTED": "AWAITING_CUSTOMER",
+          "CREATED": "AWAITING_CUSTOMER",
+          "PENDING": "AWAITING_CUSTOMER",
+          "PAID": "CAPTURED",
+          "SUCCESS": "CAPTURED",
+          "DECLINED": "DECLINED",
+          "FAILED": "DECLINED",
+          "CAPTURED": "CAPTURED",
+          "FAILURE": "DECLINED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "AMOUNT_INVALID": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Amount is malformed, out of range or does not match the provider amount profile."
+          },
+          "UNSUPPORTED_CURRENCY": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Currency is not supported by this provider contract."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "FORBIDDEN_CREDENTIAL": {
+            "httpStatus": 403,
+            "retryable": false,
+            "canonicalError": "AUTHORIZATION",
+            "classification": "AUTHORIZATION",
+            "description": "Credential is valid but lacks the required scope, or is bound to another plane/merchant."
+          },
+          "INSUFFICIENT_FUNDS": {
+            "httpStatus": 200,
+            "retryable": false,
+            "canonicalError": "TERMINAL_DECLINE",
+            "classification": "TERMINAL_DECLINE",
+            "description": "Simulated customer account has insufficient funds."
+          },
+          "LIMIT_EXCEEDED": {
+            "httpStatus": 200,
+            "retryable": false,
+            "canonicalError": "LIMIT_EXCEEDED",
+            "classification": "LIMIT_EXCEEDED",
+            "description": "Simulated customer daily limit exceeded."
+          },
+          "ACCOUNT_FROZEN": {
+            "httpStatus": 200,
+            "retryable": false,
+            "canonicalError": "TERMINAL_DECLINE",
+            "classification": "TERMINAL_DECLINE",
+            "description": "Simulated customer account is frozen."
+          },
+          "ACCOUNT_EXPIRED": {
+            "httpStatus": 200,
+            "retryable": false,
+            "canonicalError": "TERMINAL_DECLINE",
+            "classification": "TERMINAL_DECLINE",
+            "description": "Simulated customer account/instrument is expired."
+          },
+          "ACCOUNT_BLOCKED": {
+            "httpStatus": 200,
+            "retryable": false,
+            "canonicalError": "TERMINAL_DECLINE",
+            "classification": "TERMINAL_DECLINE",
+            "description": "Simulated customer account is blocked."
+          },
+          "WEBHOOK_URL_NOT_ALLOWED": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Webhook URL host is not on the allowed delivery list."
+          },
+          "RATE_LIMITED": {
+            "httpStatus": 429,
+            "retryable": true,
+            "canonicalError": "RATE_LIMITED",
+            "classification": "TRANSIENT",
+            "description": "Provider or emulator rate limit exceeded."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "x-legacy-paths": [
+          {
+            "method": "POST",
+            "path": "/session"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InitiateRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/checkout/sessions",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "amount": "10.50",
+                  "currency": "LYD",
+                  "subMode": "REDIRECT",
+                  "return_url": "https://merchant.example/return",
+                  "cancel_url": "https://merchant.example/cancel",
+                  "webhook_url": "https://merchant.example/webhooks/payments"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Create a hosted/embedded checkout session response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InitiateResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "our_reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "transaction_id": "FK-MPGS-DEMO-0001",
+                  "status": "AWAITING_CUSTOMER",
+                  "amount": "10.5000",
+                  "currency": "LYD",
+                  "env": "SANDBOX",
+                  "environment": "SANDBOX",
+                  "expires_in_seconds": 900,
+                  "expires_at": "2026-12-17T00:15:00.000Z",
+                  "redirect_url": "https://sandbox.fake-rails.example/rails/mpgs/hosted/redirect/DEMO-001",
+                  "return_url": "https://merchant.example/return",
+                  "cancel_url": "https://merchant.example/cancel",
+                  "session_id": "SES-DEMO-001",
+                  "widget_url": "https://sandbox.fake-rails.example/rails/mpgs/hosted/widget-frame?session=SES-DEMO-001"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST, AMOUNT_INVALID, UNSUPPORTED_CURRENCY, WEBHOOK_URL_NOT_ALLOWED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Provider error response (FORBIDDEN_CREDENTIAL).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Provider error response (RATE_LIMITED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/credential/check": {
+      "get": {
+        "operationId": "credentialCheck",
+        "summary": "Verify the provider credential binding",
+        "description": "Verify the provider credential binding. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "CREDENTIAL_CHECK"
+        ],
+        "x-phase": "CREDENTIAL_CHECK",
+        "x-operation": "credential_check",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": false,
+          "header": null,
+          "reason": "Safe read-only request."
+        },
+        "x-status-map": {
+          "VALID": "AUTHORIZED",
+          "INVALID": "DECLINED",
+          "UNAUTHORIZED": "DECLINED",
+          "SUCCESS": "CAPTURED",
+          "CAPTURED": "CAPTURED",
+          "FAILURE": "DECLINED"
+        },
+        "x-error-map": {
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "FORBIDDEN_CREDENTIAL": {
+            "httpStatus": 403,
+            "retryable": false,
+            "canonicalError": "AUTHORIZATION",
+            "classification": "AUTHORIZATION",
+            "description": "Credential is valid but lacks the required scope, or is bound to another plane/merchant."
+          },
+          "RATE_LIMITED": {
+            "httpStatus": 429,
+            "retryable": true,
+            "canonicalError": "RATE_LIMITED",
+            "classification": "TRANSIENT",
+            "description": "Provider or emulator rate limit exceeded."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verify the provider credential binding response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialCheckResponse"
+                },
+                "example": {
+                  "valid": true,
+                  "provider": "mpgs",
+                  "environment": "EMULATOR",
+                  "credentialId": "cred-demo-001",
+                  "scopes": [
+                    "provider:pay",
+                    "provider:refund",
+                    "provider:status"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Provider error response (FORBIDDEN_CREDENTIAL).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Provider error response (RATE_LIMITED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/order/{order_id}": {
+      "get": {
+        "operationId": "orderStatus",
+        "summary": "Confirm/inquire the checkout order",
+        "description": "Confirm/inquire the checkout order. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "SUBMIT"
+        ],
+        "x-phase": "SUBMIT",
+        "x-operation": "submit",
+        "x-related-operations": [
+          "verify"
+        ],
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": false,
+          "header": null,
+          "reason": "Safe read-only request."
+        },
+        "x-status-map": {
+          "PAID": "CAPTURED",
+          "SUCCEEDED": "CAPTURED",
+          "SUCCESS": "CAPTURED",
+          "CAPTURED": "CAPTURED",
+          "Confirmed": "CAPTURED",
+          "PENDING": "AWAITING_CUSTOMER",
+          "Processing": "AWAITING_CUSTOMER",
+          "AWAITING_CUSTOMER": "AWAITING_CUSTOMER",
+          "INVALID_OTP": "AWAITING_CUSTOMER",
+          "WRONG_OTP": "AWAITING_CUSTOMER",
+          "FAILED": "DECLINED",
+          "DECLINED": "DECLINED",
+          "FAILURE": "DECLINED",
+          "Failed": "DECLINED",
+          "Declined": "DECLINED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "UNKNOWN_REFERENCE": {
+            "httpStatus": 404,
+            "retryable": false,
+            "canonicalError": "NOT_FOUND",
+            "classification": "LOOKUP",
+            "description": "No payment exists for the supplied reference."
+          },
+          "INVALID_OTP": {
+            "httpStatus": 200,
+            "retryable": true,
+            "canonicalError": "RETRYABLE_OTP",
+            "classification": "RETRYABLE_OTP",
+            "description": "The OTP is incorrect; the attempt returns to AWAITING_CUSTOMER while attempts remain."
+          },
+          "WRONG_OTP": {
+            "httpStatus": 200,
+            "retryable": true,
+            "canonicalError": "RETRYABLE_OTP",
+            "classification": "RETRYABLE_OTP",
+            "description": "Alias code for an incorrect OTP."
+          },
+          "OTP_ATTEMPTS_EXCEEDED": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "TERMINAL_DECLINE",
+            "classification": "TERMINAL_DECLINE",
+            "description": "Maximum OTP attempts reached; the payment is declined."
+          },
+          "INVALID_STATE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Operation is not valid for the payment's current lifecycle state."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "x-legacy-paths": [
+          {
+            "method": "POST",
+            "path": "/order/{order_id}/confirm"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Path parameter order_id."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Confirm/inquire the checkout order response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderStatusResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "our_reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "transaction_id": "FK-MPGS-DEMO-0001",
+                  "status": "CAPTURED",
+                  "success": true,
+                  "amount": "10.5000",
+                  "settled_amount": "10.5000",
+                  "currency": "LYD",
+                  "env": "SANDBOX",
+                  "environment": "SANDBOX",
+                  "bank_reference": "FK-MPGS-DEMO-0001"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider error response (UNKNOWN_REFERENCE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider error response (OTP_ATTEMPTS_EXCEEDED, INVALID_STATE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pre-initiate": {
+      "post": {
+        "operationId": "preInitiate",
+        "summary": "Validate eligibility, amount, reference and customer fields before initiation",
+        "description": "Validate eligibility, amount, reference and customer fields before initiation. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "PRE_INITIATE"
+        ],
+        "x-phase": "PRE_INITIATE",
+        "x-operation": "pre_initiate",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "VALID": "AUTHORIZED",
+          "ELIGIBLE": "AUTHORIZED",
+          "INELIGIBLE": "DECLINED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "AMOUNT_INVALID": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Amount is malformed, out of range or does not match the provider amount profile."
+          },
+          "UNSUPPORTED_CURRENCY": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Currency is not supported by this provider contract."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "RATE_LIMITED": {
+            "httpStatus": 429,
+            "retryable": true,
+            "canonicalError": "RATE_LIMITED",
+            "classification": "TRANSIENT",
+            "description": "Provider or emulator rate limit exceeded."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreInitiateRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/pre-initiate",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": "idem-demo-001",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "amount": "10.50",
+                  "currency": "LYD",
+                  "customer": {}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validate eligibility, amount, reference and customer fields before initiation response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreInitiateResponse"
+                },
+                "example": {
+                  "valid": true,
+                  "reference": "REF-DEMO-001",
+                  "amount": "10.50",
+                  "currency": "LYD",
+                  "fee": "0.1000",
+                  "eligible": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST, AMOUNT_INVALID, UNSUPPORTED_CURRENCY).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Provider error response (RATE_LIMITED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/refund": {
+      "post": {
+        "operationId": "refund",
+        "summary": "Refund a captured payment in full or partially",
+        "description": "Refund a captured payment in full or partially. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "REFUND"
+        ],
+        "x-phase": "REFUND",
+        "x-operation": "refund_full",
+        "x-related-operations": [
+          "refund_partial"
+        ],
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "REFUNDED": "REFUNDED",
+          "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED",
+          "FAILED": "DECLINED",
+          "NOT_REFUNDABLE": "DECLINED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "UNKNOWN_REFERENCE": {
+            "httpStatus": 404,
+            "retryable": false,
+            "canonicalError": "NOT_FOUND",
+            "classification": "LOOKUP",
+            "description": "No payment exists for the supplied reference."
+          },
+          "NOT_REFUNDABLE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "The payment is not captured/settled and cannot be refunded."
+          },
+          "INVALID_STATE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Operation is not valid for the payment's current lifecycle state."
+          },
+          "REFUND_EXCEEDS_CAPTURED_AMOUNT": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Cumulative refunds would exceed the captured amount."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "x-legacy-paths": [
+          {
+            "method": "POST",
+            "path": "/order/{order_id}/refund"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/refund",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": "idem-demo-001",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "amount": "10.50",
+                  "reason": "customer_requested"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refund a captured payment in full or partially response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "provider_refund_ref": "RF-FK-MPGS-DEMO-0001",
+                  "status": "REFUNDED",
+                  "success": true,
+                  "amount": "10.5000",
+                  "currency": "LYD"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider error response (UNKNOWN_REFERENCE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider error response (NOT_REFUNDABLE, INVALID_STATE, REFUND_EXCEEDS_CAPTURED_AMOUNT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reversal": {
+      "post": {
+        "operationId": "reversal",
+        "summary": "Reverse or answer a chargeback/dispute",
+        "description": "Reverse or answer a chargeback/dispute. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "REFUND"
+        ],
+        "x-phase": "REFUND",
+        "x-operation": "reversal",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "REVERSED": "CHARGEBACK_REVERSED",
+          "FAILED": "DECLINED",
+          "DISPUTED": "DISPUTED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "UNKNOWN_REFERENCE": {
+            "httpStatus": 404,
+            "retryable": false,
+            "canonicalError": "NOT_FOUND",
+            "classification": "LOOKUP",
+            "description": "No payment exists for the supplied reference."
+          },
+          "INVALID_STATE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Operation is not valid for the payment's current lifecycle state."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReversalRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/reversal",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": "idem-demo-001",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "amount": "10.50",
+                  "reason": "customer_requested"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reverse or answer a chargeback/dispute response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReversalResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "status": "REVERSED",
+                  "success": true,
+                  "amount": "10.5000",
+                  "currency": "LYD"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider error response (UNKNOWN_REFERENCE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider error response (INVALID_STATE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/statement": {
+      "get": {
+        "operationId": "statement",
+        "summary": "Fetch the settlement statement for a date window",
+        "description": "Returns settled statement lines for MPGS (Visa/Mastercard) as CSV (default), JSON or XLSX.",
+        "tags": [
+          "SETTLEMENT_FETCH"
+        ],
+        "x-phase": "SETTLEMENT_FETCH",
+        "x-operation": "settlement",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "text/csv",
+          "application/json",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ],
+        "x-idempotency": {
+          "supported": false,
+          "header": null,
+          "reason": "Safe read-only request."
+        },
+        "x-status-map": {
+          "SETTLED": "CAPTURED",
+          "PAID": "CAPTURED",
+          "REFUNDED": "REFUNDED",
+          "UNMATCHED": "DECLINED",
+          "SUCCESS": "CAPTURED",
+          "CAPTURED": "CAPTURED",
+          "FAILURE": "DECLINED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "RATE_LIMITED": {
+            "httpStatus": 429,
+            "retryable": true,
+            "canonicalError": "RATE_LIMITED",
+            "classification": "TRANSIENT",
+            "description": "Provider or emulator rate limit exceeded."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          }
+        },
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Inclusive window start."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Inclusive window end."
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv",
+                "json",
+                "xlsx"
+              ]
+            },
+            "description": "Statement format (default csv)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fetch the settlement statement for a date window response.",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "description": "Response body in text/csv. Columns: provider_reference, our_reference, amount, fee, currency, status, settled_at."
+                },
+                "example": "provider_reference,our_reference,amount,fee,currency,status,settled_at\nFK-MPGS-DEMO-0001,REF-DEMO-001,10.5000,0.1000,LYD,PAID,2026-12-17T00:00:00.000Z"
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Provider error response (RATE_LIMITED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/void": {
+      "post": {
+        "operationId": "void",
+        "summary": "Void an authorized payment before settlement",
+        "description": "Void an authorized payment before settlement. Contract endpoint for MPGS (Visa/Mastercard).",
+        "tags": [
+          "VOID"
+        ],
+        "x-phase": "VOID",
+        "x-operation": "void",
+        "security": [
+          {
+            "basic_auth": []
+          }
+        ],
+        "x-content-types": [
+          "application/json"
+        ],
+        "x-idempotency": {
+          "supported": true,
+          "header": "Idempotency-Key",
+          "scope": "provider+endpoint+merchant+key",
+          "requestHash": "sha256(raw_body+content_type)",
+          "replay": "Returns the original status and body with Idempotent-Replayed: true.",
+          "conflictStatus": 409,
+          "ttlSeconds": 86400
+        },
+        "x-status-map": {
+          "CANCELLED": "CANCELLED",
+          "VOIDED": "VOIDED",
+          "FAILED": "DECLINED",
+          "PAID": "CAPTURED"
+        },
+        "x-error-map": {
+          "INVALID_REQUEST": {
+            "httpStatus": 400,
+            "retryable": false,
+            "canonicalError": "VALIDATION",
+            "classification": "VALIDATION",
+            "description": "Request body, query or path validation failed."
+          },
+          "UNAUTHENTICATED": {
+            "httpStatus": 401,
+            "retryable": false,
+            "canonicalError": "AUTHENTICATION",
+            "classification": "AUTHENTICATION",
+            "description": "Missing or invalid provider credential."
+          },
+          "UNKNOWN_REFERENCE": {
+            "httpStatus": 404,
+            "retryable": false,
+            "canonicalError": "NOT_FOUND",
+            "classification": "LOOKUP",
+            "description": "No payment exists for the supplied reference."
+          },
+          "INVALID_STATE": {
+            "httpStatus": 409,
+            "retryable": false,
+            "canonicalError": "INVALID_STATE",
+            "classification": "STATE",
+            "description": "Operation is not valid for the payment's current lifecycle state."
+          },
+          "GATEWAY_FAULT": {
+            "httpStatus": 503,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream gateway fault/outage."
+          },
+          "TIMEOUT": {
+            "httpStatus": 504,
+            "retryable": true,
+            "canonicalError": "GATEWAY_FAULT",
+            "classification": "GATEWAY_FAULT",
+            "description": "Simulated upstream timeout/hang."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidRequest"
+              },
+              "example": {
+                "method": "POST",
+                "path": "/void",
+                "headers": {
+                  "Authorization": "Basic <redacted-base64>",
+                  "Content-Type": "application/json",
+                  "Idempotency-Key": "idem-demo-001",
+                  "Accept": "application/json"
+                },
+                "body": {
+                  "reference": "REF-DEMO-001",
+                  "reason": "customer_requested"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Void an authorized payment before settlement response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoidResponse"
+                },
+                "example": {
+                  "reference": "REF-DEMO-001",
+                  "provider_reference": "FK-MPGS-DEMO-0001",
+                  "status": "VOIDED",
+                  "success": true,
+                  "amount": "10.5000",
+                  "currency": "LYD"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider error response (INVALID_REQUEST).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provider error response (UNAUTHENTICATED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider error response (UNKNOWN_REFERENCE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Provider error response (INVALID_STATE).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider error response (GATEWAY_FAULT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider error response (TIMEOUT).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "paymentPaid": {
+      "post": {
+        "operationId": "onPaymentPaid",
+        "summary": "Payment captured/settled successfully.",
+        "tags": [
+          "Webhook"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              },
+              "example": {
+                "event": "payment.paid",
+                "reference": "REF-DEMO-001",
+                "our_reference": "REF-DEMO-001",
+                "provider_reference": "FK-MPGS-DEMO-0001",
+                "transaction_id": "FK-MPGS-DEMO-0001",
+                "network_reference": null,
+                "amount": "10.5000",
+                "currency": "LYD",
+                "status": "CAPTURED",
+                "env": "SANDBOX",
+                "environment": "SANDBOX"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Merchant acknowledgement."
+          }
+        },
+        "x-event-name": "payment.paid",
+        "x-wire-status": "CAPTURED",
+        "x-canonical-status": "CAPTURED"
+      }
+    },
+    "paymentRefunded": {
+      "post": {
+        "operationId": "onPaymentRefunded",
+        "summary": "Payment refunded (full or partial).",
+        "tags": [
+          "Webhook"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              },
+              "example": {
+                "event": "payment.paid",
+                "reference": "REF-DEMO-001",
+                "our_reference": "REF-DEMO-001",
+                "provider_reference": "FK-MPGS-DEMO-0001",
+                "transaction_id": "FK-MPGS-DEMO-0001",
+                "network_reference": null,
+                "amount": "10.5000",
+                "currency": "LYD",
+                "status": "CAPTURED",
+                "env": "SANDBOX",
+                "environment": "SANDBOX"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Merchant acknowledgement."
+          }
+        },
+        "x-event-name": "payment.refunded",
+        "x-wire-status": "REFUNDED",
+        "x-canonical-status": "REFUNDED"
+      }
+    },
+    "paymentFailed": {
+      "post": {
+        "operationId": "onPaymentFailed",
+        "summary": "Payment declined or failed terminally.",
+        "tags": [
+          "Webhook"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              },
+              "example": {
+                "event": "payment.paid",
+                "reference": "REF-DEMO-001",
+                "our_reference": "REF-DEMO-001",
+                "provider_reference": "FK-MPGS-DEMO-0001",
+                "transaction_id": "FK-MPGS-DEMO-0001",
+                "network_reference": null,
+                "amount": "10.5000",
+                "currency": "LYD",
+                "status": "CAPTURED",
+                "env": "SANDBOX",
+                "environment": "SANDBOX"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Merchant acknowledgement."
+          }
+        },
+        "x-event-name": "payment.failed",
+        "x-wire-status": "FAILURE",
+        "x-canonical-status": "DECLINED"
+      }
+    },
+    "paymentCancelled": {
+      "post": {
+        "operationId": "onPaymentCancelled",
+        "summary": "Payment cancelled before completion.",
+        "tags": [
+          "Webhook"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              },
+              "example": {
+                "event": "payment.paid",
+                "reference": "REF-DEMO-001",
+                "our_reference": "REF-DEMO-001",
+                "provider_reference": "FK-MPGS-DEMO-0001",
+                "transaction_id": "FK-MPGS-DEMO-0001",
+                "network_reference": null,
+                "amount": "10.5000",
+                "currency": "LYD",
+                "status": "CAPTURED",
+                "env": "SANDBOX",
+                "environment": "SANDBOX"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Merchant acknowledgement."
+          }
+        },
+        "x-event-name": "payment.cancelled",
+        "x-wire-status": "CANCELLED",
+        "x-canonical-status": "CANCELLED"
+      }
+    },
+    "paymentVoided": {
+      "post": {
+        "operationId": "onPaymentVoided",
+        "summary": "Authorization voided before capture.",
+        "tags": [
+          "Webhook"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              },
+              "example": {
+                "event": "payment.paid",
+                "reference": "REF-DEMO-001",
+                "our_reference": "REF-DEMO-001",
+                "provider_reference": "FK-MPGS-DEMO-0001",
+                "transaction_id": "FK-MPGS-DEMO-0001",
+                "network_reference": null,
+                "amount": "10.5000",
+                "currency": "LYD",
+                "status": "CAPTURED",
+                "env": "SANDBOX",
+                "environment": "SANDBOX"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Merchant acknowledgement."
+          }
+        },
+        "x-event-name": "payment.voided",
+        "x-wire-status": "VOIDED",
+        "x-canonical-status": "VOIDED"
+      }
+    },
+    "paymentReversed": {
+      "post": {
+        "operationId": "onPaymentReversed",
+        "summary": "Payment reversed / chargeback outcome recorded.",
+        "tags": [
+          "Webhook"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookEnvelope"
+              },
+              "example": {
+                "event": "payment.paid",
+                "reference": "REF-DEMO-001",
+                "our_reference": "REF-DEMO-001",
+                "provider_reference": "FK-MPGS-DEMO-0001",
+                "transaction_id": "FK-MPGS-DEMO-0001",
+                "network_reference": null,
+                "amount": "10.5000",
+                "currency": "LYD",
+                "status": "CAPTURED",
+                "env": "SANDBOX",
+                "environment": "SANDBOX"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Merchant acknowledgement."
+          }
+        },
+        "x-event-name": "payment.reversed",
+        "x-wire-status": "REVERSED",
+        "x-canonical-status": "CHARGEBACK_REVERSED"
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "description": "Provider-shaped error returned for validation, auth, state and gateway failures.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "FAILED"
+            ],
+            "description": "Provider wire status."
+          },
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string",
+            "description": "Stable machine-readable error code."
+          },
+          "error_code": {
+            "type": "string",
+            "description": "Alias of error used by older provider responses."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable error message."
+          },
+          "reference": {
+            "type": "string",
+            "description": "Attempt/merchant reference when present."
+          },
+          "ActionCode": {
+            "type": "string",
+            "description": "Provider-specific wire action code when applicable."
+          }
+        },
+        "required": [
+          "status",
+          "success",
+          "error",
+          "message"
+        ]
+      },
+      "WebhookEnvelope": {
+        "type": "object",
+        "description": "Signed MPGS (Visa/Mastercard) webhook payload.",
+        "properties": {
+          "event": {
+            "type": "string",
+            "description": "Event name from the webhook catalogue."
+          },
+          "reference": {
+            "type": "string"
+          },
+          "our_reference": {
+            "type": "string"
+          },
+          "provider_reference": {
+            "type": "string"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "network_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "description": "Settled or requested amount in LYD wire format."
+          },
+          "currency": {
+            "type": "string",
+            "default": "LYD"
+          },
+          "status": {
+            "type": "string",
+            "description": "Provider wire status."
+          },
+          "env": {
+            "type": "string",
+            "enum": [
+              "LIVE",
+              "SANDBOX"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "LIVE",
+              "SANDBOX"
+            ]
+          }
+        },
+        "required": [
+          "event",
+          "reference",
+          "our_reference",
+          "provider_reference",
+          "amount",
+          "currency",
+          "status"
+        ]
+      },
+      "InitiateRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference. Must match the reference format."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Amount in LYD wire format (STRING_DECIMAL, scale 100, precision 2)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency code.",
+            "enum": [
+              "LYD"
+            ],
+            "default": "LYD"
+          },
+          "subMode": {
+            "type": "string",
+            "description": "Collection sub-mode for this hybrid/multi-mode provider (defaults to REDIRECT).",
+            "enum": [
+              "REDIRECT",
+              "EMBEDDED"
+            ]
+          },
+          "return_url": {
+            "type": "string",
+            "description": "Browser return URL after redirect/hosted flow.",
+            "format": "uri"
+          },
+          "cancel_url": {
+            "type": "string",
+            "description": "Browser cancel URL after hosted flow.",
+            "format": "uri"
+          },
+          "webhook_url": {
+            "type": "string",
+            "description": "Allowlisted callback URL; defaults to the bound core inbound channel.",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "reference",
+          "amount"
+        ]
+      },
+      "InitiateResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "our_reference": {
+            "type": "string",
+            "description": "Platform attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider-issued payment reference."
+          },
+          "transaction_id": {
+            "type": "string",
+            "description": "Provider transaction identifier."
+          },
+          "status": {
+            "type": "string",
+            "description": "Provider wire status."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Normalized amount in LYD (4 decimals)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency."
+          },
+          "env": {
+            "type": "string",
+            "description": "Execution plane of the payment.",
+            "enum": [
+              "LIVE",
+              "SANDBOX"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "description": "Alias of env.",
+            "enum": [
+              "LIVE",
+              "SANDBOX"
+            ]
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "description": "Seconds until the challenge/session expires."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "Absolute challenge/session expiry.",
+            "format": "date-time"
+          },
+          "redirect_url": {
+            "type": "string",
+            "description": "Hosted checkout URL to redirect the payer to.",
+            "format": "uri"
+          },
+          "return_url": {
+            "type": "string",
+            "description": "Return URL echoed from the request.",
+            "format": "uri"
+          },
+          "cancel_url": {
+            "type": "string",
+            "description": "Cancel URL echoed from the request.",
+            "format": "uri"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Hosted/embedded session identifier."
+          },
+          "widget_url": {
+            "type": "string",
+            "description": "Embedded widget/lightbox URL.",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "reference",
+          "our_reference",
+          "provider_reference",
+          "transaction_id",
+          "status",
+          "amount",
+          "currency",
+          "env",
+          "environment",
+          "expires_in_seconds",
+          "expires_at",
+          "redirect_url",
+          "session_id",
+          "widget_url"
+        ]
+      },
+      "OrderStatusResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "our_reference": {
+            "type": "string",
+            "description": "Platform attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider-issued payment reference."
+          },
+          "transaction_id": {
+            "type": "string",
+            "description": "Provider transaction identifier."
+          },
+          "status": {
+            "type": "string",
+            "description": "Provider wire status."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "True when the provider accepted the payment."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Normalized requested amount (LYD, 4 decimals)."
+          },
+          "settled_amount": {
+            "type": "string",
+            "description": "Settled amount (LYD, 4 decimals)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency."
+          },
+          "env": {
+            "type": "string",
+            "description": "Execution plane.",
+            "enum": [
+              "LIVE",
+              "SANDBOX"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "description": "Alias of env.",
+            "enum": [
+              "LIVE",
+              "SANDBOX"
+            ]
+          },
+          "bank_reference": {
+            "type": "string",
+            "description": "Provider bank/network reference when returned."
+          }
+        },
+        "required": [
+          "reference",
+          "our_reference",
+          "provider_reference",
+          "transaction_id",
+          "status",
+          "success",
+          "amount",
+          "settled_amount",
+          "currency",
+          "env",
+          "environment"
+        ]
+      },
+      "CredentialCheckResponse": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "description": "True when the credential is valid."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider code."
+          },
+          "environment": {
+            "type": "string",
+            "description": "Provider environment (EMULATOR)."
+          },
+          "credentialId": {
+            "type": "string",
+            "description": "Credential identifier."
+          },
+          "scopes": {
+            "type": "array",
+            "description": "Authorized scopes."
+          }
+        },
+        "required": [
+          "valid",
+          "provider",
+          "environment",
+          "credentialId",
+          "scopes"
+        ]
+      },
+      "PreInitiateRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Amount in wire format."
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 currency.",
+            "enum": [
+              "LYD"
+            ],
+            "default": "LYD"
+          },
+          "customer": {
+            "type": "object",
+            "description": "Optional customer details to validate."
+          }
+        },
+        "required": [
+          "reference",
+          "amount"
+        ]
+      },
+      "PreInitiateResponse": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "description": "Eligibility result."
+          },
+          "reference": {
+            "type": "string",
+            "description": "Merchant reference."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Normalized wire amount."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency."
+          },
+          "fee": {
+            "type": "string",
+            "description": "Estimated fee."
+          },
+          "eligible": {
+            "type": "boolean",
+            "description": "Eligible to initiate."
+          }
+        },
+        "required": [
+          "valid",
+          "reference",
+          "amount",
+          "currency",
+          "fee",
+          "eligible"
+        ]
+      },
+      "CancelRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Cancellation/void reason."
+          }
+        },
+        "required": [
+          "reference"
+        ]
+      },
+      "CancelResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider payment reference."
+          },
+          "status": {
+            "type": "string",
+            "description": "CANCELLED or VOIDED."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Operation succeeded."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Amount (LYD 4 dp)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency."
+          }
+        },
+        "required": [
+          "reference",
+          "provider_reference",
+          "status",
+          "success",
+          "currency"
+        ]
+      },
+      "VoidRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Cancellation/void reason."
+          }
+        },
+        "required": [
+          "reference"
+        ]
+      },
+      "VoidResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider payment reference."
+          },
+          "status": {
+            "type": "string",
+            "description": "CANCELLED or VOIDED."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Operation succeeded."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Amount (LYD 4 dp)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency."
+          }
+        },
+        "required": [
+          "reference",
+          "provider_reference",
+          "status",
+          "success",
+          "currency"
+        ]
+      },
+      "CaptureRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference of the authorized payment."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Optional capture amount <= remaining held amount."
+          }
+        },
+        "required": [
+          "reference"
+        ]
+      },
+      "CaptureResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider payment reference."
+          },
+          "status": {
+            "type": "string",
+            "description": "CAPTURED."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Capture succeeded."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Captured amount (LYD 4 dp)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency."
+          }
+        },
+        "required": [
+          "reference",
+          "provider_reference",
+          "status",
+          "success",
+          "amount",
+          "currency"
+        ]
+      },
+      "RefundRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference of the captured payment."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Partial refund amount in wire format (<= remaining captured); omit or equal total for full refund."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Human-readable refund reason."
+          }
+        },
+        "required": [
+          "reference"
+        ]
+      },
+      "RefundResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider payment reference."
+          },
+          "provider_refund_ref": {
+            "type": "string",
+            "description": "Provider refund reference."
+          },
+          "status": {
+            "type": "string",
+            "description": "REFUNDED or PARTIALLY_REFUNDED."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Refund accepted."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Refunded amount (LYD 4 dp)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency."
+          }
+        },
+        "required": [
+          "reference",
+          "provider_reference",
+          "provider_refund_ref",
+          "status",
+          "success",
+          "amount",
+          "currency"
+        ]
+      },
+      "ReversalRequest": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Optional partial reversal amount; omit for full reversal."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Reversal/chargeback reason."
+          }
+        },
+        "required": [
+          "reference"
+        ]
+      },
+      "ReversalResponse": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "Merchant/attempt reference."
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "Provider payment reference."
+          },
+          "status": {
+            "type": "string",
+            "description": "REVERSED."
+          },
+          "success": {
+            "type": "boolean",
+            "description": "Reversal succeeded."
+          },
+          "amount": {
+            "type": "string",
+            "description": "Reversed amount (LYD 4 dp)."
+          },
+          "currency": {
+            "type": "string",
+            "description": "Currency."
+          }
+        },
+        "required": [
+          "reference",
+          "provider_reference",
+          "status",
+          "success",
+          "amount",
+          "currency"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "basic_auth": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "HTTP Basic authentication; credentials are verified before request processing and never logged."
+      }
+    },
+    "responses": {
+      "ErrorResponse": {
+        "description": "Provider-shaped error response.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-provider": {
+    "code": "mpgs",
+    "family": "mpgs",
+    "gatewayCodes": [
+      "mpgs"
+    ],
+    "railCode": "mpgs",
+    "aliases": [
+      "3ds2",
+      "mastercard",
+      "mpgs",
+      "visa"
+    ],
+    "displayName": {
+      "en": "MPGS (Visa/Mastercard)",
+      "ar": "MPGS (فيزا وماستركارد)"
+    },
+    "operator": "MPGS",
+    "country": "LY",
+    "kind": "DIRECT",
+    "status": "supported",
+    "description": "EMBEDDED and REDIRECT multi-currency card and wallet checkout.",
+    "blueprintKeys": [
+      "mpgs-evo-pay"
+    ],
+    "blueprintRailCode": "mpgs",
+    "basePath": "/rails/mpgs",
+    "providerBasePath": "/providers/mpgs/v1",
+    "descriptor": {
+      "name": "MPGS (Visa/Mastercard)",
+      "defaultOtp": "123456",
+      "otpLength": 6,
+      "collectionModes": [
+        "EMBEDDED",
+        "REDIRECT"
+      ],
+      "aliases": [
+        "mpgs"
+      ]
+    }
+  },
+  "x-contract-version": "v1",
+  "x-capabilities": {
+    "collectionModes": [
+      "REDIRECT",
+      "EMBEDDED"
+    ],
+    "collectionModeDetails": [
+      {
+        "mode": "REDIRECT",
+        "description": "Payer is redirected to the provider hosted checkout page and returns to the merchant.",
+        "customerAction": "Complete payment on the provider's hosted page."
+      },
+      {
+        "mode": "EMBEDDED",
+        "description": "Provider widget/lightbox/iframe opens over the checkout page; card data stays in the provider frame.",
+        "customerAction": "Enter card details in the embedded provider frame."
+      }
+    ],
+    "operations": {
+      "credential_check": true,
+      "pre_initiate": true,
+      "initiate": true,
+      "submit": true,
+      "verify": true,
+      "cancel": true,
+      "void": true,
+      "capture": true,
+      "refund_full": true,
+      "refund_partial": true,
+      "reversal": true,
+      "settlement": true
+    },
+    "features": {
+      "partialRefund": true,
+      "fullRefund": true,
+      "void": true,
+      "capture": true,
+      "cancel": true,
+      "reversal": true,
+      "disputeChargeback": true,
+      "webhooks": true,
+      "idempotency": true,
+      "recurring": false,
+      "hostedCheckout": true,
+      "embeddedWidget": true,
+      "qr": false,
+      "payCode": false,
+      "deepLink": false,
+      "pushApproval": false,
+      "sdk": true,
+      "multipleCurrencies": false
+    }
+  },
+  "x-operations": [
+    {
+      "id": "credential_check",
+      "phase": "CREDENTIAL_CHECK",
+      "supported": true,
+      "mode": "credential_endpoint",
+      "endpointIds": [
+        "credential_check"
+      ]
+    },
+    {
+      "id": "pre_initiate",
+      "phase": "PRE_INITIATE",
+      "supported": true,
+      "mode": "validation_endpoint",
+      "endpointIds": [
+        "pre_initiate"
+      ]
+    },
+    {
+      "id": "initiate",
+      "phase": "INITIATE",
+      "supported": true,
+      "mode": "provider_endpoint",
+      "endpointIds": [
+        "initiate"
+      ]
+    },
+    {
+      "id": "submit",
+      "phase": "SUBMIT",
+      "supported": true,
+      "mode": "inquiry_or_callback_confirmation",
+      "endpointIds": [
+        "order_status"
+      ]
+    },
+    {
+      "id": "verify",
+      "phase": "VERIFY",
+      "supported": true,
+      "mode": "status_inquiry",
+      "endpointIds": [
+        "order_status"
+      ]
+    },
+    {
+      "id": "cancel",
+      "phase": "CANCEL",
+      "supported": true,
+      "mode": "cancel_endpoint",
+      "endpointIds": [
+        "cancel"
+      ]
+    },
+    {
+      "id": "void",
+      "phase": "VOID",
+      "supported": true,
+      "mode": "void_endpoint",
+      "endpointIds": [
+        "void"
+      ]
+    },
+    {
+      "id": "capture",
+      "phase": "CAPTURE",
+      "supported": true,
+      "mode": "explicit_capture_endpoint_with_implicit_on_confirm",
+      "endpointIds": [
+        "capture"
+      ]
+    },
+    {
+      "id": "refund_full",
+      "phase": "REFUND",
+      "supported": true,
+      "mode": "refund_endpoint_full_amount",
+      "endpointIds": [
+        "refund"
+      ]
+    },
+    {
+      "id": "refund_partial",
+      "phase": "REFUND",
+      "supported": true,
+      "mode": "refund_endpoint_partial_amount",
+      "endpointIds": [
+        "refund"
+      ]
+    },
+    {
+      "id": "reversal",
+      "phase": "REFUND",
+      "supported": true,
+      "mode": "reversal_endpoint",
+      "endpointIds": [
+        "reversal"
+      ]
+    },
+    {
+      "id": "settlement",
+      "phase": "SETTLEMENT_FETCH",
+      "supported": true,
+      "mode": "statement_fetch",
+      "endpointIds": [
+        "statement"
+      ]
+    }
+  ],
+  "x-lifecycle": {
+    "states": [
+      "INITIATED",
+      "AWAITING_CUSTOMER",
+      "AUTHORIZED",
+      "CAPTURED",
+      "PARTIALLY_REFUNDED",
+      "REFUNDED",
+      "DISPUTED",
+      "CHARGEBACK_REVERSED",
+      "DECLINED",
+      "CANCELLED",
+      "VOIDED",
+      "EXPIRED"
+    ],
+    "initialState": "INITIATED",
+    "terminalStates": [
+      "DECLINED",
+      "CANCELLED",
+      "VOIDED",
+      "REFUNDED",
+      "CHARGEBACK_REVERSED",
+      "EXPIRED"
+    ],
+    "wireStatuses": {
+      "INITIATED": "INITIATED",
+      "AWAITING_ACTION": "AWAITING_CUSTOMER",
+      "AWAITING_CUSTOMER": "AWAITING_CUSTOMER",
+      "PENDING": "AWAITING_CUSTOMER",
+      "REQUESTED": "AWAITING_CUSTOMER",
+      "OTP_SENT": "AWAITING_CUSTOMER",
+      "CREATED": "AWAITING_CUSTOMER",
+      "PROCESSING": "AWAITING_CUSTOMER",
+      "VERIFYING": "AWAITING_CUSTOMER",
+      "INVALID_OTP": "AWAITING_CUSTOMER",
+      "WRONG_OTP": "AWAITING_CUSTOMER",
+      "AUTHORIZED": "AUTHORIZED",
+      "PAID": "CAPTURED",
+      "SUCCEEDED": "CAPTURED",
+      "SUCCESS": "CAPTURED",
+      "CAPTURED": "CAPTURED",
+      "Confirmed": "CAPTURED",
+      "FAILED": "DECLINED",
+      "DECLINED": "DECLINED",
+      "FAILURE": "DECLINED",
+      "Failed": "DECLINED",
+      "Declined": "DECLINED",
+      "REFUNDED": "REFUNDED",
+      "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED",
+      "REVERSED": "CHARGEBACK_REVERSED",
+      "CANCELLED": "CANCELLED",
+      "VOIDED": "VOIDED",
+      "EXPIRED": "EXPIRED",
+      "DISPUTED": "DISPUTED",
+      "RELEASED": "DECLINED",
+      "APPROVED": "CAPTURED"
+    }
+  },
+  "x-webhooks": {
+    "signing": {
+      "profileId": "MPGS_NOTIFICATION_VERIFY",
+      "algorithm": "HMAC_SHA256",
+      "canonicalizationMode": "RAW_BODY",
+      "outputEncoding": "HEX_LOWER",
+      "secretEncoding": "UTF8",
+      "signatureHeader": "X-Notification-Secret",
+      "timestampHeader": null,
+      "timestampToleranceSeconds": 0,
+      "canonicalString": "raw request body bytes (no re-serialization)",
+      "verificationSteps": [
+        "Read the raw request body.",
+        "Compute HMAC-SHA256(NotificationSecret, rawBody) as HEX_LOWER and compare with X-Notification-Secret.",
+        "Correlate order.id and dedupe by eventId; perform order inquiry when must_inquire is set."
+      ]
+    },
+    "correlation": {
+      "referenceField": "reference",
+      "providerReferenceField": "order.id",
+      "dedupeKeyField": "eventId",
+      "attemptLookup": "our_reference",
+      "strategy": "Verify signature and correlation field, resolve the attempt/integration within the same execution plane, then deduplicate before side effects.",
+      "mustInquireWhenChannelRequires": true
+    },
+    "events": [
+      {
+        "name": "payment.paid",
+        "description": "Payment captured/settled successfully.",
+        "wireStatus": "CAPTURED",
+        "canonicalStatus": "CAPTURED",
+        "payloadStatus": "PAID"
+      },
+      {
+        "name": "payment.refunded",
+        "description": "Payment refunded (full or partial).",
+        "wireStatus": "REFUNDED",
+        "canonicalStatus": "REFUNDED",
+        "payloadStatus": "REFUNDED"
+      },
+      {
+        "name": "payment.failed",
+        "description": "Payment declined or failed terminally.",
+        "wireStatus": "FAILURE",
+        "canonicalStatus": "DECLINED",
+        "payloadStatus": "FAILED"
+      },
+      {
+        "name": "payment.cancelled",
+        "description": "Payment cancelled before completion.",
+        "wireStatus": "CANCELLED",
+        "canonicalStatus": "CANCELLED",
+        "payloadStatus": "CANCELLED"
+      },
+      {
+        "name": "payment.voided",
+        "description": "Authorization voided before capture.",
+        "wireStatus": "VOIDED",
+        "canonicalStatus": "VOIDED",
+        "payloadStatus": "VOIDED"
+      },
+      {
+        "name": "payment.reversed",
+        "description": "Payment reversed / chargeback outcome recorded.",
+        "wireStatus": "REVERSED",
+        "canonicalStatus": "CHARGEBACK_REVERSED",
+        "payloadStatus": "REVERSED"
+      }
+    ],
+    "retry": {
+      "maxAttempts": 5,
+      "backoffSeconds": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "deliverySemantics": "at-least-once",
+      "duplicatePossible": true,
+      "ordering": "not guaranteed",
+      "targetAllowlist": "CORE_INBOUND_BASE_URL host plus explicit webhook allowed hosts; validated at creation and send time."
+    },
+    "acknowledgement": {
+      "status": 200,
+      "expected": "any 2xx response within the timeout",
+      "timeoutMs": 10000,
+      "retryOn": "network error, 429 or 5xx",
+      "body": "{\"status\":\"acknowledged\"}"
+    }
+  },
+  "x-hosted": {
+    "hostedCheckout": {
+      "supported": true,
+      "actionToken": "single-use, transaction-bound, 15-minute TTL (hosted/simulated approval)",
+      "hostedFramePath": "/hosted/widget-frame",
+      "redirectPath": "/hosted/redirect/{transactionId}",
+      "sessionTtlSeconds": 900,
+      "returnUrlFields": [
+        "return_url",
+        "returnUrl",
+        "callback_url"
+      ],
+      "cancelUrlFields": [
+        "cancel_url",
+        "cancelUrl"
+      ]
+    },
+    "redirect": {
+      "supported": true,
+      "initiateEndpointId": "initiate",
+      "sessionTtlSeconds": 900,
+      "urlField": "redirect_url",
+      "returnMethod": "GET",
+      "returnUrlField": "return_url",
+      "cancelUrlField": "cancel_url",
+      "description": "Create a payment then redirect the payer's browser to redirect_url; the return/callback is treated as an untrusted hint and verified by inquiry/webhook."
+    },
+    "embedded": {
+      "supported": true,
+      "mode": "hosted-session",
+      "initiateEndpointId": "initiate",
+      "sessionIdField": "session_id",
+      "widgetUrlField": "widget_url",
+      "sdkScriptUrl": "/sdk/mpgs-session.js",
+      "description": "Provider renderer opens the embedded widget/lightbox/iframe; card data stays inside the provider frame (PCI SAQ-A)."
+    },
+    "qr": {
+      "supported": false,
+      "field": "qr_payload",
+      "format": "EMVCo-style pipe-delimited payload: EMVCO|<provider>|<provider_reference>|<amount>|<currency>",
+      "expiresAtField": "expires_at"
+    },
+    "deepLink": {
+      "supported": false,
+      "field": "deep_link_url",
+      "urlTemplate": "https://sandbox.fake-rails.example/rails/mpgs/hosted/deep-link/{transactionId}"
+    },
+    "pushApproval": {
+      "supported": false,
+      "field": "approval_state",
+      "approvalReferenceField": "push_reference",
+      "callbackEvents": [
+        "payment.paid",
+        "payment.failed",
+        "payment.cancelled"
+      ],
+      "instructions": "Payer taps approve/decline in the wallet app; the emulator simulates this through the hosted/tester portal action endpoint with a single-use action token."
+    },
+    "payCode": {
+      "supported": false,
+      "field": "pay_code",
+      "length": 6,
+      "currency": "LYD",
+      "description": "Short numeric code displayed to the payer and entered in the wallet app/USSD."
+    },
+    "sdk": {
+      "supported": true,
+      "version": "v1",
+      "discoveryPath": "/sdk",
+      "scriptUrl": "/sdk/mpgs-session.js",
+      "sri": "sha384-<base64 digest of the generated script>",
+      "scripts": [
+        {
+          "name": "mpgs-session.js",
+          "contentType": "application/javascript",
+          "sri": "sha384-<base64>"
+        }
+      ],
+      "description": "Browser SDK/script discovery exposed by the emulator; the loader verifies SRI and injects the provider widget into a sandboxed iframe/lightbox."
+    }
+  },
+  "x-reconciliation": {
+    "statement": {
+      "operation": "settlement",
+      "endpointId": "statement",
+      "method": "GET",
+      "path": "/statement",
+      "formats": [
+        "csv",
+        "json",
+        "xlsx"
+      ],
+      "queryParams": [
+        {
+          "name": "from",
+          "type": "string",
+          "format": "date-time",
+          "required": false,
+          "description": "Inclusive window start (default now - 30 days)."
+        },
+        {
+          "name": "to",
+          "type": "string",
+          "format": "date-time",
+          "required": false,
+          "description": "Inclusive window end (default now)."
+        },
+        {
+          "name": "format",
+          "type": "string",
+          "required": false,
+          "enum": [
+            "csv",
+            "json",
+            "xlsx"
+          ],
+          "description": "Response format (default csv)."
+        }
+      ],
+      "csvColumns": [
+        "provider_reference",
+        "our_reference",
+        "amount",
+        "fee",
+        "currency",
+        "status",
+        "settled_at"
+      ],
+      "settledStatuses": [
+        "PAID",
+        "SUCCEEDED",
+        "REFUNDED",
+        "PARTIALLY_REFUNDED"
+      ],
+      "currency": "LYD",
+      "currencyGrouping": "LYD only in v1; currency column preserved per line for mixed-currency statements",
+      "csvFormat": "RFC 4180 quoting/escaping with CSV formula-injection guard; deterministic header order.",
+      "dateFormat": "RFC 3339 / ISO 8601 UTC (settled_at)",
+      "pagination": {
+        "strategy": "complete statement streamed/keyset-paged by settled_at,id",
+        "pageSize": 1000,
+        "truncationMetadata": "returned when a page/export is truncated; complete statement endpoint must not silently cap at 1000 lines",
+        "cursorParam": "cursor",
+        "maxRowLimit": "unbounded for full export; bounded pages for UI"
+      },
+      "artifact": {
+        "stored": true,
+        "checksum": "sha256",
+        "fetchEndpoint": "/statement",
+        "contentType": {
+          "csv": "text/csv",
+          "json": "application/json",
+          "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+      }
+    },
+    "clearing": {
+      "poolScope": "gateway_code+rail_code+currency",
+      "holdTiming": "INITIATE reserves customer funds into a hold; PAID/CAPTURED settles hold and credits merchant clearing pool minus provider fee.",
+      "clearingEntries": [
+        "CAPTURE",
+        "REFUND"
+      ],
+      "clearingEntrySemantics": "CAPTURE credits merchant clearing pending/settled and records provider fee; REFUND creates a REVERSAL entry and reduces cumulative captured amount.",
+      "refundCap": "cumulative refunds <= captured amount",
+      "settlement": "merchant clearing pools mark-included/settle with statement artifact references; stored statement lines are immutable.",
+      "statusMapForStatement": {
+        "PAID": "CAPTURED",
+        "SUCCEEDED": "CAPTURED",
+        "REFUNDED": "REFUNDED",
+        "PARTIALLY_REFUNDED": "PARTIALLY_REFUNDED"
+      },
+      "statementSchedule": "on-demand API and generated artifacts; scheduled fetch/poll metadata exposed to reconciliation workers"
+    }
+  }
+}

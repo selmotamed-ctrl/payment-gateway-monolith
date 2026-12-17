@@ -244,6 +244,29 @@ pub async fn seed_fake_rails(
             "FAKE_RAILS_SEEDER_TOKEN is required to seed the Fake Rails blueprints".to_owned(),
         ));
     }
+    let plane: Option<String> =
+        sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
+            .fetch_optional(pool)
+            .await?;
+    if plane.as_deref() != Some("SANDBOX") {
+        return Err(SeedError::Config(
+            "Fake Rails provider provisioning only runs on the SANDBOX execution plane; \
+             production/non-testing Live must use official production providers and an attested \
+             testing server configures emulated providers through the normal admin integration path"
+                .to_owned(),
+        ));
+    }
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool)
+        .await?;
+    if let Some(sandbox_db_name) = &options.sandbox_db_name {
+        if &database != sandbox_db_name {
+            return Err(SeedError::Config(format!(
+                "refusing to provision Fake Rails providers into database '{database}': it does not match SANDBOX_DB_NAME"
+            )));
+        }
+    }
+
     let allowed_hosts = allowed_hosts_for(&options.public_base_url, &options.allowed_hosts);
     let mut summary = FakeRailsSeedSummary {
         base_url: options.public_base_url.clone(),
@@ -251,43 +274,15 @@ pub async fn seed_fake_rails(
         ..FakeRailsSeedSummary::default()
     };
 
-    // The v38 migration stamps a fresh database LIVE unless the session carries
-    // app.execution_plane=SANDBOX. The deploy sets that on the sandbox owner URL, but an existing
-    // sandbox database may still carry the migration default. Stamp it only when the connected
-    // database name is explicitly the configured SANDBOX_DB_NAME, so this can never flip Live.
-    if options.execution_plane.as_deref() == Some("SANDBOX") {
-        if let Some(sandbox_db_name) = &options.sandbox_db_name {
-            let database: String = sqlx::query_scalar("SELECT current_database()")
-                .fetch_one(pool)
-                .await?;
-            if &database == sandbox_db_name {
-                sqlx::query(
-                    r#"INSERT INTO system_execution_plane
-                         (id, plane, allow_fake_rails, updated_at)
-                       VALUES (1, 'SANDBOX', true, now())
-                       ON CONFLICT (id) DO UPDATE SET
-                         plane = 'SANDBOX',
-                         allow_fake_rails = true,
-                         updated_at = now()"#,
-                )
-                .execute(pool)
-                .await?;
-            }
-        }
-    }
-
-    // Pointing seeded gateways at Fake Rails is a development activity. The LIVE fence refuses it
-    // unless the deployment explicitly opted in.
-    let allow_on_live =
-        !options.node_env_production || options.plane_fence_allow_fake_rails_on_live;
-    if allow_on_live {
-        sqlx::query(
-            "UPDATE system_execution_plane SET allow_fake_rails = true, updated_at = now() \
-             WHERE id = 1 AND plane = 'LIVE'",
-        )
-        .execute(pool)
-        .await?;
-    }
+    // A valid emulated integration exists only in the Sandbox plane and is explicitly classified.
+    sqlx::query(
+        "UPDATE gateways SET provider_source = 'EMULATED_FAKE_RAILS', \
+         provider_environment = 'EMULATOR', provenance = COALESCE(provenance, 'EMULATOR_FIXTURE'), \
+         updated_at = now() \
+         WHERE provider_source = 'EMULATED_FAKE_RAILS'",
+    )
+    .execute(pool)
+    .await?;
 
     summary.environments = update_environments(pool, options, &allowed_hosts).await?;
     summary.widgets = update_widgets(pool, options).await?;
@@ -308,6 +303,7 @@ async fn update_environments(
          FROM gateway_environments e \
          JOIN gateway_versions v ON v.id = e.gateway_version_id \
          JOIN gateways g ON g.id = v.gateway_id \
+         WHERE g.provider_source = 'EMULATED_FAKE_RAILS' \
          ORDER BY e.created_at, e.id",
     )
     .fetch_all(pool)
@@ -356,6 +352,7 @@ async fn update_widgets(pool: &PgPool, options: &FakeRailsSeedOptions) -> Result
          FROM widget_definitions w \
          JOIN rail_routes r ON r.id = w.route_id \
          JOIN gateways g ON g.id = r.gateway_id \
+         WHERE g.provider_source = 'EMULATED_FAKE_RAILS' \
          ORDER BY w.created_at, w.id",
     )
     .fetch_all(pool)
@@ -390,7 +387,7 @@ async fn update_webhook_channels(pool: &PgPool) -> Result<u64, SeedError> {
          FROM confirmation_channels c \
          JOIN gateway_versions v ON v.id = c.gateway_version_id \
          JOIN gateways g ON g.id = v.gateway_id \
-         WHERE c.type = 'WEBHOOK' \
+         WHERE c.type = 'WEBHOOK' AND g.provider_source = 'EMULATED_FAKE_RAILS' \
          ORDER BY c.created_at, c.id",
     )
     .fetch_all(pool)
@@ -457,6 +454,7 @@ async fn update_credential_secrets(
     let versions = sqlx::query(
         "SELECT v.id AS version_id, v.gateway_id, g.code \
          FROM gateway_versions v JOIN gateways g ON g.id = v.gateway_id \
+         WHERE g.provider_source = 'EMULATED_FAKE_RAILS' \
          ORDER BY v.created_at, v.id",
     )
     .fetch_all(pool)

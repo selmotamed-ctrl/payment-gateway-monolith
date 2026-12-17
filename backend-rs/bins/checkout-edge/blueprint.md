@@ -6,7 +6,7 @@ Generated from: `edge.shared`, `edge.checkout`.
 
 ## Shared Core Upstream Client
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -70,8 +70,8 @@ A plane is selected by the caller, not by a redirect:
 
 | Edge | Live marker | Sandbox marker |
 | :--- | :--- | :--- |
-| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*`), explicit `Plane::Sandbox` |
-| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*`, `pg_test_*` external tokens |
+| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*` resolved through the normal route table), explicit `Plane::Sandbox` |
+| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*` (mirror routes resolved through the normal merchant route table), `pg_test_*` external tokens |
 | `checkout-edge` | `pl_*` link keys and `LIVE` inbound | `sbx_*` link keys and `SANDBOX` inbound |
 
 Every Sandbox call adds:
@@ -195,6 +195,10 @@ There is no polling fallback at the edge when an established stream breaks.
 ### 3.9 Coexistence/shadow mode (retained, dormant)
 
 `pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+
+## 3.x Mirror forwarding (2026-12-17)
+
+Both admin-edge and merchant-edge Live Mirror requests are resolved through their normal route tables (path match, params/query/body schemas, mappers, authorities) and then delivered to the Sandbox core with an explicit `Plane::Sandbox`. The earlier raw `/internal/{admin,merchant}/*` passthrough is removed; a mirrored path that does not match a normal route returns 404 and no method bypasses edge validation. Provider classification returned by core (gateway/credential/route/attempt DTOs) is passed through unchanged.
 
 ## 4. Contracts and invariants
 
@@ -322,7 +326,7 @@ Coverage:
 
 ## Checkout Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-08
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -375,7 +379,7 @@ The payer routes call the core directly (no generic forwarder). All of them are 
 
 The guard runs on `initiate`, `confirm`, `resend`, `cancel`, `capture` and `client-event`. The client-event path is special: a widget `postMessage` carries the gateway's own view in `payload` (`{reference, amount, status}`), which the payer never sets and core ignores (the client event re-inquires the gateway). The guard therefore removes the top-level `payload` object before scanning; top-level monetary keys are still refused. The F3 fix also cleared the `fake-rails:cancel` alias, which previously fell through as an invalid enum.
 
-The Sandbox inspector/account routes are the deliberate exception: they operate only on `sbx_` link keys and forward to the Sandbox plane, where a tester may set test-account balances and simulate actions. A non-`sbx_` key is `403`.
+The Sandbox inspector/account routes are the deliberate exception: they operate only on `sbx_` link keys and forward to the Sandbox plane, where a tester may set test-account balances and simulate actions. A non-`sbx_` key is `403`. The pay summary now carries explicit `executionPlane`, `provider` (`providerSource`/`providerEnvironment`), `testMode` and `sandboxInspectorEnabled`; the checkout SPA renders the inspector only when the server grants the capability and the provider is not official. Core inbound verification additionally checks `confirmation_channels.execution_plane` against the core plane and the `:env` segment (`INBOUND_PLANE_MISMATCH`), so a Sandbox channel callback cannot authenticate against Live through the edge.
 
 ### 3.3 Validation and client events
 
@@ -561,3 +565,5 @@ The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/
 
 - A retryable 502-504 `Live` body is capped at `max_response_bytes`; a core node or upstream
   returning an endless chunked body can no longer grow the edge without bound before failover.
+
+- 2026-12-17: Pay-summary provider/plane/test-mode/sandboxInspector capability fields, server-gated inspector, and channel execution-plane enforcement relayed from core (edge route table unchanged in count).

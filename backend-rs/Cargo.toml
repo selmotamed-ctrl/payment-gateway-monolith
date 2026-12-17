@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/pg-config",
+  "crates/pg-provider-policy",
   "crates/pg-types",
   "crates/pg-crypto",
   "crates/pg-http",
@@ -146,6 +147,7 @@ lettre = { version = "0.11.24", default-features = false, features = ["builder",
 
 # Workspace crates
 pg-config = { path = "crates/pg-config" }
+pg-provider-policy = { path = "crates/pg-provider-policy" }
 pg-types = { path = "crates/pg-types" }
 pg-crypto = { path = "crates/pg-crypto" }
 pg-http = { path = "crates/pg-http" }

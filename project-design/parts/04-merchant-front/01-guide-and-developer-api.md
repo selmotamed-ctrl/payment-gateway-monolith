@@ -3,8 +3,8 @@ id: merchant-ui.guide
 title: Merchant Guide and Developer API
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - merchant-front/src/content/guide/merchantOperationsGuide.ts
   - merchant-front/src/content/guide/merchantDeveloperApiGuide.ts
@@ -23,6 +23,7 @@ tests:
   - tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts
   - tests/e2e/merchant/shell.spec.ts
 gaps:
+  - The Merchant Guide and Developer API chapters are canonical static source regenerated into the portal bundle; provider contract references describe the `docs/providers`/`provider-contracts` schema but do not execute every provider endpoint live.
   - "`redirectDomainAllowlist` is enforced at link creation/checkout redirect, not by the guide's client-side examples."
   - The merchant guide ships 10 operations chapters and 5 developer chapters; it is not the admin guide-v2 model.
   - The first-5 checklist is stored in localStorage and auto-detected from list endpoints; completion is a convenience signal.
@@ -69,7 +70,7 @@ Chapters have an id, number, role, English/Arabic title and body, tags and optio
 
 | Id | Role | Title | Core content |
 | :--- | :--- | :--- | :--- |
-| M-01 | `MERCHANT_ADMIN` | Getting Started — KYB Onboarding & Activating Live Payments | Five-step onboarding, masked IBAN re-entry, withdraw/resubmit, revalidation, activation. |
+| M-01 | `MERCHANT_ADMIN` | Getting Started — KYB Onboarding & Activating Live Payments | Five-step onboarding, masked IBAN re-entry, withdraw/resubmit, revalidation, activation; Sandbox Studio practise during review including emulated vs official-sandbox providers. |
 | M-02 | `MERCHANT_ADMIN` | Wallets & Applications — How Your Store Is Organized | Wallet/ledger relationship, application-to-wallet assignment, descriptive vs sensitive edits. |
 | M-03 | `ALL` | Creating Single-Use & Multi-Use Payment Links (`/links`) | Slot lock, max uses, expiry, redirect allowlist, QR, cancellation. |
 | M-04 | `MERCHANT_ADMIN` | Commissions & Fee Bearers (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`) | Customer total, commission, net credit and split examples. |
@@ -84,7 +85,7 @@ Chapters have an id, number, role, English/Arabic title and body, tags and optio
 
 | Id | Title | Core content |
 | :--- | :--- | :--- |
-| D-01 | How the API Works From Zero | Request/response model, server-side amount authority, link lifecycle, idempotency. |
+| D-01 | How the API Works From Zero | Request/response model, server-side amount authority, link lifecycle, idempotency, Sandbox `pg_test_`/`sbx_` usage and runtime-config capability flags. |
 | D-02 | Authentication (`pg_` Bearer Tokens, v1/v2) & IP CIDR Allowlists | Token creation, public id vs secret, scopes, application binding, rotation, revocation, IP allowlists. |
 | D-03 | Money Precision & Redirect Allowlists | Decimal strings, no floating point, redirect allowlist, no trust in browser return. |
 | D-04 | Complete Endpoint Reference (`/api/v1/external/*`) | Links, payments, refunds, events, schemas, OpenAPI, webhooks, reports; errors and status codes. |
@@ -228,3 +229,6 @@ The content test is a Bun test; Playwright needs the live stack.
 - 2026-12-02 — v2 tokens, events/schemas/OpenAPI, webhook delivery attempts, updated M-01/M-03/M-05/M-07/M-10 and D-02/D-04/D-05.
 - 2026-11-04 — Landing redesign and developer content corrections.
 - 2026-11-03 — Initial canonical merchant guide/developer API part.
+
+
+- 2026-12-17: Merchant operations guide (M-01/M-03/M-05/M-07/M-10 etc.) and developer API guide (D-01/D-02/D-04/D-05 etc.) updated for provider identity, Sandbox provider sources, provider point-of-view docs/contracts, runtime-config flags, synthetic/backup notes and webhook environment rules; content tests updated.

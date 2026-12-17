@@ -1,9 +1,13 @@
 //! Startup configuration of the standalone Fake Payment Rails service.
 //!
-//! TS: `lib/env/index.ts`. Three guards are enforced before the listener is created:
-//!  1. production opt-in (`FAKE_RAILS_ALLOW_IN_PRODUCTION`),
-//!  2. the service must be enabled,
-//!  3. the tester credentials, the JWT secret and the seeder token must be strong and distinct.
+//! TS: `lib/env/index.ts`, extended by the standalone-engine redesign:
+//!  1. the service must be enabled (`FAKE_RAILS_ENABLED=true`),
+//!  2. production is allowed without an opt-in flag because Fake Rails is mandatory
+//!     infrastructure for the Sandbox plane; production hardening still requires strong
+//!     tester/JWT/seeder/control credentials and provider authentication,
+//!  3. the tester credentials, the JWT secret, the seeder token and (in production) the
+//!     control token must be strong and distinct,
+//!  4. the execution-plane namespace (`SANDBOX` or `LIVE`) and store mode are validated.
 
 #![forbid(unsafe_code)]
 
@@ -43,7 +47,25 @@ pub struct Config {
     pub port: u16,
     pub log_level: String,
     pub enabled: bool,
+    /// Kept for backward-compatible login payloads / environment parsing. Production no longer
+    /// refuses startup when this is false: Fake Rails is mandatory Sandbox infrastructure.
     pub allow_in_production: bool,
+    /// Typed namespace for mutable Fake Rails state: `SANDBOX` (default) or `LIVE` (attested
+    /// testing-server Live emulator usage).
+    pub execution_plane: String,
+    /// `sqlite` (embedded default) or `postgres` (validated + reported; the embedded build
+    /// fails closed at startup if selected until the PG repository is compiled in).
+    pub store_mode: String,
+    /// PostgreSQL connection URL required when `FAKE_RAILS_STORE=postgres`.
+    pub database_url: Option<String>,
+    /// When true every `/rails/*` and `/providers/*` endpoint requires provider credentials.
+    /// Production enforces `true`; non-production defaults to false so legacy HTTP tests pass.
+    pub require_provider_auth: bool,
+    /// Deterministic provider credential bootstrap for tests/deployments.
+    pub provider_api_key: Option<String>,
+    pub provider_api_secret: Option<String>,
+    /// TTL for persisted provider idempotency records (seconds).
+    pub idempotency_ttl_seconds: i64,
     pub public_base_url: String,
     pub data_dir: String,
     pub db_path: String,
@@ -87,6 +109,9 @@ impl Config {
     }
 
     pub fn from_env(env: &Env) -> Result<Self, ApiError> {
+        let node_env = env
+            .get_non_empty("NODE_ENV")
+            .unwrap_or_else(|| "development".to_owned());
         let data_dir = env
             .get_non_empty("FAKE_RAILS_DATA_DIR")
             .unwrap_or_else(|| "shared/data".to_owned());
@@ -96,10 +121,22 @@ impl Config {
                 .to_string_lossy()
                 .into_owned()
         });
+        let require_provider_auth = env
+            .bool("FAKE_RAILS_REQUIRE_PROVIDER_AUTH", node_env == "production")
+            .map_err(config_error)?;
+        let execution_plane = env
+            .get_non_empty("FAKE_RAILS_EXECUTION_PLANE")
+            .or_else(|| env.get_non_empty("FAKE_RAILS_PLANE_NAMESPACE"))
+            .unwrap_or_else(|| "SANDBOX".to_owned())
+            .trim()
+            .to_ascii_uppercase();
+        let store_mode = env
+            .get_non_empty("FAKE_RAILS_STORE")
+            .unwrap_or_else(|| "sqlite".to_owned())
+            .trim()
+            .to_ascii_lowercase();
         let config = Self {
-            node_env: env
-                .get_non_empty("NODE_ENV")
-                .unwrap_or_else(|| "development".to_owned()),
+            node_env,
             host: env
                 .get_non_empty("HOST")
                 .unwrap_or_else(|| "127.0.0.1".to_owned()),
@@ -112,6 +149,16 @@ impl Config {
             allow_in_production: env
                 .bool("FAKE_RAILS_ALLOW_IN_PRODUCTION", false)
                 .map_err(config_error)?,
+            execution_plane,
+            store_mode,
+            database_url: env.get_non_empty("FAKE_RAILS_DATABASE_URL"),
+            require_provider_auth,
+            provider_api_key: env.get_non_empty("FAKE_RAILS_PROVIDER_API_KEY"),
+            provider_api_secret: env.get_non_empty("FAKE_RAILS_PROVIDER_API_SECRET"),
+            idempotency_ttl_seconds: env
+                .u64("FAKE_RAILS_IDEMPOTENCY_TTL_SECONDS", 86_400)
+                .map_err(config_error)?
+                .clamp(1, 31_536_000) as i64,
             public_base_url: env
                 .get_non_empty("FAKE_RAILS_PUBLIC_BASE_URL")
                 .unwrap_or_else(|| "http://127.0.0.1:8444".to_owned()),
@@ -186,13 +233,86 @@ impl Config {
         Ok(config)
     }
 
-    fn validate(&self) -> Result<(), ApiError> {
-        if self.node_env == "production" && !self.allow_in_production {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if !matches!(self.execution_plane.as_str(), "SANDBOX" | "LIVE") {
             return Err(ApiError::new(
                 500,
-                "FAKE_RAILS_PRODUCTION_GUARD_BLOCKED",
-                "Set FAKE_RAILS_ALLOW_IN_PRODUCTION=\"true\" to run Fake Rails in production mode",
+                "CONFIG_ERROR",
+                "FAKE_RAILS_EXECUTION_PLANE/FAKE_RAILS_PLANE_NAMESPACE must be SANDBOX or LIVE",
             ));
+        }
+        if !matches!(self.store_mode.as_str(), "sqlite" | "postgres") {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "FAKE_RAILS_STORE must be sqlite or postgres",
+            ));
+        }
+        if self.store_mode == "postgres" {
+            let Some(url) = self.database_url.as_deref() else {
+                return Err(ApiError::new(
+                    500,
+                    "CONFIG_ERROR",
+                    "FAKE_RAILS_DATABASE_URL is required when FAKE_RAILS_STORE=postgres",
+                ));
+            };
+            match parse_url(url) {
+                Some(parsed)
+                    if parsed.scheme() == "postgres" || parsed.scheme() == "postgresql" => {}
+                _ => {
+                    return Err(ApiError::new(
+                        500,
+                        "CONFIG_ERROR",
+                        "FAKE_RAILS_DATABASE_URL must be a postgres:// or postgresql:// URL",
+                    ))
+                }
+            }
+        }
+        if self.node_env == "production" && !self.require_provider_auth {
+            return Err(ApiError::new(
+                500,
+                "FAKE_RAILS_INSECURE_PROVIDER_AUTH",
+                "FAKE_RAILS_REQUIRE_PROVIDER_AUTH must be true in production",
+            ));
+        }
+        if self.node_env == "production" && self.control_token.is_none() {
+            return Err(ApiError::new(
+                500,
+                "FAKE_RAILS_WEAK_CREDENTIALS",
+                "FAKE_RAILS_CONTROL_TOKEN is required in production",
+            ));
+        }
+        if self.provider_api_key.is_some() != self.provider_api_secret.is_some() {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "FAKE_RAILS_PROVIDER_API_KEY and FAKE_RAILS_PROVIDER_API_SECRET must be set together",
+            ));
+        }
+        if let Some(key) = &self.provider_api_key {
+            if key.len() < 8 || key.len() > 128 {
+                return Err(ApiError::new(
+                    500,
+                    "FAKE_RAILS_WEAK_CREDENTIALS",
+                    "FAKE_RAILS_PROVIDER_API_KEY must be 8-128 characters",
+                ));
+            }
+        }
+        if let Some(secret) = &self.provider_api_secret {
+            if secret.len() < 16 || secret.len() > 512 {
+                return Err(ApiError::new(
+                    500,
+                    "FAKE_RAILS_WEAK_CREDENTIALS",
+                    "FAKE_RAILS_PROVIDER_API_SECRET must be 16-512 characters",
+                ));
+            }
+            if let Some(reason) = weak_secret_reason(secret) {
+                return Err(ApiError::new(
+                    500,
+                    "FAKE_RAILS_WEAK_CREDENTIALS",
+                    format!("FAKE_RAILS_PROVIDER_API_SECRET {reason}"),
+                ));
+            }
         }
         if !self.enabled {
             return Err(ApiError::new(
@@ -271,6 +391,13 @@ impl Config {
                     "FAKE_RAILS_CONTROL_TOKEN must be 16-512 characters",
                 ));
             }
+            if let Some(reason) = weak_secret_reason(token) {
+                return Err(ApiError::new(
+                    500,
+                    "FAKE_RAILS_WEAK_CREDENTIALS",
+                    format!("FAKE_RAILS_CONTROL_TOKEN {reason}"),
+                ));
+            }
         }
         if parse_url(&self.public_base_url).is_none() {
             return Err(ApiError::new(
@@ -331,6 +458,13 @@ impl Config {
             log_level: "info".to_owned(),
             enabled: true,
             allow_in_production: false,
+            execution_plane: "SANDBOX".to_owned(),
+            store_mode: "sqlite".to_owned(),
+            database_url: None,
+            require_provider_auth: false,
+            provider_api_key: None,
+            provider_api_secret: None,
+            idempotency_ttl_seconds: 86_400,
             public_base_url: "http://127.0.0.1:8444".to_owned(),
             data_dir: "/tmp/fake-rails-rs-test".to_owned(),
             db_path: db_path.into().to_string_lossy().into_owned(),
@@ -432,12 +566,111 @@ mod tests {
     }
 
     #[test]
-    fn production_guard_blocks_without_opt_in() {
+    fn production_is_mandatory_sandbox_infrastructure_not_an_opt_in_flag() {
         let mut config = Config::test_config("/tmp/x.sqlite");
         config.node_env = "production".to_owned();
-        let error = config.validate().expect_err("must block");
-        assert_eq!(error.code, "FAKE_RAILS_PRODUCTION_GUARD_BLOCKED");
-        config.allow_in_production = true;
+        // Production now requires control token and provider auth, not allow_in_production.
+        let error = config.validate().expect_err("must require hardening");
+        assert_eq!(error.code, "FAKE_RAILS_INSECURE_PROVIDER_AUTH");
+        config.require_provider_auth = true;
+        let error = config.validate().expect_err("must require control token");
+        assert_eq!(error.code, "FAKE_RAILS_WEAK_CREDENTIALS");
+        config.control_token = Some("control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd".to_owned());
+        // allow_in_production=false does not block production.
+        assert!(config.validate().is_ok());
+        // Weak credentials are still refused in production.
+        config.admin_password = "password".to_owned();
+        assert_eq!(
+            config.validate().expect_err("weak").code,
+            "FAKE_RAILS_WEAK_CREDENTIALS"
+        );
+    }
+
+    #[test]
+    fn env_parses_production_plane_store_provider_auth_and_bootstrap() {
+        let base = || {
+            Env::default()
+                .with_value("FAKE_RAILS_ENABLED", "true")
+                .with_value("FAKE_RAILS_ADMIN_USER", "tester_admin")
+                .with_value("FAKE_RAILS_ADMIN_PASSWORD", "Strong-Tester-Pass-2026!")
+                .with_value(
+                    "FAKE_RAILS_JWT_SECRET",
+                    "jwt-Rk7Qm2Xv9Lp4Zn8Bc3Wd6Th1Yg5Js0Af",
+                )
+                .with_value(
+                    "FAKE_RAILS_SEEDER_TOKEN",
+                    "seed-Hv3Tn8Yq1Dz6Mk4Pw9Xc2Lb7Rg5Fj0Ua",
+                )
+        };
+        let env = base()
+            .with_value("NODE_ENV", "production")
+            .with_value("FAKE_RAILS_ALLOW_IN_PRODUCTION", "false")
+            .with_value(
+                "FAKE_RAILS_CONTROL_TOKEN",
+                "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd",
+            )
+            .with_value("FAKE_RAILS_EXECUTION_PLANE", "live")
+            .with_value("FAKE_RAILS_STORE", "sqlite")
+            .with_value("FAKE_RAILS_PROVIDER_API_KEY", "frk_env_test")
+            .with_value("FAKE_RAILS_PROVIDER_API_SECRET", "Pq7Lm4Tz8Rv3Nx6Kd2Ws");
+        let config = Config::from_env(&env).expect("production config without allow flag");
+        assert_eq!(config.node_env, "production");
+        assert!(!config.allow_in_production);
+        assert_eq!(config.execution_plane, "LIVE");
+        assert_eq!(config.store_mode, "sqlite");
+        assert!(
+            config.require_provider_auth,
+            "production defaults provider auth to required"
+        );
+        assert_eq!(config.provider_api_key.as_deref(), Some("frk_env_test"));
+        // Production refuses a false provider auth setting and a missing control token.
+        let missing_control = base()
+            .with_value("NODE_ENV", "production")
+            .with_value("FAKE_RAILS_EXECUTION_PLANE", "SANDBOX");
+        assert_eq!(
+            Config::from_env(&missing_control)
+                .expect_err("control token")
+                .code,
+            "FAKE_RAILS_WEAK_CREDENTIALS"
+        );
+        let insecure = base()
+            .with_value("NODE_ENV", "production")
+            .with_value(
+                "FAKE_RAILS_CONTROL_TOKEN",
+                "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd",
+            )
+            .with_value("FAKE_RAILS_REQUIRE_PROVIDER_AUTH", "false");
+        assert_eq!(
+            Config::from_env(&insecure).expect_err("provider auth").code,
+            "FAKE_RAILS_INSECURE_PROVIDER_AUTH"
+        );
+        // Development defaults to legacy-compatible false unless explicitly enabled.
+        let dev = base().with_value("NODE_ENV", "development");
+        let config = Config::from_env(&dev).expect("dev config");
+        assert!(!config.require_provider_auth);
+        assert_eq!(config.execution_plane, "SANDBOX");
+    }
+
+    #[test]
+    fn execution_plane_store_and_provider_bootstrap_are_validated() {
+        let mut config = Config::test_config("/tmp/x.sqlite");
+        config.execution_plane = "LIVE".to_owned();
+        assert!(config.validate().is_ok());
+        config.execution_plane = "MARS".to_owned();
+        assert_eq!(config.validate().expect_err("plane").code, "CONFIG_ERROR");
+        config.execution_plane = "SANDBOX".to_owned();
+        config.store_mode = "postgres".to_owned();
+        assert_eq!(config.validate().expect_err("url").code, "CONFIG_ERROR");
+        config.database_url = Some("mysql://localhost/fake".to_owned());
+        assert_eq!(config.validate().expect_err("scheme").code, "CONFIG_ERROR");
+        config.database_url = Some("postgresql://localhost/fake".to_owned());
+        assert!(config.validate().is_ok());
+        config.store_mode = "oracle".to_owned();
+        assert_eq!(config.validate().expect_err("store").code, "CONFIG_ERROR");
+        config.store_mode = "sqlite".to_owned();
+        config.provider_api_key = Some("frk_test_1234".to_owned());
+        assert_eq!(config.validate().expect_err("pair").code, "CONFIG_ERROR");
+        config.provider_api_secret = Some("provider-secret-M9x2Qp7Lm4Tz8Rv3".to_owned());
         assert!(config.validate().is_ok());
     }
 

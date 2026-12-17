@@ -9,6 +9,10 @@ version = 1
 name = "pg-local-cutover"
 environment = "development"
 mode = "update"
+# Testing-server designation (non-production only). Enables the deploy-signed
+# Ed25519 testing-server attestation on the core services.
+testing_server = true
+allow_official_sandbox_on_live = false
 
 [[hosts]]
 name = "local"
@@ -31,7 +35,6 @@ vault_v2_write_enabled = false
 vault_v2_bound_aad_enabled = false
 storage_shard_count = 16
 kyb_scanner_mode = "eicar"
-is_test_server = true
 
 [services.edges]
 enabled = true
@@ -57,7 +60,8 @@ lan_port = 0
 [services.fake_rails]
 enabled = true
 impl = "rs"
-allow_in_production = true
+# allow_in_production is deprecated and ignored; Fake Rails is mandatory and
+# production hardening is validated instead.
 public_base_url = "http://127.0.0.1:4104"
 admin_user = "tester_admin"
 admin_password = "secret:FAKE_RAILS_ADMIN_PASSWORD"
@@ -99,6 +103,11 @@ lan_allowlist = ["127.0.0.1/32", "::1/128"]
 [sandbox]
 enabled = true
 db_name = "payment_gateway_monolith_sandbox"
+
+[state_backup]
+# The local/cutover dev example is not a control-host production deploy; durable
+# state backup remains mandatory in production deployments.
+enabled = false
 
 [seed]
 profile = "compact"

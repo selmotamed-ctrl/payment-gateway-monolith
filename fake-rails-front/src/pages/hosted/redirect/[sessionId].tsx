@@ -1,12 +1,17 @@
 import { dc } from "@/utils/dc";
 import { onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import {PgAlert, PgDivider} from "@pg/ui";
+import {
+  PgAlert,
+  PgDivider,
+  PgMonoRef,
+  PgStatusBadge,
+  TableRowActions,
+  useLocale,
+} from "@pg/ui";
 import HostedLayout from "@/layouts/hosted";
-import {TableRowActions} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
-import {MonoRef} from "@pg/ui";
 import { api, HOSTED_ACTION_HEADER } from "@/utils/api";
+import { describeError } from "@/utils/errors";
 import { isSafeRedirectUrl } from "@/utils/security";
 
 interface HostedSession {
@@ -28,6 +33,7 @@ interface HostedSession {
 
 const HostedRedirectPage = dc(() => {
   const route = useRoute();
+  const { t } = useLocale();
   const session = ref<HostedSession | null>(null);
   const error = ref("");
   const busy = ref(false);
@@ -36,12 +42,13 @@ const HostedRedirectPage = dc(() => {
     try {
       session.value = await api<HostedSession>(`/portal-api/hosted/session/${encodeURIComponent(String(route.params.sessionId))}`);
     } catch (caught) {
-      error.value = caught instanceof Error ? caught.message : "Session not found";
+      error.value = describeError(caught, t) || t("Session not found");
     }
   };
 
   const act = async (action: string) => {
     busy.value = true;
+    error.value = "";
     try {
       const result = await api<{ redirect_url: string }>(
         `/portal-api/hosted/session/${encodeURIComponent(String(route.params.sessionId))}/action`,
@@ -54,10 +61,12 @@ const HostedRedirectPage = dc(() => {
       if (result.redirect_url && isSafeRedirectUrl(result.redirect_url)) {
         window.location.assign(result.redirect_url);
       } else if (result.redirect_url) {
-        error.value = "Refusing to follow an unsafe redirect URL";
+        error.value = t("Refusing to follow an unsafe redirect URL");
       } else {
         await load();
       }
+    } catch (caught) {
+      error.value = describeError(caught, t);
     } finally {
       busy.value = false;
     }
@@ -66,40 +75,42 @@ const HostedRedirectPage = dc(() => {
   onMounted(load);
 
   return () => (
-    <HostedLayout title={session.value?.rail?.name ?? "Secure checkout"}>
+    <HostedLayout title={session.value?.rail?.name ?? t("Secure checkout")}>
       {error.value ? <PgAlert tone="danger">{error.value}</PgAlert> : null}
       {session.value ? (
         <div>
           <div class="d-flex justify-space-between align-center mb-1">
-            <span>Merchant reference</span>
-            <MonoRef value={session.value.transaction.our_reference} />
+            <span>{t("Merchant reference")}</span>
+            <PgMonoRef value={session.value.transaction.our_reference} />
           </div>
           <div class="d-flex justify-space-between mb-1">
-            <span>Amount</span>
-            <strong class="pg-money pg-tabular">{session.value.transaction.normalized_amount_lyd} {session.value.transaction.currency}</strong>
+            <span>{t("Amount")}</span>
+            <strong class="pg-money pg-tabular">
+              {session.value.transaction.normalized_amount_lyd} {session.value.transaction.currency}
+            </strong>
           </div>
           <div class="d-flex justify-space-between align-center mb-3">
-            <span>Status</span>
-            <StatusBadge status={session.value.transaction.status} />
+            <span>{t("Status")}</span>
+            <PgStatusBadge status={session.value.transaction.status} />
           </div>
           <PgDivider class="mb-3" />
           <div class="text-caption text-medium-emphasis mb-2">
-            Tester controls (this page emulates the upstream gateway checkout)
+            {t("Tester controls (this page emulates the upstream gateway checkout)")}
           </div>
           <div class="d-flex justify-end">
             <TableRowActions
               primaryAction={{
-                label: "Approve & redirect",
+                label: t("Approve and redirect"),
                 icon: "mdi-check",
                 loading: busy.value,
                 onClick: () => act("APPROVE"),
               }}
               items={[
-                { key: "tampered", label: "Approve with tampered return URL", icon: "mdi-link-variant", disabled: busy.value, onClick: () => act("APPROVE_TAMPERED") },
-                { key: "drop", label: "Browser return only — drop webhook", icon: "mdi-web-off", disabled: busy.value, onClick: () => act("DROP_WEBHOOK") },
-                { key: "abandon", label: "Close tab / abandon — webhook in 30s", icon: "mdi-timer-sand", disabled: busy.value, onClick: () => act("ABANDON") },
-                { key: "decline", label: "Decline (insufficient funds)", icon: "mdi-credit-card-off-outline", danger: true, disabled: busy.value, dividerBefore: true, onClick: () => act("DECLINE") },
-                { key: "cancel", label: "Customer cancel", icon: "mdi-close", disabled: busy.value, onClick: () => act("CANCEL") },
+                { key: "tampered", label: t("Approve with tampered return URL"), icon: "mdi-link-variant", disabled: busy.value, onClick: () => act("APPROVE_TAMPERED") },
+                { key: "drop", label: t("Browser return only — drop webhook"), icon: "mdi-web-off", disabled: busy.value, onClick: () => act("DROP_WEBHOOK") },
+                { key: "abandon", label: t("Close tab or abandon — webhook in 30s"), icon: "mdi-timer-sand", disabled: busy.value, onClick: () => act("ABANDON") },
+                { key: "decline", label: t("Decline (insufficient funds)"), icon: "mdi-credit-card-off-outline", danger: true, disabled: busy.value, dividerBefore: true, onClick: () => act("DECLINE") },
+                { key: "cancel", label: t("Customer cancel"), icon: "mdi-close", disabled: busy.value, onClick: () => act("CANCEL") },
               ]}
             />
           </div>

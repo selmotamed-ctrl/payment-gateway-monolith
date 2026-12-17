@@ -3,8 +3,8 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-12-14
-verified_against: live-checkout-benchmark-2026-12-06
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - scripts/run-benchmarks.sh
   - backend-rs/BENCHMARKS.md
@@ -26,6 +26,7 @@ tests:
   - backend-rs/bins/core-rs/tests
   - backend-rs/bins/backup-daemon-rs/tests
 gaps:
+  - Benchmark evidence predates the 2026-12-17 provider identity/plane policy changes (mandatory Sandbox/Fake Rails, provider-aware flow); no post-change performance run or Fake Rails concurrency/multi-instance soak is recorded.
   - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
   - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
   - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.

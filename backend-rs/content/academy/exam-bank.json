@@ -1,6 +1,6 @@
 {
   "contentVersion": "1.0.0",
-  "contentHash": "03fb90dbe908ca044e57dd5943acd51e5f215e591c08a12b99274166c51e6b8f",
+  "contentHash": "f6b7135e177628d8985557be7e39095ee8fea8c40a9180f1ac45bb603c234ef6",
   "blueprints": [
     {
       "id": "exam-foundation",
@@ -620,11 +620,11 @@
       "refs": [
         "b01-08"
       ],
-      "stem": "A sandbox webhook reaches the live address. What happens?",
+      "stem": "A Sandbox webhook reaches the Live address. What happens?",
       "options": [
         {
           "id": "o1",
-          "text": "It is rejected and cannot change a live payment.",
+          "text": "It is rejected because the channel is bound to the wrong execution plane and provider environment.",
           "correct": true
         },
         {
@@ -638,7 +638,7 @@
           "correct": false
         }
       ],
-      "why": "Sandbox and Live are separate execution planes; the wrong environment is refused."
+      "why": "Sandbox and Live are separate execution planes; each confirmation channel is bound to its gateway, plane and provider environment, so a wrong-plane message cannot change a live payment."
     },
     {
       "id": "q-m1-010",
@@ -1440,7 +1440,7 @@
           "correct": false
         }
       ],
-      "why": "Pending merchants may use sandbox only."
+      "why": "Pending merchants may use the Sandbox plane only (with emulated Fake Rails or an official sandbox provider), not Live."
     },
     {
       "id": "q-m4-002",
@@ -7082,25 +7082,25 @@
       "refs": [
         "b12-06"
       ],
-      "stem": "Fake Rails in production requires",
+      "stem": "In production, Fake Rails is",
       "options": [
         {
           "id": "o1",
-          "text": "explicit switches; production must leave them off.",
+          "text": "mandatory infrastructure isolated to the Sandbox plane; production Live never points at it.",
           "correct": true
         },
         {
           "id": "o2",
-          "text": "nothing.",
+          "text": "forbidden from running, leaving production Sandbox without an emulator.",
           "correct": false
         },
         {
           "id": "o3",
-          "text": "a phone call.",
+          "text": "allowed on the Live plane without any attestation.",
           "correct": false
         }
       ],
-      "why": "It is protected by guards."
+      "why": "Fake Rails runs in every deployment including production but only answers the Sandbox plane. Production Live accepts only official production providers; an attested testing server is non-production only."
     },
     {
       "id": "q-m10-110",
@@ -7714,7 +7714,7 @@
       "options": [
         {
           "id": "o1",
-          "text": "Rejects both and copies only the allowed reference tables.",
+          "text": "Rejects both and merges only the allowed reference tables by primary key, without truncating.",
           "correct": true
         },
         {
@@ -7728,7 +7728,7 @@
           "correct": false
         }
       ],
-      "why": "The forbidden list is absolute: PII, credentials, tokens, merchants, wallets, ledger and audit tables never cross from Live to Sandbox."
+      "why": "The forbidden list is absolute: PII, credentials, tokens, merchants, wallets, ledger and audit tables never cross from Live to Sandbox. Allowed tables are upserted, never truncated."
     },
     {
       "id": "q-m11-111",
@@ -7747,7 +7747,7 @@
       "options": [
         {
           "id": "o1",
-          "text": "A reviewed plan plus `--execute` with the Live and Sandbox database URLs; the run is audited.",
+          "text": "A reviewed plan plus `--execute` with distinct LIVE and SANDBOX database URLs; rows merge by primary key without truncation and the run is audited.",
           "correct": true
         },
         {
@@ -7757,11 +7757,11 @@
         },
         {
           "id": "o3",
-          "text": "A full copy of the Live database.",
+          "text": "A full copy of the Live database including credentials and provider configuration.",
           "correct": false
         }
       ],
-      "why": "Dry run is the default, `--execute` writes the plan, and every executed run writes a `sandbox_sync_audits` row."
+      "why": "Dry run is the default, `--execute` checks both plane tags, merges with `ON CONFLICT DO UPDATE` in one transaction, bumps the revision and writes a `sandbox_sync_audits` row."
     },
     {
       "id": "q-m11-112",

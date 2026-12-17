@@ -3,8 +3,8 @@ id: deploy.firewall
 title: Firewall Policy and Application
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-deploy-plan/src/firewall.rs
   - backend-rs/bins/pgctl/src/commands_firewall.rs
@@ -26,7 +26,7 @@ gaps:
   - "`firewall apply` needs an enrolled host key and sudo; the 60 s auto-revert protects against lock-out but there is no CI test against a real nftables host."
   - "The ruleset is replaced wholesale; a foreign table or rule outside `table inet pgctl` is left untouched rather than reconciled."
   - "The Redis storage plan still emits a best-effort `ufw allow` beside the nftables rule (legacy); the two layers are not reconciled."
-  - "LAN allowlists are trusted as written; an over-broad `lan_allowlist` widens SSH, admin and Fake Rails at once."
+  - "LAN allowlists are trusted as written; an over-broad `lan_allowlist` widens SSH and admin. Fake Rails tester-portal access is now scoped to configured `services.fake_rails.allowed_cidrs` (not silently the LAN allowlist); production validation restricts those CIDRs to narrow ranges."
 ---
 
 # Firewall Policy and Application
@@ -44,7 +44,7 @@ The old deploy-wide UFW path (`deploy/lib/firewallConfigurator.ts`, `ufw --force
 Every host gets a default-deny inbound policy. Only role-specific ports are opened, and private services are restricted to the private addresses that need them:
 
 - database only from core, backup and peers;
-- core only from the three edge tiers (and from the Sandbox host when it is separate);
+- core only from the three edge tiers (both Live and mandatory Sandbox core listeners, including a dedicated Sandbox host that carries no `core` role);
 - admin only from the LAN allowlist, with its backend reachable only from local Nginx;
 - merchant/checkout public ports open, backends loopback-only;
 - Redis and audit/log only from core and backup;
@@ -95,11 +95,11 @@ The merge is per host, so one public role can widen a shared port for every role
 
 | Role | Opened ports | Sources |
 | :--- | :--- | :--- |
-| `core` | core port, Sandbox port when `[sandbox].enabled` | every admin/merchant/checkout private address |
+| `core` | core port (planned `pg-core-back`), Sandbox core port (planned `pg-core-sandbox`, always mandatory) | every admin/merchant/checkout private address; a separate Sandbox host gets its own rule |
 | `admin` | backend port; Nginx LAN port | backend: loopback only; Nginx: `lan_allowlist` |
 | `merchant` | backend port; public 80 and HTTPS port when `public_host` is set | backend: loopback; public: any (warning) |
 | `checkout` | backend port; public 80 and HTTPS port when `public_host` is set | backend: loopback; public: any (warning) |
-| `fake-rails` | backend port; tester portal port | backend: loopback; portal: `lan_allowlist` |
+| `fake-rails` | backend port; tester portal port; internal `/control` port (if remote cores) | backend: loopback; portal: configured `services.fake_rails.allowed_cidrs`; `/control`: remote core-plane hosts only |
 | `db`, `pg-primary`, `pg-replica` | PostgreSQL port | core, backup, other replicas and loopback |
 | `pgbouncer` | PgBouncer port | core |
 | `redis` | Redis port | core and backup |
@@ -127,7 +127,7 @@ Hosts with no role still get the base ruleset and the SSH rule; `plan_firewall` 
 
 The firewall is the outer ring only:
 
-- Nginx adds its own `allow`/`deny` for the admin LAN vhost and the Fake Rails tester portal from the same `lan_allowlist`/`allowed_cidrs`;
+- Nginx adds its own `allow`/`deny` for the admin LAN vhost and the Fake Rails tester portal from configured `lan_allowlist`/`allowed_cidrs`; the planner opens the internal-TLS `/control/` port only to remote core-plane hosts (including a dedicated Sandbox host);
 - mTLS and the core's authority checks are independent inner controls;
 - the backend ports (4101/4102/4103, core 4000, Fake Rails 4104) bind the private address or loopback and are never publicly reachable through the firewall, even when Nginx fronts them.
 
@@ -157,14 +157,14 @@ The firewall is the outer ring only:
 
 | Key | Meaning |
 | :--- | :--- |
-| `[network].lan_allowlist` | SSH, admin Nginx and Fake Rails portal sources. |
+| `[network].lan_allowlist` | SSH and admin Nginx sources (Fake Rails tester portal uses its own `allowed_cidrs`). |
 | `[[hosts]].private_ip` / `ssh_port` | Sources and the SSH rule. |
 | `services.core.port` / `sandbox_port` | Core listeners. |
 | `services.edges.*.port` / `.nginx_port` / `.public_host` | Edge backends and public vhosts. |
 | `services.fake_rails.port` / `nginx_port` | Fake Rails listeners. |
 | `database.port` / `pgbouncer_port` | PostgreSQL and pooler. |
 | `redis.port`, `services.backup.port`, `services.object_storage.port` | Storage/daemon listeners. |
-| `[sandbox].enabled` | Adds the Sandbox core rule. |
+| `[sandbox].enabled` | Mandatory true; Sandbox core rule is always emitted. |
 
 ### Generated artifacts
 
@@ -253,3 +253,5 @@ Covered: base ruleset on every host, SSH allowlist restriction and the empty-all
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust nftables engine (`pgctl firewall`); UFW and the OS-aware installer are retired.
 - 2026-12-03: an admin portal with `services.edges.admin.expose_public` opens `nginx_port` (and 80 for the redirect/ACME listener) to any source and reports a warning; otherwise it stays restricted to the LAN allowlist.
+
+- 2026-12-17 — Firewall planner handles mandatory Sandbox core (including a separate host without the core role), scopes the Fake Rails tester portal to configured Fake Rails CIDRs and `/control` to remote core-plane hosts.

@@ -684,6 +684,83 @@ fn fast_upload_host(
     Ok(probe)
 }
 
+fn is_loopback_http_url(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or(rest);
+    let host = if let Some(after) = host.strip_prefix('[') {
+        after.split(']').next().unwrap_or(after)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    host == "localhost" || host == "::1" || host == "127.0.0.1" || host.starts_with("127.")
+}
+
+/// Remote Fake Rails host (different from the primary core host) when one exists.
+fn remote_fake_rails_host<'a>(
+    config: &'a PgctlConfig,
+    core_host: &str,
+) -> Option<&'a pg_deploy_config::Host> {
+    config
+        .hosts
+        .iter()
+        .find(|host| host.has_role(Role::FakeRails) && host.name != core_host)
+        .or_else(|| {
+            if config
+                .hosts
+                .iter()
+                .any(|host| host.has_role(Role::FakeRails))
+            {
+                None
+            } else {
+                config
+                    .first_core_host()
+                    .filter(|host| host.name != core_host)
+            }
+        })
+}
+
+/// Base URL stored in the Sandbox provider configuration (reachable through the Fake Rails
+/// provider vhost). A remote Fake Rails host with a loopback/default URL uses its peer vhost.
+fn fake_rails_provider_base(config: &PgctlConfig, core_host: &str) -> String {
+    let fake_rails = &config.services.fake_rails;
+    let configured = fake_rails.public_base_url.trim().trim_end_matches('/');
+    let remote = remote_fake_rails_host(config, core_host);
+    if let Some(host) = remote {
+        if !configured.is_empty() && !is_loopback_http_url(configured) {
+            return configured.to_owned();
+        }
+        let scheme = if fake_rails.ssl { "https" } else { "http" };
+        return format!(
+            "{scheme}://{}:{}",
+            host.peer_address(),
+            fake_rails.nginx_port
+        );
+    }
+    if !configured.is_empty() {
+        configured.to_owned()
+    } else {
+        format!("http://127.0.0.1:{}", fake_rails.nginx_port)
+    }
+}
+
+/// Base URL the pre-nginx synthetic seeder talks to: on a co-located host the Fake Rails
+/// backend loopback listener is already up after service install; a remote Fake Rails host is
+/// reached through its provider vhost.
+fn fake_rails_effective_base(config: &PgctlConfig, core_host: &str) -> String {
+    let fake_rails = &config.services.fake_rails;
+    if remote_fake_rails_host(config, core_host).is_some() {
+        fake_rails_provider_base(config, core_host)
+    } else {
+        format!("http://127.0.0.1:{}", fake_rails.port)
+    }
+}
+
 fn service_matches_only(only: &[String], svc_name: &str) -> bool {
     if only.is_empty() {
         return true;
@@ -851,6 +928,15 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
         );
     }
 
+    // Testing-server attestation (P4-T02): production is refused by validation above; a
+    // non-production testing server gets a deploy-signed Ed25519 token bound to deployment
+    // name/environment/config fingerprint/expiry. The signing key is persisted in the control
+    // host state and never rendered as plaintext config.env.
+    let attestation_now = i64::try_from(crate::util::now_unix()).unwrap_or(i64::MAX);
+    if let Err(err) = crate::attestation::prepare_loaded(&mut loaded, attestation_now) {
+        return Report::failure(format!("testing-server attestation: {err}"));
+    }
+
     if let Err(err) = loaded.persist_generated_secrets() {
         return Report::failure(format!("persist auto-generated secrets: {err}"));
     }
@@ -863,10 +949,17 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
     } else {
         loaded.source_path.clone()
     };
-    let effective_secrets_path = args.secrets.clone().or_else(|| {
+    // `materialize_state` writes the merged map (explicit secrets, compiled `.env` secrets and
+    // derived attestation material) to the state `secrets.env`; credential resolution must see
+    // those derived values even when the operator passed `--secrets`.
+    let effective_secrets_path = {
         let state_secrets = loaded.state_root.join("secrets.env");
-        state_secrets.is_file().then_some(state_secrets)
-    });
+        if state_secrets.is_file() {
+            Some(state_secrets)
+        } else {
+            args.secrets.clone()
+        }
+    };
     let cp_path = loaded.state_root.join("checkpoints.json");
     let effective_resume = args.resume && !args.no_resume && !args.fresh && !args.force_fresh;
     let mut cp = if effective_resume {
@@ -2836,10 +2929,18 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             // profile, ...) is rendered fresh here: never source stale `/etc/pg/*/config.env`
             // from disk because systemd `%d/` placeholders would leak into CLI tools.
             let service_env = |prefix: &str| -> Vec<(String, String)> {
-                plan_data
+                // Prefer the instance planned on the primary core host (multi-node Live core);
+                // for the single Sandbox service a dedicated Sandbox host is still the source of
+                // its plane environment when migrations/seeds are launched from the Live host.
+                let mut matching = plan_data
                     .services
                     .iter()
-                    .find(|svc| svc.name.starts_with(prefix) && svc.host == core_host.name)
+                    .filter(|svc| svc.name.starts_with(prefix));
+                let selected = matching
+                    .clone()
+                    .find(|svc| svc.host == core_host.name)
+                    .or_else(|| matching.next());
+                selected
                     .map(|svc| {
                         pg_deploy_plan::service_env::render_service_env_map(
                             &loaded.config,
@@ -2909,86 +3010,73 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     core_host.name
                 ));
             }
-            if loaded.config.sandbox.enabled {
-                let sandbox_env = match crate::db_urls::migration_env(
-                    &loaded.config,
-                    &core_host.name,
-                    true,
-                    &secret_map,
-                ) {
-                    Ok(env) => {
-                        let mut all = service_env("pg-core-sandbox");
-                        all.extend(env);
-                        all
-                    }
-                    Err(err) => {
-                        return Report::failure(format!("sandbox migration environment: {err}"))
-                    }
-                };
-                let sandbox_commands = if args.fast && !args.with_seed {
-                    format!("{bin} migrate deploy\n")
-                } else {
-                    format!("{bin} migrate deploy\n{bin} seed base\n")
-                };
-                let out = match run_remote(
-                    &mut runner,
-                    &sandbox_env,
-                    &sandbox_commands,
-                    Duration::from_secs(900),
-                ) {
-                    Ok(out) => out,
-                    Err(err) => return Report::failure(format!("sandbox migrate: {err}")),
-                };
-                if !out.success() {
-                    let _ = runner.close();
-                    return Report::failure(format!(
-                        "sandbox migrate/seed failed on {}: {}",
-                        core_host.name,
-                        String::from_utf8_lossy(&out.stderr)
-                    ));
+            let secret = |reference: Option<&String>| -> Option<String> {
+                reference.and_then(|value| crate::db_urls::SecretLookup::value(&secret_map, value))
+            };
+            // The Sandbox plane is mandatory in every environment: its separate database is
+            // always migrated and base-seeded on the primary core host, and the emulated Sandbox
+            // provider integrations are provisioned into that database (Sandbox only) from the
+            // Fake Rails public base URL.
+            let mut sandbox_env = match crate::db_urls::migration_env(
+                &loaded.config,
+                &core_host.name,
+                true,
+                &secret_map,
+            ) {
+                Ok(env) => {
+                    let mut all = service_env("pg-core-sandbox");
+                    all.extend(env);
+                    all
                 }
+                Err(err) => {
+                    return Report::failure(format!("sandbox migration environment: {err}"))
+                }
+            };
+            if let Some(kms) = secret(loaded.config.services.core.kms_master_key.as_ref()) {
+                sandbox_env.push(("KMS_MASTER_KEY".to_owned(), kms));
+            }
+            let fr = &loaded.config.services.fake_rails;
+            let fr_base = fake_rails_provider_base(&loaded.config, &core_host.name);
+            sandbox_env.push(("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), fr_base));
+            if !fr.allowed_hosts.is_empty() {
+                sandbox_env.push((
+                    "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
+                    fr.allowed_hosts.join(","),
+                ));
+            }
+            if let Some(token) = secret(fr.seeder_token.as_ref()) {
+                sandbox_env.push(("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token));
+            }
+            let sandbox_commands = if args.fast && !args.with_seed {
+                format!("{bin} migrate deploy\n")
+            } else if loaded.config.seed.fake_rails_blueprints {
+                format!("{bin} migrate deploy\n{bin} seed base\n{bin} seed sandbox-providers\n")
+            } else {
+                format!("{bin} migrate deploy\n{bin} seed base\n")
+            };
+            let out = match run_remote(
+                &mut runner,
+                &sandbox_env,
+                &sandbox_commands,
+                Duration::from_secs(900),
+            ) {
+                Ok(out) => out,
+                Err(err) => return Report::failure(format!("sandbox migrate: {err}")),
+            };
+            if !out.success() {
+                let _ = runner.close();
+                return Report::failure(format!(
+                    "sandbox migrate/seed failed on {}: {}",
+                    core_host.name,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
             }
 
             // Stage 13 (co-located idempotent data bootstrapping on the primary core host).
             // Each command is reported on failure; the required ones stop the deploy.
-            let secret = |reference: Option<&String>| -> Option<String> {
-                reference.and_then(|value| crate::db_urls::SecretLookup::value(&secret_map, value))
-            };
             let mut seed_env = live_env.clone();
             if let Some(kms) = secret(loaded.config.services.core.kms_master_key.as_ref()) {
                 seed_env.push(("KMS_MASTER_KEY".to_owned(), kms));
-            }
-            if loaded.config.services.fake_rails.enabled {
-                let fr = &loaded.config.services.fake_rails;
-                if !fr.public_base_url.trim().is_empty() {
-                    seed_env.push((
-                        "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
-                        fr.public_base_url.clone(),
-                    ));
-                }
-                if !fr.allowed_hosts.is_empty() {
-                    seed_env.push((
-                        "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
-                        fr.allowed_hosts.join(","),
-                    ));
-                }
-                if fr.allow_in_production {
-                    seed_env.push((
-                        "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
-                        "true".to_owned(),
-                    ));
-                }
-                if loaded.config.services.core.is_test_server
-                    && loaded.config.deployment.environment != Environment::Production
-                {
-                    seed_env.push((
-                        "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE".to_owned(),
-                        "true".to_owned(),
-                    ));
-                }
-                if let Some(token) = secret(fr.seeder_token.as_ref()) {
-                    seed_env.push(("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token));
-                }
             }
             let mut bootstrap: Vec<(&str, String, bool)> = Vec::new();
             if (storage_mode_str == "fresh" || loaded.config.seed.run_base)
@@ -3054,12 +3142,6 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     }
                 }
             }
-            if loaded.config.services.fake_rails.enabled
-                && loaded.config.seed.fake_rails_blueprints
-                && (!args.fast || args.with_seed)
-            {
-                bootstrap.push(("seed fake-rails", format!("{bin} seed fake-rails"), false));
-            }
             for (label, command, required) in &bootstrap {
                 match run_remote(&mut runner, &seed_env, command, Duration::from_secs(3600)) {
                     Ok(out) if out.success() => {
@@ -3088,7 +3170,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     }
                 }
             }
-            if loaded.config.sandbox.enabled && loaded.config.sandbox.auto_sync_on_deploy {
+            if loaded.config.sandbox.auto_sync_on_deploy {
                 if let (Ok(live_url), Ok(sandbox_url)) = (
                     std::env::var("LIVE_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL")),
                     std::env::var("SANDBOX_DATABASE_URL"),
@@ -3377,7 +3459,7 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     format!("{creds}/object-storage-client.key"),
                 ));
             }
-            if loaded.config.services.fake_rails.enabled {
+            {
                 let fr = &loaded.config.services.fake_rails;
                 if !fr.public_base_url.trim().is_empty() {
                     synth_env.push((
@@ -3391,7 +3473,22 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                         fr.allowed_hosts.join(","),
                     ));
                 }
-                if fr.allow_in_production {
+                // The synthetic-seed CLI is a testing-server operator command (not the running
+                // Live core): it receives the Fake Rails gate flags explicitly and, for the
+                // existing core seeder compatibility, the legacy production NODE_ENV flag.
+                synth_env.push(("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned()));
+                synth_env.push(("ALLOW_FAKE_RAILS_HOSTS".to_owned(), "true".to_owned()));
+                if loaded.config.is_testing_server() {
+                    synth_env.push(("TESTING_SERVER".to_owned(), "true".to_owned()));
+                    synth_env.push((
+                        "ALLOW_OFFICIAL_SANDBOX_ON_LIVE".to_owned(),
+                        if loaded.config.deployment.allow_official_sandbox_on_live {
+                            "true".to_owned()
+                        } else {
+                            "false".to_owned()
+                        },
+                    ));
+                    synth_env.push(("IS_TEST_SERVER".to_owned(), "true".to_owned()));
                     synth_env.push((
                         "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
                         "true".to_owned(),
@@ -3434,36 +3531,16 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
             if seed.finalize_existing {
                 command.push_str(" --finalize-existing");
             }
-            let effective_fr_base = if loaded.config.services.fake_rails.enabled {
-                // The synthetic seed talks to the emulator's own API, not the public browser vhost:
-                // Nginx is converged after this stage, and the backend binds loopback on a
-                // co-located host. Using the configured public base here made the seed wait for a
-                // vhost that does not exist yet.
-                let fr = &loaded.config.services.fake_rails;
-                let remote_fr = loaded
-                    .config
-                    .hosts
-                    .iter()
-                    .find(|h| h.roles.contains(&Role::FakeRails) && h.name != core_host.name);
-                if let Some(fr_host) = remote_fr {
-                    format!("http://{}:{}", fr_host.peer_address(), fr.port)
-                } else {
-                    format!("http://127.0.0.1:{}", fr.port)
-                }
-            } else {
-                String::new()
-            };
+            let effective_fr_base = fake_rails_effective_base(&loaded.config, &core_host.name);
             if !effective_fr_base.is_empty() {
                 synth_env.push((
                     "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
                     effective_fr_base.clone(),
                 ));
             }
-            let wait_fr = if loaded.config.services.fake_rails.enabled
-                && !effective_fr_base.is_empty()
-            {
+            let wait_fr = if !effective_fr_base.is_empty() {
                 format!(
-                    "for i in $(seq 1 20); do curl -fsS --max-time 2 {}/health >/dev/null 2>&1 && break; sleep 1; done\n",
+                    "for i in $(seq 1 20); do curl -fsSk --max-time 2 {}/health >/dev/null 2>&1 && break; sleep 1; done\n",
                     shell_quote(effective_fr_base.trim_end_matches('/'))
                 )
             } else {
@@ -3660,9 +3737,10 @@ pub fn run_up(cli: &Cli, args: &UpArgs) -> Report {
                     .collect(),
             };
             let core_changed = changed_bins.contains("core-rs");
+            // The Sandbox core is mandatory and shares the core-rs binary.
             let sandbox_core_changed = match fast_scope_state.as_ref() {
-                Some(scope) => scope.restarts_sandbox(loaded.config.sandbox.enabled),
-                None => core_changed && loaded.config.sandbox.enabled,
+                Some(scope) => scope.restarts_sandbox(true),
+                None => core_changed,
             };
             let mut changed_services_by_host: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for svc in &plan_data.services {
@@ -4875,7 +4953,18 @@ mod tests {
              DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
              DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
              DEPLOY_STATE_GDRIVE_AUTH_MODE=service_account\n\
-             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n",
+             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n\
+             TESTING_SERVER=false\n\
+             SANDBOX_ENABLED=true\n\
+             FAKE_RAILS_ENABLED=true\n\
+             FAKE_RAILS_SSL=true\n\
+             FAKE_RAILS_DOMAIN=fakerails.example.com\n\
+             FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.example.com:8444\n\
+             FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24\n\
+             FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
+             FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
+             FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
+             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n",
         );
         std::fs::write(&prod_env, prod_body).expect("write prod env");
         let prod_cli = Cli {
@@ -5085,7 +5174,18 @@ mod tests {
              DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
              DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
              DEPLOY_STATE_GDRIVE_AUTH_MODE=service_account\n\
-             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n",
+             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n\
+             TESTING_SERVER=false\n\
+             SANDBOX_ENABLED=true\n\
+             FAKE_RAILS_ENABLED=true\n\
+             FAKE_RAILS_SSL=true\n\
+             FAKE_RAILS_DOMAIN=fakerails.example.com\n\
+             FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.example.com:8444\n\
+             FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24\n\
+             FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
+             FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
+             FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
+             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n",
         );
         std::fs::write(&env_path, body).expect("write prod env");
         let cli = Cli {
@@ -5109,6 +5209,53 @@ mod tests {
         assert!(
             report.stderr[0].contains("--fast deploy is strictly forbidden"),
             "{report:?}"
+        );
+    }
+
+    #[test]
+    fn fake_rails_seed_bases_use_backend_loopback_colocated_and_vhost_when_remote() {
+        let host = |name: &str, address: &str, roles: Vec<Role>| pg_deploy_config::Host {
+            name: name.to_owned(),
+            address: address.to_owned(),
+            private_ip: address.to_owned(),
+            roles,
+            ..pg_deploy_config::Host::default()
+        };
+        let mut colocated = PgctlConfig::new(Environment::Development);
+        colocated.hosts = vec![host(
+            "core-1",
+            "10.0.0.11",
+            vec![Role::Core, Role::FakeRails],
+        )];
+        assert_eq!(
+            fake_rails_effective_base(&colocated, "core-1"),
+            "http://127.0.0.1:4104"
+        );
+        assert_eq!(
+            fake_rails_provider_base(&colocated, "core-1"),
+            "http://127.0.0.1:8444"
+        );
+
+        let mut remote = PgctlConfig::new(Environment::Staging);
+        remote.hosts = vec![
+            host("core-1", "10.0.0.11", vec![Role::Core]),
+            host("rails-1", "10.0.0.20", vec![Role::FakeRails]),
+        ];
+        remote.services.fake_rails.ssl = true;
+        // The default loopback URL is never used for a remote Fake Rails host.
+        assert_eq!(
+            fake_rails_effective_base(&remote, "core-1"),
+            "https://10.0.0.20:8444"
+        );
+        assert_eq!(
+            fake_rails_provider_base(&remote, "core-1"),
+            "https://10.0.0.20:8444"
+        );
+        remote.services.fake_rails.public_base_url =
+            "https://fakerails.example.test:8444/".to_owned();
+        assert_eq!(
+            fake_rails_provider_base(&remote, "core-1"),
+            "https://fakerails.example.test:8444"
         );
     }
 
@@ -5169,7 +5316,18 @@ mod tests {
              DEPLOY_STATE_BACKUP_PASSPHRASE=strong-memorable-passphrase-1234\n\
              DEPLOY_STATE_GDRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz012345\n\
              DEPLOY_STATE_GDRIVE_AUTH_MODE=service_account\n\
-             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n",
+             DEPLOY_STATE_GDRIVE_SERVICE_ACCOUNT_JSON='{\"type\":\"service_account\",\"client_email\":\"a@b.iam.gserviceaccount.com\",\"private_key\":\"unused\"}'\n\
+             TESTING_SERVER=false\n\
+             SANDBOX_ENABLED=true\n\
+             FAKE_RAILS_ENABLED=true\n\
+             FAKE_RAILS_SSL=true\n\
+             FAKE_RAILS_DOMAIN=fakerails.example.com\n\
+             FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.example.com:8444\n\
+             FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24\n\
+             FAKE_RAILS_ADMIN_PASSWORD=T7!qZ2#vL9@wR4$xK8&mN3\n\
+             FAKE_RAILS_JWT_SECRET=f3a8c2e19d7b6504a1e8c3f72b9d605e\n\
+             FAKE_RAILS_SEEDER_TOKEN=7b3e9d1c6a4f80e25d9c2b7a1f603e84\n\
+             FAKE_RAILS_CONTROL_TOKEN=c4f8e2a9b7d1635f0a1c9e7d2b4865f3\n",
         );
         std::fs::write(&env_path, body).expect("write env");
 

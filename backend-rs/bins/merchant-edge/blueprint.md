@@ -6,7 +6,7 @@ Generated from: `edge.shared`, `edge.merchant`.
 
 ## Shared Core Upstream Client
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -70,8 +70,8 @@ A plane is selected by the caller, not by a redirect:
 
 | Edge | Live marker | Sandbox marker |
 | :--- | :--- | :--- |
-| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*`), explicit `Plane::Sandbox` |
-| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*`, `pg_test_*` external tokens |
+| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*` resolved through the normal route table), explicit `Plane::Sandbox` |
+| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*` (mirror routes resolved through the normal merchant route table), `pg_test_*` external tokens |
 | `checkout-edge` | `pl_*` link keys and `LIVE` inbound | `sbx_*` link keys and `SANDBOX` inbound |
 
 Every Sandbox call adds:
@@ -195,6 +195,10 @@ There is no polling fallback at the edge when an established stream breaks.
 ### 3.9 Coexistence/shadow mode (retained, dormant)
 
 `pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+
+## 3.x Mirror forwarding (2026-12-17)
+
+Both admin-edge and merchant-edge Live Mirror requests are resolved through their normal route tables (path match, params/query/body schemas, mappers, authorities) and then delivered to the Sandbox core with an explicit `Plane::Sandbox`. The earlier raw `/internal/{admin,merchant}/*` passthrough is removed; a mirrored path that does not match a normal route returns 404 and no method bypasses edge validation. Provider classification returned by core (gateway/credential/route/attempt DTOs) is passed through unchanged.
 
 ## 4. Contracts and invariants
 
@@ -322,7 +326,7 @@ Coverage:
 
 ## Merchant Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-03
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -447,9 +451,9 @@ Core stamps the application/merchant scope on every external route; the edge nev
 `/api/v1/merchant/sandbox/{*rest}` is the last registered route and forwards only to `SANDBOX_CORE_BACK_URLS`:
 
 - control calls (`/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*`, `/webhooks/test-ping`) map to `/internal/sandbox/merchant|admin/...`;
-- Studio resource lists/creates (`wallets`, `applications`, `links`, `payments`, `tokens`, `accounts`) use the sandbox core's `/internal/merchant/*` (same router, separate database);
-- `/mirror/*` raw-forwards to `/internal/merchant/*` for Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB) and the POS SSE stream;
+- Studio resource lists/creates (`wallets`, `applications`, `links`, `payments`, `tokens`, `accounts`, plus the server-side `fake-rails/accounts/summary`) use the sandbox core's `/internal/merchant/*` or the Sandbox control API (same router, separate database);
 - `pg_test_*` external tokens select the Sandbox pool; the client keeps one pool per URL set, so failover never crosses planes;
+- `/mirror/*` is resolved through the normal merchant route table (`match_route`, params/query/body validation, mappers and authorities) and delivered with an explicit `Plane::Sandbox` (`forward::deliver_on_plane`); the earlier raw `/internal/merchant/*` passthrough is removed. It covers Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB) and POS SSE;
 - an unconfigured Sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`.
 
 ### 3.6 POS stream

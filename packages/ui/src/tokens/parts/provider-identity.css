@@ -1,0 +1,55 @@
+/* Provider identity presentation (badges, summary card, execution-plane banner). */
+
+.pg-provider-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.pg-provider-badge__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pg-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.pg-provider-badge__icon {
+  flex: 0 0 auto;
+}
+
+.pg-provider-summary-card {
+  min-width: 0;
+}
+
+.pg-provider-summary-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pg-provider-summary-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pg-provider-summary-card__name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--pg-ink-primary);
+  min-width: 0;
+}
+
+.pg-execution-plane-banner {
+  width: 100%;
+}

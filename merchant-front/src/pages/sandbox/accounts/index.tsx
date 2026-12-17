@@ -1,7 +1,7 @@
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -21,12 +21,11 @@ import { DataTable } from "@/tables/DataTable";
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
-import { sandboxGet, sandboxPatch, sandboxPost, type FakeRailsAccount } from "@/api/sandbox";
+import { fakeRailsAccountsSummary, sandboxGet, sandboxPatch, sandboxPost, type FakeRailsAccount } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { copyToClipboard } from "@/utils/common";
 import { xlsxUIPipeline } from "@/utils/xlsx";
-import { addMoney, toDecimal } from "@/utils/money";
 
 const SandboxAccountsPage = dc(() => {
     const { t } = useLocale();
@@ -50,60 +49,21 @@ const SandboxAccountsPage = dc(() => {
     const otp = ref<Record<string, string>>({});
     const form = ref({ railCode: "", gatewayCode: "", instrumentType: "CARD", identifier: "", holderName: "", secretPin: "1234", expiry: "12/28", availableBalanceLyd: "5000.0000", dailyLimitLyd: "10000.0000", staticOtp: "" });
 
-    // The merchant plane has no `/fake-rails/accounts/summary` route yet (only
-    // the staff one exists), so the summary is aggregated here over every page.
-    // Switch to the endpoint when core-rs exposes it to merchant sessions.
+    // The server owns the aggregation (one merchant-scoped request); the portal
+    // never walks the Fake Rails account pages client-side.
     const loadSummary = async () => {
         loading.value = true;
         error.value = null;
         try {
-            // Fake Rails caps a page at 200 accounts, and the merchant copy only
-            // receives its own accounts. Read every page so the summary is not
-            // silently limited to the first 200 rows.
-            const pageSize = 200;
-            const maxPages = 50;
-            const accounts: Array<Record<string, unknown>> = [];
-            let reportedTotal: number | null = null;
-            for (let page = 1; page <= maxPages; page += 1) {
-                const data = await sandboxGet<{ accounts?: Array<Record<string, unknown>>; total?: number }>(
-                    `/fake-rails/accounts?page=${page}&pageSize=${pageSize}`,
-                );
-                const pageAccounts = Array.isArray(data.accounts) ? data.accounts : [];
-                accounts.push(...pageAccounts);
-                const rawTotal = Number(data.total);
-                if (data.total !== undefined && data.total !== null && Number.isFinite(rawTotal)) {
-                    reportedTotal = Math.max(0, rawTotal);
-                }
-                if (pageAccounts.length === 0) {
-                    break;
-                }
-                if (reportedTotal !== null && accounts.length >= reportedTotal) {
-                    break;
-                }
-                if (reportedTotal === null && pageAccounts.length < pageSize) {
-                    break;
-                }
-            }
-            const statusCounts: Record<string, number> = {};
-            let globalCount = 0;
-            let merchantCount = 0;
-            let availableSum = toDecimal(0);
-            let heldSum = toDecimal(0);
-            for (const acc of accounts) {
-                const st = String(acc.status ?? "UNKNOWN");
-                statusCounts[st] = (statusCounts[st] ?? 0) + 1;
-                if (acc.merchant_id) merchantCount += 1;
-                else globalCount += 1;
-                availableSum = addMoney(availableSum, acc.available_balance_lyd as string | number | null | undefined);
-                heldSum = addMoney(heldSum, acc.reserved_balance_lyd as string | number | null | undefined);
-            }
+            const data = await fakeRailsAccountsSummary();
+            const payload = data.summary ?? {};
             summary.value = {
-                total: reportedTotal ?? accounts.length,
-                global: globalCount,
-                merchant: merchantCount,
-                available: availableSum.toFixed(4),
-                held: heldSum.toFixed(4),
-                status: statusCounts,
+                total: Number(payload.total ?? 0),
+                global: Number(payload.global ?? 0),
+                merchant: Number(payload.merchant ?? 0),
+                status: payload.status ?? {},
+                available: String(payload.available ?? "0.0000"),
+                held: String(payload.held ?? "0.0000"),
             };
         } catch (e) {
             error.value = extractApiErrorMessage(e);
@@ -274,6 +234,19 @@ const SandboxAccountsPage = dc(() => {
         <ScreenContainer>
             <PageHeader title={t("Fake Rails Test Accounts")} subtitle={t("Control the sandbox customer cards, wallets, bank accounts and vouchers.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => { refresh.value?.(); void loadSummary(); }}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton color="primary" prependIcon="mdi-plus" onClick={() => { formError.value = ""; createOpen.value = true; }}>{t("Create account")}</PgButton></div></PageHeader>
             <SandboxBanner />
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginBottom: "12px" }}>
+                <PgProviderBadge
+                    providerSource="EMULATED_FAKE_RAILS"
+                    providerEnvironment="EMULATOR"
+                    executionPlane="SANDBOX"
+                    showEnvironment={true}
+                    showPlane={true}
+                    size="sm"
+                />
+                <span class="text-caption text-medium-emphasis">
+                    {t("Fake Rails test accounts belong to the emulated provider in the Sandbox plane.")}
+                </span>
+            </div>
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value && !summary.value} minHeight="180px">
                 <div class="d-flex flex-column ga-4">
@@ -288,6 +261,14 @@ const SandboxAccountsPage = dc(() => {
             </StateView>
             <SlideOverDrawer modelValue={drawerOpen.value} onUpdate:modelValue={(value: boolean) => (drawerOpen.value = value)} title={selected.value?.holder_name ?? t("Test account")} subtitle={selected.value?.identifier ?? ""}>
                 {selected.value ? <div class="d-flex flex-column ga-4">
+                    <PgProviderBadge
+                        providerSource={selected.value.providerSource ?? "EMULATED_FAKE_RAILS"}
+                        providerEnvironment={selected.value.providerEnvironment ?? "EMULATOR"}
+                        executionPlane={selected.value.executionPlane ?? "SANDBOX"}
+                        showEnvironment={true}
+                        showPlane={true}
+                        size="sm"
+                    />
                     <DescriptionList columns={2} items={[
                         { label: t("Account ID"), value: <MonoRef value={selected.value.id} /> },
                         { label: t("Scope"), value: selected.value.merchant_id ? t("Merchant copy") : t("Shared preset · read-only") },

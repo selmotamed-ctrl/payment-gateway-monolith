@@ -3,8 +3,8 @@ id: admin-ui.operations
 title: Backups Settings and Operations
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - admin-front/src/pages/system/backups/**
   - admin-front/src/pages/settings/platform/**
@@ -41,6 +41,7 @@ tests:
   - backend-rs/bins/core-rs/tests/**
   - tests/unit/system-finalization.test.ts
 gaps:
+  - The Sandbox overview copy ("Sandbox and Fake Rails data are deliberately excluded from backup targets") is imprecise for a shared PostgreSQL cluster: logical backup targets exclude the Sandbox database and Fake Rails SQLite, but a physical cluster backup includes `payment_gateway_sandbox` and must never be restored into Live. A dedicated backup/reset policy and copy correction are still open.
   - Backup policy edits create an approval request; the backup page does not link straight to that pending approval, so the checker uses the Approvals queue (the subject type is selectable).
   - Platform settings and checkout-support saves are immediate and audited, not maker-checker; high-risk settings rely on a second reviewer out of band.
   - The settings catalog lives in the admin frontend; a core key without a catalog entry appears as Unregistered until catalog, hints and translations are added.
@@ -317,3 +318,5 @@ The backup Playwright and backend suites need the live stack or PostgreSQL/Redis
 - 2026-12-01 — Evolution configuration and flags/policies tabs, runtime workers ops.
 - 2026-11-26 — Communication tab and encrypted settings secrets.
 - 2026-11-03 — Initial canonical operations part.
+
+- 2026-12-17: Documentation audit; backup/reset copy remains imprecise for shared-cluster physical backups. Provider identity changes in Platform Settings/gateway pages are covered in the UI/route parts.

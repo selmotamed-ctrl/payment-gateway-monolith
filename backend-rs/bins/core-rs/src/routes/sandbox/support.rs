@@ -88,22 +88,65 @@ pub fn principal(principal: Option<&Principal>) -> Result<&Principal, ApiError> 
 /// principal whose role does not name one of the four grants, while the TS middleware lets every
 /// staff principal through. The handler therefore performs the exact role-aware check.
 pub fn assert_control_access(principal: &Principal, method: &str) -> Result<(), ApiError> {
-    if principal.is_staff() {
-        return Ok(());
-    }
+    assert_control_access_for(principal, method, "")
+}
+
+/// Per-route Sandbox authority check. An ordinary staff session is not sufficient for global
+/// resets or Fake Rails control/secrets: those routes require a gateway/security/sandbox write
+/// grant, while read-only staff surfaces accept their UI authorities. Merchant principals keep
+/// the documented merchant-scoped read/write grants.
+pub fn assert_control_access_for(
+    principal: &Principal,
+    method: &str,
+    path: &str,
+) -> Result<(), ApiError> {
     let read = matches!(
         method.to_ascii_uppercase().as_str(),
         "GET" | "HEAD" | "OPTIONS"
     );
-    let required: &[&str] = if read {
-        &SANDBOX_READ_AUTHORITIES
-    } else {
-        &["merchant:write"]
-    };
-    assert_merchant_authority(principal, required)
+    if !principal.is_staff() {
+        let required: &[&str] = if read {
+            &SANDBOX_READ_AUTHORITIES
+        } else {
+            &["merchant:write"]
+        };
+        return assert_merchant_authority(principal, required);
+    }
+    let required = staff_control_authorities(method, path);
+    principal
+        .require_authorities(required)
+        .map_err(crate::auth::api_error)
 }
 
-/// `requireStaff(request)`: `403 STAFF_ONLY` for a merchant principal or API token.
+/// The dedicated Sandbox control authorities for a staff principal. Destructive resets and
+/// Fake Rails account credentials are separated from ordinary read/write control so a
+/// low-privilege staff account cannot read account secrets or wipe the Sandbox plane.
+fn staff_control_authorities(method: &str, path: &str) -> &'static [&'static str] {
+    let read = matches!(
+        method.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "OPTIONS"
+    );
+    let path = path.trim_end_matches('/');
+    if path == "/internal/sandbox/admin/reset"
+        || path == "/internal/sandbox/merchant/reset"
+        || path == "/internal/sandbox/fake-rails/accounts/reset"
+    {
+        return &["sandbox:global_reset"];
+    }
+    if path.starts_with("/internal/sandbox/fake-rails/accounts")
+        || path == "/internal/sandbox/admin/fake-rails/accounts/summary"
+    {
+        return &["sandbox:secrets"];
+    }
+    if read {
+        &["sandbox:read", "sandbox:secrets"]
+    } else {
+        &["sandbox:write"]
+    }
+}
+
+/// `requireStaff(request)`: `403 STAFF_ONLY` for a merchant principal or API token. The caller
+/// must still run [`assert_control_access_for`] (or [`require_staff_for`]) for the route authority.
 pub fn require_staff(principal_ref: Option<&Principal>) -> Result<&Principal, ApiError> {
     let principal = principal(principal_ref)?;
     if !principal.is_staff() {
@@ -113,6 +156,18 @@ pub fn require_staff(principal_ref: Option<&Principal>) -> Result<&Principal, Ap
             "A staff principal is required",
         ));
     }
+    Ok(principal)
+}
+
+/// Staff-only action carrying the live request method/path; runs both the staff guard and the
+/// per-route Sandbox authority check.
+pub fn require_staff_for<'a>(
+    principal_ref: Option<&'a Principal>,
+    method: &str,
+    path: &str,
+) -> Result<&'a Principal, ApiError> {
+    let principal = require_staff(principal_ref)?;
+    assert_control_access_for(principal, method, path)?;
     Ok(principal)
 }
 

@@ -3,12 +3,16 @@ id: core.engine
 title: Core Engine
 status: implemented
 confidence: high
-last_verified: 2026-12-08
-verified_against: final-audit-2026-12-02
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-domain-flow/src/**
   - backend-rs/crates/pg-flow-engine/src/**
   - backend-rs/crates/pg-egress/src/**
+  - backend-rs/crates/pg-flow-engine/src/step.rs
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/service.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs
   - backend-rs/crates/pg-spec-importer/src/**
   - backend-rs/crates/pg-crypto/src/**
   - backend-rs/bins/core-rs/src/routes/checkout/**
@@ -30,6 +34,8 @@ tests:
   - backend-rs/crates/pg-flow-engine/tests/golden_transforms.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
 gaps:
+  - The flow executor now supports both Sandbox provider sources (`EMULATED_FAKE_RAILS` pinned to scoped Fake Rails hosts and `OFFICIAL_PROVIDER`/`SANDBOX` using the normal HTTPS/host allowlist) based on the attempt snapshot, but there is no recorded live official-provider-sandbox E2E or exhaustive matrix test across all flow phases.
+  - Provider contract manifests are documented/generated but not consumed by the flow engine or Fake Rails runtime; no manifest-driven conformance layer.
   - The in-process mock gateway and its six endpoints exist, but a production `NATIVE_ADAPTER` registration path is not wired; the live engine always drives declarative HTTP flows.
   - Trusted success requires an `environment` fact; a declarative sync response that does not map it stays `UNKNOWN`.
   - Without a `CREDENTIAL_CHECK` flow, the credential probe is a base-URL/auth-recipe check, not a payment-capability proof.
@@ -274,7 +280,11 @@ CROSS_ENVIRONMENT_WEBHOOK
 
 The mock is used by the admin dry-run/suite routes and tests, not by the live engine path. A production `NATIVE_ADAPTER` registration is not wired.
 
-Sandbox plane pinning (F3): a `StepExecutor` created for `EXECUTION_PLANE=SANDBOX` must target a host in `FAKE_RAILS_ALLOWED_HOSTS` ∩ the version allow-list, or the step fails with `SANDBOX_TARGET_NOT_FAKE_RAILS`. A Sandbox flow can never call a real gateway.
+Sandbox plane pinning (F3, extended by provider policy 2026-12-17): the executor receives the attempt's `provider_source`/`provider_environment` snapshot alongside `sandbox_plane_pinned`.
+
+- For `EMULATED_FAKE_RAILS` (or legacy unclassified `None`), a Sandbox-plane step must target a scoped Fake Rails host (`FAKE_RAILS_ALLOWED_HOSTS`/`fake_rails_hosts` ∩ version allow-list) or it fails with `SANDBOX_TARGET_NOT_FAKE_RAILS`.
+- For `OFFICIAL_PROVIDER`, the Sandbox plane requires `provider_environment = SANDBOX` (`PROVIDER_ENVIRONMENT_MISMATCH`) and a non-Fake-Rails target; such integrations use the normal HTTPS/public-address host allowlist and egress policy (no Fake Rails private-address/plain-HTTP relaxation, no `x-pg-environment` injection). An official provider targeting Fake Rails is refused (`PROVIDER_POLICY_VIOLATION`) on every plane. Unknown provider sources are refused (`PROVIDER_SOURCE_FORBIDDEN`).
+- A Sandbox flow can still never call an official production provider (`provider_environment=PRODUCTION`) and a Live flow cannot call Fake Rails without the attested testing-server policy.
 
 ### 3.13 Attempt projection and pinning
 
@@ -347,7 +357,7 @@ An attempt uses its pinned version, route, credential set and commission profile
 
 ### 6.4 Sandbox payment
 
-`EXECUTION_PLANE=SANDBOX` + scoped Fake Rails hosts; every outbound step is pinned to the emulator, and a non-Fake-Rails target is refused before the request.
+`EXECUTION_PLANE=SANDBOX` + attempt provider snapshot: emulated providers are pinned to scoped Fake Rails hosts; official provider sandbox integrations use the normal HTTPS/host-allowlisted destination and are refused if they target Fake Rails. Official production providers, unclassified sources and provider mismatches fail closed before the request. The inbound build path reads the same snapshot (`attempt_provider_identity`).
 
 ## 7. Status and deviations
 
@@ -364,7 +374,7 @@ An attempt uses its pinned version, route, credential set and commission profile
 - Full visible-rails formula, all three routing strategies, daily caps, maintenance windows and canary health.
 - Four-layer spec importer, transcript/repair prompt, DRAFT materialisation.
 - Twelve go-live gates, credential checks and the 15-scenario mock.
-- Sandbox-plane pinning to Fake Rails.
+- Sandbox-plane provider policy: emulated Fake Rails pinning, official-provider sandbox HTTPS path, and rejection of production/Fake Rails mismatches.
 
 ### Partial
 
@@ -424,6 +434,7 @@ Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; s
 ## 10. Change history
 
 - 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
+- 2026-12-17: Provider snapshot-aware Sandbox flow execution: emulated Fake Rails pinning alongside official provider sandbox APIs, explicit environment/source validation, Fake Rails-target refusal and policy error codes.
 - 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.
 - 2026-12-03: fixed the egress adapter's environment comparison; `gateway_auth.env` is `TEXT` and must not be cast to the `GatewayEnvironmentType` enum, while `gateway_environments.env` must. A live seeded poll inquiry had failed with `operator does not exist: text = "GatewayEnvironmentType"`.
 - 2026-12-06: scoped Fake Rails recognition when a gateway version has no host list (`allowed_hosts: None`), so an HTTP Fake Rails test endpoint is not refused as an insecure live URL. The AML `STRUCTURING` window query's amount-band predicate was also corrected: `QueryBuilder::separated(" OR ")` produced `... >= OR $n OR ...` (a PostgreSQL syntax error on every payment with structuring rules), now one parenthesized band predicate per operand; guard server errors also log SQLSTATE/constraint and the checkout route logs the refusal.

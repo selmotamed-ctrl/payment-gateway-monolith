@@ -318,12 +318,13 @@ cmd_start() {
     MTLS_REQUIRED=false KMS_KEYS_JSON="$KMS_KEYS_JSON" DEV_PASSWORD="$DEV_PASSWORD" DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users >/dev/null
     : > "$STATE/seed.done"
   fi
-  MTLS_REQUIRED=false KMS_KEYS_JSON="$KMS_KEYS_JSON" \
+  MTLS_REQUIRED=false DATABASE_URL="$SANDBOX_DATABASE_URL" EXECUTION_PLANE=SANDBOX \
+  KMS_MASTER_KEY="$KMS_MASTER_KEY" KMS_KEYS_JSON="$KMS_KEYS_JSON" \
   FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \
     FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:$FAKE_RAILS_BACK_PORT" \
     FAKE_RAILS_BROWSER_BASE_URL="$(public_url "$FAKE_RAILS_FRONT_PORT")" \
     FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" \
-    "$CORE_BIN" seed fake-rails >/dev/null
+    "$CORE_BIN" seed sandbox-providers >/dev/null
 
   step "Building & Starting Portals"
   for name in admin-front merchant-front checkout-front fake-rails-front; do

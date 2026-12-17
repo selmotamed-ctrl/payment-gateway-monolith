@@ -205,6 +205,21 @@ pub(super) fn pay_link<'a>(
         // Field order is the TS object literal (`checkout.ts:1253`).
         body.insert("supportConfig".to_owned(), support_config);
         body.insert("env".to_owned(), Value::String(env.to_owned()));
+        body.insert("executionPlane".to_owned(), Value::String(env.to_owned()));
+        let provider = visible
+            .rails
+            .iter()
+            .flat_map(|rail| rail.routes.iter())
+            .next()
+            .map(|ranked| {
+                json!({
+                    "providerSource": ranked.route.provider_source,
+                    "providerEnvironment": ranked.route.provider_environment,
+                })
+            })
+            .unwrap_or(Value::Null);
+        body.insert("provider".to_owned(), provider);
+        body.insert("testMode".to_owned(), Value::Bool(env == "SANDBOX"));
         body.insert("linkKey".to_owned(), Value::String(link.key.clone()));
         body.insert(
             "merchantTradeName".to_owned(),
@@ -265,7 +280,12 @@ pub(super) fn pay_link<'a>(
             "allowlistedRedirectHosts".to_owned(),
             Value::Array(allowlisted_hosts.into_iter().map(Value::String).collect()),
         );
-        if env == "SANDBOX" {
+        let sandbox_capability = env == "SANDBOX";
+        body.insert(
+            "sandboxInspectorEnabled".to_owned(),
+            Value::Bool(sandbox_capability),
+        );
+        if sandbox_capability {
             let inspector = sandbox_inspector(&link).await;
             body.insert("sandboxInspector".to_owned(), inspector);
         }
@@ -342,6 +362,8 @@ fn visible_rail_json(
             json!({
                 "routeId": ranked.route.id.to_string(),
                 "rank": ranked.rank,
+                "providerSource": ranked.route.provider_source,
+                "providerEnvironment": ranked.route.provider_environment,
                 "dailyCapAmount": cap.cap.map_or(Value::Null, |value| Value::String(money4(Some(value)))),
                 "dailyProcessedAmount": money4(Some(cap.processed)),
                 "dailyCapRemaining": cap.remaining.map_or(Value::Null, |value| Value::String(money4(Some(value)))),

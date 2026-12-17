@@ -3,8 +3,8 @@ id: deploy.storage
 title: Storage Provisioners
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: local-engine-fixes-2026-12-14
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/scram.rs
   - backend-rs/crates/pg-deploy-plan/src/storage/mod.rs
@@ -44,6 +44,7 @@ tests:
   - backend-rs/bins/pgctl/src/db_urls.rs
   - backend-rs/bins/pgctl/src/provision_exec.rs
 gaps:
+  - Sandbox is mandatory: `payment_gateway_sandbox`, `pgw_sandbox`/`pgw_sandbox_session` aliases and Sandbox database provisioning are always planned/provisioned. Fresh/force-fresh emptiness and pre-wipe scripts include the Sandbox database. Emulated provider rows are provisioned by the wired Sandbox `seed sandbox-providers` stage.
   - "The Patroni/etcd plan is implemented and unit-tested but no live three-node cluster was exercised in CI."
   - "External (operator-managed) PostgreSQL/Redis/MinIO hosts are verified only; pgctl never installs or upgrades them."
   - "ClamAV managed mode needs a signature download on first install; an offline host keeps documents PENDING and only the monitor raises it."
@@ -146,7 +147,7 @@ The bootstrap also creates and converges the four NOLOGIN runtime roles `pgw_cor
 - `[pgbouncer]` with `listen_addr` (private address + loopback by default), `listen_port` (6432), `pool_mode = transaction`, `max_client_conn`, `default_pool_size`, `reserve_pool_size`, `server_lifetime`, `server_idle_timeout`, `max_prepared_statements`;
 - `server_tls_sslmode = verify-full`, `server_tls_ca_file`/`server_tls_key_file`/`server_tls_cert_file` and the same for `client_tls_*` (verify-full by default);
 - `auth_type = scram-sha-256`, `auth_file = /etc/pgbouncer/userlist.txt` (0600, login roles only; `NOLOGIN` group roles must not appear). The file holds the plaintext password because PgBouncer must authenticate *to PostgreSQL* as the same role; a SCRAM verifier contains only StoredKey/ServerKey and cannot produce a client proof. The file is the only plaintext copy (postgres-owned, 0600), never an env file, unit or log.
-- a `[databases]` map: the application database in transaction mode and `pgw_session` in session mode (`pool_size = max(8, 2 × core_nodes + 4)`) plus the sandbox pair (`pgw_sandbox`, `pgw_sandbox_session`) when `[sandbox].enabled`.
+- a `[databases]` map: the application database in transaction mode and `pgw_session` in session mode (`pool_size = max(8, 2 × core_nodes + 4)`) plus the mandatory sandbox pair (`pgw_sandbox`, `pgw_sandbox_session`). The `sandbox_database` setting is always populated (no longer conditional on `[sandbox].enabled`).
 
 The session alias carries the singleton-worker leader election and the migrations/seeders owner URL; the ordinary application URL stays transaction-pooled. After applying, the provisioner proves a login through both entries (up to 45 s, private `PGPASSFILE` and the client certificate), retrying once with a PgBouncer restart, so core never starts against a missing session route. The pooler is optional: with `database.pgbouncer = false` the runtime connects directly to PostgreSQL, which is still `hostssl`-only.
 
@@ -363,3 +364,5 @@ Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd clust
 - 2026-12-06 (DC-13, Patroni/etcd TLS): `pgctl pki` adds `patroni-<host>` and `etcd-<host>` server-client leaves for every database node when `storage.postgres.ha = "patroni"`; the storage TLS plan lists both `patroni.tls_dir()` and `etcd_tls_dir()`; `pgctl provision apply --target postgres` uploads `server.crt/key`, `ca.crt` and `crl.pem` to `/etc/patroni/tls` and `/etc/etcd/tls` and no longer rewrites a Patroni leaf into `/etc/postgresql/18/<cluster>/tls`. `verify-tls-material` fails closed until all four files exist; a live three-node Patroni/etcd cluster remains a lab item.
 - 2026-12-06 (DC-06, Redis Sentinel TLS): Sentinel hosts are resolved from `storage.redis.sentinel_hosts` to `[[hosts]]` nodes and `pgctl provision apply --target redis` now uploads `ca.crt`, `server.crt/key` and `redis-client` `client.crt/key` (0600) to every Sentinel host under `/etc/pg-redis/tls` before `verify-tls-material`; the Sentinel apply/monitor probes present `redis-client` (`tls-auth-clients yes`) and `tls-client-cert-file`/`tls-client-key-file` make Sentinel's Redis connections use the same leaf. A missing local leaf is a precondition error before SSH; an unresolved Sentinel entry is a `PROVISION_REDIS_SENTINEL` warning and apply fails closed. Tests cover a multi-Sentinel topology on separate hosts and the missing-leaf failure. The Sentinel listener now uses its own per-Sentinel server leaf with the Sentinel host SANs; remaining: a live multi-host handshake is not exercised in CI.
 - 2026-12-06 (DC-05 external TLS databases): added `database.tls_mode` (`managed`/`external`/`off`, default `managed` when the legacy `tls = true` is used), `database.ca_cert`/`client_cert`/`client_key` (absolute operator paths on the connecting hosts) and `database.sslmode`; importer keys `DATABASE_TLS_MODE`, `DATABASE_SSL_MODE`/`PG_SSL_MODE`, `DATABASE_CA_CERT`, `DATABASE_CLIENT_CERT`, `DATABASE_CLIENT_KEY`. Managed clusters keep the internal CA and `verify-full`; external TLS uses the configured material or the host root store, and production requires `verify-full`/`verify-ca` (with a CA for `verify-ca`). Migration URLs, runtime URLs and the backup daemon/launcher render the external material instead of `ca-chain.crt`/role leaves.
+
+- 2026-12-17 — Mandatory Sandbox database/PgBouncer aliases, shared-vault orphan sweep disabled unconditionally while Sandbox is mandatory, provider-policy core env rendering for testing-server attestation/Sandbox Fake Rails credentials.

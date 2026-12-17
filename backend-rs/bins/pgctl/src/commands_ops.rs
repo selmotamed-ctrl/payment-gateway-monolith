@@ -674,7 +674,7 @@ pub fn run_service(cli: &Cli, command: &ServiceCommand) -> Report {
 }
 
 fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
-    let loaded = match crate::config_load::load_deployment_source(
+    let mut loaded = match crate::config_load::load_deployment_source(
         cli,
         args.file.as_deref(),
         args.secrets.as_deref(),
@@ -682,16 +682,26 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
         Ok(loaded) => loaded,
         Err(report) => return report.into_report(),
     };
+    let attestation_now = i64::try_from(crate::util::now_unix()).unwrap_or(i64::MAX);
+    if let Err(err) = crate::attestation::prepare_loaded(&mut loaded, attestation_now) {
+        return Report::failure(crate::redact::redact_line(&format!(
+            "testing-server attestation: {err}"
+        )));
+    }
     let config = loaded.config.clone();
-    let effective_secrets_path =
-        if loaded.is_env_source && args.secrets.is_none() && !loaded.secrets.is_empty() {
-            if let Err(err) = loaded.materialize_state() {
-                return Report::failure(crate::redact::redact_line(&err));
-            }
-            Some(loaded.state_root.join("secrets.env"))
+    if !loaded.secrets.is_empty() {
+        if let Err(err) = loaded.materialize_state() {
+            return Report::failure(crate::redact::redact_line(&err));
+        }
+    }
+    let effective_secrets_path = {
+        let state_secrets = loaded.state_root.join("secrets.env");
+        if state_secrets.is_file() {
+            Some(state_secrets)
         } else {
             args.secrets.clone()
-        };
+        }
+    };
     let desired = plan(&config);
     let Some(service) = desired.service(&args.name) else {
         let names: Vec<&str> = desired
@@ -1365,11 +1375,12 @@ mod tests {
         let workers = push_steps(&config, "workers", b"{}").expect("workers");
         assert_eq!(workers.len(), 1);
         assert_eq!(workers[0].host, "core-1");
-        // Both core impls get a reload in coexistence.
+        // Both Live core impls get a reload in coexistence plus the mandatory Sandbox core
+        // (upload + reload each for Rust; TS core gets an upload only).
         assert_eq!(
             workers[0].steps.len(),
-            3,
-            "TS upload + Rust upload + Rust reload"
+            6,
+            "TS upload + Rust upload/reload + Sandbox upload/reload"
         );
         let again = push_steps(&config, "route-table", b"{}").expect("routes");
         assert_eq!(routes, again);

@@ -3,8 +3,8 @@ id: core.api
 title: Core API Surface
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: roles-and-authorities-audit-2026-12-10
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/routes/**
   - backend-rs/bins/core-rs/routes-policy.json
@@ -14,6 +14,15 @@ code:
   - backend-rs/crates/pg-gov-exec/src/**
   - backend-rs/crates/pg-mtls/src/lib.rs
   - backend-rs/crates/pg-db/src/list_query.rs
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/bins/core-rs/src/routes/admin_writes/catalog.rs
+  - backend-rs/bins/core-rs/src/routes/admin_gateways/gateways.rs
+  - backend-rs/bins/core-rs/src/routes/admin_gateways/credentials.rs
+  - backend-rs/bins/core-rs/src/routes/admin_operations/attempts.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/pay.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/inbound_writes.rs
+  - backend-rs/bins/core-rs/src/routes/admin_gateways/route_health.rs
+  - packages/ui/src/data/PgProviderIdentity.tsx
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#16-complete-multi-service-api-surface-mapping
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#161-checkout-back-public-api-apiv1pay-apiv1inbound--forwards-to-core-back-internalcheckout
@@ -27,12 +36,18 @@ tests:
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
   - backend-rs/crates/pg-db/tests/golden_cursor.rs
   - backend-rs/crates/pg-gov-exec/tests/cashout_netting_live.rs
+  - backend-rs/bins/core-rs/tests/seed_base_db.rs
+  - backend-rs/bins/core-rs/tests/evolution_e2e.rs
+  - tests/unit/sandbox-provider-ui.test.ts
 gaps:
   - Keyset pagination is implemented in `pg-db::list_query` and adopted by merchant payments/links, the AML lists, admin disputes, incidents, object-storage objects/access-logs and report-engine merchant specs; other admin lists/exports remain offset-paged.
   - There is no `/api/public` namespace; the public surface is the three edge services.
   - The route policy records `rateClass`, but the limiters are enforced by the edges, not by core.
   - A few report paths still answer `501 SERVER_PDF_NOT_CONFIGURED` when a server-rendered PDF is requested; the supported print path is client-side Paged.js.
   - Commission and velocity creation propose an approval only when the caller sets `proposeApproval: true`; the direct create path is still available to an authorised maker.
+  - Provider classification is returned on gateway/credential/route/attempt APIs and accepted as create/filter fields, but not every admin/merchant response embeds a full provider-identity object; portal badges are assembled from flat provider fields.
+  - Official-provider sandbox/emulated Live creation policies are enforced at the core API/DB trigger, but there is no recorded HTTP-level negative test matrix for every create/update route and no live official-sandbox E2E.
+  - The deploy orchestrator and local launchers now run `seed sandbox-providers` against the Sandbox database; a live fresh-deploy run of that stage and the 13-of-20 blueprint gateway coverage remain open.
 ---
 
 # Core API Surface
@@ -213,6 +228,16 @@ The Evolution Phase adds route families that are part of the surface, not side t
 - `GET /internal/merchant/events`, `/external/events`, `/external/events/schema`, `/external/openapi.json` — merchant event catalogue and OpenAPI 3.1.
 - `GET /internal/auth/jwks.json`, `POST /internal/{admin,merchant}/auth/refresh` — Ed25519 JWKS and refresh rotation.
 - `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url` — HMAC-signed, expiring report asset URLs.
+
+### 3.6 Provider identity and plane policy (schema 51, 2026-12-17)
+
+- `POST /internal/admin/gateways` accepts explicit `providerFamily` (defaults to `code`), `providerSource` (`EMULATED_FAKE_RAILS`/`OFFICIAL_PROVIDER`), `providerEnvironment` (`EMULATOR`/`SANDBOX`/`PRODUCTION`), `provenance`, `contractVersion`, `contractHash`. When source/environment are omitted the plane's legal default is applied (Sandbox: emulated/emulator; Live: official/production); an explicit forbidden class returns `400 PROVIDER_POLICY_VIOLATION` before insert and the DB trigger refuses it again. Classification is immutable: updates cannot change source/environment/family.
+- `GET /internal/admin/gateways`, gateway detail, credential list/detail, routes/route-health and attempts include the explicit provider fields (`providerSource`, `providerEnvironment`, plus family/provenance/contract fields on gateways and route/attempt snapshots) and accept equality filters for provider source/environment. `PUT` environment/auth and credential-set creation reject rows whose `env` differs from the core execution plane (`PROVIDER_ENVIRONMENT_MISMATCH`, `CREDENTIAL_ENV_MISMATCH`).
+- `confirmation_channels.execution_plane` is exposed/validated; inbound processing rejects a channel bound to another plane (`INBOUND_PLANE_MISMATCH`).
+- Checkout `GET /internal/checkout/pay/:linkKey` (and its edge/public projection) adds `executionPlane`, `provider` (`{providerSource, providerEnvironment}` of the selected visible route or null), `testMode` (true on Sandbox) and `sandboxInspectorEnabled`; visible rails include `providerSource`/`providerEnvironment`. The Sandbox inspector payload is only produced when the capability is true.
+- `GET /internal/sandbox/merchant/fake-rails/accounts/summary` is a server-side aggregate used by the merchant Studio (no client page-walking loop).
+- The Sandbox/admin and merchant Live Mirror edges resolve mirrored paths through their normal route tables and forward with an explicit Sandbox plane; they no longer raw-forward arbitrary bodies to `/internal/*`.
+- Seed commands: `seed base` (no blueprints), `seed sandbox-providers` (Sandbox DB only; alias `seed fake-rails`) provisions blueprints and binds only emulated gateways to Fake Rails.
 
 ## 4. Contracts and invariants
 

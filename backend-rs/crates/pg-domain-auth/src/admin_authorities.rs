@@ -73,8 +73,8 @@ const fn a(
     }
 }
 
-/// The 54 canonical keys (51 legacy operational keys plus `role:read`, `role:write`,
-/// `role:assign`, including the `*` wildcard).
+/// The 58 canonical keys (the 51 legacy operational keys, `role:read`, `role:write`,
+/// `role:assign`, the four Sandbox control authorities and the `*` wildcard).
 pub const ADMIN_AUTHORITY_CATALOGUE: &[AdminAuthority] = &[
     // 1. onboarding
     a("merchant:read", "onboarding", "Read merchants", "View the merchant directory, onboarding applications and KYB progress.", AdminAuthorityLevel::Read, false, false, &["Merchants"]),
@@ -136,6 +136,10 @@ pub const ADMIN_AUTHORITY_CATALOGUE: &[AdminAuthority] = &[
     a("system:storage:read", "security", "Read object storage", "View storage objects, quarantine and access logs.", AdminAuthorityLevel::Read, false, false, &["Object storage"]),
     a("system:storage:admin", "security", "Administer object storage", "Run storage maintenance, retention and quarantine actions.", AdminAuthorityLevel::Admin, true, true, &["Object storage"]),
     a("system:storage:legal-hold", "security", "Legal hold", "Place and lift legal holds on evidence objects (dual control).", AdminAuthorityLevel::Admin, true, true, &["Object storage"]),
+    a("sandbox:read", "security", "Read Sandbox", "View the isolated Sandbox plane, its merchants, Fake Rails control center and diagnostics.", AdminAuthorityLevel::Read, false, false, &["Sandbox"]),
+    a("sandbox:write", "security", "Manage Sandbox", "Seed Sandbox data, edit wallets, links, payments, scenarios and Fake Rails test state.", AdminAuthorityLevel::Write, true, false, &["Sandbox"]),
+    a("sandbox:secrets", "security", "Read Fake Rails account secrets", "View and manage emulator test accounts, credentials and clearing details.", AdminAuthorityLevel::Read, true, false, &["Sandbox"]),
+    a("sandbox:global_reset", "security", "Run Sandbox resets", "Run destructive merchant, account and global Sandbox resets.", AdminAuthorityLevel::Admin, true, false, &["Sandbox"]),
     // 10. settings
     a("settings:read", "settings", "Read settings", "View platform settings, templates and checkout support configuration.", AdminAuthorityLevel::Read, false, false, &["Platform settings"]),
     a("settings:write", "settings", "Manage settings", "Change platform settings and notification templates (audited).", AdminAuthorityLevel::Write, true, true, &["Platform settings"]),
@@ -257,7 +261,8 @@ pub const ADMIN_AUTHORITY_GROUPS: &[AdminAuthorityGroup] = &[
     AdminAuthorityGroup {
         id: "security",
         title: "Security & Storage Vault",
-        description: "Backups, audit log, object storage and legal evidence holds.",
+        description:
+            "Backups, audit log, object storage, Sandbox control and legal evidence holds.",
         icon: "mdi-shield-lock-outline",
         accent_token: "--pg-cat-security",
         authority_keys: &[
@@ -266,6 +271,10 @@ pub const ADMIN_AUTHORITY_GROUPS: &[AdminAuthorityGroup] = &[
             "system:storage:read",
             "system:storage:admin",
             "system:storage:legal-hold",
+            "sandbox:read",
+            "sandbox:write",
+            "sandbox:secrets",
+            "sandbox:global_reset",
         ],
     },
     AdminAuthorityGroup {

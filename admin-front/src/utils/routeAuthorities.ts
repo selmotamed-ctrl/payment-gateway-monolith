@@ -66,10 +66,10 @@ export const routesAuthorities: Record<string, string[]> = {
     ReportsNeedsMigration: ["reports.studio", "reports.draft", "report_engine:author", "report:review", "report:approve", "security:read", "security:write"],
     ReportsChromeNeedsMigration: ["reports.studio", "report_engine:author", "report:approve", "security:read", "security:write"],
     ReportsMerchantReports: ["report:review", "report:approve", "security:read", "security:write"],
-    SandboxOverview: ["merchants.read", "support.read_merchant", "gateways.edit", "security:read"],
-    SandboxMerchants: ["merchants.read", "support.read_merchant", "gateways.edit", "security:read"],
-    SandboxMerchantDetail: ["merchants.read", "support.read_merchant", "gateways.edit", "security:read"],
-    SandboxFakeRails: ["gateways.edit", "security:read"],
+    SandboxOverview: ["sandbox.read", "sandbox.write"],
+    SandboxMerchants: ["sandbox.read", "sandbox.write"],
+    SandboxMerchantDetail: ["sandbox.read", "sandbox.write"],
+    SandboxFakeRails: ["sandbox.read", "sandbox.write", "sandbox.secrets"],
 };
 
 /** Authenticated routes that intentionally need login only (content has its own role checks). */
@@ -160,6 +160,10 @@ export const AUTHORITY_ALIASES: Record<string, string[]> = {
     "system:storage:read": ["system.storage"],
     "system:storage:admin": ["system.storage"],
     "system:storage:legal-hold": ["system.storage"],
+    "sandbox:read": ["sandbox.read"],
+    "sandbox:write": ["sandbox.write"],
+    "sandbox:secrets": ["sandbox.secrets"],
+    "sandbox:global_reset": ["sandbox.global_reset"],
 };
 
 export const normalizeAuthorities = (list: readonly string[]): string[] => {

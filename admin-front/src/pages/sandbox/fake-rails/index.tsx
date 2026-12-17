@@ -1,7 +1,7 @@
 import { dc } from "@/utils/dc";
 import { computed, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SurfaceCard} from "@pg/ui";
@@ -27,6 +27,7 @@ import {FormChecklist} from "@pg/ui";
 import { areChecklistsVisible } from "@/constants/env";
 import {SectionFields} from "@pg/ui";
 import { sandboxFakeRails, type FakeRailsAccountRow, type FakeRailsScenario, type FakeRailsTransactionRow } from "@/api/sandbox";
+import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
@@ -88,6 +89,7 @@ const AdminFakeRailsPage = dc(() => {
     const transactionsRefresh = ref<(() => void) | null>(null);
     const exportLoading = ref(false);
     const showChecklists = areChecklistsVisible();
+    const canGlobalReset = computed(() => hasOneOfAuthorities(["sandbox:global_reset"]));
     const resetAccountsOpen = ref(false);
     const scenarioChecklist = ref<Record<string, boolean>>({});
     const scenarioChecklistComplete = computed(() => !showChecklists || SCENARIO_CHECKS.every((check) => scenarioChecklist.value[check.key] === true));
@@ -413,13 +415,26 @@ const AdminFakeRailsPage = dc(() => {
         <ScreenContainer>
             <PageHeader title={t("Fake Rails Accounts & Clearing")} subtitle={t("Global test customers, balances, states, chaos and synthetic settlements.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => load()}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-content-copy" disabled={!accountsSummary.value} onClick={() => void copyFakeRailsSummary()}>{t("Copy summary")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportAccounts()}>{t("Export summary")}</PgButton></div></PageHeader>
             <SandboxBanner />
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginBottom: "12px" }}>
+                <PgProviderBadge
+                    providerSource="EMULATED_FAKE_RAILS"
+                    providerEnvironment="EMULATOR"
+                    executionPlane="SANDBOX"
+                    showEnvironment={true}
+                    showPlane={true}
+                    size="sm"
+                />
+                <span class="text-caption text-medium-emphasis">
+                    {t("Fake Rails is the emulated provider engine in the Sandbox plane only. It is never reachable from Live.")}
+                </span>
+            </div>
             <div class="mb-4"><SegmentedTabs modelValue={tab.value} tabs={[{ label: t("Accounts"), value: "ACCOUNTS" }, { label: t("Clearing"), value: "CLEARING" }, { label: t("Chaos"), value: "CHAOS" }, { label: t("Transactions"), value: "TRANSACTIONS" }, { label: t("Webhooks"), value: "WEBHOOKS" }]} onUpdate:modelValue={(value: string) => (tab.value = value as Tab)} /></div>
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value && !accountsSummary.value} minHeight="180px">
                 {tab.value === "ACCOUNTS" ? <div class="d-flex flex-column ga-4">
                     <SummaryExportCard title={t("Test account health")} metrics={accountMetrics.value} checks={[...EXPORT_CHECKS]} checklist={exportChecklist.value} onUpdate:checklist={(value: Record<string, boolean>) => (exportChecklist.value = value)} showChecklists={showChecklists} checklistComplete={exportChecklistComplete.value} exportLoading={exportLoading.value} exportDisabled={!exportChecklistComplete.value} exportLabel={t("Export summary")} onExport={() => void exportAccounts()}>
                         <div class="d-flex flex-wrap ga-2">
-                            <PgButton variant="tonal" onClick={() => { resetChecklist.value = {}; resetAccountsOpen.value = true; }}>{t("Reset accounts to defaults")}</PgButton>
+                            {canGlobalReset.value ? <PgButton variant="tonal" onClick={() => { resetChecklist.value = {}; resetAccountsOpen.value = true; }}>{t("Reset accounts to defaults")}</PgButton> : null}
                             <PgButton color="primary" prependIcon="mdi-plus" onClick={() => { createError.value = ""; createOpen.value = true; }}>{t("Create test account")}</PgButton>
                         </div>
                     </SummaryExportCard>

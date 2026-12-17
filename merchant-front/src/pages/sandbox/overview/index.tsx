@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton} from "@pg/ui";
+import {PgAlert, PgButton, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SurfaceCard} from "@pg/ui";
@@ -186,6 +186,31 @@ const SandboxOverviewPage = dc(() => {
                                 ]}
                             />
                         </SurfaceCard>
+                        <SurfaceCard title={t("Provider inventory")} style={{ flex: "1 1 360px" }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                                    <PgProviderBadge
+                                        providerSource="EMULATED_FAKE_RAILS"
+                                        providerEnvironment="EMULATOR"
+                                        executionPlane="SANDBOX"
+                                        showEnvironment={true}
+                                        showPlane={true}
+                                        size="sm"
+                                    />
+                                    <PgProviderBadge
+                                        providerSource="OFFICIAL_PROVIDER"
+                                        providerEnvironment="SANDBOX"
+                                        executionPlane="SANDBOX"
+                                        showEnvironment={true}
+                                        showPlane={true}
+                                        size="sm"
+                                    />
+                                </div>
+                                <p class="text-caption text-medium-emphasis" style={{ margin: 0 }}>
+                                    {t("Sandbox Studio supports both emulated Fake Rails providers and official provider test APIs. Fake Rails controls apply only to the emulated provider.")}
+                                </p>
+                            </div>
+                        </SurfaceCard>
                         <SurfaceCard title={t("Demo workspace")} style={{ flex: "1 1 360px" }}>
                             <div class="d-flex flex-wrap ga-2">
                                 <PgButton color="primary" prependIcon="mdi-play" loading={busy.value === "seed"} onClick={() => void seed()}>{t("Seed demo workspace")}</PgButton>
@@ -196,6 +221,9 @@ const SandboxOverviewPage = dc(() => {
                             </div>
                             <p class="text-caption text-medium-emphasis mt-3">
                                 {t("The seeder creates a funded LYD wallet, an application, a POS terminal, links and a pg_test_ API token. Reset removes only sandbox data.")}
+                            </p>
+                            <p class="text-caption text-medium-emphasis mt-1">
+                                {t("Seeded payment history is synthetic and is not proof of a provider test payment.")}
                             </p>
                         </SurfaceCard>
                     </div>

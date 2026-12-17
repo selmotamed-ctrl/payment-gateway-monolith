@@ -37,7 +37,7 @@ bun test
 
 ## What It Covers (Zero Stones Unturned)
 
-- **17 Story Acts · 70 Interactive Steps · 485 Granular Sub-Checks** following *Al-Noor Tech* and the internal Operations, Finance, Compliance, Gateway Engineering & Security teams from zero-trust cluster boot to institutional mastery and release sign-off. Act 17 adds the Evolution v2 surfaces: Config Registry v1, Feature Flags, Policies & Regional Calendar, Workers Ops, Sandbox Reference Sync, v2 API Tokens, the cursor Event Feed, MT940/camt.053 statement ingestion and Ed25519 JWKS.
+- **17 Story Acts · 70 Interactive Steps · 489 Granular Sub-Checks** following *Al-Noor Tech* and the internal Operations, Finance, Compliance, Gateway Engineering & Security teams from zero-trust cluster boot to institutional mastery and release sign-off. Act 17 adds the Evolution v2 surfaces: Config Registry v1, Feature Flags, Policies & Regional Calendar, Workers Ops, Sandbox Reference Sync, v2 API Tokens, the cursor Event Feed, MT940/camt.053 statement ingestion and Ed25519 JWKS.
 - **33 Workers & Background Loops:** All `core-rs` workers (`pg-workers`), in-process event/replica stores, and `fake-rails-rs` background loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`).
 - **138 Portal Routes:** Complete coverage across `admin-front`, `merchant-front`, `checkout-front`, `fake-rails-front`, and `companion-app`.
 - **26 Transcripts & CBL Regulatory Schemas:** All 5 released Report/Chrome AI transcripts (`v1.1`), 6 migration prompt fixtures, 8 Gateway AI Spec Importer transcripts, and 7 baseline CBL regulatory schemas (`XML`/`XLSX`/`DOCX`).

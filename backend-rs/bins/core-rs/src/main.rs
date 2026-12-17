@@ -116,9 +116,12 @@ enum RoutesCommand {
 
 #[derive(Subcommand, Debug)]
 enum SeedCommand {
-    /// Seed the platform reference data (`prisma/seed.ts`).
+    /// Seed the platform reference data (`prisma/seed.ts`); no executable provider integrations.
     Base,
-    /// Seed the Fake Rails bridge (`prisma/seedFakeRails.ts`).
+    /// Provision the Sandbox emulated provider integrations from Fake Rails (Sandbox DB only).
+    #[command(name = "sandbox-providers")]
+    SandboxProviders,
+    /// Historical alias of `sandbox-providers`; refuses Live for production safety.
     #[command(name = "fake-rails")]
     FakeRails,
     /// Seed the multi-year synthetic operational history (`prisma/syntheticSeeder/index.ts`).
@@ -271,7 +274,18 @@ async fn seed_command(command: SeedCommand) -> std::io::Result<()> {
                 println!("{}", core_rs::seed::base::summary_line(&summary));
                 Ok(())
             }
-            SeedCommand::FakeRails => {
+            SeedCommand::FakeRails | SeedCommand::SandboxProviders => {
+                let plane: Option<String> =
+                    sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
+                        .fetch_optional(&pool)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                if plane.as_deref() != Some("SANDBOX") {
+                    return Err(
+                        "sandbox-providers only runs against the SANDBOX execution plane database"
+                            .to_owned(),
+                    );
+                }
                 let token = std::env::var("FAKE_RAILS_SEEDER_TOKEN")
                     .map_err(|_| "FAKE_RAILS_SEEDER_TOKEN is required".to_owned())?;
                 let public_base_url = std::env::var("FAKE_RAILS_PUBLIC_BASE_URL")
@@ -283,24 +297,32 @@ async fn seed_command(command: SeedCommand) -> std::io::Result<()> {
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned)
                     .collect();
+                let plaintext = env_bool("SEED_PLAINTEXT_SECRETS", false);
+                // Blueprints are provisioned only into the Sandbox plane, then bound to Fake Rails.
+                let base_options = core_rs::seed::SeedOptions {
+                    plaintext,
+                    blueprints: true,
+                    ..core_rs::seed::SeedOptions::default()
+                };
+                let base_summary = core_rs::seed::seed_base(&pool, &base_options)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 let options = core_rs::seed::FakeRailsSeedOptions {
                     public_base_url: public_base_url.clone(),
                     browser_base_url: std::env::var("FAKE_RAILS_BROWSER_BASE_URL").ok(),
                     seeder_token: token,
                     allowed_hosts,
-                    plaintext: env_bool("SEED_PLAINTEXT_SECRETS", false),
+                    plaintext,
                     execution_plane: std::env::var("EXECUTION_PLANE").ok(),
                     sandbox_db_name: std::env::var("SANDBOX_DB_NAME").ok(),
                     node_env_production: std::env::var("NODE_ENV").ok().as_deref()
                         == Some("production"),
-                    plane_fence_allow_fake_rails_on_live: env_bool(
-                        "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE",
-                        false,
-                    ),
+                    plane_fence_allow_fake_rails_on_live: false,
                 };
                 let summary = core_rs::seed::seed_fake_rails(&pool, &options)
                     .await
                     .map_err(|error| error.to_string())?;
+                println!("{}", core_rs::seed::base::summary_line(&base_summary));
                 println!("{}", summary.summary_line());
                 Ok(())
             }

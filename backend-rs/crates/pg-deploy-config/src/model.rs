@@ -515,6 +515,19 @@ pub struct Deployment {
     pub parallel: u16,
     /// Auto-generate missing internal secrets when compiling a `.env` input.
     pub auto_generate_missing_secrets: bool,
+    /// Declares this deployment a testing server (`TESTING_SERVER`; new canonical key).
+    ///
+    /// A testing-server designation is non-production only: production validation refuses it
+    /// with `TESTING_SERVER_PRODUCTION_FORBIDDEN` before any attestation key is generated. On a
+    /// non-production testing server the deploy control host issues a signed Ed25519 attestation
+    /// that lets the Live plane use emulator provider integrations through normal provider
+    /// configuration. Legacy `IS_TEST_SERVER` / `services.core.is_test_server` is accepted as a
+    /// deprecated alias on non-production deployments only.
+    pub testing_server: bool,
+    /// Provider policy flag for official provider sandbox APIs on a testing-server Live plane
+    /// (`ALLOW_OFFICIAL_SANDBOX_ON_LIVE`). Default `false`. Only meaningful on a non-production
+    /// testing server; validation rejects it in production or without `testing_server`.
+    pub allow_official_sandbox_on_live: bool,
 }
 
 impl Default for Deployment {
@@ -533,6 +546,8 @@ impl Default for Deployment {
             known_hosts_policy: crate::storage_model::KnownHostsPolicy::Strict,
             parallel: 8,
             auto_generate_missing_secrets: false,
+            testing_server: false,
+            allow_official_sandbox_on_live: false,
         }
     }
 }
@@ -664,7 +679,11 @@ pub struct CoreService {
     pub base_currency: String,
     /// IANA timezone of business-day and deadline calculations (TS `GATEWAY_TIMEZONE`).
     pub gateway_timezone: String,
-    /// Declares a test/sandbox installation (TS `IS_TEST_SERVER`); refused in production.
+    /// Deprecated legacy alias of [`Deployment::testing_server`] (TS `IS_TEST_SERVER`).
+    ///
+    /// New configurations set `deployment.testing_server` / `TESTING_SERVER`. A true legacy value
+    /// is still honoured on non-production deployments (with a deprecation warning) and refused
+    /// in production; `TESTING_SERVER` takes precedence when both are configured.
     pub is_test_server: bool,
 }
 
@@ -871,11 +890,16 @@ impl Default for Edges {
     }
 }
 
-/// `[services.fake-rails]`: the Fake Payment Rails emulator (development/staging only).
+/// `[services.fake-rails]`: the Fake Payment Rails emulator (mandatory infrastructure).
+///
+/// Since v39/Fake Rails redesign the emulator runs in every deployment including production; the
+/// Sandbox plane exclusively talks to it and production adds TLS/HTTPS, narrow tester-allowlist
+/// and explicit secret requirements. `allow_in_production` remains parseable for old documents
+/// but is deprecated and ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct FakeRailsService {
-    /// Whether Fake Rails is deployed.
+    /// Whether Fake Rails is deployed (mandatory: validation refuses `false`).
     pub enabled: bool,
     /// Implementation: `rs` (the TypeScript implementation is retired; `ts` is historical).
     #[serde(rename = "impl")]
@@ -884,12 +908,13 @@ pub struct FakeRailsService {
     pub port: u16,
     /// nginx listener (8444).
     pub nginx_port: u16,
-    /// Instances per host.
+    /// Instances per host / replica hosts.
     pub replicas: u16,
     /// Worker list (unused).
     pub workers: Vec<String>,
-    /// Opt-in required even outside production, because the Fake Rails emulator must never be
-    /// exposed by a production deployment (`FAKE_RAILS_ALLOW_IN_PRODUCTION`).
+    /// Deprecated and ignored (`FAKE_RAILS_ALLOW_IN_PRODUCTION`). Fake Rails is mandatory in every
+    /// environment; production is accepted when the hardening checks pass. Kept so historical
+    /// configurations parse; validation emits a deprecation warning when it is `true`.
     pub allow_in_production: bool,
     /// Public hostname of the tester portal.
     pub public_host: Option<String>,
@@ -928,7 +953,7 @@ pub struct FakeRailsService {
 impl Default for FakeRailsService {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             implementation: ImplKind::Rs,
             port: ports::FAKE_RAILS_BACK_PORT,
             nginx_port: ports::FAKE_RAILS_NGINX_PORT,
@@ -1810,16 +1835,18 @@ impl Default for Tls {
     }
 }
 
-/// `[sandbox]`: the parallel execution plane.
+/// `[sandbox]`: the parallel execution plane (mandatory infrastructure).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Sandbox {
-    /// Whether the sandbox core and database are deployed.
+    /// Whether the sandbox core and database are deployed (mandatory: validation refuses `false`).
     pub enabled: bool,
     /// Sandbox database; must differ from `database.name`.
     pub db_name: String,
-    /// Private IP/DNS of the sandbox core host; empty means the first core host
-    /// (the TS `sandboxNode` fallback to `CORE_NODES[0]`).
+    /// Host name, private IP or DNS of the sandbox core host; empty means the first core host
+    /// (the TS `sandboxNode` fallback to `CORE_NODES[0]`). The host may be a dedicated machine
+    /// that does not carry the `core` role; the planner and firewall/PKI treat it as a core-plane
+    /// host.
     pub host: Option<String>,
     /// Sandbox core release tree; must differ from `services.core.remote_dir`
     /// (TS `SANDBOX_REMOTE_DIR`).
@@ -1831,7 +1858,7 @@ pub struct Sandbox {
 impl Default for Sandbox {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             db_name: "payment_gateway_sandbox".to_owned(),
             host: None,
             remote_dir: "/var/www/pg-core-sandbox".to_owned(),
@@ -2348,6 +2375,67 @@ impl PgctlConfig {
     #[must_use]
     pub fn is_production(&self) -> bool {
         self.deployment.environment.is_production()
+    }
+
+    /// True when either the canonical `deployment.testing_server` flag or the deprecated legacy
+    /// `services.core.is_test_server` alias declares a testing server. Unlike
+    /// [`PgctlConfig::is_testing_server`] this is the raw designation: production validation uses
+    /// it to refuse the flag before any attestation is generated or signed.
+    #[must_use]
+    pub fn testing_server_designated(&self) -> bool {
+        self.deployment.testing_server || self.services.core.is_test_server
+    }
+
+    /// Effective testing-server designation: non-production only. Production never activates a
+    /// testing server even when a caller passes a forged boolean (defense in depth shared with
+    /// `pg-provider-policy`), and validation rejects the configuration before deploy.
+    #[must_use]
+    pub fn is_testing_server(&self) -> bool {
+        self.testing_server_designated() && !self.is_production()
+    }
+
+    /// Host entry that carries the Sandbox core (`sandbox.host` matched by name, address or
+    /// private IP; otherwise the first host with the `core` role).
+    #[must_use]
+    pub fn sandbox_core_host(&self) -> Option<&Host> {
+        if let Some(wanted) = self
+            .sandbox
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if let Some(host) = self.hosts.iter().find(|host| {
+                host.name == wanted || host.address == wanted || host.private_ip == wanted
+            }) {
+                return Some(host);
+            }
+        }
+        self.first_core_host()
+    }
+
+    /// Hosts that run a core plane process (Live `core` role hosts plus the resolved Sandbox core
+    /// host). A dedicated Sandbox host may carry no role at all; it is included by name. Used by
+    /// firewall, Nginx `/control` allowlists and PKI/client credential mapping so a separate
+    /// Sandbox machine is never locked out.
+    #[must_use]
+    pub fn core_plane_hosts(&self) -> Vec<&Host> {
+        let mut hosts: Vec<&Host> = self.hosts_with_role(Role::Core);
+        if let Some(sandbox) = self.sandbox_core_host() {
+            if !hosts.iter().any(|host| host.name == sandbox.name) {
+                hosts.push(sandbox);
+            }
+        }
+        hosts
+    }
+
+    /// Names of the hosts that run a core plane process (Live + Sandbox).
+    #[must_use]
+    pub fn core_plane_host_names(&self) -> Vec<String> {
+        self.core_plane_hosts()
+            .into_iter()
+            .map(|host| host.name.clone())
+            .collect()
     }
 
     /// True when the object storage tier is part of the deployment (service entry or a host role).

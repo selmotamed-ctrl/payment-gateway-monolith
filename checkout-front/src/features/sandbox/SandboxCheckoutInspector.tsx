@@ -1,6 +1,7 @@
 import { dc } from "@/utils/dc";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import {PgAlert, PgButton, PgChoice, PgChip, PgDivider, PgAutocomplete, PgTextField} from "@pg/ui";
+import { useLocale } from "@/utils/vael-compat";
+import {PgAlert, PgButton, PgChoice, PgChip, PgDivider, PgAutocomplete, PgTextField, PgProviderBadge} from "@pg/ui";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import {MonoRef, StatusBadge, SurfaceCard} from "@pg/ui";
@@ -16,6 +17,9 @@ export interface SandboxCheckoutInspectorProps {
   selectedRailCode: string | null;
   attemptId: string | null;
   phase: string;
+  providerSource?: string;
+  providerEnvironment?: string;
+  executionPlane?: string;
   onAutoFillAccount: (account: SandboxAccountItem) => void;
   onAutoConfirmOtp: (otp: string) => void;
   onRefreshAttempt: () => void;
@@ -31,6 +35,7 @@ export interface SandboxCheckoutInspectorProps {
  * Nothing here exists on a Live checkout.
  */
 export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((props) => {
+  const { t } = useLocale();
   const expanded = ref(true);
   const activeTab = ref<"ACCOUNTS" | "SECRETS">("ACCOUNTS");
   const accounts = ref<SandboxAccountItem[]>([]);
@@ -59,7 +64,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
   let timer: number | null = null;
 
   const loadAccounts = async () => {
-    if (!props.linkKey.startsWith("sbx_")) return;
+    if (!props.linkKey) return;
     loading.value = true;
     try {
       const response = await api.get(urlsMap.sandboxAccounts(props.linkKey, props.selectedRailCode));
@@ -77,7 +82,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
   };
 
   const loadInspector = async () => {
-    if (!props.linkKey.startsWith("sbx_") || !props.attemptId) return;
+    if (!props.linkKey || !props.attemptId) return;
     try {
       const response = await api.get(urlsMap.sandboxInspector(props.linkKey, props.attemptId));
       const payload = (response.data?.data ?? response.data ?? {}) as SandboxInspectorPayload;
@@ -177,7 +182,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
   const createAccount = async () => {
     const rail = filteredAccounts.value[0]?.railCode ?? props.selectedRailCode;
     if (!rail) {
-      error.value = "Select a rail first.";
+      error.value = t("Select a rail first");
       return;
     }
     creating.value = true;
@@ -237,9 +242,19 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
       <div class="d-flex justify-space-between align-center pa-3 flex-wrap ga-2">
         <div class="d-flex align-center ga-2 flex-wrap">
           <PgChip color="warning" size="small" variant="flat">
-            SANDBOX TEST HELPER
+            {t("Test helper")}
           </PgChip>
-          <strong class="text-body-2">Fake Rails Secret &amp; Account Balance Inspector</strong>
+          {props.providerSource || props.providerEnvironment || props.executionPlane ? (
+            <PgProviderBadge
+              providerSource={props.providerSource}
+              providerEnvironment={props.providerEnvironment}
+              executionPlane={props.executionPlane}
+              showEnvironment={true}
+              showPlane={true}
+              size="sm"
+            />
+          ) : null}
+          <strong class="text-body-2">{t("Fake Rails Secret & Account Balance Inspector")}</strong>
         </div>
         <div class="d-flex ga-2">
           <PgButton
@@ -249,7 +264,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               activeTab.value = "ACCOUNTS";
             }}
           >
-            Test Accounts ({filteredAccounts.value.length})
+            {t("Test Accounts")} ({filteredAccounts.value.length})
           </PgButton>
           <PgButton
             size="small"
@@ -259,13 +274,13 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               activeTab.value = "SECRETS";
             }}
           >
-            Live OTP &amp; Simulator
+            {t("Live OTP & Simulator")}
           </PgButton>
           <PgButton
             size="small"
             icon={expanded.value ? "mdi-chevron-down" : "mdi-chevron-up"}
             variant="text"
-            aria-label="Toggle sandbox test helper"
+            aria-label={t("Toggle sandbox test helper")}
             onClick={() => {
               expanded.value = !expanded.value;
             }}
@@ -278,7 +293,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
           <PgDivider class="mb-3" />
           {unavailable.value ? (
             <PgAlert tone="warning" density="compact" class="mb-3">
-              Fake Rails is not reachable: {unavailable.value}
+              {t("Fake Rails is not reachable")}: {unavailable.value}
             </PgAlert>
           ) : null}
           {error.value ? (
@@ -292,9 +307,9 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               <PgAlert tone="warning" density="compact">
                 <div class="d-flex justify-space-between align-center flex-wrap ga-2">
                   <div>
-                    <div class="text-caption">Live generated OTP / confirmation secret for this attempt</div>
+                    <div class="text-caption">{t("Live generated OTP / confirmation secret for this attempt")}</div>
                     <div class="text-h6 font-weight-bold pg-mono">
-                      {activeSecrets.value?.expectedOtp ?? "N/A (async push / redirect mode)"}
+                      {activeSecrets.value?.expectedOtp ?? t("N/A (async push / redirect mode)")}
                     </div>
                   </div>
                   {activeSecrets.value?.expectedOtp ? (
@@ -305,7 +320,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                         prepend-icon="mdi-check-decagram"
                         onClick={() => props.onAutoConfirmOtp(activeSecrets.value!.expectedOtp!)}
                       >
-                        Auto-fill &amp; confirm OTP ({activeSecrets.value.expectedOtp})
+                        {t("Auto-fill & confirm OTP")} ({activeSecrets.value.expectedOtp})
                       </PgButton>
                       <PgButton
                         color="error"
@@ -313,7 +328,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                         variant="outlined"
                         onClick={() => props.onAutoConfirmOtp("000000")}
                       >
-                        Test wrong OTP (000000)
+                        {t("Test wrong OTP (000000)")}
                       </PgButton>
                     </div>
                   ) : null}
@@ -326,13 +341,13 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                   style={{ background: "rgba(0,0,0,0.04)" }}
                 >
                   <span>
-                    Payer account: <MonoRef value={activeSecrets.value.boundAccountIdentifier} />
+                    {t("Payer account")}: <MonoRef value={activeSecrets.value.boundAccountIdentifier} />
                   </span>
                   <span>
-                    Held: <strong>{activeSecrets.value.heldAmountLyd ?? "0.0000"} LYD</strong>
+                    {t("Held")}: <strong>{activeSecrets.value.heldAmountLyd ?? "0.0000"} LYD</strong>
                   </span>
                   <span>
-                    Remaining available:{" "}
+                    {t("Remaining available")}:{" "}
                     <strong>{activeSecrets.value.boundAccountBalanceAfterHoldLyd ?? "-"} LYD</strong>
                   </span>
                 </div>
@@ -340,27 +355,27 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
 
               {activeSecrets.value?.expectedOtp ? (
                 <div class="text-caption text-medium-emphasis">
-                  OTP expires at: {activeSecrets.value.expiresAt ?? "unknown"}
+                  {t("OTP expires at")}: {activeSecrets.value.expiresAt ?? t("Unknown")}
                 </div>
               ) : null}
               {activeSecrets.value?.qrPayload ? (
                 <div class="text-caption">
-                  QR payload: <code class="pg-mono">{activeSecrets.value.qrPayload}</code>
+                  {t("QR payload")}: <code class="pg-mono">{activeSecrets.value.qrPayload}</code>
                 </div>
               ) : null}
               {activeSecrets.value?.deepLinkUrl ? (
                 <div class="text-caption">
-                  Deep link: <a href={activeSecrets.value.deepLinkUrl} target="_blank" rel="noreferrer">{activeSecrets.value.deepLinkUrl}</a>
+                  {t("Deep link")}: <a href={activeSecrets.value.deepLinkUrl} target="_blank" rel="noreferrer">{activeSecrets.value.deepLinkUrl}</a>
                 </div>
               ) : null}
               {activeSecrets.value?.redirectUrl ? (
                 <div class="text-caption">
-                  Redirect: <a href={activeSecrets.value.redirectUrl} target="_blank" rel="noreferrer">{activeSecrets.value.redirectUrl}</a>
+                  {t("Redirect")}: <a href={activeSecrets.value.redirectUrl} target="_blank" rel="noreferrer">{activeSecrets.value.redirectUrl}</a>
                 </div>
               ) : null}
               {activeSecrets.value?.recentWireEvents?.length ? (
                 <div class="d-flex flex-column ga-1">
-                  <div class="text-caption font-weight-medium mb-1">Recent gateway calls</div>
+                  <div class="text-caption font-weight-medium mb-1">{t("Recent gateway calls")}</div>
                   {activeSecrets.value.recentWireEvents.slice(0, 6).map((event, index) => (
                     <div key={index} class="text-caption pg-mono">
                       {event.phase} · {event.status ?? "-"} · {event.fault ?? "ok"} · {event.durationMs ?? 0} ms
@@ -370,14 +385,14 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
               ) : null}
               {activeSecrets.value?.canSimulateMobilePushOrQrApproval ? (
                 <div class="d-flex flex-wrap ga-2 align-center">
-                  <span class="text-caption font-weight-medium">Simulate the customer mobile banking app:</span>
+                  <span class="text-caption font-weight-medium">{t("Simulate the customer mobile banking app")}:</span>
                   <PgButton
                     color="success"
                     size="small"
                     loading={busyAction.value === "APPROVE_PUSH_OR_QR"}
                     onClick={() => void triggerSimulate("APPROVE_PUSH_OR_QR")}
                   >
-                    Approve push / scan QR ({props.linkAmount} LYD)
+                    {t("Approve push / scan QR")} ({props.linkAmount} LYD)
                   </PgButton>
                   <PgButton
                     color="error"
@@ -386,7 +401,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                     loading={busyAction.value === "DECLINE_PUSH_OR_QR"}
                     onClick={() => void triggerSimulate("DECLINE_PUSH_OR_QR")}
                   >
-                    Reject on customer phone
+                    {t("Reject on customer phone")}
                   </PgButton>
                   <PgButton
                     color="warning"
@@ -395,7 +410,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                     loading={busyAction.value === "APPROVE_WITH_VARIANCE"}
                     onClick={() => void triggerSimulate("APPROVE_WITH_VARIANCE")}
                   >
-                    Approve with +0.0500 LYD mismatch
+                    {t("Approve with +0.0500 LYD mismatch")}
                   </PgButton>
                   <PgButton
                     size="small"
@@ -403,7 +418,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                     loading={busyAction.value === "REPLAY_DUPLICATE_WEBHOOK"}
                     onClick={() => void triggerSimulate("REPLAY_DUPLICATE_WEBHOOK")}
                   >
-                    Replay duplicate webhook
+                    {t("Replay duplicate webhook")}
                   </PgButton>
                   <PgButton
                     size="small"
@@ -412,14 +427,14 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                     loading={busyAction.value === "FIRE_TAMPERED_WEBHOOK"}
                     onClick={() => void triggerSimulate("FIRE_TAMPERED_WEBHOOK")}
                   >
-                    Fire tampered webhook
+                    {t("Fire tampered webhook")}
                   </PgButton>
                 </div>
               ) : (
                 <div class="text-caption text-medium-emphasis">
                   {props.attemptId
-                    ? "Start a payment to reveal the OTP challenge and push/QR simulator."
-                    : "No active attempt yet."}
+                    ? t("Start a payment to reveal the OTP challenge and push/QR simulator.")
+                    : t("No active attempt yet.")}
                 </div>
               )}
             </div>
@@ -427,10 +442,10 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
             <div class="d-flex flex-column ga-2">
               <div class="d-flex justify-space-between align-center flex-wrap ga-2 mb-1">
                 <div class="text-caption text-medium-emphasis">
-                  Click <strong>Use account</strong> to auto-fill the checkout form, or change a balance before paying:
+                  {t("Click Use account to auto-fill the checkout form, or change a balance before paying")}:
                 </div>
                 <PgButton size="x-small" variant="tonal" onClick={() => (createOpen.value = !createOpen.value)}>
-                  {createOpen.value ? "Close new account" : "New test account"}
+                  {createOpen.value ? t("Close new account") : t("New test account")}
                 </PgButton>
               </div>
               {createOpen.value ? (
@@ -442,22 +457,22 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                       hide-details
                       style={{ maxWidth: "150px" }}
                       items={["CARD", "MOBILE_WALLET", "BANK_ACCOUNT", "VOUCHER"]}
-                      label="Instrument"
+                      label={t("Instrument")}
                       modelValue={createForm.value.instrumentType}
                       onUpdate:modelValue={(value: string) => (createForm.value.instrumentType = value)}
                     />
-                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "180px" }} label="Identifier" modelValue={createForm.value.identifier} onUpdate:modelValue={(value: string) => (createForm.value.identifier = value)} />
-                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "180px" }} label="Holder" modelValue={createForm.value.holderName} onUpdate:modelValue={(value: string) => (createForm.value.holderName = value)} />
-                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "100px" }} label="PIN/CVV" modelValue={createForm.value.secretPin} onUpdate:modelValue={(value: string) => (createForm.value.secretPin = value)} />
-                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "110px" }} label="Balance" modelValue={createForm.value.availableBalanceLyd} onUpdate:modelValue={(value: string) => (createForm.value.availableBalanceLyd = value)} />
-                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "110px" }} label="Daily limit" modelValue={createForm.value.dailyLimitLyd} onUpdate:modelValue={(value: string) => (createForm.value.dailyLimitLyd = value)} />
-                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "90px" }} label="OTP" modelValue={createForm.value.staticOtp} onUpdate:modelValue={(value: string) => (createForm.value.staticOtp = value)} />
-                    <PgButton size="small" color="primary" loading={creating.value} onClick={() => void createAccount()}>Create</PgButton>
+                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "180px" }} label={t("Identifier")} modelValue={createForm.value.identifier} onUpdate:modelValue={(value: string) => (createForm.value.identifier = value)} />
+                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "180px" }} label={t("Holder")} modelValue={createForm.value.holderName} onUpdate:modelValue={(value: string) => (createForm.value.holderName = value)} />
+                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "100px" }} label={t("PIN/CVV")} modelValue={createForm.value.secretPin} onUpdate:modelValue={(value: string) => (createForm.value.secretPin = value)} />
+                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "110px" }} label={t("Balance")} modelValue={createForm.value.availableBalanceLyd} onUpdate:modelValue={(value: string) => (createForm.value.availableBalanceLyd = value)} />
+                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "110px" }} label={t("Daily limit")} modelValue={createForm.value.dailyLimitLyd} onUpdate:modelValue={(value: string) => (createForm.value.dailyLimitLyd = value)} />
+                    <PgTextField density="compact" variant="outlined" hide-details style={{ maxWidth: "90px" }} label={t("OTP")} modelValue={createForm.value.staticOtp} onUpdate:modelValue={(value: string) => (createForm.value.staticOtp = value)} />
+                    <PgButton size="small" color="primary" loading={creating.value} onClick={() => void createAccount()}>{t("Create")}</PgButton>
                   </div>
                 </div>
               ) : null}
               {loading.value && filteredAccounts.value.length === 0 ? (
-                <div class="text-caption">Loading test accounts…</div>
+                <div class="text-caption">{t("Loading test accounts")}…</div>
               ) : null}
               {filteredAccounts.value.map((account) => (
                 <div
@@ -474,7 +489,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                         name="sandbox-account"
                         checked={selectedAccountId.value === account.id}
                         state={selectedAccountId.value === account.id ? "selected" : ""}
-                        ariaLabel={`Select ${account.identifier}`}
+                        ariaLabel={`${t("Select")} ${account.identifier}`}
                         onChange={() => {
                           selectedAccountId.value = account.id;
                         }}
@@ -483,18 +498,18 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                       <MonoRef value={account.identifier} />
                       <StatusBadge status={account.status} />
                       <span class="text-caption">
-                        PIN/CVV: <code>{account.secretPin}</code>
+                        {t("PIN/CVV")}: <code>{account.secretPin}</code>
                       </span>
                       {account.expiry ? (
                         <span class="text-caption">
-                          Exp: <code>{account.expiry}</code>
+                          {t("Exp")}: <code>{account.expiry}</code>
                         </span>
                       ) : null}
                     </div>
                     <div class="text-caption text-medium-emphasis">{account.holderName}</div>
                     <div class="text-caption">
-                      Available: <strong>{account.availableBalanceLyd} LYD</strong> · Held:{" "}
-                      <strong>{account.reservedBalanceLyd} LYD</strong> · Daily:{" "}
+                      {t("Available")}: <strong>{account.availableBalanceLyd} LYD</strong> · {t("Held")}:{" "}
+                      <strong>{account.reservedBalanceLyd} LYD</strong> · {t("Daily")}:{" "}
                       <strong>
                         {account.dailySpentLyd} / {account.dailyLimitLyd} LYD
                       </strong>
@@ -510,7 +525,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                         props.onAutoFillAccount(account);
                       }}
                     >
-                      Use account
+                      {t("Use account")}
                     </PgButton>
                     <PgButton
                       size="x-small"
@@ -518,7 +533,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                       loading={busyAction.value === `movements:${account.id}`}
                       onClick={() => void loadMovements(account.id)}
                     >
-                      Movements
+                      {t("Movements")}
                     </PgButton>
                     <PgButton
                       size="x-small"
@@ -526,7 +541,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                       loading={busyAction.value === account.id}
                       onClick={() => void patchAccount(account.id, { quickPreset: "SET_ZERO" })}
                     >
-                      Set 0 (insufficient)
+                      {t("Set 0 (insufficient)")}
                     </PgButton>
                     <PgButton
                       size="x-small"
@@ -539,7 +554,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                         })
                       }
                     >
-                      Set exact ({props.linkAmount})
+                      {t("Set exact")} ({props.linkAmount})
                     </PgButton>
                     <PgButton
                       size="x-small"
@@ -547,7 +562,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                       loading={busyAction.value === account.id}
                       onClick={() => void patchAccount(account.id, { quickPreset: "TOP_UP_5000" })}
                     >
-                      +5,000 LYD
+                      {t("+5,000 LYD")}
                     </PgButton>
                     <PgButton
                       size="x-small"
@@ -560,7 +575,7 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                         })
                       }
                     >
-                      {account.status === "ACTIVE" ? "Freeze" : "Unfreeze"}
+                      {account.status === "ACTIVE" ? t("Freeze") : t("Unfreeze")}
                     </PgButton>
                   </div>
                 </div>
@@ -568,9 +583,9 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
 
               {movementsFor.value ? (
                 <div class="pa-2 rounded" style={{ border: "1px solid rgba(128,128,128,0.25)" }}>
-                  <div class="text-caption font-weight-medium mb-1">Account movements</div>
+                  <div class="text-caption font-weight-medium mb-1">{t("Account movements")}</div>
                   {movements.value.length === 0 ? (
-                    <div class="text-caption text-medium-emphasis">No movements yet.</div>
+                    <div class="text-caption text-medium-emphasis">{t("No movements yet.")}</div>
                   ) : (
                     movements.value.slice(0, 20).map((movement, index) => (
                       <div key={index} class="text-caption pg-mono">
@@ -587,14 +602,14 @@ export const SandboxCheckoutInspector = dc<SandboxCheckoutInspectorProps, {}>((p
                     variant="outlined"
                     hide-details
                     style={{ maxWidth: "180px" }}
-                    label="Exact balance (LYD)"
+                    label={t("Exact balance (LYD)")}
                     modelValue={customBalance.value}
                     onUpdate:modelValue={(value: string) => {
                       customBalance.value = value;
                     }}
                   />
                   <PgButton size="small" variant="tonal" onClick={() => void applyCustomBalance()}>
-                    Apply balance
+                    {t("Apply balance")}
                   </PgButton>
                 </div>
               ) : null}

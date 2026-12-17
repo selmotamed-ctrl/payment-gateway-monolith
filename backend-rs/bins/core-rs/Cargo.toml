@@ -37,6 +37,7 @@ sd-notify.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 pg-config.workspace = true
+pg-provider-policy.workspace = true
 pg-http.workspace = true
 pg-mtls.workspace = true
 pg-db.workspace = true

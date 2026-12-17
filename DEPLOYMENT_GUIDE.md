@@ -10,7 +10,7 @@ Pick the layout that matches your environment before creating `.env`. **Co-locat
 
 | Environment | Hosts | Recommended Layout | Notes |
 | :--- | :--- | :--- | :--- |
-| **Dev / Test / UAT** | **1 host** | All roles on `127.0.0.1` or one VM (`DEPLOY_TARGET_HOST`) | Supports Fake Rails, Mail Sink, UAT Studio; auto-generates secrets |
+| **Dev / Test / UAT** | **1 host** | All roles on `127.0.0.1` or one VM (`DEPLOY_TARGET_HOST`) | Sandbox + Fake Rails mandatory; supports Mail Sink/UAT Studio and testing-server attestation; auto-generates non-production secrets |
 | **Small Production** | **3+ hosts** | **Edge** (`admin`+`merchant`+`checkout`) / **Compute+Data** (`core`+`pg`+`redis`) / **Backup+Vault** | Minimum safe split: keeps DB & backups isolated from public Edge & PGDATA disk |
 | **Production HA** | **6+ hosts** | 2 Edge nodes / 2+ Core nodes / PG Primary + Replica (`patroni`) / Redis Sentinel / Dedicated Audit+Log / Backup+Vault | Multi-node zero-downtime rolling handoffs; S3/off-site backup mirror required |
 
@@ -18,7 +18,8 @@ Pick the layout that matches your environment before creating `.env`. **Co-locat
 1. **Never place PostgreSQL on a public edge host** in `DEPLOY_ENV=production` (`PROD_DB_ON_PUBLIC_EDGE` blocks it).
 2. **Keep backups and Object Storage off the primary DB host** (and configure S3 or off-site SSH mirroring).
 3. **Keep `admin` LAN-only by default**: bind `ADMIN_DOMAIN` only on private DNS/VPN and restrict `LAN_ALLOWED_CIDRS`. Publishing it is an explicit opt-in: `ADMIN_EXPOSE_PUBLIC=true` + `ADMIN_PUBLIC_HOST=<fqdn>` (and `ADMIN_NGINX_LAN_PORT=443` to share the public listener). Outside `DEPLOY_ENV=development|test` it is refused unless `ADMIN_ACKNOWLEDGE_PUBLIC_RISK=true` (`ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`); every exposure is reported as `ADMIN_PUBLIC_EXPOSURE`. The vhost then has no LAN allowlist, so MFA, strong passwords and server-side maker-checker are the only barriers.
-4. **Never leave dev tiers enabled in production**: `FAKE_RAILS_ENABLED`, `UAT_STUDIO_ENABLED`, `LOCAL_MAIL_SINK_ENABLED`, `ADMIN_CREATE_DEV_USERS`, and `self_signed` public TLS are blocked in production.
+4. **Never enable non-production tooling in production**: `UAT_STUDIO_ENABLED`, `LOCAL_MAIL_SINK_ENABLED`, `ADMIN_CREATE_DEV_USERS`, `TESTING_SERVER`, `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` and `self_signed` public TLS are blocked in production. **Fake Rails and the Sandbox plane are mandatory in production too** — Fake Rails is accepted with hardening (HTTPS `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_SSL=true`, narrow `FAKE_RAILS_ALLOWED_CIDRS`, explicit strong `secret:` references for admin password/JWT/seeder/control token) and is never reachable/usable by the production Live plane.
+5. **Provider classification is explicit.** Every gateway is `EMULATED_FAKE_RAILS`/`EMULATOR` or `OFFICIAL_PROVIDER`/`SANDBOX|PRODUCTION`; production Live accepts only official production providers. An explicit non-production testing server (`TESTING_SERVER=true`) gets a deploy-signed Ed25519 attestation and may integrate emulators through the normal admin integration path; `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` is off by default and refused outside an attested non-production testing server. `FAKE_RAILS_ALLOW_IN_PRODUCTION` is deprecated and ignored; `IS_TEST_SERVER` is a deprecated non-production alias of `TESTING_SERVER`.
 
 ---
 
@@ -80,14 +81,23 @@ CERTBOT_AUTO_ISSUE=true
 CERTBOT_EMAIL=ops@example.com
 CERTBOT_STAGING=false                   # Set true while testing ACME issuance
 
-# --- Storage & Optional Services ---
+# --- Storage & Mandatory Sandbox / Fake Rails ---
 PG_MANAGE_VIA_SSH=true
 DB_NAME=payment_gateway_staging
 PGBOUNCER_ENABLED=true
 PG_TLS_MODE=verify-full
 REDIS_ENABLED=true
 REDIS_TLS=true
-SANDBOX_ENABLED=false                   # If true, also set FAKE_RAILS_ENABLED=true + FAKE_RAILS_ALLOW_IN_PRODUCTION=true + FAKE_RAILS_SSL_MODE=self_signed
+# Mandatory in every environment (validation refuses false).
+SANDBOX_ENABLED=true
+FAKE_RAILS_ENABLED=true
+FAKE_RAILS_SSL=true
+FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.staging.example.com:8444
+FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24
+FAKE_RAILS_ALLOW_IN_PRODUCTION=false   # deprecated/ignored; production uses hardening + explicit secrets
+# Testing-server designation (non-production only; production refuses it).
+TESTING_SERVER=true                     # enables a deploy-signed Ed25519 attestation for Live emulator integrations
+ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false    # official sandbox APIs on Live, only on an attested testing server
 BACKUP_ENABLED=true
 OBJECT_STORAGE_ENABLED=true
 
@@ -133,6 +143,13 @@ Best for real customer traffic. Define nodes using `nodeId@sshHost:sshPort:priva
 DEPLOY_NAME=pg-prod
 DEPLOY_ENV=production
 DEPLOY_MODE=auto
+TESTING_SERVER=false                    # refused in production
+ALLOW_OFFICIAL_SANDBOX_ON_LIVE=false   # refused in production
+SANDBOX_ENABLED=true                    # mandatory
+FAKE_RAILS_ENABLED=true                 # mandatory
+FAKE_RAILS_SSL=true
+FAKE_RAILS_PUBLIC_BASE_URL=https://fakerails.example.com:8444
+FAKE_RAILS_ALLOWED_CIDRS=10.10.0.0/24   # /24 IPv4 or /64 IPv6 at most in production
 DEPLOY_PARALLEL=8
 ROLLING_BATCH_SIZE=1
 KEEP_RELEASES=5
@@ -199,6 +216,10 @@ ADMIN_BOOTSTRAP_EMAIL=admin@example.com
 
 # --- Production Secrets (generate high-entropy values, keep mode 0600, never commit) ---
 KMS_MASTER_KEY=                               # 64-hex (32 bytes)
+FAKE_RAILS_ADMIN_PASSWORD=                    # explicit strong secret (or FAKE_RAILS_ADMIN_PASSWORD secret ref)
+FAKE_RAILS_JWT_SECRET=                        # explicit strong secret
+FAKE_RAILS_SEEDER_TOKEN=                      # explicit strong secret
+FAKE_RAILS_CONTROL_TOKEN=                     # explicit strong secret (required in production)
 PG_DB_PASSWORD=                               # Strong owner password (migrations/seeds only)
 PG_APP_PASSWORD=                              # Strong app password (pgw_app_login)
 PG_WORKER_PASSWORD=                           # Strong worker password (pgw_worker_login)
@@ -338,7 +359,24 @@ pgctl destroy --file deploy/deploy.env --confirm-destroy <deploy-name>
 
 ---
 
-## 5. Local Development & Port Reference
+## 5. Provider Identity, Seeds & Documentation
+
+| Concept | Values / rule |
+| :--- | :--- |
+| Execution plane | `LIVE` or `SANDBOX`; both deployed in every environment; separate databases/processes (`payment_gateway_prod`, `payment_gateway_sandbox`) |
+| Provider source | `EMULATED_FAKE_RAILS` (always paired with `EMULATOR`) or `OFFICIAL_PROVIDER` (`SANDBOX` or `PRODUCTION`) |
+| Production Live | official production providers only; no emulator or official-sandbox integrations |
+| Production/non-testing Sandbox | emulated Fake Rails or official provider sandbox APIs (`OFFICIAL_PROVIDER`/`SANDBOX`) |
+| Attested testing server (non-production) | `TESTING_SERVER=true` + deploy-signed Ed25519 attestation lets Live use emulated providers via normal integration; official sandbox Live also needs `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true` |
+| Seed commands | `core-rs seed base` seeds reference data only (no blueprints); `core-rs seed sandbox-providers` (alias `seed fake-rails`) runs only on the Sandbox DB and provisions blueprints/emulated Fake Rails bindings; configure official providers (and testing-server Live emulators) through normal admin integration |
+
+The deploy orchestrator runs `seed sandbox-providers` against the Sandbox `DATABASE_URL` in the Sandbox migrate/base stage, and both local launchers create/migrate/seed the Sandbox plane; the Live bootstrap never seeds Fake Rails. A live fresh-deploy run of this stage is still pending verification.
+
+**Provider contracts / manuals:** 20 manifests under `provider-contracts/<provider>/v1/manifest.json` generate `docs/providers/**` (manuals + OpenAPI 3.1 + AsyncAPI 3.0), which the rebuilt Fake Rails tester portal bundles for browsing/download. Run `bun scripts/provider-contracts/build.ts --check` to validate manifests and detect drift; never hand-edit generated docs.
+
+**Known provider residuals:** Fake Rails still uses its embedded plane-namespaced SQLite store (`FAKE_RAILS_STORE=postgres` fails at startup); provider manifests are not loaded/generated by the runtime (the rebuilt Fake Rails tester portal serves the generated `docs/providers` manuals and has 11 unit tests plus mocked-API Playwright specs, with no live-stack portal journey yet); the object vault/KEK and backup policy are still shared/not plane-isolated; Guide/Academy/Companion/UAT and merchant guide content were updated for the provider model, while checkout help-center copy remains provider-agnostic.
+
+## 6. Local Development & Port Reference
 
 - **Local 1-machine stack** (includes Mail Sink HTTP `:1080` / SMTP `:1025` and UAT Studio `:5299`):
   ```bash

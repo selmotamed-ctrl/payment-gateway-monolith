@@ -3,8 +3,8 @@ id: future.deferred
 title: Deferred and Partial Features
 status: deferred
 confidence: medium
-last_verified: 2026-12-14
-verified_against: 2d3be466 + deployment_env_backup_and_restore_drill_plan (D-22)
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - packages/ui/src
   - backend-rs/crates/pg-config/src
@@ -32,6 +32,7 @@ tests:
   - backend-rs/crates/pg-db/tests
   - backend-rs/bins/core-rs/tests
 gaps:
+  - Provider redesign residuals (D-23..D-29 below): Fake Rails PostgreSQL persistence is unavailable (`FAKE_RAILS_STORE=postgres` refused at startup; SQLite plane-namespaced only); runtime does not load provider-contract manifests or run all-provider HTTP conformance; Sandbox provider seeding is wired into `pgctl up` and the local launchers (live fresh-deploy evidence pending); per-plane vault KEK/backup-reset policy is not implemented; official-provider sandbox/attested-testing-server live E2E is not recorded; the rebuilt Fake Rails portal has 11 unit tests and mocked-API Playwright specs but no live-stack portal run; checkout help content remains provider-agnostic.
   - D-21 is a proposed dark-first redesign. Its concept images and target measurements are not implemented UI.
   - D-22 (`design/03-deployment/deployment_env_backup_and_restore_drill_plan.md`) is implemented: mandatory control-host `.tar.zst.age` local + Google Drive state backup, Stage 6b/6c pre-deploy restore drills, production ban on `AUTO_GENERATE_MISSING_SECRETS=true`, `pgctl state` CLI, and `[INPUT_REQUIRED]`/`AGENT_BYPASS_FORBIDDEN` agent guard.
   - This register is not a commitment or a schedule; it records current implementation gaps.
@@ -62,7 +63,7 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | ID | Feature | Status | Current evidence | Acceptance criteria |
 | :--- | :--- | :--- | :--- | :--- |
 | D-01 | Voucher Provider Management System | `missing` | No voucher code, schema, API or UI | See `future.voucher`; all phases and tests delivered as a separate service |
-| D-02 | Admin Guide v2 | `implemented` | 15 books, 147 articles, 147 Arabic overlays, 166 terms, 27 safeguard cards, 36 situations, 73 quick answers, 33 context screens, 8 routes with generated content and contextual help | Only a new accuracy pass or additional Arabic copy would reopen it |
+| D-02 | Admin Guide v2 | `implemented` | 15 books, 148 articles (148 Arabic overlays), 173 terms, 27 safeguard cards (123 checks), 36 situations, 75 quick answers, 33 context screens, 8 routes with generated content and contextual help; article `b06-18` covers the provider redesign | Only a new accuracy pass or additional Arabic copy would reopen it |
 | D-03 | Smart AI voucher importer half | `missing` | Gateway importer only (`pg-spec-importer`) | See `future.smart-ai-voucher`; voucher schema/validator/simulator/materializer/transcript/UI/tests |
 | D-04 | Merchant Google OIDC login | `implemented` | `core-rs` merchant auth routes: `/auth/google/start`, `/auth/google`, `/auth/google/callback`, `/auth/google/exchange`; Google start/PKCE/ticket in `pg-domain-auth`; `auth.google` platform setting | Success/failure/cancel cases and a real provider smoke on staging |
 | D-05 | Keyset pagination | `implemented (targeted)` | Opaque `cursor`/`nextCursor` on admin incidents, AML rules, object-storage objects/access logs, report-engine merchant specs, config history, sandbox sync, gateway wire logs and merchant payments | Expand to remaining high-volume admin tables only as needed |
@@ -71,18 +72,25 @@ The historical backlog identified schema counts, attempt lifecycle, engine phase
 | D-08 | Storage mTLS/TLS | `implemented (deploy)` | `pg-deploy-plan` renders PostgreSQL TLS, Redis TLS in production, PgBouncer `server_tls`/`client_tls = verify-full`, and per-role runtime logins | A live multi-host handshake test and certificate rotation drill |
 | D-09 | Hourly Redis / schedule breadth | `deferred` | Backup scheduler is UTC full/delta/drill; Redis is captured during a triggered backup (`BGSAVE` + RDB upload), not hourly | Add an hourly policy if still required, with retention, metrics and tests |
 | D-10 | Production restore drill | `deferred` | Rust live PITR tests and the two-host lab exist; no production/staging drill is recorded | Run a scratch restore on staging, record duration/LSN/row counts/invariant/audit chain, sign the report |
-| D-11 | Fake Rails protocol fidelity | `partial` | `fake-rails-rs` implements 20 rails, accounts/clearing/statements, chaos, portal/JWT/SSE and webhooks; only Edfali and Sadad were driven end to end | Drive every seeded rail through the Sandbox plane and align per-rail response contracts |
-| D-12 | Fake Rails gateway seeding | `implemented` | `core-rs seed fake-rails` seeds the 20 rails/versions/flows/routes/credentials | Re-run after any rail catalogue change |
+| D-11 | Fake Rails protocol fidelity | `partial` | `fake-rails-rs` implements 20 rails plus lifecycle guard, provider auth/credentials, plane namespace, persisted HTTP idempotency, `/providers` aliases/docs endpoints, statements/redaction and chaos, and 20 provider contract manifests/manuals exist; runtime is hand-maintained (not generated from manifests), currency/per-provider capability coverage remain incomplete, and only Edfali/Sadad were driven end to end | Drive every seeded rail through the Sandbox plane and align per-rail response contracts |
+| D-12 | Fake Rails gateway seeding | `partial` | `core-rs seed sandbox-providers` (alias `seed fake-rails`) seeds the current Sandbox blueprints/flows/routes/credentials and refuses Live; base seed no longer seeds blueprints; Sandbox seed stage is wired in `pgctl up` and both local launchers (live fresh-deploy evidence pending); only the blueprint-covered 13 gateway codes are seeded | Extend blueprint coverage from the 20 provider manifests and record a live fresh deploy |
 | D-13 | Fake Rails webhook callback | `implemented (targeted)` | Async dispatcher with retry/backoff, duplicate/out-of-order/corrupt modes, HMAC/RSA signing and an SSRF host allowlist | End-to-end webhook test for every rail shape |
 | D-14 | Embedded fake widgets | `implemented (targeted)` | Checkout `RENDER_EMBEDDED` contract with deterministic mount id and sandboxed iframe; Fake Rails `/hosted/widget-frame` and SDK | Browser test of the widget + lightbox/3DS flow |
 | D-15 | Synthetic seeder breadth | `partial` | 9 chronological generators, COMPACT/STANDARD/STRESS profiles, safety gates and post-seed audit (drift 0.0000) | Enforce profile volumes; cover remaining models or document the intentional subset |
 | D-16 | Exhaustive suite 09 | `historical` | The numbered TypeScript suite no longer exists; storage/backup is covered by `pg-db`, `pg-ledger`, `pg-workers` and the backup daemon suites | None; keep the current map in `testing.suites` |
 | D-17 | Claimed 38,500 assertion volume | `historical` | Executed evidence is 5,301 Rust tests, 570 root Vitest, 437 `@pg/ui`, 72 Companion, 7 UAT | None; the claim is replaced by measured counts |
-| D-18 | Fake Rails production hardening | `partial` | Loopback/allowlist by default, HTTPS webhook targets, control tokens; it is still a test emulator with SQLite | Keep it out of production or add TLS/shared limiter/redaction requirements |
+| D-18 | Fake Rails production hardening | `partial` | Mandatory service with production TLS/HTTPS/allowlist/secret validation, required provider auth and control token, strong-secret checks, plane namespace and body redaction; runtime persistence is still embedded SQLite and deploy seed wiring/per-plane vault isolation remain open | Complete PostgreSQL/HA store, provider-contract enforcement and live hardened deploy evidence |
 | D-19 | Merchant/checkout IDOR and schema fuzz | `partial` | Checkout zero-trust matrix, merchant security/sandbox forwarding, admin strict schemas and authority tests | Add explicit cross-tenant IDOR and Zod/JSON-schema fuzz matrices if new surfaces appear |
 | D-20 | Backup/audit retention | `implemented (targeted)` | `RetentionWorker` (ledger excluded), audit shipper retention, object GC/trash retention and backup retention policies | Define a single retention matrix per data class and test purge dry-runs |
 | D-21 | Dark-first portal comfort | `deferred` | At 1440 × 900 the first mocked Admin Users row starts at y=1173. The proposed view fits six full rows. | Follow `design/06-ui/dark_first_portal_comfort_plan.md` §6: verify first-viewport tasks, contrast, EN/AR, light/dark, guarded actions and sustained-use comfort. |
 | D-22 | Mandatory control-host deployment state backup, Google Drive mirror & pre-deploy restore drill | `implemented` | `pg-deploy-config` + `pgctl state_backup` + `agent_guard` + `orchestrate` Stage 6b/6c + `AGENTS.md`/`.opencode/**` + `.github/workflows/fresh.yml` + Guide/UAT docs | Default-on `[state_backup]` (`age::scrypt` `.tar.zst.age` local + Google Drive API v3 Service Account/OAuth 2.0), Stage 6b round-trip Drive drill + Stage 6c `backup-daemon-rs` scratch drill, hard production ban on `AUTO_GENERATE_MISSING_SECRETS=true`, `[INPUT_REQUIRED]` + `AGENT_BYPASS_FORBIDDEN`, `--fast` 24h receipt reuse, and `pgctl state` CLI. |
+| D-23 | Fake Rails PostgreSQL/HA persistence and per-plane store isolation | `partial` | Runtime uses the embedded plane-namespaced SQLite store; `FAKE_RAILS_STORE=postgres` is validated and a PostgreSQL schema artifact exists under `migrations/postgres/` but startup refuses `postgres` (`FAKE_RAILS_STORE_UNAVAILABLE`); Live (attested testing server) and Sandbox share one emulator process/file | Implement PostgreSQL or equivalent multi-instance persistence (or per-plane stores), preserve idempotency/lifecycle state across restart and prove multi-instance + cross-plane isolation |
+| D-24 | Provider-contract runtime generation and all-provider HTTP conformance | `partial` | 20 manifests/schema/generator + generated docs/OpenAPI 3.1/AsyncAPI 3.0 + 20-manifest tests exist; runtime mounts `/providers/{provider}/v1/*` aliases and descriptor-derived `/control/providers` + `/portal-api/providers` docs endpoints, but `rails.rs`/`chaos.rs` remain hand-maintained and no black-box per-endpoint contract suite runs | Generate/validate runtime routes/validators from manifests, enforce per-provider operations/currency/amount scales and run manifest conformance against the HTTP runtime |
+| D-25 | Fake Rails tester portal | `partial` | Rebuilt on `@pg/ui` with dashboard/providers+docs/merchants/transactions/accounts/scenarios/webhooks/statements/diagnostics/help and EN/AR + theme controls; provider docs bundled from `docs/providers`/`provider-contracts`; 11 unit tests (`fake-rails-front/tests`) and mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` + surface) exist; no live-stack portal journey | Run the portal against a live Fake Rails backend, add live-stack coverage and verify provider-doc/API drift checks |
+| D-26 | Official-provider sandbox and attested testing-server live E2E | `partial` | Provider policy matrix, testing-server Ed25519 attestation, flow pinning and API validation exist with unit/DB tests; no live end-to-end run against a real official sandbox or attested testing-server Live emulator is recorded | Run Sandbox official-provider and attested testing-server Live emulator journeys against real endpoints; verify forged/missing attestation refusal live |
+| D-27 | Per-plane object-vault KEK/prefix and backup/reset policy isolation | `missing` | Live and Sandbox share one object-vault daemon/root; per-plane `storage_objects` tables and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` avoid cross-plane deletion, but separate Sandbox KEK/prefix, backup target/reset policy and restore drill are not implemented | Implement per-plane vault isolation (KEK/prefix or separate vault), Sandbox backup/restore/reset policy and a cross-plane isolation drill |
+| D-28 | Guide/Academy/Companion/UAT and merchant-guide provider content | `implemented (checkout help partial)` | Guide 15 books/148 articles (148 Arabic overlays)/173 terms/33 screens including `b06-18`, Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages, Companion bundle, merchant guide/developer API and UAT (17 acts/70 steps/489 checks) were updated and regenerated; checkout help drawer/banner remains provider-agnostic | Add provider/test-mode copy to checkout help if desired |
+| D-29 | Deploy and local-launcher Sandbox provider seeding | `partial` | `core-rs seed base` seeds reference data without blueprints; `seed sandbox-providers` (alias `seed fake-rails`) seeds Sandbox only and refuses Live; `pgctl up` runs `seed sandbox-providers` on the Sandbox database and `scripts/{codespaces-start,deploy-localhost}.sh` create/migrate/seed the Sandbox plane | Add deploy-flow tests and record a live fresh deploy |
 
 ## 4. Detail on the material gaps
 
@@ -102,11 +110,15 @@ The backup daemon supports full, delta and drill runs, a policy, a catalog, obje
 
 ### 4.4 Fake Rails fidelity and seeding (D-11, D-12, D-13, D-14, D-18)
 
-The Rust emulator is broad: 20 rails, accounts/holds/capture/release/refund/clearing, statements, chaos, portal/JWT/SSE, signed webhooks and hosted widgets. The remaining risk is per-rail contract drift and real browser coverage. The minimum acceptance path is: drive every seeded rail through the Sandbox plane, keep webhook targets allowlisted, keep the emulator out of production, and add a browser test for the embedded widget.
+The Rust emulator is broad: 20 rails, accounts/holds/capture/release/refund/clearing, statements, chaos, portal/JWT/SSE, signed webhooks and hosted widgets. It is mandatory infrastructure in every environment and hardened for production, but the production Live plane still accepts only official production providers — the emulator is reachable from Sandbox and from an attested testing-server Live plane. The remaining risk is per-rail contract drift and live browser coverage. The minimum acceptance path is: drive every seeded rail through the Sandbox plane, keep webhook targets allowlisted, keep production Live policy-enforced against emulator use, and run a live-stack browser test for the portal/widget.
 
 ### 4.5 Synthetic seeder breadth (D-15)
 
 The seeder covers a documented subset with safety gates and a post-seed audit. Acceptance requires either full model coverage or an explicit, tested subset contract; enforcement of profile volumes; correct ledger reference coverage; and an audit that fails on any uncovered invariant.
+
+### 4.6 Provider redesign residuals (D-23–D-29)
+
+The provider-identity/policy layer and mandatory Fake Rails/Sandbox deploy rules are in the tree, but the following remain partial or missing: Fake Rails still uses one embedded plane-namespaced SQLite store (PostgreSQL mode refused at startup; one emulator process serves both planes); provider manifests are not loaded/generated by the runtime (it mounts `/providers/{provider}/v1/*` aliases and descriptor-derived docs endpoints) and no all-provider HTTP conformance suite runs; Sandbox provider seeding is now wired in `pgctl up` and both local launchers (live fresh-deploy evidence pending); per-plane object-vault KEK/prefix and Sandbox backup/reset isolation are absent; official-provider sandbox and attested testing-server Live E2E have no live run; the Fake Rails tester portal has been rebuilt with 11 unit tests and mocked-API Playwright specs but no live-stack portal journey; and the Guide/Academy/Companion/merchant-guide/UAT content is updated while checkout help copy remains provider-agnostic.
 
 ## 5. Data / API / config / deployment surface
 
@@ -146,15 +158,15 @@ cargo test -p pg-ledger
 
 ### Implemented (with targeted scope)
 
-D-02, D-04, D-05, D-06, D-08, D-12, D-13, D-14, D-20, D-22.
+D-02, D-04, D-05, D-06, D-08, D-12, D-13, D-14, D-20, D-22, D-28.
 
 ### Partial
 
-D-07, D-11, D-15, D-18, D-19.
+D-07, D-11, D-15, D-18, D-19, D-23, D-24, D-25, D-26, D-29.
 
 ### Missing / deferred
 
-D-01, D-03, D-09, D-10, D-21.
+D-01, D-03, D-09, D-10, D-21, D-27.
 
 ### Historical
 
@@ -211,3 +223,5 @@ No test currently verifies a production restore, an hourly Redis policy, every F
 - 2026-11-03: initial deferred/partial register.
 - 2026-12-02: rewritten for the Rust tree; Google OIDC, keyset pagination, CQRS and storage TLS marked implemented; test-suite items marked historical; voucher and restore/scheduling gaps retained.
 - 2026-12-14: added D-22 referencing `design/03-deployment/deployment_env_backup_and_restore_drill_plan.md` (mandatory local + Google Drive passphrase-encrypted control-host state bundle, dual OAuth 2.0 Drive client, two-leg pre-deploy restore drill, default-on in development and non-bypassable in production).
+
+- 2026-12-17 — Added provider redesign residual register D-23..D-29 and updated D-11/D-12/D-18.

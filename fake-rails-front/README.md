@@ -1,208 +1,52 @@
 # fake-rails-front
 
-Tester portal and hosted-checkout simulator for the optional Fake Payment Rails
-tier. It is a Vue 3.6 Vapor + `@pg/ui` + TSX SPA built with Vite.
+Tester console and hosted-checkout simulator for the mandatory Fake Payment Rails tier. It is a Vue 3.6 Vapor + `@pg/ui` + TSX SPA built with Vite.
 
-This is a developer/test surface, not a payer product. It can approve a payment
-without money moving, forge webhook signatures, drop callbacks, show raw wire
-bodies and generate anomalous statements.
+This is a developer/test surface, not a payer product. It can approve a payment without money moving, forge webhook signatures, drop callbacks, show redacted wire bodies and generate anomalous statements. It talks to `fake-rails-rs` (`backend-rs/bins/fake-rails-rs`) through the same origin; the Fake Rails backend is mandatory in every deployment and production-hardened. The console is an internal tester surface and never controls official production providers.
 
-## 1. What it does
+## 1. Routes and pages
 
-The SPA has two roles:
-
-1. A single-tester control room for the emulator: live feed, transaction
-   inspection, chaos controls, webhook composition and statement generation.
-2. Public hosted pages that emulate an upstream redirect checkout and an
-   embedded Moamalat/MPGS widget.
-
-It talks to `fake-rails-back` through the same origin. In development, Vite
-proxies `/portal-api`, `/rails`, `/sdk` and `/hosted` to the backend; in a
-deployment, the Fake Rails Nginx vhost proxies those paths and serves the built
-`dist`.
-
-## 2. Pages and routes
-
-`src/router/index.ts` uses HTML5 history mode.
+`src/router/index.ts` uses HTML5 history mode. Public routes are `/login` and `/hosted/*`; all others require the tester JWT.
 
 | Route | Page | Purpose |
 | :--- | :--- | :--- |
-| `/` | redirect | Sends the browser to `/dashboard`. |
-| `/login` | `pages/login/index.tsx` | Single tester login. |
-| `/dashboard` | `pages/dashboard/index.tsx` | KPI strip, live wire feed and pending actions. |
-| `/transactions` | `pages/transactions/index.tsx` | Filter by reference/status, inspect a transaction, compose a webhook. |
-| `/chaos-matrix` | `pages/chaos-matrix/index.tsx` | Per-rail chaos cards and global presets. |
-| `/statements` | `pages/statements/index.tsx` | Generate and download CSV/JSON/XLSX statements with anomalies. |
-| `/hosted/redirect/:sessionId` | `pages/hosted/redirect/[sessionId].tsx` | Interactive hosted redirect checkout. |
-| `/hosted/widget-frame` | `pages/hosted/widget-frame.tsx` | Moamalat/MPGS iframe content. |
+| `/login` | `pages/login/index.tsx` | Single tester login (username/password, stored JWT). |
+| `/dashboard` | `pages/dashboard/index.tsx` | Readiness checks (health, provider catalogue, transactions, webhooks, accounts, statements), metrics, live wire feed and pending transaction actions. |
+| `/providers` | `pages/providers/index.tsx` | Provider catalogue: generated manuals from `docs/providers` and live `/portal-api/providers` descriptors, with collection-mode/auth/search filters. |
+| `/providers/:code` | `pages/providers/[code].tsx` | Provider contract viewer: overview/auth/endpoints/lifecycle/webhooks/errors/testing/reconciliation/examples/changelog, endpoint table, OpenAPI/AsyncAPI/manifest downloads and descriptor details. |
+| `/merchants` | `pages/merchants/index.tsx` | Provider credential management (issue/rotate/revoke, one-time secret display) and provider test personas from the manifests. |
+| `/transactions` | `pages/transactions/index.tsx` | Filtered transaction list, detail/wire tab (redacted step events), hosted-session/checkout-helper preview, manual state actions and webhook delivery replay/tamper/send-now. |
+| `/accounts` | `pages/accounts/index.tsx` | Test accounts, holds, movements, clearing pools, presets and reset/restore controls. |
+| `/scenarios` | `pages/scenarios/index.tsx` | Per-rail chaos scenario editor (presets, failure chance, latency, webhook behavior) and scenario audit. |
+| `/webhooks` | `pages/webhooks/index.tsx` | Webhook delivery inspection, replay/tamper, send-now and composed webhook firing (including dispute events). |
+| `/statements` | `pages/statements/index.tsx` | Generate/download CSV/JSON/XLSX settlement statements with controlled anomalies and recent statement list. |
+| `/diagnostics` | `pages/diagnostics/index.tsx` | Health/readiness probe results for the portal API and backend. |
+| `/help` | `pages/help/index.tsx` | Tester quick-start, glossary, presets, error hints and links to provider docs. |
+| `/hosted/redirect/:sessionId` | `pages/hosted/redirect/[sessionId].tsx` | Public interactive hosted redirect checkout page. |
+| `/hosted/widget-frame` | `pages/hosted/widget-frame.tsx` | Embedded Moamalat/MPGS widget iframe page. |
+| `/:pathMatch(.*)*` | redirect | Redirects to `/dashboard`. |
 
-The router guard sends unauthenticated non-hosted routes to
-`/login?redirect=<path>`. Hosted routes and `/login` are public.
+## 2. UI system, theme and i18n
 
-The deployment must serve `index.html` for unknown history-mode paths and proxy
-the four API prefixes to the backend.
+- Uses the shared `@pg/ui` design system (Vapor primitives, tokens, tables, dialogs, drawers, toasts, page header) through the `@pg/ui` alias; workspace layout rules live in `src/styles/portal.css` (no per-portal token stylesheet or legacy shim UI).
+- `src/plugins/i18n.ts` loads the full English/Arabic catalogue (`src/constants/i18nCatalogue.ts`, ~880 lines of key → `[en, ar]` pairs), stores `locale-name` in localStorage, sets `lang`/`dir` (`rtl` for Arabic) and is wired to `@pg/ui`'s locale controls (with `useLocale`/`PgThemeLanguageControls`). The shell carries light/dark theme switching via `src/state/theme.ts`.
+- The tester session JWT remains in `localStorage` (`fake-rails-token`, with `fake-rails-user`); a `401` clears the session and redirects to `/login` except under `/hosted`.
 
-## 3. Login and session
+## 3. Provider documentation assets
 
-- Username is prefilled as `tester_admin`; the password is empty.
-- `POST /portal-api/auth/login` returns a 12-hour HS256 JWT and a display user.
-- The token is stored in `localStorage` under `fake-rails-token`; the user is
-  stored under `fake-rails-user`.
-- `utils/api.ts` attaches `Authorization: Bearer <token>`.
-- A `401` clears the session and redirects to `/login`, except under `/hosted`.
-- The SSE feed uses `?token=<jwt>` because `EventSource` cannot set headers.
+`vite.config.ts` defines a `virtual:provider-docs` plugin and dev/preview middleware. It reads:
 
-The portal shell has four navigation links, an environment badge (`SANDBOX` or
-`PRODUCTION TEST SERVER`) and logout. It is English-only and uses the fixed
-portal theme; it does not use the admin/merchant i18n catalogues.
+- `../provider-contracts/<provider>/v1/manifest.json` for provider summaries, personas and descriptors;
+- `../docs/providers/<provider>/v1/*` (README, authentication, endpoints, lifecycle, webhooks, errors, testing, reconciliation, examples, changelog, OpenAPI 3.1, AsyncAPI 3.0) and `../docs/providers/INDEX.md`.
 
-## 4. Dashboard
+At build time it emits every doc under `dist/provider-docs/**` plus `manifest.json` copies and `provider-docs/index.json`; dev/preview serves `/provider-docs/**` with traversal guards. Never hand-edit `docs/providers/**` or `provider-contracts`; regenerate with `bun scripts/provider-contracts/build.ts` (`--check` gate).
 
-`pages/dashboard/index.tsx` loads `GET /portal-api/transactions/summary` and
-shows:
-
-- total, paid, awaiting-customer and failed/cancelled counts;
-- a `LiveTransactionFeed` over `GET /portal-api/transactions/stream`;
-- up to 50 pending `INITIATED`/`AWAITING_ACTION` transactions with the expected
-  OTP and quick actions:
-  - Approve;
-  - Approve amount mismatch;
-  - Approve late;
-  - Reject.
-
-The feed listens to `ready`, `rail.request`, `webhook.sent`, `webhook.failed`
-and `transaction.action`. It is process-local and has no replay cursor; a
-reconnect loses events emitted while disconnected.
-
-## 5. Transactions and wire inspector
-
-`pages/transactions/index.tsx` filters by reference and status and opens two
-components:
-
-### Wire inspector
-
-`components/WireInspectorDrawer.tsx` loads
-`GET /portal-api/transactions/:id` and shows:
-
-- our reference, provider reference, rail, status and amount;
-- expected OTP and pinned failure phase/mode;
-- step events with method/path, response status, injected fault and the first
-  400 characters of the raw request and response;
-- webhook deliveries with state, signature-valid flag and response status.
-
-It does not show the full header set, the complete raw body, the canonical
-string used for HMAC, or the signature recipe. The backend stores those raw
-values, but this drawer is deliberately compact.
-
-### Webhook composer
-
-`components/WebhookComposerModal.tsx` fires
-`POST /portal-api/webhooks/:transactionId/fire` with:
-
-- event (`payment.paid`, `payment.failed`, `payment.refunded`,
-  `transaction.pending`, `DISPUTE_OPENED`);
-- delay in seconds;
-- duplicate count;
-- forged-signature switch (100 percent corrupt chance);
-- PENDING-after-PAID switch.
-
-It can also open a dispute (`POST /portal-api/webhooks/:transactionId/dispute`).
-Replay and send-now exist only on the portal API, not in this UI.
-
-## 6. Chaos controls
-
-`pages/chaos-matrix/index.tsx` loads `GET /portal-api/scenarios`, renders one
-`RailChaosCard` per descriptor and offers global presets:
-
-- Reset all rails (`healthy`);
-- National switch instability (`flaky`, 25 percent);
-- Timeout on confirm;
-- Full outage.
-
-Each card saves `PUT /portal-api/scenarios/:railCode` and can apply per-rail
-presets (`healthy`, `flaky`, `timeout_on_confirm`, `outage`).
-
-The card exposes:
-
-- enabled/outage state;
-- overall failure chance;
-- latency minimum and maximum;
-- one primary failure mode (sets that mode to weight 100 and all others to 0);
-- duplicate webhooks (3 copies when enabled, otherwise 1);
-- out-of-order PENDING after PAID;
-- corrupt-signature chance.
-
-The full `phaseBreakdown`, individual failure-mode weights, webhook delay and
-`autoApproveAsyncAfterSec` are not edited in this UI. The save request carries
-the existing phase/mode objects through, so raw API calls are still required for
-fine-grained weights. The backend never schedules async auto-approval.
-
-## 7. Hosted flows
-
-### Redirect checkout
-
-`/hosted/redirect/:sessionId` loads the public
-`GET /portal-api/hosted/session/:id`. It displays the rail name, merchant
-reference, amount, currency and status, then offers test actions:
-
-| Action | Server effect | Browser effect |
-| :--- | :--- | :--- |
-| Approve & redirect | `PAID` plus paid webhook | Redirects to `return_url`. |
-| Approve with tampered return URL | `PAID` plus paid webhook | Redirects with `status=failed&amount=0.01`. |
-| Browser return only, drop webhook | Leaves `AWAITING_ACTION` | Redirects to `return_url`. |
-| Close tab / abandon | Leaves `AWAITING_ACTION`, sends paid webhook after 30 seconds | Redirects to `return_url`. |
-| Decline | `FAILED` plus failure webhook | Redirects to `cancel_url`. |
-| Customer cancel | `CANCELLED` | Redirects to `cancel_url`. |
-
-These actions are public by design because the payer is not a tester.
-
-### Embedded widget frame
-
-`/hosted/widget-frame` reads `MerchantReference`/`merchant_reference`/
-`reference`/`our_reference`/`merchantTransInfo`, `AmountTrxn`/`amount` and
-`rail` from the query string. It emulates a sandbox card page and posts:
-
-- `fake-rails:complete` (with `PAID`);
-- `fake-rails:error`;
-- `fake-rails:cancel`.
-
-"Complete card payment" calls the hosted approve action when a reference is
-present. "Spoof browser callback without server payment" deliberately posts a
-success without changing server state, so the checkout spoof tests can run. The
-frame posts to `window.parent` with `targetOrigin="*"`.
-
-The generated `/sdk/moamalat-lightbox.js` and `/sdk/mpgs-session.js` scripts open
-this frame. Checkout's renderer allowlist and CSP currently block the fake SDK
-origin, so the embedded flow is not usable end to end in the real checkout.
-
-## 8. Statements
-
-`pages/statements/index.tsx` posts to
-`POST /portal-api/statements/generate` and downloads the result:
-
-- gateway selector (the UI lists the descriptor URLs `ly_pay` and `evopay`, not
-  the seeded core codes `cbl_lypay` and `evo_pay`);
-- date window;
-- CSV, XLSX or JSON;
-- fee variance percentage with a fixed +0.150 LYD adjustment;
-- omit one line;
-- add one unrecorded line.
-
-The recent-statements table reads `GET /portal-api/statements`. Generation is
-download-only; it does not push a statement into core reconciliation.
-
-## 9. Environment and build
-
-The only frontend build/runtime input is:
+## 4. Environment and build
 
 | Key | Default | Purpose |
 | :--- | :--- | :--- |
-| `VITE_FAKE_RAILS_API` | `http://127.0.0.1:4104` | Dev-server proxy target. |
-
-`vite.config.ts` also proxies `/portal-api`, `/rails`, `/sdk` and `/hosted`.
-The dev server listens on port `5104`. The build has no runtime-config file; a
-change to the API target requires a rebuild. In deployment the app is served by
-the Fake Rails Nginx vhost, which proxies to `FAKE_RAILS_BACK_PORT`.
+| `VITE_FAKE_RAILS_API` | `http://127.0.0.1:4104` | Dev-server/preview proxy target for `/portal-api`, `/rails`, `/sdk`, `/hosted`, `/health`. |
+| `VITE_MY_TAILSCALE` | unset | Optional extra `allowedHosts` entry for dev/preview. |
 
 Commands:
 
@@ -210,77 +54,26 @@ Commands:
 cd fake-rails-front
 bun install
 bun run dev        # Vite dev server on :5104
-bun run build      # production dist/
+bun run build      # vue-tsc --build && vite build (includes provider-docs assets)
+bun run build:fast # Vite build without vue-tsc/minify
 bun run preview    # preview the build
 bun run type-check # vue-tsc --build
+bun run test:unit  # tests/catalogue.test.ts + tests/helpers.test.ts (11 unit tests)
 ```
 
-The deployment engine builds this SPA when `FAKE_RAILS_ENABLED=true` and copies
-`dist` into the release.
+The deployment engine builds the SPA when Fake Rails is enabled and serves `dist` behind the Fake Rails Nginx vhost (HTTPS/TLS and narrow tester allowlist in production).
 
-## 10. Tests
+## 5. Tests and known limitations
 
-There is no frontend unit-test script or component test suite in this workspace.
-Coverage comes from:
+- `bun run test:unit` runs 11 unit tests in two files: `tests/catalogue.test.ts` checks that every catalogue entry has distinct Arabic text and every literal `t()` key/label map used by the portal resolves to an entry; `tests/helpers.test.ts` covers the markdown documentation renderer, checkout-origin/redirect safety, formatting/status helpers and localized error mapping.
+- Playwright coverage lives in `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login page shell/viewport/locale/theme geometry) and `tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` (mocked-API journeys for dashboard readiness/pending actions, providers/docs, accounts/clearing, scenarios, webhooks replay/composer, statements, diagnostics/help and EN/AR RTL). Both mock APIs (the portal spec mocks `/health` and `/portal-api/**`, the surface spec mocks `/portal-api/**` and `/hosted/**`); no live-stack portal journey is recorded yet.
+- Generated provider-docs assets are baked into `dist` at build time; a contract change requires rebuilding the portal. The backend `/control/providers/...` and `/portal-api/providers/...` docs endpoints are descriptor-derived and may lag the generated manuals.
+- The SSE live feed uses a short-lived `stream-ticket`; there is no replay cursor, so a reconnect loses events emitted while disconnected.
+- Statement generation is download-only; it does not push statements into core reconciliation.
+- Provider authentication applies to `/rails/*` and `/providers/{provider}/v1/*` when required by the backend; the tester portal's own `/portal-api` uses its JWT. HTTP mutations carrying `Idempotency-Key` on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` are persisted/replayed by the backend.
 
-- `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts`, which visits
-  `/login` across three viewports, two locales and two themes, mocks every portal
-  API and asserts shell geometry, no `#app` transform and no horizontal
-  overflow;
-- the backend suites in `fake-rails-back/test/**`, which exercise the portal API
-  behind these pages.
+## 6. References
 
-The Playwright suite does not exercise the dashboard, live SSE feed, chaos
-matrix, transaction inspector, statements or hosted pages.
-
-## 11. Known gaps
-
-- The only e2e coverage is login geometry with mocked APIs; there is no real
-  backend/frontend journey suite.
-- No i18n/Arabic catalogue or theme switcher; the portal is fixed English and
-  fixed theme.
-- No runtime configuration; `VITE_FAKE_RAILS_API` is baked at build time.
-- The chaos UI does not expose per-phase weights, per-mode weights, webhook
-  delay, auto-approval or the full scenario object. Those require the raw API.
-- Webhook replay and send-now are API-only; the UI can fire and dispute.
-- The wire inspector truncates raw bodies and does not show the canonical
-  signing string or signature recipe.
-- The statement gateway options use `ly_pay`/`evopay` while seeded core
-  gateways use `cbl_lypay`/`evo_pay`; generated statements for those core codes
-  will not match the routes/seed data.
-- Hosted pages are public and can approve without payment. The widget frame
-  posts to `*` and the portal approves spoofed callbacks by design.
-- The SSE stream loses events on reconnect and carries the JWT in the query
-  string.
-- The embedded widget cannot load under the checkout CSP/renderer allowlist, and
-  the seeded SRI array is empty.
-- The SPA has no frontend test runner, no visual regression suite and no
-  accessibility gate.
-
-## 12. Design links
-
-Canonical design:
-
-- [`project-design/parts/06-fake-rails/02-chaos-and-tester-portal.md`](../project-design/parts/06-fake-rails/02-chaos-and-tester-portal.md)
-- [`project-design/parts/06-fake-rails/00-backend-architecture.md`](../project-design/parts/06-fake-rails/00-backend-architecture.md)
-- [`project-design/parts/06-fake-rails/03-core-integration.md`](../project-design/parts/06-fake-rails/03-core-integration.md)
-- [`project-design/appendices/env-and-config-matrix.md`](../project-design/appendices/env-and-config-matrix.md)
-
-Historical reference only:
-
-- [`design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md`](../design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md)
-
-Related implementation:
-
-- [`fake-rails-back/README.md`](../fake-rails-back/README.md)
-- [`deploy/README.md`](../deploy/README.md)
-
-## Security notes (2026-11-05)
-
-The postMessage target is `VITE_CHECKOUT_ORIGIN` (otherwise the embedding parent's origin, never `*`) and `redirect_url` must be http(s) without credentials. The SSE token is still in the query string and `/hosted/*` is still public with no token on the action POST (open gap).
-
-## UI system (`@pg/ui`)
-
-All primitives, tokens, tables, alerts, toasts and dialogs come from the shared package [`packages/ui`](../packages/ui/CATALOG.md). The portal imports `@pg/ui/tokens/index.css` once in `main.ts`, mounts `PgProvider` with `src/uiConfig.tsx`, and never copies a component or token stylesheet locally. The Vite/TS alias points at `packages/ui/src`, so the portal compiles the same Vapor source.
-
-Before finishing a UI change run `bun run ui:audit`, `bun run ui:test` and `bun run ui:typecheck` from the repository root. The gate rejects raw `<select>`/date/checkbox/text/textarea controls, direct `vael-ui`/`VuetifyShim` imports, page hex colours, container padding overrides, hand-styled alerts, duplicated primitive directories and legacy stylesheets.
+- Canonical design parts: `project-design/parts/06-fake-rails/02-chaos-and-tester-portal.md`, `00-backend-architecture.md`, `01-protocol-matrix.md`, `03-core-integration.md`.
+- Provider documentation: `provider-contracts/README.md`, `docs/providers/INDEX.md`.
+- Backend: `backend-rs/bins/fake-rails-rs/README.md`.

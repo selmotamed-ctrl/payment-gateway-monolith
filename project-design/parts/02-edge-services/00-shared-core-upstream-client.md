@@ -3,8 +3,8 @@ id: edge.shared
 title: Shared Core Upstream Client
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-upstream/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -93,8 +93,8 @@ A plane is selected by the caller, not by a redirect:
 
 | Edge | Live marker | Sandbox marker |
 | :--- | :--- | :--- |
-| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*`), explicit `Plane::Sandbox` |
-| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*`, `pg_test_*` external tokens |
+| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*` resolved through the normal route table), explicit `Plane::Sandbox` |
+| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*` (mirror routes resolved through the normal merchant route table), `pg_test_*` external tokens |
 | `checkout-edge` | `pl_*` link keys and `LIVE` inbound | `sbx_*` link keys and `SANDBOX` inbound |
 
 Every Sandbox call adds:
@@ -218,6 +218,10 @@ There is no polling fallback at the edge when an established stream breaks.
 ### 3.9 Coexistence/shadow mode (retained, dormant)
 
 `pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+
+## 3.x Mirror forwarding (2026-12-17)
+
+Both admin-edge and merchant-edge Live Mirror requests are resolved through their normal route tables (path match, params/query/body schemas, mappers, authorities) and then delivered to the Sandbox core with an explicit `Plane::Sandbox`. The earlier raw `/internal/{admin,merchant}/*` passthrough is removed; a mirrored path that does not match a normal route returns 404 and no method bypasses edge validation. Provider classification returned by core (gateway/credential/route/attempt DTOs) is passed through unchanged.
 
 ## 4. Contracts and invariants
 

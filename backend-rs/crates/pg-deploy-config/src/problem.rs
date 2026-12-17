@@ -154,11 +154,31 @@ pub mod codes {
 
     // Production guards.
     pub const PRODUCTION_REQUIRES_TLS: &str = "PRODUCTION_REQUIRES_TLS";
+    /// Retained for backward compatibility with historical runbooks; Fake Rails is mandatory in
+    /// every environment and production hardening is validated instead (`FAKE_RAILS_*` codes).
     pub const FAKE_RAILS_PRODUCTION_GUARD_BLOCKED: &str = "FAKE_RAILS_PRODUCTION_GUARD_BLOCKED";
-    /// Fake Rails is enabled on a host with no core service; its control API binds loopback.
+    /// Sandbox and Fake Rails are mandatory in every deployment environment.
+    pub const SANDBOX_MANDATORY: &str = "SANDBOX_MANDATORY";
+    pub const FAKE_RAILS_MANDATORY: &str = "FAKE_RAILS_MANDATORY";
+    /// A production Fake Rails public base URL must be HTTPS (loopback exception in dev/test).
+    pub const FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS: &str = "FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS";
+    /// Production Fake Rails tester portal allowlist is too broad (must be explicit narrow CIDRs).
+    pub const FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION: &str =
+        "FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION";
+    /// Production Fake Rails must serve its tester portal over TLS.
+    pub const FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION: &str = "FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION";
+    /// Production requires explicit secret references and stored values for Fake Rails.
+    pub const FAKE_RAILS_SECRET_REQUIRED: &str = "FAKE_RAILS_SECRET_REQUIRED";
+    /// A resolved Fake Rails secret is a placeholder or has low entropy.
+    pub const FAKE_RAILS_WEAK_SECRET: &str = "FAKE_RAILS_WEAK_SECRET";
+    /// Deprecated `allow_in_production` flag: parsed for old documents but ignored.
+    pub const FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED: &str =
+        "FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED";
+    /// Fake Rails is deployed without a core-plane host (Live core or Sandbox host); its control
+    /// API binds loopback and needs a core-plane consumer/proxy.
     pub const FAKE_RAILS_CONTROL_REQUIRES_CORE: &str = "FAKE_RAILS_CONTROL_REQUIRES_CORE";
-    /// A remote Fake Rails host is allowed only when the internal-TLS `/control/` proxy can be
-    /// rendered; the synthetic seeder still speaks plain HTTP to the tester vhost only.
+    /// Retained for compatibility; remote synthetic seeding is supported through the Fake Rails
+    /// provider vhost/public base URL.
     pub const FAKE_RAILS_REMOTE_SEED_UNSUPPORTED: &str = "FAKE_RAILS_REMOTE_SEED_UNSUPPORTED";
     pub const SEED_PRODUCTION_GUARD: &str = "SEED_PRODUCTION_GUARD";
     pub const OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN: &str =
@@ -188,6 +208,11 @@ pub mod codes {
     // Sandbox and seeds.
     pub const SANDBOX_DB_NAME_CONFLICT: &str = "SANDBOX_DB_NAME_CONFLICT";
     pub const SANDBOX_REQUIRES_FAKE_RAILS: &str = "SANDBOX_REQUIRES_FAKE_RAILS";
+
+    // Testing server and provider policy (`pg-provider-policy`).
+    pub const TESTING_SERVER_PRODUCTION_FORBIDDEN: &str = "TESTING_SERVER_PRODUCTION_FORBIDDEN";
+    pub const DEPRECATED_IS_TEST_SERVER: &str = "DEPRECATED_IS_TEST_SERVER";
+    pub const PROVIDER_POLICY_VIOLATION: &str = "PROVIDER_POLICY_VIOLATION";
 
     // Backup.
     pub const BACKUP_S3_INCOMPLETE: &str = "BACKUP_S3_INCOMPLETE";

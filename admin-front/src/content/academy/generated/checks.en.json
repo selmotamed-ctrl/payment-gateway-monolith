@@ -2253,31 +2253,31 @@
     "id": "c-l-m8-1-2",
     "module": "m8",
     "type": "single",
-    "difficulty": 1,
+    "difficulty": 2,
     "critical": false,
     "lesson": "l-m8-1",
     "refs": [
-      "b06-11"
+      "b06-18"
     ],
-    "stem": "A rail that was ever used is",
+    "stem": "Which provider class is allowed on the production Live plane?",
     "options": [
       {
         "id": "o1",
-        "text": "blocked, never deleted.",
+        "text": "`OFFICIAL_PROVIDER` with environment `PRODUCTION` only.",
         "correct": true
       },
       {
         "id": "o2",
-        "text": "deleted.",
+        "text": "`EMULATED_FAKE_RAILS` with environment `EMULATOR`.",
         "correct": false
       },
       {
         "id": "o3",
-        "text": "renamed.",
+        "text": "`OFFICIAL_PROVIDER` with environment `SANDBOX`.",
         "correct": false
       }
     ],
-    "why": "History must remain."
+    "why": "Production Live never allows the emulator or an official provider sandbox API; Sandbox allows Emulated Fake Rails and Official sandbox."
   },
   {
     "id": "c-l-m8-2-1",
@@ -2913,31 +2913,31 @@
     "id": "c-l-m10-3-2",
     "module": "m10",
     "type": "single",
-    "difficulty": 1,
+    "difficulty": 2,
     "critical": false,
     "lesson": "l-m10-3",
     "refs": [
       "b12-06"
     ],
-    "stem": "Fake Rails must",
+    "stem": "In a production deployment, Fake Rails must",
     "options": [
       {
         "id": "o1",
-        "text": "never run in production.",
+        "text": "run as mandatory infrastructure isolated to the Sandbox plane; the Live plane never reaches it.",
         "correct": true
       },
       {
         "id": "o2",
-        "text": "run in production.",
+        "text": "be disabled everywhere so the Sandbox has no emulator.",
         "correct": false
       },
       {
         "id": "o3",
-        "text": "hold live secrets.",
+        "text": "accept live credentials from the Live plane.",
         "correct": false
       }
     ],
-    "why": "It imitates payment companies for drills."
+    "why": "Fake Rails is mandatory in every deployment but isolated to Sandbox; production Live accepts only official production providers, and a testing server is non-production only."
   },
   {
     "id": "c-l-m10-4-1",
@@ -3328,7 +3328,7 @@
         "correct": false
       }
     ],
-    "why": "The safe list allows reference tables; users, wallets, ledger, tokens and credentials are on the absolute forbidden list with no override."
+    "why": "The safe list allows reference tables; users, wallets, ledger, tokens and credentials are on the absolute forbidden list with no override. Executed merges use upsert and never truncate."
   },
   {
     "id": "c-l-m11-5-2",
@@ -3358,7 +3358,7 @@
         "correct": false
       }
     ],
-    "why": "Dry run is the default. `--execute` needs both database URLs, and every executed sync writes a `sandbox_sync_audits` row."
+    "why": "Dry run is the default. `--execute` needs both database URLs, verifies the LIVE source and SANDBOX target planes, merges by primary key without truncating, bumps the revision and writes a `sandbox_sync_audits` row in the same transaction."
   },
   {
     "id": "c-l-m11-6-1",

@@ -221,9 +221,11 @@ impl Plan {
 pub fn plan(config: &PgctlConfig) -> Plan {
     let mut builder = Builder::new(config);
     builder.plan_storage();
+    // Fake Rails is mandatory infrastructure and the Sandbox core depends on it; plan it before
+    // the core services so dependency names (including multi-replica suffixes) resolve.
+    builder.plan_fake_rails();
     builder.plan_core();
     builder.plan_edges();
-    builder.plan_fake_rails();
     // Object storage before the backup daemon: the daemon depends on the vault.
     builder.plan_object_storage();
     builder.plan_backup();
@@ -557,7 +559,6 @@ impl<'a> Builder<'a> {
         let sandbox_port = self.config.services.core.sandbox_port;
         let core_replicas = self.config.services.core.replicas;
         let pgbouncer = self.config.database.pgbouncer;
-        let fake_rails_enabled = self.config.services.fake_rails.enabled;
 
         if !core_enabled {
             self.warn(
@@ -595,59 +596,57 @@ impl<'a> Builder<'a> {
             self.plan_core_instance(&name, &host, implementation, port, &dependencies);
         }
 
-        if self.config.sandbox.enabled {
-            let wanted = self.config.sandbox.host.clone();
-            let host = wanted
-                .as_deref()
-                .and_then(|wanted| {
-                    self.hosts
-                        .iter()
-                        .find(|host| {
-                            host.name == wanted
-                                || host.address == wanted
-                                || host.private_ip == wanted
-                        })
-                        .map(|host| host.name.clone())
-                })
-                .or_else(|| self.hosts_with_role(Role::Core).first().cloned())
-                .or_else(|| self.fallback_host())
-                .unwrap_or_else(|| "unassigned".to_owned());
-            let matched = wanted.as_ref().is_some_and(|wanted| {
-                self.hosts.iter().any(|candidate| {
-                    candidate.name == *wanted
-                        || candidate.address == *wanted
-                        || candidate.private_ip == *wanted
-                })
-            });
-            if wanted.is_some() && !matched {
-                self.warn(
-                    plan_codes::NO_HOST_FOR_ROLE,
-                    "sandbox.host".to_owned(),
-                    "sandbox.host does not match a host; the sandbox core is planned on the first core host"
-                        .to_owned(),
-                );
-            }
-            let mut sandbox_dependencies = Vec::new();
-            if fake_rails_enabled {
-                sandbox_dependencies.push("pg-fake-rails-back".to_owned());
-            }
-            if pgbouncer {
-                sandbox_dependencies.push("pg-pgbouncer".to_owned());
-            } else if self
-                .services
-                .iter()
-                .any(|service| service.name == "pg-postgres-primary")
-            {
-                sandbox_dependencies.push("pg-postgres-primary".to_owned());
-            }
-            self.plan_core_instance(
-                "pg-core-sandbox",
-                &host,
-                implementation,
-                sandbox_port,
-                &sandbox_dependencies,
+        // The Sandbox plane is mandatory in every environment. `sandbox.host` may name a
+        // dedicated host that does not carry Role::Core (matched by name, address or IP).
+        let wanted = self.config.sandbox.host.clone();
+        let host = wanted
+            .as_deref()
+            .and_then(|wanted| {
+                self.hosts
+                    .iter()
+                    .find(|host| {
+                        host.name == wanted || host.address == wanted || host.private_ip == wanted
+                    })
+                    .map(|host| host.name.clone())
+            })
+            .or_else(|| self.hosts_with_role(Role::Core).first().cloned())
+            .or_else(|| self.fallback_host())
+            .unwrap_or_else(|| "unassigned".to_owned());
+        let matched = wanted.as_ref().is_some_and(|wanted| {
+            self.hosts.iter().any(|candidate| {
+                candidate.name == *wanted
+                    || candidate.address == *wanted
+                    || candidate.private_ip == *wanted
+            })
+        });
+        if wanted.is_some() && !matched {
+            self.warn(
+                plan_codes::NO_HOST_FOR_ROLE,
+                "sandbox.host".to_owned(),
+                "sandbox.host does not match a host; the sandbox core is planned on the first core host"
+                    .to_owned(),
             );
         }
+        let mut sandbox_dependencies = self.names_starting_with("pg-fake-rails-back");
+        if sandbox_dependencies.is_empty() {
+            sandbox_dependencies.push("pg-fake-rails-back".to_owned());
+        }
+        if pgbouncer {
+            sandbox_dependencies.push("pg-pgbouncer".to_owned());
+        } else if self
+            .services
+            .iter()
+            .any(|service| service.name == "pg-postgres-primary")
+        {
+            sandbox_dependencies.push("pg-postgres-primary".to_owned());
+        }
+        self.plan_core_instance(
+            "pg-core-sandbox",
+            &host,
+            implementation,
+            sandbox_port,
+            &sandbox_dependencies,
+        );
     }
 
     /// One core instance, honouring `impl = ts | rs | both` (chapter 7 §10: the Rust core listens on
@@ -818,15 +817,13 @@ impl<'a> Builder<'a> {
     }
 
     fn plan_fake_rails(&mut self) {
-        let enabled = self.config.services.fake_rails.enabled;
+        // Fake Rails is mandatory: always planned (validation refuses enabled = false). The
+        // placement helper warns/falls back when no host carries the role.
         let implementation = self.config.services.fake_rails.implementation;
         let port = self.config.services.fake_rails.port;
         let nginx_port = self.config.services.fake_rails.nginx_port;
-        let replicas = self.config.services.fake_rails.replicas;
+        let replicas = self.config.services.fake_rails.replicas.max(1);
         let tls = self.config.services.fake_rails.ssl;
-        if !enabled {
-            return;
-        }
         let placements = self.placement("pg-fake-rails-back", Role::FakeRails, replicas);
         let multi = placements.len() > 1;
         for (name, host) in placements {
@@ -1077,21 +1074,41 @@ pub fn slug(value: &str) -> String {
     }
 }
 
+fn matches_service_base(name: &str, base: &str) -> bool {
+    name == base
+        || name
+            .strip_prefix(base)
+            .is_some_and(|suffix| suffix.starts_with('-'))
+}
+
+/// True for a planned portal vhost, exact (`pg-admin-nginx`) or replica-suffixed
+/// (`pg-admin-nginx-admin-1`, `pg-fake-rails-nginx-1`).
+#[must_use]
+pub fn is_nginx_service(service: &str) -> bool {
+    ["admin", "merchant", "checkout", "fake-rails"]
+        .iter()
+        .any(|portal| matches_service_base(service, &format!("pg-{portal}-nginx")))
+}
+
 /// The health-check kind a service gets (used by [`crate::verify`]).
 #[must_use]
 pub fn check_kind_for(service: &str) -> CheckKind {
     if service.starts_with("pg-core")
-        || service == "pg-backup-daemon"
-        || service == "pg-object-storage-daemon"
+        || matches_service_base(service, "pg-backup-daemon")
+        || matches_service_base(service, "pg-object-storage-daemon")
     {
         CheckKind::MtlsHealth
-    } else if service.ends_with("-nginx") {
+    } else if is_nginx_service(service) {
         if service.starts_with("pg-fake-rails") {
             CheckKind::HttpHealth
         } else {
             CheckKind::HttpsHealth
         }
-    } else if service.ends_with("-back") {
+    } else if service.starts_with("pg-fake-rails-back")
+        || ["pg-admin-back", "pg-merchant-back", "pg-checkout-back"]
+            .iter()
+            .any(|base| matches_service_base(service, base))
+    {
         CheckKind::HttpHealth
     } else {
         CheckKind::TcpConnect
@@ -1245,6 +1262,56 @@ mod tests {
             .expect("backup planned")
             .depends_on
             .contains(&"pg-object-storage-daemon".to_owned()));
+    }
+
+    #[test]
+    fn dedicated_sandbox_host_and_multi_replica_fake_rails_are_planned_and_wired() {
+        let mut config = single_host();
+        config.hosts.push(Host {
+            name: "sbx-1".to_owned(),
+            address: "10.0.0.70".to_owned(),
+            private_ip: "10.0.0.70".to_owned(),
+            roles: Vec::new(),
+            ..Host::default()
+        });
+        config
+            .hosts
+            .push(host("rails-1", Role::FakeRails, "10.0.0.61"));
+        config
+            .hosts
+            .push(host("rails-2", Role::FakeRails, "10.0.0.62"));
+        config.sandbox.host = Some("sbx-1".to_owned());
+        let desired = plan(&config);
+        let sandbox = desired.service("pg-core-sandbox").expect("sandbox service");
+        assert_eq!(sandbox.host, "sbx-1");
+        for name in ["pg-fake-rails-back-rails-1", "pg-fake-rails-back-rails-2"] {
+            assert!(desired.service(name).is_some(), "missing {name}");
+            assert!(
+                sandbox.depends_on.contains(&name.to_owned()),
+                "{name} dependency"
+            );
+        }
+        assert!(desired.service("pg-fake-rails-nginx-rails-1").is_some());
+        assert!(desired.service("pg-fake-rails-nginx-rails-2").is_some());
+        assert!(desired
+            .service("pg-core-back")
+            .expect("live core")
+            .depends_on
+            .iter()
+            .all(|dependency| !dependency.starts_with("pg-fake-rails")));
+        // A single host with two Fake Rails replicas is also discovered by prefix.
+        let mut replicated = single_host();
+        replicated.services.fake_rails.replicas = 2;
+        let desired = plan(&replicated);
+        let sandbox = desired.service("pg-core-sandbox").expect("sandbox");
+        assert!(sandbox
+            .depends_on
+            .contains(&"pg-fake-rails-back-1".to_owned()));
+        assert!(sandbox
+            .depends_on
+            .contains(&"pg-fake-rails-back-2".to_owned()));
+        assert!(desired.service("pg-fake-rails-back-1").is_some());
+        assert!(desired.service("pg-fake-rails-back-2").is_some());
     }
 
     #[test]

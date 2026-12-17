@@ -43,7 +43,7 @@ use crate::routes::sandbox::fields::{
 };
 use crate::routes::sandbox::support::{
     build_list, count_map, ensure_plane, invalid_path, list_envelope, money, ordered_row,
-    ordered_rows, parse_decimal, require_staff, wallet_amounts, WalletRef,
+    ordered_rows, parse_decimal, require_staff_for, wallet_amounts, WalletRef,
 };
 use crate::routes::sandbox::{route, support};
 use crate::routes::{HandlerFuture, MountedRoute};
@@ -102,7 +102,7 @@ pub fn overview<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -218,7 +218,7 @@ pub fn merchants_summary<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -339,7 +339,7 @@ pub fn merchants<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -523,7 +523,7 @@ pub fn merchant_detail<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             let merchant_id = merchant_id_param(request)?;
             Ok(merchant_id)
         })();
@@ -793,7 +793,7 @@ pub fn merchant_overview<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             let merchant_id = merchant_id_param(request)?;
             Ok(merchant_id)
         })();
@@ -903,7 +903,7 @@ pub fn audits<'a>(
     Box::pin(async move {
         let result = (|| {
             ensure_plane(state)?;
-            require_staff(principal_ref)?;
+            require_staff_for(principal_ref, request.method().as_str(), request.path())?;
             Ok(())
         })();
         if let Err(error) = result {

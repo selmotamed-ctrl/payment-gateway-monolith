@@ -305,6 +305,34 @@ pub fn is_cidr(value: &str) -> bool {
     value.parse::<IpNet>().is_ok()
 }
 
+/// True when an `http://` origin points at loopback (`localhost`, `127.0.0.0/8`, `::1`).
+#[must_use]
+pub fn is_loopback_http_origin(value: &str) -> bool {
+    let trimmed = value.trim();
+    if !trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        return false;
+    }
+    let rest = &trimmed[7..];
+    let host = if let Some(after_open) = rest.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or_default()
+    } else {
+        rest.split(['/', ':']).next().unwrap_or_default()
+    };
+    let host = host.trim().to_ascii_lowercase();
+    host == "localhost" || host == "::1" || host == "127.0.0.1" || host.starts_with("127.")
+}
+
+/// True when a CIDR is too broad for a production Fake Rails tester allowlist.
+fn cidr_is_broad_for_production(net: IpNet) -> bool {
+    match net {
+        IpNet::V4(v4) => v4.prefix_len() < 24,
+        IpNet::V6(v6) => v6.prefix_len() < 64,
+    }
+}
+
 /// True for `http(s)://host[:port]` with no path, query, fragment or userinfo.
 #[must_use]
 pub fn is_http_origin(value: &str) -> bool {
@@ -604,6 +632,7 @@ pub fn validate(config: &PgctlConfig) -> Vec<ConfigProblem> {
     check_watch_and_ssh(config, &mut problems);
     problems.extend(audit_topology(config));
     problems.extend(pan_rail_guard(&config.extra));
+    problems.extend(crate::policy::validate_provider_policy(config));
     problems.sort_by(|left, right| {
         (left.code, &left.path, &left.message).cmp(&(right.code, &right.path, &right.message))
     });
@@ -716,13 +745,6 @@ fn check_core_runtime(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 "must be a 64-hex-character SHA-256 of bun-linux-x64.zip",
             ));
         }
-    }
-    if config.is_production() && core.is_test_server {
-        problems.push(ConfigProblem::error(
-            codes::SEED_PRODUCTION_GUARD,
-            "services.core.is_test_server",
-            "IS_TEST_SERVER is refused when the deployment environment is production",
-        ));
     }
     if core.session_signing_v2_enabled
         && core
@@ -1437,42 +1459,7 @@ fn check_admin_exposure(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>)
 }
 
 fn check_production_guards(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
-    let fake_rails = &config.services.fake_rails;
-    if fake_rails.enabled && !fake_rails.allow_in_production {
-        problems.push(ConfigProblem::error(
-            codes::FAKE_RAILS_PRODUCTION_GUARD_BLOCKED,
-            "services.fake_rails.allow_in_production",
-            "set true to run Fake Rails: it runs with NODE_ENV=production under PM2 and its runtime guard keys off that",
-        ));
-    }
-    let fake_hosts = config.hosts_with_role(Role::FakeRails);
-    if fake_rails.enabled && !fake_hosts.is_empty() {
-        let core_hosts = config.hosts_with_role(Role::Core);
-        let remote = fake_hosts
-            .iter()
-            .any(|rails| !core_hosts.iter().any(|core| core.name == rails.name));
-        if core_hosts.is_empty() {
-            problems.push(ConfigProblem::error(
-                codes::FAKE_RAILS_CONTROL_REQUIRES_CORE,
-                "services.fake_rails.enabled",
-                "Fake Rails binds its control API on 127.0.0.1; place it on a host with a core service (the Live/Sandbox core calls /control).",
-            ));
-        } else if remote && config.seed.run_synthetic {
-            problems.push(ConfigProblem::error(
-                codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED,
-                "seed.run_synthetic",
-                "a remote Fake Rails host is reachable for /control only through the internal-TLS Nginx proxy; the synthetic seed's plain-HTTP bulk sync cannot use it. Set seed.run_synthetic = false or co-locate Fake Rails with a core.",
-            ));
-        }
-    }
     if config.is_production() {
-        if fake_rails.enabled && fake_rails.allow_in_production {
-            problems.push(ConfigProblem::error(
-                codes::FAKE_RAILS_PRODUCTION_GUARD_BLOCKED,
-                "services.fake_rails.enabled",
-                "Fake Rails cannot run in a production deployment, even with allow_in_production = true",
-            ));
-        }
         if config.seed.run_synthetic {
             problems.push(ConfigProblem::error(
                 codes::SEED_PRODUCTION_GUARD,
@@ -2301,37 +2288,43 @@ fn check_backup(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
 }
 
 fn check_sandbox_and_seed(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
-    if config.sandbox.enabled {
-        if config.sandbox.db_name == config.database.name {
-            problems.push(ConfigProblem::error(
-                codes::SANDBOX_DB_NAME_CONFLICT,
-                "sandbox.db_name",
-                "must differ from database.name: the sandbox core must never receive the Live database name",
-            ));
-        }
-        if !config.services.fake_rails.enabled {
-            problems.push(ConfigProblem::error(
-                codes::SANDBOX_REQUIRES_FAKE_RAILS,
-                "sandbox.enabled",
-                "requires services.fake_rails.enabled = true (the sandbox plane settles through Fake Rails)",
-            ));
-        }
-    }
-    if config.seed.run_synthetic && !config.services.fake_rails.enabled {
+    if !config.sandbox.enabled {
         problems.push(ConfigProblem::error(
-            codes::SANDBOX_REQUIRES_FAKE_RAILS,
-            "seed.run_synthetic",
-            "requires services.fake_rails.enabled = true",
+            codes::SANDBOX_MANDATORY,
+            "sandbox.enabled",
+            "the Sandbox execution plane is mandatory in every deployment environment; set sandbox.enabled = true (SANDBOX_ENABLED=true)",
         ));
     }
-    if config.seed.run_synthetic && !config.services.core.is_test_server {
+    if !config.services.fake_rails.enabled {
         problems.push(ConfigProblem::error(
-            codes::SEED_PRODUCTION_GUARD,
-            "seed.run_synthetic",
-            "requires services.core.is_test_server = true (IS_TEST_SERVER)",
+            codes::FAKE_RAILS_MANDATORY,
+            "services.fake_rails.enabled",
+            "Fake Rails is mandatory infrastructure in every deployment environment (the Sandbox plane settles through it); set services.fake_rails.enabled = true (FAKE_RAILS_ENABLED=true)",
         ));
     }
-    if config.sandbox.enabled && config.sandbox.remote_dir == config.services.core.remote_dir {
+    if config.sandbox.db_name == config.database.name {
+        problems.push(ConfigProblem::error(
+            codes::SANDBOX_DB_NAME_CONFLICT,
+            "sandbox.db_name",
+            "must differ from database.name: the sandbox core must never receive the Live database name",
+        ));
+    }
+    if config.seed.run_synthetic {
+        if config.is_production() {
+            problems.push(ConfigProblem::error(
+                codes::SEED_PRODUCTION_GUARD,
+                "seed.run_synthetic",
+                "the synthetic history seed is refused in a production deployment",
+            ));
+        } else if !config.is_testing_server() {
+            problems.push(ConfigProblem::error(
+                codes::SEED_PRODUCTION_GUARD,
+                "seed.run_synthetic",
+                "requires deployment.testing_server = true (TESTING_SERVER) on a non-production testing server",
+            ));
+        }
+    }
+    if config.sandbox.remote_dir == config.services.core.remote_dir {
         problems.push(ConfigProblem::error(
             codes::PATH_INVALID,
             "sandbox.remote_dir",
@@ -2567,6 +2560,89 @@ fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 "services.fake_rails.ssh_host",
                 format!("'{host}' must be an IPv4 or IPv6 address"),
             ));
+        }
+    }
+    if fake_rails.replicas == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.fake_rails.replicas",
+            "at least one Fake Rails replica is required",
+        ));
+    }
+    if fake_rails.allow_in_production {
+        problems.push(ConfigProblem::warning(
+            codes::FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED,
+            "services.fake_rails.allow_in_production",
+            "FAKE_RAILS_ALLOW_IN_PRODUCTION is deprecated and ignored: Fake Rails is mandatory in every environment and production is accepted with hardening (HTTPS, TLS, scoped tester allowlist, explicit secrets)",
+        ));
+    }
+    let fake_hosts = config.hosts_with_role(Role::FakeRails);
+    if fake_rails.enabled && !fake_hosts.is_empty() && config.core_plane_hosts().is_empty() {
+        problems.push(ConfigProblem::error(
+            codes::FAKE_RAILS_CONTROL_REQUIRES_CORE,
+            "services.fake_rails.enabled",
+            "Fake Rails binds its control API on 127.0.0.1; a Live core host or the Sandbox core host (sandbox.host) must share the host or reach the internal-TLS /control proxy",
+        ));
+    }
+    if fake_rails
+        .public_base_url
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("http://")
+    {
+        if config.is_production() {
+            problems.push(ConfigProblem::error(
+                codes::FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS,
+                "services.fake_rails.public_base_url",
+                "must be an https:// URL in a production deployment (a plain HTTP public base is refused)",
+            ));
+        } else if config.deployment.environment == Environment::Staging
+            && !config.is_testing_server()
+            && !is_loopback_http_origin(&fake_rails.public_base_url)
+        {
+            problems.push(ConfigProblem::error(
+                codes::FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS,
+                "services.fake_rails.public_base_url",
+                "must be https:// or a loopback http:// origin outside development/test/testing-server deployments",
+            ));
+        }
+    }
+    if config.is_production() {
+        if !fake_rails.ssl {
+            problems.push(ConfigProblem::error(
+                codes::FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION,
+                "services.fake_rails.ssl",
+                "must be true in a production deployment: the tester portal and provider API are served over TLS",
+            ));
+        }
+        for (index, cidr) in fake_rails.allowed_cidrs.iter().enumerate() {
+            if let Ok(net) = cidr.trim().parse::<IpNet>() {
+                if cidr_is_broad_for_production(net) {
+                    problems.push(ConfigProblem::error(
+                        codes::FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION,
+                        format!("services.fake_rails.allowed_cidrs[{index}]"),
+                        format!(
+                            "'{cidr}' is too broad for a production tester portal allowlist; list explicit admin/tester hosts or /24 IPv4 (/64 IPv6) ranges at most"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (field, value) in [
+            ("admin_password", fake_rails.admin_password.as_deref()),
+            ("jwt_secret", fake_rails.jwt_secret.as_deref()),
+            ("seeder_token", fake_rails.seeder_token.as_deref()),
+            ("control_token", fake_rails.control_token.as_deref()),
+        ] {
+            if value.map(str::trim).filter(|v| !v.is_empty()).is_none() {
+                problems.push(ConfigProblem::error(
+                    codes::FAKE_RAILS_SECRET_REQUIRED,
+                    format!("services.fake_rails.{field}"),
+                    format!(
+                        "services.fake_rails.{field} is required in production as a secret:<name> reference"
+                    ),
+                ));
+            }
         }
     }
     if !is_redis_memory(&config.redis.maxmemory) {
@@ -3513,6 +3589,61 @@ pub fn validate_secrets(
             }
         }
     }
+    if config.services.fake_rails.enabled {
+        for (path, reference) in [
+            (
+                "services.fake_rails.admin_password",
+                config.services.fake_rails.admin_password.as_deref(),
+            ),
+            (
+                "services.fake_rails.jwt_secret",
+                config.services.fake_rails.jwt_secret.as_deref(),
+            ),
+            (
+                "services.fake_rails.seeder_token",
+                config.services.fake_rails.seeder_token.as_deref(),
+            ),
+            (
+                "services.fake_rails.control_token",
+                config.services.fake_rails.control_token.as_deref(),
+            ),
+        ] {
+            let trimmed = reference.map(str::trim).filter(|value| !value.is_empty());
+            let Some(ref_str) = trimmed else {
+                if config.is_production() {
+                    problems.push(ConfigProblem::error(
+                        codes::FAKE_RAILS_SECRET_REQUIRED,
+                        "secrets",
+                        format!("secret for {path} is required in production"),
+                    ));
+                }
+                continue;
+            };
+            let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
+            match crate::secrets_registry::lookup_secret(secrets, key) {
+                None => {
+                    if config.is_production() {
+                        problems.push(ConfigProblem::error(
+                            codes::FAKE_RAILS_SECRET_REQUIRED,
+                            format!("secrets.{path}"),
+                            format!(
+                                "secret for {path} is not present in the secret store (required in production)"
+                            ),
+                        ));
+                    }
+                }
+                Some(val) => {
+                    if let Some(reason) = weak_secret_reason(val) {
+                        problems.push(ConfigProblem::error(
+                            codes::FAKE_RAILS_WEAK_SECRET,
+                            format!("secrets.{path}"),
+                            format!("secret for {path} {reason}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
     if config.state_backup.enabled {
         if let Some(ref_str) = config.state_backup.passphrase.as_deref() {
             let key = ref_str.strip_prefix("secret:").unwrap_or(ref_str);
@@ -3738,15 +3869,90 @@ mod tests {
     }
 
     #[test]
-    fn fake_rails_needs_opt_in_and_is_refused_in_production() {
+    fn fake_rails_is_mandatory_and_production_is_accepted_with_hardening() {
         let mut config = base();
-        config.services.fake_rails.allow_in_production = false;
-        assert!(codes(&config).contains(&codes::FAKE_RAILS_PRODUCTION_GUARD_BLOCKED));
+        config.services.fake_rails.enabled = false;
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_MANDATORY));
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        assert!(validate(&config).iter().any(|problem| {
+            problem.code == codes::FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED && !problem.is_error()
+        }));
 
         let mut config = base();
         config.deployment.environment = Environment::Production;
         config.services.fake_rails.allow_in_production = true;
-        assert!(codes(&config).contains(&codes::FAKE_RAILS_PRODUCTION_GUARD_BLOCKED));
+        config.services.fake_rails.public_base_url = "http://10.0.0.60:8444".to_owned();
+        config.services.fake_rails.ssl = false;
+        config.services.fake_rails.allowed_cidrs =
+            vec!["0.0.0.0/0".to_owned(), "10.0.0.0/8".to_owned()];
+        config.services.fake_rails.admin_password = None;
+        let found = codes(&config);
+        assert!(!found.contains(&codes::FAKE_RAILS_PRODUCTION_GUARD_BLOCKED));
+        assert!(found.contains(&codes::FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS));
+        assert!(found.contains(&codes::FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION));
+        assert!(found.contains(&codes::FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION));
+        assert!(found.contains(&codes::FAKE_RAILS_SECRET_REQUIRED));
+
+        // Explicit hardening clears the production-foundation findings.
+        config.services.fake_rails.public_base_url = "https://fakerails.internal:8444".to_owned();
+        config.services.fake_rails.ssl = true;
+        config.services.fake_rails.allowed_cidrs = vec!["10.0.0.0/24".to_owned()];
+        config.services.fake_rails.admin_password =
+            Some("secret:fake_rails_admin_password".to_owned());
+        config.services.fake_rails.jwt_secret = Some("secret:fake_rails_jwt_secret".to_owned());
+        config.services.fake_rails.seeder_token = Some("secret:fake_rails_seeder_token".to_owned());
+        config.services.fake_rails.control_token =
+            Some("secret:fake_rails_control_token".to_owned());
+        config.services.fake_rails.allow_in_production = false;
+        let found = codes(&config);
+        for absent in [
+            codes::FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS,
+            codes::FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION,
+            codes::FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION,
+            codes::FAKE_RAILS_SECRET_REQUIRED,
+            codes::FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED,
+        ] {
+            assert!(
+                !found.contains(&absent),
+                "{absent} still present: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn production_fake_rails_rejects_weak_secret_values() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.services.fake_rails.admin_password =
+            Some("secret:fake_rails_admin_password".to_owned());
+        config.services.fake_rails.jwt_secret = Some("secret:fake_rails_jwt_secret".to_owned());
+        config.services.fake_rails.seeder_token = Some("secret:fake_rails_seeder_token".to_owned());
+        config.services.fake_rails.control_token =
+            Some("secret:fake_rails_control_token".to_owned());
+        let secrets = BTreeMap::from([
+            (
+                "fake_rails_admin_password".to_owned(),
+                "change-me-tester-password".to_owned(),
+            ),
+            (
+                "fake_rails_jwt_secret".to_owned(),
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            ),
+            (
+                "fake_rails_seeder_token".to_owned(),
+                "Zt9#mQ2vLx7$Rw4nZt8BQqKf9mQ2vLx7".to_owned(),
+            ),
+            (
+                "fake_rails_control_token".to_owned(),
+                "Ml8#mQ2vLx7$Rw4nZt8BQqKf9mQ2vLx7".to_owned(),
+            ),
+        ]);
+        let found: Vec<&str> = validate_secrets(&config, &secrets)
+            .into_iter()
+            .map(|problem| problem.code)
+            .collect();
+        assert!(found.contains(&codes::FAKE_RAILS_WEAK_SECRET));
     }
 
     #[test]
@@ -3757,7 +3963,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_rails_requires_a_core_and_refuses_the_remote_seed() {
+    fn fake_rails_requires_a_core_plane_host_and_allows_remote_seed() {
         let mut config = base();
         config
             .hosts
@@ -3766,11 +3972,14 @@ mod tests {
         assert!(!codes(&config).contains(&codes::FAKE_RAILS_CONTROL_REQUIRES_CORE));
         assert!(!codes(&config).contains(&codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED));
 
-        // The synthetic seeder's plain-HTTP bulk sync cannot use the mTLS proxy.
+        // Remote synthetic seeding is supported through the Fake Rails provider vhost/public URL.
+        config.deployment.testing_server = true;
         config.seed.run_synthetic = true;
-        assert!(codes(&config).contains(&codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED));
+        let found = codes(&config);
+        assert!(!found.contains(&codes::FAKE_RAILS_REMOTE_SEED_UNSUPPORTED));
+        assert!(!found.contains(&codes::SEED_PRODUCTION_GUARD));
 
-        // No core at all: there is nobody to serve the control plane.
+        // No core-plane host at all: there is nobody to serve the control plane.
         let mut config = base();
         config.hosts.retain(|host| !host.has_role(Role::Core));
         config
@@ -3778,8 +3987,22 @@ mod tests {
             .push(host("rails-1", Role::FakeRails, "10.0.0.60"));
         assert!(codes(&config).contains(&codes::FAKE_RAILS_CONTROL_REQUIRES_CORE));
 
+        // A dedicated Sandbox host that does not carry Role::Core counts as a core-plane host.
+        let mut dedicated = base();
+        dedicated.hosts.retain(|host| !host.has_role(Role::Core));
+        dedicated
+            .hosts
+            .push(host("rails-1", Role::FakeRails, "10.0.0.60"));
+        dedicated
+            .hosts
+            .push(host("sbx-1", Role::Admin, "10.0.0.70"));
+        dedicated.hosts.last_mut().expect("sbx").roles.clear();
+        dedicated.sandbox.host = Some("10.0.0.70".to_owned());
+        assert!(!codes(&dedicated).contains(&codes::FAKE_RAILS_CONTROL_REQUIRES_CORE));
+
         // A co-located host keeps the loopback path and may seed.
         let mut config = base();
+        config.deployment.testing_server = true;
         config.seed.run_synthetic = true;
         config
             .hosts
@@ -3890,11 +4113,15 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_requires_fake_rails() {
+    fn sandbox_and_fake_rails_are_mandatory() {
         let mut config = base();
         config.services.fake_rails.enabled = false;
-        config.sandbox.enabled = true;
-        assert!(codes(&config).contains(&codes::SANDBOX_REQUIRES_FAKE_RAILS));
+        assert!(codes(&config).contains(&codes::FAKE_RAILS_MANDATORY));
+        let mut config = base();
+        config.sandbox.enabled = false;
+        assert!(codes(&config).contains(&codes::SANDBOX_MANDATORY));
+        assert!(!codes(&base()).contains(&codes::SANDBOX_MANDATORY));
+        assert!(!codes(&base()).contains(&codes::FAKE_RAILS_MANDATORY));
     }
 
     #[test]
@@ -4253,7 +4480,23 @@ mod tests {
         let mut config = base();
         config.deployment.environment = Environment::Production;
         config.services.core.is_test_server = true;
-        assert!(codes(&config).contains(&codes::SEED_PRODUCTION_GUARD));
+        let found = codes(&config);
+        assert!(found.contains(&codes::TESTING_SERVER_PRODUCTION_FORBIDDEN));
+        // Legacy alias only; the new field has the same refusal.
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.deployment.testing_server = true;
+        let found = codes(&config);
+        assert!(found.contains(&codes::TESTING_SERVER_PRODUCTION_FORBIDDEN));
+        // Non-production testing server is accepted (warning for the legacy alias only).
+        let mut dev = base();
+        dev.deployment.testing_server = true;
+        assert!(!codes(&dev).contains(&codes::TESTING_SERVER_PRODUCTION_FORBIDDEN));
+        let mut legacy = base();
+        legacy.services.core.is_test_server = true;
+        let found = codes(&legacy);
+        assert!(found.contains(&codes::DEPRECATED_IS_TEST_SERVER));
+        assert!(!found.contains(&codes::TESTING_SERVER_PRODUCTION_FORBIDDEN));
     }
 
     #[test]

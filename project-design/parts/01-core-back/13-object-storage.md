@@ -50,9 +50,9 @@ The engine is the single encrypted storage plane for every uploaded or generated
 
 The engine does not own PostgreSQL backups (see `core.backup`) or the API authority model (`core.api`); it enforces the authority recorded on each object as defence in depth.
 
-## 2. Database control plane (inside schema 48)
+## 2. Database control plane (inside schema 51)
 
-Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 control plane; `20261113090000_storage_engine_hardening` adds GC claims, access-log append-only, authorization immutability and indexes. Both are inside the current schema 48. They provide:
+Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 control plane; `20261113090000_storage_engine_hardening` adds GC claims, access-log append-only, authorization immutability and indexes. Both are inside the current schema 51. They provide:
 
 | Table | Notes |
 | :--- | :--- |

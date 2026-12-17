@@ -1082,6 +1082,12 @@ struct GatewayCreate {
     kind: String,
     verification_state: String,
     risk_class: String,
+    provider_family: String,
+    provider_source: String,
+    provider_environment: String,
+    provenance: String,
+    contract_version: Option<String>,
+    contract_hash: Option<String>,
 }
 
 fn parse_gateway_create(body: &Value) -> Result<GatewayCreate, ApiError> {
@@ -1097,6 +1103,12 @@ fn parse_gateway_create(body: &Value) -> Result<GatewayCreate, ApiError> {
             "kind",
             "verificationState",
             "riskClass",
+            "providerFamily",
+            "providerSource",
+            "providerEnvironment",
+            "provenance",
+            "contractVersion",
+            "contractHash",
         ],
         &[],
     )?;
@@ -1139,6 +1151,28 @@ fn parse_gateway_create(body: &Value) -> Result<GatewayCreate, ApiError> {
         .unwrap_or_else(|| "UNVERIFIED".to_owned());
     let risk_class = opt_enum(map, "riskClass", &["NORMAL", "HIGH_RISK"])?
         .unwrap_or_else(|| "NORMAL".to_owned());
+    let provider_family = opt_str(map, "providerFamily", 1, 64)?.unwrap_or_else(|| code.clone());
+    let provider_source = opt_enum(
+        map,
+        "providerSource",
+        &["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"],
+    )?
+    .unwrap_or_else(|| "OFFICIAL_PROVIDER".to_owned());
+    let provider_environment = opt_enum(
+        map,
+        "providerEnvironment",
+        &["EMULATOR", "SANDBOX", "PRODUCTION"],
+    )?
+    .unwrap_or_else(|| {
+        if provider_source == "EMULATED_FAKE_RAILS" {
+            "EMULATOR".to_owned()
+        } else {
+            "PRODUCTION".to_owned()
+        }
+    });
+    let provenance = opt_str(map, "provenance", 1, 64)?.unwrap_or_else(|| "MANUAL".to_owned());
+    let contract_version = opt_str(map, "contractVersion", 1, 64)?;
+    let contract_hash = opt_str(map, "contractHash", 1, 128)?;
     Ok(GatewayCreate {
         code,
         name,
@@ -1148,6 +1182,12 @@ fn parse_gateway_create(body: &Value) -> Result<GatewayCreate, ApiError> {
         kind,
         verification_state,
         risk_class,
+        provider_family,
+        provider_source,
+        provider_environment,
+        provenance,
+        contract_version,
+        contract_hash,
     })
 }
 
@@ -1158,13 +1198,62 @@ async fn create_gateway_inner(
     payload: Payload,
 ) -> Result<ntex::web::HttpResponse, ApiError> {
     let body = read_json_body(request, payload).await?;
-    let parsed = parse_gateway_create(&body)?;
+    let mut parsed = parse_gateway_create(&body)?;
+    // Legacy/client callers that omit classification get the plane's legal default; explicit
+    // forbidden classes are still rejected below and by the database trigger.
+    if body.get("providerSource").is_none() && body.get("providerEnvironment").is_none() {
+        if matches!(
+            state.config.execution_plane,
+            pg_domain_auth::ExecutionPlane::Sandbox
+        ) {
+            parsed.provider_source = "EMULATED_FAKE_RAILS".to_owned();
+            parsed.provider_environment = "EMULATOR".to_owned();
+        } else {
+            parsed.provider_source = "OFFICIAL_PROVIDER".to_owned();
+            parsed.provider_environment = "PRODUCTION".to_owned();
+        }
+    }
+    let source =
+        pg_provider_policy::ProviderSource::parse(&parsed.provider_source).ok_or_else(|| {
+            invalid(
+                &["providerSource"],
+                "invalid_value",
+                "Invalid provider source",
+            )
+        })?;
+    let environment = pg_provider_policy::ProviderEnvironment::parse(&parsed.provider_environment)
+        .ok_or_else(|| {
+            invalid(
+                &["providerEnvironment"],
+                "invalid_value",
+                "Invalid provider environment",
+            )
+        })?;
+    let context = pg_provider_policy::PolicyContext {
+        deployment_environment: state.config.deployment_environment,
+        testing_server_attested: state.config.testing_server_attested,
+        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
+        execution_plane: match state.config.execution_plane {
+            pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
+            pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
+        },
+    };
+    pg_provider_policy::validate_provider_classification(&context, source, environment)
+        .map_err(|denial| {
+            ApiError::new(400, denial.code, denial.message).with_details(json!([{
+                "path": ["providerSource", "providerEnvironment"],
+                "message": "Provider classification is forbidden for this deployment and execution plane"
+            }]))
+        })?;
     let id = pg_types::new_v7();
     let row = sqlx::query(
         "INSERT INTO gateways (id, created_at, updated_at, code, name, operator, country, aliases,
-                               kind, status, verification_state, risk_class)
+                               kind, status, verification_state, risk_class, provider_family,
+                               provider_source, provider_environment, provenance,
+                               contract_version, contract_hash)
          VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7::\"GatewayKind\", 'DRAFT',
-                 $8::\"GatewayVerificationState\", $9::\"GatewayRiskClass\")
+                 $8::\"GatewayVerificationState\", $9::\"GatewayRiskClass\", $10,
+                 $11::\"ProviderSource\", $12::\"ProviderEnvironment\", $13, $14, $15)
          RETURNING id, code, status::text AS status",
     )
     .bind(id)
@@ -1182,13 +1271,36 @@ async fn create_gateway_inner(
     .bind(parsed.kind.as_str())
     .bind(parsed.verification_state.as_str())
     .bind(parsed.risk_class.as_str())
+    .bind(parsed.provider_family.as_str())
+    .bind(source.as_str())
+    .bind(environment.as_str())
+    .bind(parsed.provenance.as_str())
+    .bind(parsed.contract_version.as_deref())
+    .bind(parsed.contract_hash.as_deref())
     .fetch_one(&state.pools.main)
     .await
-    .map_err(db)?;
+    .map_err(|error| {
+        let message = error.to_string();
+        if message.contains("PROVIDER_POLICY_VIOLATION")
+            || message.contains("SANDBOX_FENCE_VIOLATION")
+        {
+            ApiError::new(
+                400,
+                "PROVIDER_POLICY_VIOLATION",
+                "Provider policy rejected the gateway classification",
+            )
+        } else {
+            db(error)
+        }
+    })?;
     let response = json!({
         "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
         "code": row.try_get::<String, _>("code").map_err(|_| ApiError::server_error())?,
         "status": row.try_get::<String, _>("status").map_err(|_| ApiError::server_error())?,
+        "providerSource": parsed.provider_source,
+        "providerEnvironment": parsed.provider_environment,
+        "providerFamily": parsed.provider_family,
+        "provenance": parsed.provenance,
     });
     Ok(common::json_response(StatusCode::CREATED, &response))
 }
@@ -1203,6 +1315,8 @@ struct GatewayPatch {
     kind: Option<String>,
     verification_state: Option<String>,
     risk_class: Option<String>,
+    provider_source: Option<String>,
+    provider_environment: Option<String>,
 }
 
 fn parse_gateway_patch(body: &Value) -> Result<GatewayPatch, ApiError> {
@@ -1220,8 +1334,24 @@ fn parse_gateway_patch(body: &Value) -> Result<GatewayPatch, ApiError> {
             "riskClass",
             "reason",
             "checklist",
+            "providerSource",
+            "providerEnvironment",
+            "providerFamily",
+            "provenance",
+            "contractVersion",
+            "contractHash",
         ],
         &[],
+    )?;
+    let provider_source = opt_enum(
+        map,
+        "providerSource",
+        &["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"],
+    )?;
+    let provider_environment = opt_enum(
+        map,
+        "providerEnvironment",
+        &["EMULATOR", "SANDBOX", "PRODUCTION"],
     )?;
     let _reason = opt_str(map, "reason", 3, 500)?;
     let _checklist = opt_string_list(map, "checklist", 64, 10)?;
@@ -1263,6 +1393,8 @@ fn parse_gateway_patch(body: &Value) -> Result<GatewayPatch, ApiError> {
         )?,
         verification_state: opt_enum(map, "verificationState", &["VERIFIED", "UNVERIFIED"])?,
         risk_class: opt_enum(map, "riskClass", &["NORMAL", "HIGH_RISK"])?,
+        provider_source,
+        provider_environment,
     })
 }
 
@@ -1279,7 +1411,10 @@ async fn patch_gateway_inner(
     let mut tx = state.pools.main.begin().await.map_err(db)?;
     let before = sqlx::query(
         "SELECT code, name, operator, country::text AS country, aliases, kind::text AS kind,
-                verification_state::text AS verification_state, risk_class::text AS risk_class
+                verification_state::text AS verification_state, risk_class::text AS risk_class,
+                provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment,
+                provider_family
            FROM gateways WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -1287,6 +1422,28 @@ async fn patch_gateway_inner(
     .await
     .map_err(db)?
     .ok_or_else(|| not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
+    let current_source: String = before.try_get("provider_source").map_err(db)?;
+    let current_environment: String = before.try_get("provider_environment").map_err(db)?;
+    let current_family: String = before.try_get("provider_family").map_err(db)?;
+    if parsed
+        .provider_source
+        .as_deref()
+        .is_some_and(|value| value != current_source)
+        || parsed
+            .provider_environment
+            .as_deref()
+            .is_some_and(|value| value != current_environment)
+        || body
+            .get("providerFamily")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value != current_family)
+    {
+        return Err(ApiError::new(
+            400,
+            "PROVIDER_POLICY_VIOLATION",
+            "Provider classification is immutable; create a new integration to change source or environment",
+        ));
+    }
     let row = sqlx::query(
         "UPDATE gateways SET
             code = COALESCE($2, code),
@@ -2330,6 +2487,17 @@ async fn put_environment_inner(
         &[],
     )?;
     let env = req_enum(map, "env", &["SANDBOX", "LIVE"])?;
+    if env != state.config.execution_plane.as_str() {
+        return Err(ApiError::new(
+            400,
+            "PROVIDER_ENVIRONMENT_MISMATCH",
+            format!(
+                "Gateway environment '{}' does not match this core's execution plane '{}'",
+                env,
+                state.config.execution_plane.as_str()
+            ),
+        ));
+    }
     let base_urls = req_record(map, "baseUrls", 40)?;
     for (key, value) in &base_urls {
         let Some(text) = value.as_str() else {
@@ -2398,6 +2566,17 @@ async fn put_auth_inner(
         &[],
     )?;
     let env = req_enum(map, "env", &["SANDBOX", "LIVE"])?;
+    if env != state.config.execution_plane.as_str() {
+        return Err(ApiError::new(
+            400,
+            "PROVIDER_ENVIRONMENT_MISMATCH",
+            format!(
+                "Gateway auth environment '{}' does not match this core's execution plane '{}'",
+                env,
+                state.config.execution_plane.as_str()
+            ),
+        ));
+    }
     let method = req_enum(
         map,
         "method",
@@ -3612,6 +3791,8 @@ fn dry_run_executor_options() -> StepExecutorOptions {
         egress_policy: None,
         resolver: None,
         sandbox_plane_pinned: false,
+        provider_source: None,
+        provider_environment: None,
     }
 }
 
@@ -5840,11 +6021,93 @@ async fn create_route_inner(
             "environment",
             "active",
             "limitCurrency",
+            "providerSource",
+            "providerEnvironment",
         ],
         &[],
     )?;
     let rail_id = req_str(map, "railId", 1, 64)?;
     let gateway_id = req_str(map, "gatewayId", 1, 64)?;
+    let requested_source = opt_enum(
+        map,
+        "providerSource",
+        &["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"],
+    )?;
+    let requested_environment = opt_enum(
+        map,
+        "providerEnvironment",
+        &["EMULATOR", "SANDBOX", "PRODUCTION"],
+    )?;
+    if let Some(source) = &requested_source {
+        if !matches!(
+            (source.as_str(), requested_environment.as_deref()),
+            ("EMULATED_FAKE_RAILS", Some("EMULATOR"))
+                | ("OFFICIAL_PROVIDER", Some("SANDBOX" | "PRODUCTION"))
+        ) && requested_environment.is_some()
+        {
+            return Err(ApiError::new(
+                400,
+                "PROVIDER_POLICY_VIOLATION",
+                "Illegal provider source/environment pair on route",
+            ));
+        }
+    }
+    let gateway_class: Option<(String, String)> = sqlx::query_as(
+        "SELECT provider_source::text, provider_environment::text \
+           FROM gateways WHERE id::text = $1",
+    )
+    .bind(gateway_id.as_str())
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let Some((gateway_source, gateway_environment)) = gateway_class else {
+        return Err(not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"));
+    };
+    let context = pg_provider_policy::PolicyContext {
+        deployment_environment: state.config.deployment_environment,
+        testing_server_attested: state.config.testing_server_attested,
+        allow_official_sandbox_on_live: state.config.allow_official_sandbox_on_live,
+        execution_plane: match state.config.execution_plane {
+            pg_domain_auth::ExecutionPlane::Live => pg_provider_policy::ExecutionPlane::Live,
+            pg_domain_auth::ExecutionPlane::Sandbox => pg_provider_policy::ExecutionPlane::Sandbox,
+        },
+    };
+    if let (Some(source), Some(environment)) = (&requested_source, &requested_environment) {
+        let parsed_source = pg_provider_policy::ProviderSource::parse(source).ok_or_else(|| {
+            invalid(
+                &["providerSource"],
+                "invalid_value",
+                "Invalid provider source",
+            )
+        })?;
+        let parsed_environment = pg_provider_policy::ProviderEnvironment::parse(environment)
+            .ok_or_else(|| {
+                invalid(
+                    &["providerEnvironment"],
+                    "invalid_value",
+                    "Invalid provider environment",
+                )
+            })?;
+        pg_provider_policy::validate_provider_classification(
+            &context,
+            parsed_source,
+            parsed_environment,
+        )
+        .map_err(|denial| ApiError::new(400, denial.code, denial.message))?;
+        if source != &gateway_source || environment != &gateway_environment {
+            return Err(ApiError::new(
+                400,
+                "PROVIDER_POLICY_VIOLATION",
+                "Route provider classification must match its gateway integration",
+            ));
+        }
+    } else if requested_source.is_some() || requested_environment.is_some() {
+        return Err(invalid(
+            &["providerSource", "providerEnvironment"],
+            "invalid_value",
+            "Both providerSource and providerEnvironment are required on a route",
+        ));
+    }
     let credential_policy = req_enum(
         map,
         "credentialPolicy",
@@ -5870,6 +6133,21 @@ async fn create_route_inner(
     // Neither environment nor the limit currency has a dedicated column; keep both in the route's
     // scope document so the console can display them without a migration.
     if let Some(environment) = opt_enum(map, "environment", &["sandbox", "test", "uat", "live"])? {
+        let route_plane = match environment.as_str() {
+            "sandbox" | "test" | "uat" => "SANDBOX",
+            _ => "LIVE",
+        };
+        if route_plane != state.config.execution_plane.as_str() {
+            return Err(ApiError::new(
+                400,
+                "PROVIDER_ENVIRONMENT_MISMATCH",
+                format!(
+                    "Route environment plane '{}' does not match this core's execution plane '{}'",
+                    route_plane,
+                    state.config.execution_plane.as_str()
+                ),
+            ));
+        }
         scope.insert("environment".to_owned(), Value::String(environment));
     }
     if let Some(currency) = opt_str(map, "limitCurrency", 3, 3)? {
@@ -5895,10 +6173,12 @@ async fn create_route_inner(
         "INSERT INTO rail_routes (id, created_at, updated_at, rail_id, gateway_id,
                                   credential_policy, priority, routing_strategy, weight, cost_model,
                                   mismatch_policy, min_amount, max_amount, daily_cap_amount, status,
-                                  health_state, scope)
+                                  health_state, scope, provider_source, provider_environment)
          VALUES ($1, now(), now(), $2::uuid, $3::uuid, $4::\"CredentialPolicy\", $5, $6::\"RoutingStrategy\",
-                 $7, $8, $9, $10, $11, $12, $13::\"RouteStatus\", 'HEALTHY', $14)
-         RETURNING id, status::text AS status",
+                 $7, $8, $9, $10, $11, $12, $13::\"RouteStatus\", 'HEALTHY', $14,
+                 $15::\"ProviderSource\", $16::\"ProviderEnvironment\")
+         RETURNING id, status::text AS status, provider_source::text AS provider_source,
+                   provider_environment::text AS provider_environment",
     )
     .bind(pg_types::new_v7())
     .bind(rail_id.as_str())
@@ -5914,14 +6194,26 @@ async fn create_route_inner(
     .bind(daily_cap_amount)
     .bind(status)
     .bind(Value::Object(scope))
+    .bind(gateway_source.as_str())
+    .bind(gateway_environment.as_str())
     .fetch_one(&state.pools.main)
     .await
-    .map_err(db)?;
+    .map_err(|error| {
+        let message = error.to_string();
+        if message.contains("PROVIDER_POLICY_VIOLATION") {
+            ApiError::new(400, "PROVIDER_POLICY_VIOLATION", "Provider policy rejected the route")
+        } else {
+            db(error)
+        }
+    })?;
     Ok(common::json_response(
         StatusCode::CREATED,
         &json!({
             "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
             "status": row.try_get::<String, _>("status").map_err(|_| ApiError::server_error())?,
+            "providerSource": row.try_get::<String, _>("provider_source").map_err(|_| ApiError::server_error())?,
+            "providerEnvironment": row.try_get::<String, _>("provider_environment").map_err(|_| ApiError::server_error())?,
+            "executionPlane": state.config.execution_plane.as_str(),
         }),
     ))
 }
@@ -6064,8 +6356,39 @@ async fn patch_route_inner(
             "mismatchPolicy",
             "maintenanceWindows",
             "checklist",
+            "environment",
+            "providerSource",
+            "providerEnvironment",
         ],
         &[],
+    )?;
+    let requested_environment = opt_enum(map, "environment", &["sandbox", "test", "uat", "live"])?;
+    if let Some(environment) = &requested_environment {
+        let route_plane = match environment.as_str() {
+            "sandbox" | "test" | "uat" => "SANDBOX",
+            _ => "LIVE",
+        };
+        if route_plane != state.config.execution_plane.as_str() {
+            return Err(ApiError::new(
+                400,
+                "PROVIDER_ENVIRONMENT_MISMATCH",
+                format!(
+                    "Route environment plane '{}' does not match this core's execution plane '{}'",
+                    route_plane,
+                    state.config.execution_plane.as_str()
+                ),
+            ));
+        }
+    }
+    let requested_source = opt_enum(
+        map,
+        "providerSource",
+        &["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"],
+    )?;
+    let requested_provider_environment = opt_enum(
+        map,
+        "providerEnvironment",
+        &["EMULATOR", "SANDBOX", "PRODUCTION"],
     )?;
     let priority = opt_int(map, "priority", 0, 9_999)?;
     let weight = opt_int(map, "weight", 1, 1_000)?;
@@ -6099,6 +6422,52 @@ async fn patch_route_inner(
         "The route does not exist",
     )
     .await?;
+    let existing_class = sqlx::query(
+        "SELECT provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment, scope
+           FROM rail_routes WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let existing_source: String = existing_class.try_get("provider_source").map_err(db)?;
+    let existing_environment: String =
+        existing_class.try_get("provider_environment").map_err(db)?;
+    if requested_source
+        .as_deref()
+        .is_some_and(|value| value != existing_source)
+        || requested_provider_environment
+            .as_deref()
+            .is_some_and(|value| value != existing_environment)
+    {
+        return Err(ApiError::new(
+            400,
+            "PROVIDER_POLICY_VIOLATION",
+            "Route provider classification must match its gateway integration and is immutable",
+        ));
+    }
+    let scope = if let Some(environment) = requested_environment {
+        let mut base = match scope {
+            Some(Value::Object(map)) => map,
+            Some(_) => {
+                return Err(invalid(
+                    &["scope"],
+                    "invalid_type",
+                    "Invalid input: expected object",
+                ))
+            }
+            None => existing_class
+                .try_get::<Value, _>("scope")
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default(),
+        };
+        base.insert("environment".to_owned(), Value::String(environment));
+        Some(Value::Object(base))
+    } else {
+        scope
+    };
     let row = sqlx::query(
         "UPDATE rail_routes SET
             mismatch_policy = CASE WHEN $2::boolean THEN $3::jsonb ELSE mismatch_policy END,
@@ -6855,7 +7224,10 @@ impl CredentialVerdict {
 }
 
 /// `pg-egress` options of a credential check: the deployment switches of `CheckoutPorts`.
-fn credential_executor_options() -> StepExecutorOptions {
+fn credential_executor_options(
+    provider_source: Option<String>,
+    provider_environment: Option<String>,
+) -> StepExecutorOptions {
     StepExecutorOptions {
         allowed_hosts: None,
         allow_any_host: false,
@@ -6887,6 +7259,8 @@ fn credential_executor_options() -> StepExecutorOptions {
         egress_policy: None,
         resolver: None,
         sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
+        provider_source,
+        provider_environment,
     }
 }
 
@@ -7020,8 +7394,27 @@ async fn run_flow_check(
         Err(error) => return Ok(CredentialVerdict::failing("FLOW", error.message)),
     };
     let credentials = pg_flow_engine::CredentialResolver::credentials(&bound, attempt);
-    let executor = StepExecutor::new(Arc::new(bound), Arc::new(SystemClock), Arc::new(OsRng))
-        .with_options(credential_executor_options());
+    let (provider_source, provider_environment) = match attempt.gateway_version_id.as_deref() {
+        Some(version_id) => {
+            let row: Result<Option<(String, String)>, _> = sqlx::query_as(
+                "SELECT g.provider_source::text, g.provider_environment::text \
+                   FROM gateway_versions v JOIN gateways g ON g.id = v.gateway_id \
+                  WHERE v.id::text = $1",
+            )
+            .bind(version_id)
+            .fetch_optional(&state.pools.main)
+            .await;
+            match row {
+                Ok(Some((source, environment))) => (Some(source), Some(environment)),
+                _ => (None, None),
+            }
+        }
+        None => (None, None),
+    };
+    let executor =
+        StepExecutor::new(Arc::new(bound), Arc::new(SystemClock), Arc::new(OsRng)).with_options(
+            credential_executor_options(provider_source, provider_environment),
+        );
     let mut context = StepContext {
         phase: Some(FlowPhase::CredentialCheck),
         credentials,
@@ -7528,6 +7921,8 @@ struct CredentialCreate {
     owner_merchant_id: Option<String>,
     external_merchant_id: Option<String>,
     settlement_target: String,
+    provider_source: Option<String>,
+    provider_environment: Option<String>,
     entries: Vec<CredentialEntryInput>,
 }
 
@@ -7544,9 +7939,29 @@ fn parse_credential_create(body: &Value) -> Result<CredentialCreate, ApiError> {
             "settlementTarget",
             "entries",
             "checklist",
+            "providerSource",
+            "providerEnvironment",
+            "executionPlane",
         ],
         &[],
     )?;
+    let provider_source = opt_enum(
+        map,
+        "providerSource",
+        &["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"],
+    )?;
+    let provider_environment = opt_enum(
+        map,
+        "providerEnvironment",
+        &["EMULATOR", "SANDBOX", "PRODUCTION"],
+    )?;
+    if provider_source.is_some() != provider_environment.is_some() {
+        return Err(invalid(
+            &["providerSource", "providerEnvironment"],
+            "invalid_value",
+            "Both providerSource and providerEnvironment are required on a credential set",
+        ));
+    }
     let _ = raw_checklist(map)?;
     let entries_raw = req_object_array(map, "entries", 40)?;
     if entries_raw.is_empty() {
@@ -7571,6 +7986,8 @@ fn parse_credential_create(body: &Value) -> Result<CredentialCreate, ApiError> {
             "settlementTarget",
             &["PLATFORM_CLEARING", "MERCHANT_DIRECT", "PROVIDER_HELD"],
         )?,
+        provider_source,
+        provider_environment,
         entries,
     })
 }
@@ -7583,6 +8000,17 @@ async fn create_credential_set_inner(
 ) -> Result<ntex::web::HttpResponse, ApiError> {
     let body = read_json_body(request, payload).await?;
     let parsed = parse_credential_create(&body)?;
+    if parsed.env != state.config.execution_plane.as_str() {
+        return Err(ApiError::new(
+            400,
+            "CREDENTIAL_ENV_MISMATCH",
+            format!(
+                "Credential set environment '{}' does not match this core's execution plane '{}'",
+                parsed.env,
+                state.config.execution_plane.as_str()
+            ),
+        ));
+    }
     let checklist = filtered(
         raw_checklist(body_object(&body)?)?,
         &[
@@ -7592,15 +8020,34 @@ async fn create_credential_set_inner(
             "AUTHORITY_CONFIRMED",
         ],
     );
-    let gateway = sqlx::query("SELECT id FROM gateways WHERE code = $1")
-        .bind(parsed.gateway_code.as_str())
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(db)?
-        .ok_or_else(|| not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
+    let gateway = sqlx::query(
+        "SELECT id, provider_source::text AS provider_source,
+                provider_environment::text AS provider_environment,
+                provider_family
+           FROM gateways WHERE code = $1",
+    )
+    .bind(parsed.gateway_code.as_str())
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| not_found("GATEWAY_NOT_FOUND", "The gateway does not exist"))?;
     let gateway_id: Uuid = gateway
         .try_get("id")
         .map_err(|_| ApiError::server_error())?;
+    let gateway_source: String = gateway.try_get("provider_source").map_err(db)?;
+    let gateway_environment: String = gateway.try_get("provider_environment").map_err(db)?;
+    if let (Some(source), Some(environment)) = (
+        parsed.provider_source.as_deref(),
+        parsed.provider_environment.as_deref(),
+    ) {
+        if source != gateway_source || environment != gateway_environment {
+            return Err(ApiError::new(
+                400,
+                "PROVIDER_POLICY_VIOLATION",
+                "Credential set provider classification must match its gateway integration",
+            ));
+        }
+    }
     if parsed.owner_type == "MERCHANT" && parsed.owner_merchant_id.is_none() {
         return Err(ApiError::new(
             400,

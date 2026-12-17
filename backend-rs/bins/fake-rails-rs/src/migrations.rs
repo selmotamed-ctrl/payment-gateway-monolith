@@ -1,0 +1,589 @@
+//! Versioned SQLite migration runner (ordered before dependent indexes) and the committed
+//! PostgreSQL schema artifact for the standalone store target.
+//!
+//! SQLite databases created by the stateless v1 emulator or the v3 store are upgraded in place;
+//! a database advertising a schema version newer than this binary refuses to open.
+
+#![forbid(unsafe_code)]
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::db::{now_iso, text};
+use crate::error::{ApiError, ApiResult};
+
+/// Latest SQLite schema version known to this binary.
+pub const LATEST_SQLITE_VERSION: i64 = 6;
+/// Backward-compatible alias used by readiness/health reporting.
+pub const SCHEMA_VERSION: i64 = LATEST_SQLITE_VERSION;
+
+/// Committed PostgreSQL schema (reference artifact for the postgres store mode; the embedded
+/// runtime currently refuses `FAKE_RAILS_STORE=postgres` before serving traffic).
+pub const POSTGRES_INIT_SQL: &str = include_str!("../migrations/postgres/0001_init.sql");
+
+const MIGRATION_0001_TABLES: &str = include_str!("../migrations/sqlite/0001_core_tables.sql");
+const MIGRATION_0002_INDEXES: &str = include_str!("../migrations/sqlite/0002_indexes.sql");
+const MIGRATION_0002_LEGACY_COLUMNS: &[(&str, &str, &str)] = &[
+    ("fake_transactions", "account_id", "TEXT"),
+    ("fake_transactions", "held_amount_lyd", "TEXT"),
+    ("fake_transactions", "merchant_id", "TEXT"),
+    ("fake_transactions", "qr_payload", "TEXT"),
+    ("fake_transactions", "deep_link_url", "TEXT"),
+    ("fake_transactions", "redirect_url", "TEXT"),
+    ("fake_account_holds", "expires_at", "TEXT"),
+    ("fake_accounts", "daily_spent_date", "TEXT"),
+    ("fake_clearing_entries", "our_reference", "TEXT"),
+    ("fake_clearing_entries", "provider_reference", "TEXT"),
+    (
+        "fake_clearing_entries",
+        "currency",
+        "TEXT NOT NULL DEFAULT 'LYD'",
+    ),
+    (
+        "fake_clearing_entries",
+        "status",
+        "TEXT NOT NULL DEFAULT 'PAID'",
+    ),
+    ("fake_clearing_entries", "statement_included_at", "TEXT"),
+    ("fake_clearing_entries", "statement_run_id", "TEXT"),
+    // Columns added over the life of the v1/v2 emulator that may be missing on a very old DB.
+    (
+        "fake_transactions",
+        "gateway_fee_lyd",
+        "TEXT NOT NULL DEFAULT '0.0000'",
+    ),
+    (
+        "fake_transactions",
+        "currency",
+        "TEXT NOT NULL DEFAULT 'LYD'",
+    ),
+    (
+        "fake_transactions",
+        "is_seeded_historical",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    ("fake_transactions", "assigned_fail_phase", "TEXT"),
+    ("fake_transactions", "assigned_failure_mode", "TEXT"),
+    ("fake_transactions", "inquiry_override_status", "TEXT"),
+    ("fake_transactions", "return_url", "TEXT"),
+    ("fake_transactions", "cancel_url", "TEXT"),
+    ("fake_transactions", "webhook_url", "TEXT"),
+    ("fake_accounts", "static_otp", "TEXT"),
+    ("fake_accounts", "preset_fault", "TEXT"),
+    ("fake_accounts", "notes", "TEXT"),
+];
+
+const MIGRATION_0004_CREDENTIALS: &str =
+    include_str!("../migrations/sqlite/0004_provider_credentials.sql");
+const MIGRATION_0005_PLANE_CURRENCY: &str =
+    include_str!("../migrations/sqlite/0005_plane_namespace_and_currency.sql");
+const MIGRATION_0006_IDEMPOTENCY: &str =
+    include_str!("../migrations/sqlite/0006_idempotency_keys.sql");
+
+const MIGRATION_0005_COLUMNS: &[(&str, &str, &str)] = &[
+    (
+        "fake_transactions",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_step_events",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_webhook_deliveries",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_statements",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    ("fake_statements", "currency", "TEXT NOT NULL DEFAULT 'LYD'"),
+    (
+        "fake_portal_audit",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_accounts",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_account_holds",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_account_holds",
+        "currency",
+        "TEXT NOT NULL DEFAULT 'LYD'",
+    ),
+    (
+        "fake_account_movements",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_account_movements",
+        "currency",
+        "TEXT NOT NULL DEFAULT 'LYD'",
+    ),
+    (
+        "fake_clearing_entries",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_account_resets",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_merchant_clearing_pools",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+    (
+        "fake_merchant_clearing_pools",
+        "currency",
+        "TEXT NOT NULL DEFAULT 'LYD'",
+    ),
+    (
+        "fake_rail_scenarios",
+        "execution_plane",
+        "TEXT NOT NULL DEFAULT 'SANDBOX'",
+    ),
+];
+
+/// Returns the highest applied SQLite schema version, or 0 when no version row exists.
+pub fn schema_version(connection: &Connection) -> ApiResult<i64> {
+    let exists: Option<String> = connection
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'fake_schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Ok(0);
+    }
+    let version: Option<i64> = connection
+        .query_row("SELECT MAX(version) FROM fake_schema_version", [], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .flatten();
+    Ok(version.unwrap_or(0))
+}
+
+/// Opens a connection's migration history description for `/ready` and diagnostics.
+#[must_use]
+pub fn support_report() -> serde_json::Value {
+    serde_json::json!({
+        "engine": "sqlite",
+        "latestSchemaVersion": LATEST_SQLITE_VERSION,
+        "migrationModel": "versioned-forward-only",
+        "postgresSchemaCommitted": true,
+        "postgresSchemaBytes": POSTGRES_INIT_SQL.len(),
+    })
+}
+
+/// Applies every migration newer than the database's recorded `fake_schema_version`.
+///
+/// Each migration is transactional. A version newer than [`LATEST_SQLITE_VERSION`] fails with
+/// `DB_SCHEMA_UNSUPPORTED` instead of being silently ignored or downgraded.
+pub fn apply_sqlite_migrations(connection: &mut Connection) -> ApiResult<()> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS fake_schema_version (version INTEGER PRIMARY KEY);",
+    )?;
+    let mut current = schema_version(connection)?;
+    if current > LATEST_SQLITE_VERSION {
+        return Err(ApiError::new(
+            500,
+            "DB_SCHEMA_UNSUPPORTED",
+            format!(
+                "Fake Rails database schema version {current} is newer than this binary supports ({LATEST_SQLITE_VERSION})"
+            ),
+        ));
+    }
+    while current < LATEST_SQLITE_VERSION {
+        let next = current + 1;
+        connection.execute_batch("BEGIN IMMEDIATE")?;
+        let result = apply_one(connection, next);
+        match result {
+            Ok(()) => {
+                if let Err(error) = connection.execute_batch("COMMIT") {
+                    let _ = connection.execute_batch("ROLLBACK");
+                    return Err(ApiError::new(
+                        500,
+                        "DB_MIGRATION_FAILED",
+                        format!("could not commit migration {next}: {error}"),
+                    ));
+                }
+                current = next;
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_one(connection: &Connection, version: i64) -> ApiResult<()> {
+    match version {
+        1 => connection
+            .execute_batch(MIGRATION_0001_TABLES)
+            .map_err(|error| migration_error(version, error))?,
+        2 => {
+            ensure_columns(connection, version, MIGRATION_0002_LEGACY_COLUMNS)?;
+            connection
+                .execute_batch(MIGRATION_0002_INDEXES)
+                .map_err(|error| migration_error(version, error))?
+        }
+        // Version 3 was the pre-versioning baseline marker written by the embedded schema.sql.
+        3 => {}
+        4 => connection
+            .execute_batch(MIGRATION_0004_CREDENTIALS)
+            .map_err(|error| migration_error(version, error))?,
+        5 => {
+            ensure_columns(connection, version, MIGRATION_0005_COLUMNS)?;
+            connection
+                .execute_batch(MIGRATION_0005_PLANE_CURRENCY)
+                .map_err(|error| migration_error(version, error))?
+        }
+        6 => connection
+            .execute_batch(MIGRATION_0006_IDEMPOTENCY)
+            .map_err(|error| migration_error(version, error))?,
+        other => {
+            return Err(ApiError::new(
+                500,
+                "DB_MIGRATION_FAILED",
+                format!("unknown migration version {other}"),
+            ));
+        }
+    }
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO fake_schema_version (version) VALUES (?)",
+            params![version],
+        )
+        .map_err(|error| migration_error(version, error))?;
+    Ok(())
+}
+
+fn ensure_columns(
+    connection: &Connection,
+    version: i64,
+    columns: &[(&str, &str, &str)],
+) -> ApiResult<()> {
+    for (table, column, definition) in columns {
+        let exists = {
+            let mut statement = connection
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|error| migration_error(version, error))?;
+            let mut rows = statement
+                .query([])
+                .map_err(|error| migration_error(version, error))?;
+            let mut found = false;
+            while let Some(row) = rows
+                .next()
+                .map_err(|error| migration_error(version, error))?
+            {
+                let name: String = row
+                    .get(1)
+                    .map_err(|error| migration_error(version, error))?;
+                if name == *column {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !exists {
+            connection
+                .execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                ))
+                .map_err(|error| migration_error(version, error))?;
+        }
+    }
+    Ok(())
+}
+
+fn migration_error(version: i64, error: rusqlite::Error) -> ApiError {
+    ApiError::new(
+        500,
+        "DB_MIGRATION_FAILED",
+        format!("Fake Rails schema migration {version} failed: {error}"),
+    )
+}
+
+/// Convenience helper used by migration tests.
+pub fn mark_version(connection: &Connection, version: i64) -> ApiResult<()> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS fake_schema_version (version INTEGER PRIMARY KEY);",
+    )?;
+    connection.execute(
+        "INSERT OR REPLACE INTO fake_schema_version (version) VALUES (?)",
+        params![version],
+    )?;
+    Ok(())
+}
+
+/// Small diagnostics row used by readiness tests (kept here so both store targets share shape).
+#[must_use]
+pub fn readiness_store_json(store_mode: &str, schema_version: i64) -> serde_json::Value {
+    serde_json::json!({
+        "mode": store_mode,
+        "schemaVersion": schema_version,
+        "latestSchemaVersion": LATEST_SQLITE_VERSION,
+        "supported": store_mode == "sqlite",
+        "checkedAt": now_iso(),
+    })
+}
+
+#[allow(dead_code)]
+fn _text(value: &str) -> rusqlite::types::Value {
+    text(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use rusqlite::Connection;
+
+    fn temp_path(label: &str) -> String {
+        std::env::temp_dir()
+            .join(format!(
+                "fake-rails-migration-{label}-{}-{}.sqlite",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default()
+            ))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn fresh_database_runs_all_migrations_and_reports_latest_version() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        apply_sqlite_migrations(&mut connection).expect("migrate");
+        assert_eq!(
+            schema_version(&connection).expect("version"),
+            LATEST_SQLITE_VERSION
+        );
+        let cred: Option<String> = connection
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='fake_provider_credentials'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .expect("query");
+        assert_eq!(cred.as_deref(), Some("fake_provider_credentials"));
+        let idem: Option<String> = connection
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='fake_idempotency_keys'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .expect("query");
+        assert_eq!(idem.as_deref(), Some("fake_idempotency_keys"));
+        // Running again is a no-op.
+        apply_sqlite_migrations(&mut connection).expect("idempotent");
+        assert_eq!(
+            schema_version(&connection).expect("version"),
+            LATEST_SQLITE_VERSION
+        );
+    }
+
+    #[test]
+    fn legacy_v1_transactions_table_upgrades_with_indexes_ordered_after_columns() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .execute_batch(
+                "CREATE TABLE fake_transactions (
+                    id TEXT PRIMARY KEY,
+                    gateway_code TEXT NOT NULL,
+                    rail_code TEXT NOT NULL,
+                    env TEXT NOT NULL DEFAULT 'SANDBOX',
+                    our_reference TEXT NOT NULL,
+                    provider_reference TEXT NOT NULL UNIQUE,
+                    network_reference TEXT,
+                    idempotency_key TEXT,
+                    requested_amount_wire TEXT NOT NULL,
+                    normalized_amount_lyd TEXT NOT NULL,
+                    settled_amount_lyd TEXT,
+                    gateway_fee_lyd TEXT NOT NULL DEFAULT '0.0000',
+                    currency TEXT NOT NULL DEFAULT 'LYD',
+                    collection_mode TEXT NOT NULL,
+                    customer_identifier_masked TEXT,
+                    expected_otp TEXT,
+                    status TEXT NOT NULL,
+                    assigned_fail_phase TEXT,
+                    assigned_failure_mode TEXT,
+                    inquiry_override_status TEXT,
+                    return_url TEXT,
+                    cancel_url TEXT,
+                    webhook_url TEXT,
+                    is_seeded_historical INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO fake_transactions
+                  (id, gateway_code, rail_code, our_reference, provider_reference, requested_amount_wire,
+                   normalized_amount_lyd, collection_mode, status, created_at, updated_at)
+                VALUES ('legacy-1', 'edfali', 'edfali', 'OLD-1', 'FK-OLD-1', '10.00', '10.0000',
+                        'OTP_PULL', 'PAID', '2024-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z');",
+            )
+            .expect("legacy schema");
+        apply_sqlite_migrations(&mut connection).expect("upgrade");
+        assert_eq!(
+            schema_version(&connection).expect("version"),
+            LATEST_SQLITE_VERSION
+        );
+        let row: (String, String) = connection
+            .query_row(
+                "SELECT account_id, execution_plane FROM fake_transactions WHERE id = 'legacy-1'",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                        r.get(1)?,
+                    ))
+                },
+            )
+            .expect("row");
+        assert_eq!(row.1, "SANDBOX");
+        let index: Option<String> = connection
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_fake_tx_our_ref'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .expect("index");
+        assert_eq!(index.as_deref(), Some("idx_fake_tx_our_ref"));
+    }
+
+    #[test]
+    fn upgrading_a_legacy_store_with_live_plane_backfills_configured_namespace() {
+        let path = temp_path("plane-backfill");
+        {
+            let db =
+                Db::open_with_zone_and_plane(&path, crate::clock::BusinessZone::TRIPOLI, "SANDBOX")
+                    .expect("sandbox open");
+            let now = now_iso();
+            let tx = crate::db::Transaction {
+                id: crate::db::uuid_v7(),
+                gateway_code: "edfali".to_owned(),
+                rail_code: "edfali".to_owned(),
+                execution_plane: "SANDBOX".to_owned(),
+                env: "SANDBOX".to_owned(),
+                our_reference: "LEGACY-PLANE-1".to_owned(),
+                provider_reference: "FK-LEGACY-PLANE-1".to_owned(),
+                network_reference: None,
+                idempotency_key: None,
+                requested_amount_wire: "10.00".to_owned(),
+                normalized_amount_lyd: "10.0000".to_owned(),
+                settled_amount_lyd: None,
+                gateway_fee_lyd: "0.0000".to_owned(),
+                currency: "LYD".to_owned(),
+                collection_mode: "OTP_PULL".to_owned(),
+                customer_identifier_masked: None,
+                expected_otp: Some("1234".to_owned()),
+                merchant_id: None,
+                qr_payload: None,
+                deep_link_url: None,
+                redirect_url: None,
+                account_id: None,
+                held_amount_lyd: None,
+                status: "INITIATED".to_owned(),
+                assigned_fail_phase: None,
+                assigned_failure_mode: None,
+                inquiry_override_status: None,
+                return_url: None,
+                cancel_url: None,
+                webhook_url: None,
+                is_seeded_historical: 0,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            crate::db::insert_transaction(&db, &tx).expect("insert");
+            // Simulate a pre-namespace (v3) database by removing the version rows above 3 and
+            // forcing the plane back to the legacy default.
+            db.execute("DELETE FROM fake_schema_version WHERE version > 3", vec![])
+                .expect("version downgrade");
+            db.execute(
+                "UPDATE fake_transactions SET execution_plane = 'SANDBOX'",
+                vec![],
+            )
+            .expect("legacy plane");
+        }
+        let live = Db::open_with_zone_and_plane(&path, crate::clock::BusinessZone::TRIPOLI, "LIVE")
+            .expect("live reopen");
+        let row = crate::db::find_transaction_by_id(&live, "LEGACY-PLANE-1")
+            .ok()
+            .flatten();
+        // The helper above matches reference not id; look up by reference instead.
+        assert!(row.is_none());
+        let found = crate::db::find_transaction_any_in_plane(&live, "LEGACY-PLANE-1", "LIVE")
+            .expect("query")
+            .expect("legacy row");
+        assert_eq!(found.execution_plane, "LIVE");
+        assert_eq!(
+            live.schema_version().expect("version"),
+            LATEST_SQLITE_VERSION
+        );
+        drop(live);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
+    }
+
+    #[test]
+    fn future_schema_version_fails_with_a_clear_error() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        mark_version(&connection, LATEST_SQLITE_VERSION + 5).expect("mark");
+        let error = apply_sqlite_migrations(&mut connection).expect_err("newer schema");
+        assert_eq!(error.code, "DB_SCHEMA_UNSUPPORTED");
+        assert!(error.message.contains("newer than this binary supports"));
+    }
+
+    #[test]
+    fn postgres_schema_artifact_covers_the_provider_domain() {
+        for table in [
+            "fake_rail_scenarios",
+            "fake_transactions",
+            "fake_provider_credentials",
+            "fake_accounts",
+            "fake_account_holds",
+            "fake_account_movements",
+            "fake_merchant_clearing_pools",
+            "fake_clearing_entries",
+            "fake_idempotency_keys",
+            "fake_webhook_deliveries",
+            "fake_statements",
+            "fake_portal_audit",
+        ] {
+            assert!(
+                POSTGRES_INIT_SQL.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")),
+                "missing {table}"
+            );
+        }
+        assert!(POSTGRES_INIT_SQL.contains("execution_plane"));
+        assert!(POSTGRES_INIT_SQL.contains("NUMERIC(18,4)"));
+        assert!(POSTGRES_INIT_SQL
+            .contains("UNIQUE (scope, endpoint, idempotency_key, execution_plane)"));
+        let _ = temp_path("unused");
+    }
+}

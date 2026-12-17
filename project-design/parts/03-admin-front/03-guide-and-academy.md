@@ -3,8 +3,8 @@ id: admin-ui.guide
 title: Admin Guide and Academy
 status: implemented
 confidence: high
-last_verified: 2026-12-08
-verified_against: users-console-guide-2026-12-08
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - admin-front/scripts/extract-guide-content.ts
   - admin-front/scripts/extract-academy-content.ts
@@ -62,7 +62,7 @@ gaps:
 
 This part owns the two employee learning products in `admin-front`:
 
-- The Admin Interactive Guide at `/guide/**`: 15 books, 147 articles (all 147 with an Arabic overlay), glossary, safeguard cards, situation playbook, 140-case catalog, five simulators, reading paths, search palette, contextual help and read tracking.
+- The Admin Interactive Guide at `/guide/**`: 15 books, 148 articles (all 148 with an Arabic overlay), 173 glossary terms, 27 safeguard cards, 36 situations, 75 quick answers, 33 context screens, 140-case catalog, five simulators, reading paths, search palette, contextual help and read tracking.
 - The Employee Academy under `/academy/**`: eight tracks, 12 modules (including Evolution `m11`), lessons with practice checks, browser-graded labs, server-graded certification exams, 12-month badges, certificates and a `SECURITY_ADMIN` team view.
 
 It does not own the merchant guide or the checkout help center. The implementation history of guide v1/v2 is in `06-guide-v2.md`.
@@ -76,13 +76,13 @@ The canonical content is `design/07-guides-and-academy/guide_system_design_and_c
 | Artifact | Count / notes |
 | :--- | :--- |
 | `books.json` | 15 books (Book 0 Start Here … Book 13 Reference, Book 14 Evolution). |
-| `articles.en.json` | 147 articles with headings, plain text, roles, UI status and related ids. |
-| `articles.ar.json` | 147 Arabic article overlays (title, body, headings, plain text) with per-article fallback. |
-| `glossary.en.json` | 166 terms with aliases, Arabic term and related slugs. |
+| `articles.en.json` | 148 articles with headings, plain text, roles, UI status and related ids (including provider identity `b06-18` and updated Gateway/Sandbox/guide content). |
+| `articles.ar.json` | 148 Arabic article overlays (title, body, headings, plain text) with per-article fallback. |
+| `glossary.en.json` | 173 terms with aliases, Arabic term and related slugs. |
 | `cards.en.json` | 27 safeguard cards and 123 required checklist items. |
 | `playbook.en.json` | 36 situations with screens, cases and articles. |
 | `paths.json` | 8 reading paths (`ALL` plus seven staff roles). |
-| `faq.en.json` | 73 quick answers. |
+| `faq.en.json` | 75 quick answers. |
 | `data.json` | `ledger-events`, `visible-rails`, `attempt-transitions`. |
 | `context-map.json` | 33 screens, 33 = 32 named screens + `General` fallback; see `04-contextual-help.md`. |
 | `error-codes.en.json` | 19 codes parsed from `b13-01`. |
@@ -228,7 +228,7 @@ Each passed track issues a durable `academy_certificates` row with an opaque `pu
 10. The Academy never changes `is_maker`, `is_checker`, a role or an authority.
 11. The Academy composes shared `@pg/ui` primitives and `src/styles/academy/*.css`; no parallel button/chip/card kit, no page-width cap (only `.ac-prose` has a measure) and `PageHeader` literally present in every academy page entry.
 12. Strings with `{placeholders}` are translated with their values (`t("Continue: lesson {title}", { title })`); authored English interpolated into a translated sentence is wrapped with `isolate()`.
-13. Arabic overlays live beside the English content (`src/content/guide/ar/<id>.md`); an overlay for an unknown id fails extraction, and a missing overlay falls back to English. The repository set is complete today (147/147) and `meta.translations.ar` records the count/hash.
+13. Arabic overlays live beside the English content (`src/content/guide/ar/<id>.md`); an overlay for an unknown id fails extraction, and a missing overlay falls back to English. The repository set is complete today (148/148) and `meta.translations.ar` records the count/hash.
 
 ## 9. Verification
 
@@ -260,8 +260,10 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 ## 11. Change history
 
-- 2026-12-02 — Current counts and scope: 15 books / 147 articles with 147 Arabic overlays, 166 terms, 27 cards (123 checks), 36 situations, 73 quick answers, 33 context screens; Academy 8/12/58/116/242/18/104/8/13; Evolution Book 14 and module m11; localized reader; 26 safeguard integrations.
+- 2026-12-02 — Historical counts and scope (superseded 2026-12-17): 15 books / 147 articles with 147 Arabic overlays, 166 terms, 27 cards (123 checks), 36 situations, 73 quick answers, 33 context screens; Academy 8/12/58/116/242/18/104/8/13; Evolution Book 14 and module m11; localized reader; 26 safeguard integrations.
 - 2026-11-25 — Two full accuracy sweeps (also recorded in `TRACKER.md`).
 - 2026-11-23 — Opaque certificates, lab drafts and exam briefing checklists.
 - 2026-11-07 — Clarity overhaul and 101-article/40-lesson rewrite.
 - 2026-11-04 — Academy rebuild and Guide v1.
+
+- 2026-12-17: Provider redesign content update — Guide 15 books / 148 articles (148 Arabic overlays), 173 terms, 27 cards (123 checks), 36 situations, 75 quick answers, 33 context screens; new provider-identity article `b06-18` and updated `b01-08`/`b03-03`/`b03-10`/`b03-11`/`b05-01`/`b05-07`/`b06-01`/`b06-10`/`b06-13`/`b07-05`/`b12-01`/`b12-03`/`b12-06`/`b13-05`/`b14-05`/`b14-06` + Arabic overlays; Academy 12 modules / 58 lessons / 116 checks / 242 exam-pool questions / 18 labs / 104 tasks / 8 exams / 13 drills / 7 pages with updated exam bank/lessons; Companion bundle regenerated; extractor/content tests updated.

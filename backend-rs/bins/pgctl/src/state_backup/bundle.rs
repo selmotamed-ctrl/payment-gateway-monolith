@@ -267,6 +267,7 @@ pub fn build_and_seal_bundle(
             "secrets.age",
             "secrets.agekey",
             "secrets.agepub",
+            "testing-server-attestation.key",
             "plan.json",
             "resource-plan.json",
         ] {

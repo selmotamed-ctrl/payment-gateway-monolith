@@ -33,6 +33,14 @@ pub(super) fn credential_set_view(
     );
     map.insert("env".to_owned(), Value::String(col_text(row, "env")?));
     map.insert(
+        "providerSource".to_owned(),
+        col_opt_text(row, "provider_source")?.map_or(Value::Null, Value::String),
+    );
+    map.insert(
+        "providerEnvironment".to_owned(),
+        col_opt_text(row, "provider_environment")?.map_or(Value::Null, Value::String),
+    );
+    map.insert(
         "ownerType".to_owned(),
         Value::String(col_text(row, "owner_type")?),
     );
@@ -69,6 +77,16 @@ fn columns() -> ColumnMap {
         .with("gateway.code", "g.code", ColumnKind::Text)
         .with("gatewayId", "c.gateway_id", ColumnKind::Uuid)
         .with(
+            "providerSource",
+            "g.provider_source::text",
+            ColumnKind::Text,
+        )
+        .with(
+            "providerEnvironment",
+            "g.provider_environment::text",
+            ColumnKind::Text,
+        )
+        .with(
             "externalMerchantId",
             "c.external_merchant_id",
             ColumnKind::Text,
@@ -83,6 +101,8 @@ fn spec() -> ListSpec {
         .with_in("status", "status")
         .with_equals("gatewayCode", "gateway.code")
         .with_equals("env", "env")
+        .with_equals("providerSource", "providerSource")
+        .with_equals("providerEnvironment", "providerEnvironment")
         .with_equals("ownerType", "ownerType")
         .with_date(DateFilter::new("createdAt", "createdAt"))
         .with_sortable("gatewayCode", "gatewayId")
@@ -102,6 +122,8 @@ async fn credential_list(state: &AppState, request: &HttpRequest) -> Result<Valu
         &[
             "c.id",
             "g.code AS gateway_code",
+            "g.provider_source::text AS provider_source",
+            "g.provider_environment::text AS provider_environment",
             "c.env::text AS env",
             "c.owner_type::text AS owner_type",
             "c.owner_merchant_id",
@@ -135,7 +157,10 @@ get_json!(detail, credential_detail);
 async fn credential_detail(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let id = uuid_param(request, "id", 0)?;
     let row = sqlx::query(
-        "SELECT c.id, g.code AS gateway_code, c.env::text AS env, c.owner_type::text AS owner_type,
+        "SELECT c.id, g.code AS gateway_code,
+                g.provider_source::text AS provider_source,
+                g.provider_environment::text AS provider_environment,
+                c.env::text AS env, c.owner_type::text AS owner_type,
                 c.owner_merchant_id, c.external_merchant_id,
                 c.settlement_target::text AS settlement_target, c.status::text AS status,
                 c.last_verified_at, c.expires_at, c.entries_ciphertext

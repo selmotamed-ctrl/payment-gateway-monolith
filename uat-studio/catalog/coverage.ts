@@ -712,15 +712,6 @@ export const KNOWN_BUGS: KnownBugItem[] = [
     stepIds: ["act07-s02", "act07-s03", "act16-s03"],
   },
   {
-    id: "BUG-09",
-    area: "Fake Rails — Rail Code Aliases & Default Webhook URL",
-    severity: "MEDIUM",
-    summary:
-      "Some rail codes use different aliases (`ly_pay` vs `cbl_lypay`, `evopay` vs `evo_pay`), and the default Fake Rails webhook URL inserts an extra `/webhook/` segment compared to Checkout's `/api/v1/inbound/:gateway/:env/:pathToken` route.",
-    affectsStacks: "BOTH",
-    stepIds: ["act04-s03", "act16-s03"],
-  },
-  {
     id: "BUG-10",
     area: "Admin Portal — Global Search (Ctrl+K)",
     severity: "LOW",
@@ -905,7 +896,7 @@ export const PORTAL_ROUTE_COVERAGE: PortalRouteCoverageItem[] = [
   { portal: "admin-front", route: "/sandbox/merchants", screenName: "Admin Sandbox Merchants & Seeding", stepIds: ["act04-s01"] },
   { portal: "admin-front", route: "/sandbox/merchants/:id", screenName: "Admin Sandbox Merchant Detail", stepIds: ["act04-s01"] },
   { portal: "admin-front", route: "/sandbox/fake-rails", screenName: "Admin Embedded Fake Rails Control", stepIds: ["act04-s02"] },
-  { portal: "admin-front", route: "/sandbox/mirror/*", screenName: "Admin Sandbox Mirror Suite (34 Mirror Routes)", stepIds: ["act04-s04"] },
+  { portal: "admin-front", route: "/sandbox/mirror/*", screenName: "Admin Sandbox Mirror Suite (35 Mirror Routes)", stepIds: ["act04-s04"] },
 
   // ── merchant-front (Public Auth, Live Portal, Sandbox Studio, Sandbox Mirror, Reports, Guide) ──
   { portal: "merchant-front", route: "/", screenName: "Merchant Public Landing Page", stepIds: ["act05-s01"] },

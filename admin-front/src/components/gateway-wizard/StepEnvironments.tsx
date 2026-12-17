@@ -2,11 +2,17 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { areChecklistsVisible } from "@/constants/env";
-import {PgAlert, PgButton, PgAutocomplete, PgSwitch, PgTextField} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgProviderBadge, PgSwitch, PgTextField} from "@pg/ui";
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import {FormChecklist} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
+import { sandboxMode } from "@/state/sandbox";
+import {
+    credentialIsolationErrors,
+    providerValidationMessageKey,
+    validateAdminProviderClassification,
+} from "@/utils/providerIdentity";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
@@ -42,6 +48,20 @@ export const StepEnvironments = dc(
         const checkResult = ref<string | null>(null);
         const checkError = ref<string | null>(null);
 
+        const plane = computed(() => (sandboxMode.value ? "SANDBOX" : "LIVE") as "SANDBOX" | "LIVE");
+        const providerErrors = computed(() =>
+            validateAdminProviderClassification(
+                {
+                    providerSource: props.model.provider?.providerSource ?? "",
+                    providerEnvironment: props.model.provider?.providerEnvironment ?? "",
+                },
+                plane.value,
+            ),
+        );
+        const isolationErrors = computed(() => credentialIsolationErrors(props.model.credentialSets ?? []));
+        const authFor = (env: "SANDBOX" | "LIVE") =>
+            props.model.authByEnv?.[env] ?? (env === "LIVE" ? props.model.auth : undefined) ?? props.model.auth;
+
         const updateEnvironment = (index: number, patch: Partial<WizardStepProps["model"]["environments"][number]>) => {
             const environments = props.model.environments.map((environment, envIndex) =>
                 envIndex === index ? { ...environment, ...patch } : environment,
@@ -49,8 +69,18 @@ export const StepEnvironments = dc(
             props.onChange({ ...props.model, environments });
         };
 
-        const updateAuth = (patch: Partial<WizardStepProps["model"]["auth"]>) => {
-            props.onChange({ ...props.model, auth: { ...props.model.auth, ...patch } });
+        const updateAuth = (env: "SANDBOX" | "LIVE", patch: Record<string, unknown>) => {
+            const current = authFor(env);
+            const next = { ...current, ...patch };
+            props.onChange({
+                ...props.model,
+                authByEnv: {
+                    SANDBOX: props.model.authByEnv?.SANDBOX ?? props.model.auth,
+                    LIVE: props.model.authByEnv?.LIVE ?? props.model.auth,
+                    [env]: next,
+                },
+                auth: env === "LIVE" ? next : props.model.auth,
+            });
         };
 
         const updateCredential = (index: number, patch: Partial<WizardStepProps["model"]["credentialSets"][number]>) => {
@@ -106,6 +136,21 @@ export const StepEnvironments = dc(
         return () => (
             <SurfaceCard title={t("Environments & Auth")}>
                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+                    <div style={{ display: "flex", flexDirection: "row", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+                        <PgProviderBadge
+                            providerSource={props.model.provider?.providerSource}
+                            providerEnvironment={props.model.provider?.providerEnvironment}
+                            executionPlane={plane.value}
+                            showEnvironment={true}
+                            showPlane={true}
+                        />
+                        {providerErrors.value.length > 0 && (
+                            <PgAlert tone="danger" density="compact" messages={providerErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
+                        )}
+                    </div>
+                    {isolationErrors.value.length > 0 && (
+                        <PgAlert tone="danger" density="compact" messages={isolationErrors.value.map((error) => t(providerValidationMessageKey(error)))} />
+                    )}
                     {props.model.environments.map((environment, index) => (
                         <WizardSection
                             key={environment.env}
@@ -155,58 +200,77 @@ export const StepEnvironments = dc(
                         </WizardSection>
                     ))}
 
-                    <WizardSection title={t("Auth Method")} divider>
-                        <div style={gridStyle}>
-                            <FormField label={t("Auth Method")}>
-                                <PgAutocomplete
-                                    items={[
-                                        "NONE",
-                                        "API_KEY",
-                                        "PERMANENT_TOKEN",
-                                        "TOKEN_ENDPOINT",
-                                        "REFRESH_TOKEN",
-                                        "USERNAME_PASSWORD",
-                                        "BASIC",
-                                        "REQUEST_SIGNATURE",
-                                        "OAUTH2_CLIENT_CREDENTIALS",
-                                        "MUTUAL_TLS",
-                                    ]}
-                                    modelValue={props.model.auth.method}
-                                    onUpdate:modelValue={(v: any) => updateAuth({ method: v })}
-                                />
-                            </FormField>
-                            <FormField label="username">
-                                <PgTextField
-                                    modelValue={props.model.auth.username}
-                                    onUpdate:modelValue={(v: string) => updateAuth({ username: v })}
-                                />
-                            </FormField>
-                            <FormField label="key_ref" sensitiveMakerChecker>
-                                <PgTextField
-                                    modelValue={props.model.auth.keyRef}
-                                    onUpdate:modelValue={(v: string) => updateAuth({ keyRef: v })}
-                                />
-                            </FormField>
-                            <FormField label="token_url">
-                                <PgTextField
-                                    modelValue={props.model.auth.tokenUrl}
-                                    onUpdate:modelValue={(v: string) => updateAuth({ tokenUrl: v })}
-                                />
-                            </FormField>
-                            <FormField label="client_id_ref">
-                                <PgTextField
-                                    modelValue={props.model.auth.clientIdRef}
-                                    onUpdate:modelValue={(v: string) => updateAuth({ clientIdRef: v })}
-                                />
-                            </FormField>
-                            <FormField label="client_secret_ref" sensitiveMakerChecker>
-                                <PgTextField
-                                    modelValue={props.model.auth.clientSecretRef}
-                                    onUpdate:modelValue={(v: string) => updateAuth({ clientSecretRef: v })}
-                                />
-                            </FormField>
-                        </div>
-                    </WizardSection>
+                    {props.model.environments.map((environment, index) => {
+                        const envKey = environment.env as "SANDBOX" | "LIVE";
+                        const auth = authFor(envKey);
+                        return (
+                            <WizardSection
+                                key={`auth-${envKey}`}
+                                title={`${t("Auth Method")} · ${envKey}`}
+                                divider={index > 0}
+                                v-slots={{
+                                    actions: () => (
+                                        <StatusBadge
+                                            status={envKey}
+                                            toneOverride={envKey === "LIVE" ? "danger" : "info"}
+                                            showDot={false}
+                                        />
+                                    ),
+                                }}
+                            >
+                                <div style={gridStyle}>
+                                    <FormField label={t("Auth Method")}>
+                                        <PgAutocomplete
+                                            items={[
+                                                "NONE",
+                                                "API_KEY",
+                                                "PERMANENT_TOKEN",
+                                                "TOKEN_ENDPOINT",
+                                                "REFRESH_TOKEN",
+                                                "USERNAME_PASSWORD",
+                                                "BASIC",
+                                                "REQUEST_SIGNATURE",
+                                                "OAUTH2_CLIENT_CREDENTIALS",
+                                                "MUTUAL_TLS",
+                                            ]}
+                                            modelValue={auth.method}
+                                            onUpdate:modelValue={(v: any) => updateAuth(envKey, { method: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="username">
+                                        <PgTextField
+                                            modelValue={auth.username}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { username: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="key_ref" sensitiveMakerChecker>
+                                        <PgTextField
+                                            modelValue={auth.keyRef}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { keyRef: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="token_url">
+                                        <PgTextField
+                                            modelValue={auth.tokenUrl}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { tokenUrl: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="client_id_ref">
+                                        <PgTextField
+                                            modelValue={auth.clientIdRef}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { clientIdRef: v })}
+                                        />
+                                    </FormField>
+                                    <FormField label="client_secret_ref" sensitiveMakerChecker>
+                                        <PgTextField
+                                            modelValue={auth.clientSecretRef}
+                                            onUpdate:modelValue={(v: string) => updateAuth(envKey, { clientSecretRef: v })}
+                                        />
+                                    </FormField>
+                                </div>
+                            </WizardSection>
+                        );
+                    })}
 
                     <WizardSection
                         title={t("Write Only")}
@@ -247,6 +311,14 @@ export const StepEnvironments = dc(
                                             onUpdate:modelValue={(v: any) => updateCredential(index, { ownerType: v })}
                                         />
                                     </FormField>
+                                    {credential.ownerType === "MERCHANT" && (
+                                        <FormField label={t("Owning merchant")} required>
+                                            <PgTextField
+                                                modelValue={credential.ownerMerchantId ?? ""}
+                                                onUpdate:modelValue={(v: string) => updateCredential(index, { ownerMerchantId: v })}
+                                            />
+                                        </FormField>
+                                    )}
                                     <FormField label={t("Settlement Target")}>
                                         <PgAutocomplete
                                             items={["PLATFORM_CLEARING", "MERCHANT_DIRECT", "PROVIDER_HELD"]}

@@ -1039,6 +1039,7 @@ dependencies = [
  "pg-mtls",
  "pg-objstore",
  "pg-office",
+ "pg-provider-policy",
  "pg-redis",
  "pg-report-engine",
  "pg-search",
@@ -3787,6 +3788,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "ipnet",
+ "pg-provider-policy",
  "rand 0.9.5",
  "schemars",
  "serde",
@@ -3949,6 +3951,7 @@ dependencies = [
  "pg-domain-ledger",
  "pg-egress",
  "pg-ledger",
+ "pg-provider-policy",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -4091,6 +4094,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pg-provider-policy"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pg-redis"
 version = "0.1.0"
 dependencies = [
@@ -4226,6 +4239,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "clap",
+ "ed25519-dalek",
  "futures-util",
  "hex",
  "hmac 0.13.0",
@@ -4236,6 +4250,7 @@ dependencies = [
  "pg-config",
  "pg-deploy-config",
  "pg-deploy-plan",
+ "pg-provider-policy",
  "rand 0.9.5",
  "rcgen",
  "reqwest",

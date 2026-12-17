@@ -16,6 +16,7 @@
 @import "./parts/inputs-advanced.css";
 @import "./parts/overlays.css";
 @import "./parts/feedback.css";
+@import "./parts/provider-identity.css";
 @import "./parts/data.css";
 @import "./parts/table.css";
 @import "./parts/authority.css";

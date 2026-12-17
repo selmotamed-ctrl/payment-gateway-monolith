@@ -3,11 +3,12 @@ id: core.governance
 title: Governance and Compliance
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: access-roles-direct-authorities-2026-12-10
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-domain-gov/src/**
   - backend-rs/crates/pg-gov-exec/src/**
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
   - backend-rs/crates/pg-guard/src/**
   - backend-rs/crates/pg-compliance/src/**
   - backend-rs/crates/pg-office/src/**
@@ -70,7 +71,7 @@ The design also specifies the onboarding state machine, KYB controls, the seven-
 
 ### 3.1 Authority model
 
-Authentication resolves a principal (session or API token) in `pg-domain-auth`. A staff session carries a role and a non-empty authority list; `require_authorities` is an OR check and `*` satisfies for staff. The merchant catalogue is closed (`17` authorities plus a v2 token scope catalogue of `7`); unknown strings and `*` are rejected for merchants, implications are applied (`merchant:read`/`merchant:write`, `link:write` → `link:read`/`payment:read`, etc.) and the UI projection is derived, not authoritative.
+Authentication resolves a principal (session or API token) in `pg-domain-auth`. A staff session carries a role and a non-empty authority list; `require_authorities` is an OR check and `*` satisfies for staff. The merchant catalogue is closed (`17` authorities plus a v2 token scope catalogue of `7`); unknown strings and `*` are rejected for merchants, implications are applied (`merchant:read`/`merchant:write`, `link:write` → `link:read`/`payment:read`, etc.) and the UI projection is derived, not authoritative. The staff catalogue has 58 canonical keys including the four dedicated Sandbox control authorities (`sandbox:read`, `sandbox:write`, `sandbox:secrets`, `sandbox:global_reset`); Sandbox handlers enforce them per route (Fake Rails account secrets and destructive resets are separated from ordinary reads/writes, with wildcard-only escalation) and the gateway/security system roles receive them in the authority baseline.
 
 `actor_from_request` requires a human user, rejects `SYSTEM_AUTOMATION` as a human actor/checker and marks a checker only with `approval:check`. The admin routes declare authorities per policy; the edge/UI duplicates are advisory.
 
@@ -227,6 +228,10 @@ Incidents have a state machine, timeline, responders, actions, links and communi
 
 AML reads are gated by `has_confidential_aml_access` on every `/admin/aml/*` route; reporting actions additionally require the reporting authority. Support cannot read confidential AML data.
 
+## 3.x Provider classification and governance (2026-12-17)
+
+Provider classification (`provider_source`/`provider_environment`) is immutable on a gateway and enforced by schema-51 triggers and the shared `pg-provider-policy` matrix; creating a forbidden class is rejected at the core API (`400 PROVIDER_POLICY_VIOLATION`) rather than via an approval, and changing classification requires a new integration row. The testing-server designation is a deployment/signed-attestation control (production refused), not an approval subject. Platform setting/provider-policy questions recorded in the deferred/known-gap list remain unchanged.
+
 ## 4. Contracts and invariants
 
 1. Maker and checker are different users; the database enforces this on insert/update and the application re-checks.
@@ -350,6 +355,8 @@ The worker drafts the report and outputs. Review the payload/narrative, generate
 - `project-design/appendices/{schema-catalog,migration-catalog,api-route-matrix,test-inventory}.md`
 
 ## 10. Change history
+
+- 2026-12-17: provider classification immutability/policy enforcement in schema 51 and shared `pg-provider-policy`; testing-server designation is deployment attestation (production forbidden), not an approval subject.
 
 - 2026-12-14 — v3opt 15: `pg-gov-exec` governance lifecycle notifications ensure the six rows (3 codes × IN_APP/EMAIL, EN) with one `jsonb_to_recordset` insert on the caller's connection before queueing, instead of one insert per row. The conflict clause is unchanged, and a failure still rolls back or retries with the caller's transaction.
 - 2026-12-14 — v3opt 14: the admin merchant lifecycle (six rows: 3 codes × IN_APP/EMAIL, EN) and KYB (twenty rows) notification helpers share an `ensure_templates` batch that inserts all rows with one `jsonb_to_recordset` statement on the caller's connection (`ON CONFLICT DO NOTHING` unchanged). The swallow-and-return behaviour on a seeding failure is preserved.

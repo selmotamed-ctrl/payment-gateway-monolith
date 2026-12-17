@@ -691,10 +691,9 @@ impl StorageSettings {
         let mut settings = Self {
             postgres: PostgresSettings {
                 database: config.database.name.clone(),
-                sandbox_database: config
-                    .sandbox
-                    .enabled
-                    .then(|| config.sandbox.db_name.clone()),
+                // The Sandbox plane is mandatory; provision its database and PgBouncer aliases
+                // in every deployment.
+                sandbox_database: Some(config.sandbox.db_name.clone()),
                 roles: PgRoles {
                     owner: config.database.owner_role.clone(),
                     app: config.database.app_role.clone(),
@@ -711,10 +710,7 @@ impl StorageSettings {
             pgbouncer: PgbouncerSettings {
                 enabled: config.database.pgbouncer,
                 port: config.database.pgbouncer_port,
-                sandbox_database: config
-                    .sandbox
-                    .enabled
-                    .then(|| config.sandbox.db_name.clone()),
+                sandbox_database: Some(config.sandbox.db_name.clone()),
                 core_nodes: u32::try_from(topology.core.len()).unwrap_or(1).max(1),
                 ..PgbouncerSettings::default()
             },

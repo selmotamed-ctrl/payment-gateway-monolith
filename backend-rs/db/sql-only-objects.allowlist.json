@@ -745,12 +745,7 @@
     {
       "kind": "FUNCTION",
       "name": "enforce_execution_plane_env_fence()",
-      "fingerprint": "792329c1f33869b9a79cc78f36e7a4e8"
-    },
-    {
-      "kind": "FUNCTION",
-      "name": "enforce_no_fake_rails_on_live_plane()",
-      "fingerprint": "4a90a004ffcd4dde44638835d9ed86f2"
+      "fingerprint": "9d66111f6bbaf6383602b3cc23f0ce54"
     },
     {
       "kind": "FUNCTION",
@@ -1029,11 +1024,6 @@
     },
     {
       "kind": "TRIGGER",
-      "name": "gateway_environments.trg_fence_fake_rails_gateway_environments",
-      "fingerprint": "ae97cab83b4267112f55489f4d003eaf"
-    },
-    {
-      "kind": "TRIGGER",
       "name": "gateway_health_samples.pgw_touch_updated_at",
       "fingerprint": "e82bb84a3583f7367cc4559574642a97"
     },
@@ -1061,11 +1051,6 @@
       "kind": "TRIGGER",
       "name": "gateways.pgw_touch_updated_at",
       "fingerprint": "38bb66fd62693a270aaaf5f0d39f676d"
-    },
-    {
-      "kind": "TRIGGER",
-      "name": "gateways.trg_fence_fake_rails_gateways",
-      "fingerprint": "d470c95916c2e4322213ac4ec20ca70a"
     },
     {
       "kind": "TRIGGER",
@@ -2636,6 +2621,76 @@
       "kind": "VIEW",
       "name": "rm_ledger_daily_balances_summary",
       "fingerprint": "9eb15a5bb4181f628ae6022156af31fb"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_provider_child_policy()",
+      "fingerprint": "3bc20a7abc7ddac9244e63e577e786e0"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_provider_identity_gateways()",
+      "fingerprint": "906eb8a296104ae04ca52cafea423230"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "guard_system_execution_plane()",
+      "fingerprint": "e23e0319645456a0cfeeb72c85dbfe98"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "populate_attempt_provider_identity()",
+      "fingerprint": "da52071766805a718524a1ee74712d76"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "populate_wire_log_provider_identity()",
+      "fingerprint": "aa04694cfd80f10472ac8a6a3dbe4e5b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "confirmation_channels.trg_provider_child_confirmation_channels",
+      "fingerprint": "c2e37b3ec28b805535bff9c31e049b80"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "credential_sets.trg_provider_child_credential_sets",
+      "fingerprint": "099d144890fa0c2994186db4bad8f9de"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_auth.trg_provider_child_gateway_auth",
+      "fingerprint": "b08d5382ef37f61a796c4081379f757d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_environments.trg_provider_child_gateway_environments",
+      "fingerprint": "1ee9f75003322c640c45f92cfbeccb8a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_wire_logs.trg_provider_identity_gateway_wire_logs",
+      "fingerprint": "6fd1cfce04155d39d1fd58da7971bf91"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateways.trg_provider_identity_gateways",
+      "fingerprint": "6f4028e9f6bcc8114802f13ff9144637"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_attempts.trg_provider_identity_payment_attempts",
+      "fingerprint": "09ec97ce2279ed8a14f1d8c27c9c0526"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rail_routes.trg_provider_child_rail_routes",
+      "fingerprint": "5584262da447ed8b6f8ca21cd91101ab"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "system_execution_plane.trg_guard_system_execution_plane",
+      "fingerprint": "92c65daa04ddab00e2ca4cf4fd917573"
     }
   ]
 }

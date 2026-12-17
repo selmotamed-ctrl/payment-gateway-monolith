@@ -1812,7 +1812,7 @@ async fn credential_sets_never_expose_secrets() {
     let _second = fx
         .credential_set(
             gateway,
-            "SANDBOX",
+            "LIVE",
             &format!("sandbox-{suffix}"),
             "UNTESTED",
             json!([]),
@@ -1850,7 +1850,7 @@ async fn credential_sets_never_expose_secrets() {
     let (status, filtered) = call(super::credentials::list(
         &state,
         &request(&format!(
-            "/internal/admin/credential-sets?env=SANDBOX&search={suffix}"
+            "/internal/admin/credential-sets?env=LIVE&status=UNTESTED&search={suffix}"
         )),
         None,
         Payload(ntex::http::Payload::None),
@@ -1858,7 +1858,8 @@ async fn credential_sets_never_expose_secrets() {
     .await;
     assert_eq!(status, 200);
     assert_eq!(filtered["total"], 1);
-    assert_eq!(filtered["credentialSets"][0]["env"], "SANDBOX");
+    assert_eq!(filtered["credentialSets"][0]["env"], "LIVE");
+    assert_eq!(filtered["credentialSets"][0]["status"], "UNTESTED");
 
     let (status, paged) = call(super::credentials::list(
         &state,

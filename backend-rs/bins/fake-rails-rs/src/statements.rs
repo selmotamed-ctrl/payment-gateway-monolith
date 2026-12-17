@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 use crate::chaos::Prng;
-use crate::db::{list_transactions, now_iso, text, uuid_v7, Db, TransactionFilters};
+use crate::db::{now_iso, text, uuid_v7, Db};
 use crate::error::{ApiError, ApiResult};
 
 pub const SETTLED_STATUSES: [&str; 4] = ["PAID", "SUCCEEDED", "REFUNDED", "PARTIALLY_REFUNDED"];
@@ -47,16 +47,18 @@ fn lines_for(
     from: &str,
     to: &str,
     statuses: &[&str],
+    execution_plane: &str,
 ) -> ApiResult<Vec<StatementLine>> {
-    let (rows, _) = list_transactions(
-        db,
-        &TransactionFilters {
-            gateway_code: Some(gateway_code.to_owned()),
-            from: Some(from.to_owned()),
-            to: Some(to.to_owned()),
-            limit: Some(1000),
-            ..TransactionFilters::default()
-        },
+    let rows = db.query_json(
+        "SELECT * FROM fake_transactions
+         WHERE execution_plane = ? AND gateway_code = ? AND created_at >= ? AND created_at <= ?
+         ORDER BY created_at ASC, id ASC",
+        vec![
+            text(execution_plane),
+            text(gateway_code),
+            text(from),
+            text(to),
+        ],
     )?;
     Ok(rows
         .iter()
@@ -158,13 +160,43 @@ pub fn apply_anomalies(
     output
 }
 
+/// Escapes one RFC 4180 CSV field and neutralises spreadsheet formula injection prefixes.
+#[must_use]
+pub fn csv_field(value: &str) -> String {
+    let mut guarded = value.to_owned();
+    if let Some(first) = guarded.trim_start().chars().next() {
+        if matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r') {
+            guarded = format!("'{guarded}");
+        }
+    }
+    if guarded.contains(',')
+        || guarded.contains('"')
+        || guarded.contains('\n')
+        || guarded.contains('\r')
+    {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
+/// Joins fields as one RFC 4180 CSV row with escaping and formula-injection protection.
+#[must_use]
+pub fn csv_row(fields: &[&str]) -> String {
+    fields
+        .iter()
+        .map(|field| csv_field(field))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[must_use]
 pub fn to_csv(lines: &[StatementLine]) -> String {
     let header = "provider_reference,our_reference,amount,fee,currency,status,settled_at";
     let body = lines
         .iter()
         .map(|line| {
-            [
+            csv_row(&[
                 line.provider_reference.as_str(),
                 line.our_reference.as_str(),
                 line.amount.as_str(),
@@ -172,21 +204,21 @@ pub fn to_csv(lines: &[StatementLine]) -> String {
                 line.currency.as_str(),
                 line.status.as_str(),
                 line.settled_at.as_str(),
-            ]
-            .join(",")
+            ])
         })
         .collect::<Vec<_>>()
         .join("\n");
     format!("{header}\n{body}\n")
 }
 
-/// Gateway-side `/statement` endpoint body (settled only) in CSV or JSON.
-pub fn gateway_statement(
+/// Gateway-side `/statement` endpoint body (settled only) in CSV or JSON for one plane.
+pub fn gateway_statement_in_plane(
     db: &Db,
     gateway_code: &str,
     from: Option<&str>,
     to: Option<&str>,
     format: &str,
+    execution_plane: &str,
 ) -> ApiResult<(String, String)> {
     let from = from.map_or_else(
         || {
@@ -204,14 +236,23 @@ pub fn gateway_statement(
         gateway_code,
         &from,
         &to,
-        &["PAID", "SUCCEEDED", "REFUNDED"],
+        &["PAID", "SUCCEEDED", "REFUNDED", "PARTIALLY_REFUNDED"],
+        execution_plane,
     )?;
+    let currency = lines
+        .first()
+        .map(|line| line.currency.clone())
+        .unwrap_or_else(|| "LYD".to_owned());
+    let mixed = lines.iter().any(|line| line.currency != currency);
     if format == "json" {
         let body = json!({
             "gateway": gateway_code,
             "window_start": from,
             "window_end": to,
-            "currency": "LYD",
+            "currency": if mixed { "MIXED".to_owned() } else { currency },
+            "execution_plane": execution_plane,
+            "row_count": lines.len(),
+            "truncated": false,
             "lines": lines.iter().map(StatementLine::to_json).collect::<Vec<_>>(),
         });
         return Ok((
@@ -222,23 +263,37 @@ pub fn gateway_statement(
     Ok(("text/csv".to_owned(), to_csv(&lines)))
 }
 
+pub fn gateway_statement(
+    db: &Db,
+    gateway_code: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    format: &str,
+) -> ApiResult<(String, String)> {
+    let plane = db.plane().to_owned();
+    gateway_statement_in_plane(db, gateway_code, from, to, format, &plane)
+}
+
 #[derive(Debug)]
 pub struct GeneratedStatement {
     pub id: String,
     pub gateway_code: String,
+    pub execution_plane: String,
+    pub currency: String,
     pub from: String,
     pub to: String,
     pub lines: Vec<StatementLine>,
     pub format: String,
 }
 
-pub fn generate_statement(
+pub fn generate_statement_in_plane(
     db: &Db,
     gateway_code: &str,
     from: Option<&str>,
     to: Option<&str>,
     format: &str,
     anomalies: &Anomalies,
+    execution_plane: &str,
 ) -> ApiResult<GeneratedStatement> {
     let from = from.map_or_else(
         || {
@@ -262,15 +317,35 @@ pub fn generate_statement(
             "from must be before to",
         ));
     }
-    let base = lines_for(db, gateway_code, &from, &to, &SETTLED_STATUSES)?;
+    let base = lines_for(
+        db,
+        gateway_code,
+        &from,
+        &to,
+        &SETTLED_STATUSES,
+        execution_plane,
+    )?;
     let lines = apply_anomalies(&base, anomalies, &format!("{gateway_code}:{from}:{to}"));
+    let statement_currency = {
+        let first = lines
+            .first()
+            .map(|line| line.currency.clone())
+            .unwrap_or_else(|| "LYD".to_owned());
+        if lines.iter().any(|line| line.currency != first) {
+            "MIXED".to_owned()
+        } else {
+            first
+        }
+    };
     let id = uuid_v7();
     db.execute(
-        "INSERT INTO fake_statements (id, gateway_code, format, window_start, window_end, anomaly_json, row_count, created_at)
-         VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO fake_statements (id, gateway_code, execution_plane, currency, format, window_start, window_end, anomaly_json, row_count, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)",
         vec![
             text(id.clone()),
             text(gateway_code),
+            text(execution_plane),
+            text(statement_currency.clone()),
             text(format),
             text(from.clone()),
             text(to.clone()),
@@ -290,11 +365,25 @@ pub fn generate_statement(
     Ok(GeneratedStatement {
         id,
         gateway_code: gateway_code.to_owned(),
+        execution_plane: execution_plane.to_owned(),
+        currency: statement_currency,
         from,
         to,
         lines,
         format: format.to_owned(),
     })
+}
+
+pub fn generate_statement(
+    db: &Db,
+    gateway_code: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    format: &str,
+    anomalies: &Anomalies,
+) -> ApiResult<GeneratedStatement> {
+    let plane = db.plane().to_owned();
+    generate_statement_in_plane(db, gateway_code, from, to, format, anomalies, &plane)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -574,6 +663,7 @@ mod tests {
             id: uuid_v7(),
             gateway_code: "edfali".to_owned(),
             rail_code: "edfali".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
             env: "SANDBOX".to_owned(),
             our_reference: reference.to_owned(),
             provider_reference: format!("FK-{reference}"),
@@ -606,6 +696,110 @@ mod tests {
         };
         insert_transaction(db, &row).expect("insert");
         row
+    }
+
+    #[test]
+    fn csv_escapes_commas_quotes_newlines_and_formula_prefixes() {
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("line1\nline2"), "\"line1\nline2\"");
+        assert_eq!(csv_field("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(csv_field("+SUM(A1:A2)"), "'+SUM(A1:A2)");
+        assert_eq!(csv_field("@SUM(1,2)"), "\"'@SUM(1,2)\"");
+        assert_eq!(csv_field("@SUM"), "'@SUM");
+        let lines = vec![
+            StatementLine {
+                provider_reference: "P,1".to_owned(),
+                our_reference: "R\"2\"".to_owned(),
+                amount: "10.0000".to_owned(),
+                fee: "0.1000".to_owned(),
+                currency: "LYD".to_owned(),
+                status: "PAID".to_owned(),
+                settled_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            },
+            StatementLine {
+                provider_reference: "=HYPERLINK(\"http://evil\")".to_owned(),
+                our_reference: "line\nbreak".to_owned(),
+                amount: "5.0000".to_owned(),
+                fee: "0.0000".to_owned(),
+                currency: "LYD".to_owned(),
+                status: "REFUNDED".to_owned(),
+                settled_at: "2026-01-02T00:00:00.000Z".to_owned(),
+            },
+        ];
+        let csv = to_csv(&lines);
+        assert!(csv.starts_with(
+            "provider_reference,our_reference,amount,fee,currency,status,settled_at\n\"P,1\",\"R\"\"2\"\"\",10.0000,0.1000,LYD,PAID,2026-01-01T00:00:00.000Z\n"
+        ), "{csv}");
+        assert!(
+            csv.contains(
+                "\"'=HYPERLINK(\"\"http://evil\"\")\",\"line\nbreak\",5.0000,0.0000,LYD,REFUNDED"
+            ),
+            "{csv}"
+        );
+    }
+
+    #[test]
+    fn statement_includes_more_than_1000_rows_without_silent_truncation() {
+        let db = Db::memory().expect("db");
+        db.transaction(|connection| {
+            let now = now_iso();
+            for index in 0..1005 {
+                let row = Transaction {
+                    id: uuid_v7(),
+                    gateway_code: "edfali".to_owned(),
+                    rail_code: "edfali".to_owned(),
+                    execution_plane: "SANDBOX".to_owned(),
+                    env: "SANDBOX".to_owned(),
+                    our_reference: format!("BULK-{index}"),
+                    provider_reference: format!("FK-BULK-{index}"),
+                    network_reference: None,
+                    idempotency_key: None,
+                    requested_amount_wire: "10.00".to_owned(),
+                    normalized_amount_lyd: "10.0000".to_owned(),
+                    settled_amount_lyd: Some("10.0000".to_owned()),
+                    gateway_fee_lyd: "0.1000".to_owned(),
+                    currency: "LYD".to_owned(),
+                    collection_mode: "OTP_PULL".to_owned(),
+                    customer_identifier_masked: None,
+                    expected_otp: None,
+                    merchant_id: None,
+                    qr_payload: None,
+                    deep_link_url: None,
+                    redirect_url: None,
+                    account_id: None,
+                    held_amount_lyd: None,
+                    status: "PAID".to_owned(),
+                    assigned_fail_phase: None,
+                    assigned_failure_mode: None,
+                    inquiry_override_status: None,
+                    return_url: None,
+                    cancel_url: None,
+                    webhook_url: None,
+                    is_seeded_historical: 0,
+                    created_at: "2026-02-01T00:00:00.000Z".to_owned(),
+                    updated_at: now.clone(),
+                };
+                crate::db::insert_transaction_conn(connection, &row)?;
+            }
+            Ok(())
+        })
+        .expect("insert bulk");
+        let generated = generate_statement_in_plane(
+            &db,
+            "edfali",
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("2026-03-01T00:00:00.000Z"),
+            "csv",
+            &Anomalies::default(),
+            "SANDBOX",
+        )
+        .expect("statement");
+        assert_eq!(generated.lines.len(), 1005);
+        let csv = to_csv(&generated.lines);
+        assert_eq!(csv.lines().count(), 1006);
+        assert!(csv.contains("BULK-1004"));
     }
 
     #[test]

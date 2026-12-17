@@ -24,7 +24,7 @@ The engine has two levels:
    (`UNIQUE (object_id, holder_type, holder_id)`). A rail logo, for example,
    can hold a `CATALOG_ASSET` lock and several `RAIL_LOGO` locks at once.
 
-## 2. Control plane (schema v48)
+## 2. Control plane (schema v48; schema 51 added provider identity, object-storage control plane unchanged)
 
 | Table | Purpose |
 | :--- | :--- |
@@ -218,3 +218,7 @@ The service environment is injected by `pgctl` from `[object_storage]` and
   required tier and the drill tries every tier.
 - Legal-hold lift is maker-checker through Approvals; the portal's object list,
   quarantine queue and access audit use server-side paging/filtering/sorting.
+
+## Shared-vault note (2026-12-17)
+
+The vault remains shared between the mandatory Live and Sandbox planes; each plane has its own `storage_objects` control table and the destructive orphan sweep is disabled (`OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false`) in both core environments. Per-plane KEK/prefix isolation and a dedicated Sandbox backup/reset policy are still not implemented; see `project-design/parts/00-platform/05-sandbox-execution-plane.md`.

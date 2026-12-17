@@ -1,0 +1,758 @@
+{
+  "asyncapi": "3.0.0",
+  "id": "urn:payment-gateway:provider-contracts:edfali:v1",
+  "info": {
+    "title": "Edfali Provider Webhooks",
+    "version": "v1",
+    "description": "Two-step OTP_PULL payments with retryable OTP confirmation. Signed outbound webhook contract for Edfali (إدفالي).",
+    "x-provider-code": "edfali",
+    "x-provider-family": "edfali",
+    "x-contract-version": "v1"
+  },
+  "defaultContentType": "application/json",
+  "servers": {
+    "merchantCallback": {
+      "host": "merchant.example",
+      "protocol": "https",
+      "description": "HTTPS callback target bound to the execution plane and provider integration. The Fake Rails control plane only delivers to allowlisted hosts.",
+      "x-provider-code": "edfali"
+    }
+  },
+  "channels": {
+    "paymentCancelled": {
+      "address": "payment.cancelled",
+      "title": "payment.cancelled webhook",
+      "description": "Payment cancelled before completion.",
+      "messages": {
+        "paymentCancelled": {
+          "$ref": "#/components/messages/PaymentCancelled"
+        }
+      },
+      "x-canonical-status": "CANCELLED"
+    },
+    "paymentFailed": {
+      "address": "payment.failed",
+      "title": "payment.failed webhook",
+      "description": "Payment declined or failed terminally.",
+      "messages": {
+        "paymentFailed": {
+          "$ref": "#/components/messages/PaymentFailed"
+        }
+      },
+      "x-canonical-status": "DECLINED"
+    },
+    "paymentPaid": {
+      "address": "payment.paid",
+      "title": "payment.paid webhook",
+      "description": "Payment captured/settled successfully.",
+      "messages": {
+        "paymentPaid": {
+          "$ref": "#/components/messages/PaymentPaid"
+        }
+      },
+      "x-canonical-status": "CAPTURED"
+    },
+    "paymentRefunded": {
+      "address": "payment.refunded",
+      "title": "payment.refunded webhook",
+      "description": "Payment refunded (full or partial).",
+      "messages": {
+        "paymentRefunded": {
+          "$ref": "#/components/messages/PaymentRefunded"
+        }
+      },
+      "x-canonical-status": "REFUNDED"
+    },
+    "paymentReversed": {
+      "address": "payment.reversed",
+      "title": "payment.reversed webhook",
+      "description": "Payment reversed / chargeback outcome recorded.",
+      "messages": {
+        "paymentReversed": {
+          "$ref": "#/components/messages/PaymentReversed"
+        }
+      },
+      "x-canonical-status": "CHARGEBACK_REVERSED"
+    },
+    "paymentVoided": {
+      "address": "payment.voided",
+      "title": "payment.voided webhook",
+      "description": "Authorization voided before capture.",
+      "messages": {
+        "paymentVoided": {
+          "$ref": "#/components/messages/PaymentVoided"
+        }
+      },
+      "x-canonical-status": "VOIDED"
+    }
+  },
+  "operations": {
+    "sendPaymentCancelled": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/paymentCancelled"
+      },
+      "summary": "Deliver payment.cancelled to the merchant inbound channel.",
+      "description": "Signed provider callback for Edfali (إدفالي).",
+      "messages": [
+        {
+          "$ref": "#/channels/paymentCancelled/messages/paymentCancelled"
+        }
+      ]
+    },
+    "sendPaymentFailed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/paymentFailed"
+      },
+      "summary": "Deliver payment.failed to the merchant inbound channel.",
+      "description": "Signed provider callback for Edfali (إدفالي).",
+      "messages": [
+        {
+          "$ref": "#/channels/paymentFailed/messages/paymentFailed"
+        }
+      ]
+    },
+    "sendPaymentPaid": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/paymentPaid"
+      },
+      "summary": "Deliver payment.paid to the merchant inbound channel.",
+      "description": "Signed provider callback for Edfali (إدفالي).",
+      "messages": [
+        {
+          "$ref": "#/channels/paymentPaid/messages/paymentPaid"
+        }
+      ]
+    },
+    "sendPaymentRefunded": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/paymentRefunded"
+      },
+      "summary": "Deliver payment.refunded to the merchant inbound channel.",
+      "description": "Signed provider callback for Edfali (إدفالي).",
+      "messages": [
+        {
+          "$ref": "#/channels/paymentRefunded/messages/paymentRefunded"
+        }
+      ]
+    },
+    "sendPaymentReversed": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/paymentReversed"
+      },
+      "summary": "Deliver payment.reversed to the merchant inbound channel.",
+      "description": "Signed provider callback for Edfali (إدفالي).",
+      "messages": [
+        {
+          "$ref": "#/channels/paymentReversed/messages/paymentReversed"
+        }
+      ]
+    },
+    "sendPaymentVoided": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/paymentVoided"
+      },
+      "summary": "Deliver payment.voided to the merchant inbound channel.",
+      "description": "Signed provider callback for Edfali (إدفالي).",
+      "messages": [
+        {
+          "$ref": "#/channels/paymentVoided/messages/paymentVoided"
+        }
+      ]
+    }
+  },
+  "components": {
+    "messages": {
+      "PaymentCancelled": {
+        "name": "payment.cancelled",
+        "title": "Edfali — payment.cancelled",
+        "summary": "Payment cancelled before completion.",
+        "contentType": "application/json",
+        "headers": {
+          "type": "object",
+          "properties": {
+            "X-Signature": {
+              "type": "string",
+              "description": "Provider signature (HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER)."
+            },
+            "x-fake-rails-event": {
+              "type": "string",
+              "description": "Canonical provider event name (for emulator diagnostics)."
+            }
+          },
+          "required": [
+            "X-Signature"
+          ]
+        },
+        "correlationId": {
+          "description": "Correlate the callback using reference (and event_id for dedupe).",
+          "location": "$message.payload#/reference"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/PaymentCancelledPayload"
+        },
+        "x-wire-status": "CANCELLED",
+        "x-canonical-status": "CANCELLED",
+        "x-event-name": "payment.cancelled"
+      },
+      "PaymentFailed": {
+        "name": "payment.failed",
+        "title": "Edfali — payment.failed",
+        "summary": "Payment declined or failed terminally.",
+        "contentType": "application/json",
+        "headers": {
+          "type": "object",
+          "properties": {
+            "X-Signature": {
+              "type": "string",
+              "description": "Provider signature (HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER)."
+            },
+            "x-fake-rails-event": {
+              "type": "string",
+              "description": "Canonical provider event name (for emulator diagnostics)."
+            }
+          },
+          "required": [
+            "X-Signature"
+          ]
+        },
+        "correlationId": {
+          "description": "Correlate the callback using reference (and event_id for dedupe).",
+          "location": "$message.payload#/reference"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/PaymentFailedPayload"
+        },
+        "x-wire-status": "DECLINED",
+        "x-canonical-status": "DECLINED",
+        "x-event-name": "payment.failed"
+      },
+      "PaymentPaid": {
+        "name": "payment.paid",
+        "title": "Edfali — payment.paid",
+        "summary": "Payment captured/settled successfully.",
+        "contentType": "application/json",
+        "headers": {
+          "type": "object",
+          "properties": {
+            "X-Signature": {
+              "type": "string",
+              "description": "Provider signature (HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER)."
+            },
+            "x-fake-rails-event": {
+              "type": "string",
+              "description": "Canonical provider event name (for emulator diagnostics)."
+            }
+          },
+          "required": [
+            "X-Signature"
+          ]
+        },
+        "correlationId": {
+          "description": "Correlate the callback using reference (and event_id for dedupe).",
+          "location": "$message.payload#/reference"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/PaymentPaidPayload"
+        },
+        "x-wire-status": "SUCCESS",
+        "x-canonical-status": "CAPTURED",
+        "x-event-name": "payment.paid"
+      },
+      "PaymentRefunded": {
+        "name": "payment.refunded",
+        "title": "Edfali — payment.refunded",
+        "summary": "Payment refunded (full or partial).",
+        "contentType": "application/json",
+        "headers": {
+          "type": "object",
+          "properties": {
+            "X-Signature": {
+              "type": "string",
+              "description": "Provider signature (HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER)."
+            },
+            "x-fake-rails-event": {
+              "type": "string",
+              "description": "Canonical provider event name (for emulator diagnostics)."
+            }
+          },
+          "required": [
+            "X-Signature"
+          ]
+        },
+        "correlationId": {
+          "description": "Correlate the callback using reference (and event_id for dedupe).",
+          "location": "$message.payload#/reference"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/PaymentRefundedPayload"
+        },
+        "x-wire-status": "REFUNDED",
+        "x-canonical-status": "REFUNDED",
+        "x-event-name": "payment.refunded"
+      },
+      "PaymentReversed": {
+        "name": "payment.reversed",
+        "title": "Edfali — payment.reversed",
+        "summary": "Payment reversed / chargeback outcome recorded.",
+        "contentType": "application/json",
+        "headers": {
+          "type": "object",
+          "properties": {
+            "X-Signature": {
+              "type": "string",
+              "description": "Provider signature (HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER)."
+            },
+            "x-fake-rails-event": {
+              "type": "string",
+              "description": "Canonical provider event name (for emulator diagnostics)."
+            }
+          },
+          "required": [
+            "X-Signature"
+          ]
+        },
+        "correlationId": {
+          "description": "Correlate the callback using reference (and event_id for dedupe).",
+          "location": "$message.payload#/reference"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/PaymentReversedPayload"
+        },
+        "x-wire-status": "REVERSED",
+        "x-canonical-status": "CHARGEBACK_REVERSED",
+        "x-event-name": "payment.reversed"
+      },
+      "PaymentVoided": {
+        "name": "payment.voided",
+        "title": "Edfali — payment.voided",
+        "summary": "Authorization voided before capture.",
+        "contentType": "application/json",
+        "headers": {
+          "type": "object",
+          "properties": {
+            "X-Signature": {
+              "type": "string",
+              "description": "Provider signature (HMAC_SHA256 / SORTED_VALUES_HASH / HEX_UPPER)."
+            },
+            "x-fake-rails-event": {
+              "type": "string",
+              "description": "Canonical provider event name (for emulator diagnostics)."
+            }
+          },
+          "required": [
+            "X-Signature"
+          ]
+        },
+        "correlationId": {
+          "description": "Correlate the callback using reference (and event_id for dedupe).",
+          "location": "$message.payload#/reference"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/PaymentVoidedPayload"
+        },
+        "x-wire-status": "VOIDED",
+        "x-canonical-status": "VOIDED",
+        "x-event-name": "payment.voided"
+      }
+    },
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ]
+      },
+      "PaymentCancelledPayload": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebhookEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "const": "payment.cancelled",
+                "type": "string"
+              },
+              "status": {
+                "const": "CANCELLED",
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "example": {
+          "event": "payment.paid",
+          "reference": "REF-DEMO-001",
+          "our_reference": "REF-DEMO-001",
+          "provider_reference": "FK-EDFALI-DEMO-0001",
+          "transaction_id": "FK-EDFALI-DEMO-0001",
+          "network_reference": null,
+          "amount": "10.5000",
+          "currency": "LYD",
+          "status": "SUCCESS",
+          "env": "SANDBOX",
+          "environment": "SANDBOX"
+        }
+      },
+      "PaymentFailedPayload": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebhookEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "const": "payment.failed",
+                "type": "string"
+              },
+              "status": {
+                "const": "DECLINED",
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "example": {
+          "event": "payment.paid",
+          "reference": "REF-DEMO-001",
+          "our_reference": "REF-DEMO-001",
+          "provider_reference": "FK-EDFALI-DEMO-0001",
+          "transaction_id": "FK-EDFALI-DEMO-0001",
+          "network_reference": null,
+          "amount": "10.5000",
+          "currency": "LYD",
+          "status": "SUCCESS",
+          "env": "SANDBOX",
+          "environment": "SANDBOX"
+        }
+      },
+      "PaymentPaidPayload": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebhookEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "const": "payment.paid",
+                "type": "string"
+              },
+              "status": {
+                "const": "SUCCESS",
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "example": {
+          "event": "payment.paid",
+          "reference": "REF-DEMO-001",
+          "our_reference": "REF-DEMO-001",
+          "provider_reference": "FK-EDFALI-DEMO-0001",
+          "transaction_id": "FK-EDFALI-DEMO-0001",
+          "network_reference": null,
+          "amount": "10.5000",
+          "currency": "LYD",
+          "status": "SUCCESS",
+          "env": "SANDBOX",
+          "environment": "SANDBOX"
+        }
+      },
+      "PaymentRefundedPayload": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebhookEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "const": "payment.refunded",
+                "type": "string"
+              },
+              "status": {
+                "const": "REFUNDED",
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "example": {
+          "event": "payment.paid",
+          "reference": "REF-DEMO-001",
+          "our_reference": "REF-DEMO-001",
+          "provider_reference": "FK-EDFALI-DEMO-0001",
+          "transaction_id": "FK-EDFALI-DEMO-0001",
+          "network_reference": null,
+          "amount": "10.5000",
+          "currency": "LYD",
+          "status": "SUCCESS",
+          "env": "SANDBOX",
+          "environment": "SANDBOX"
+        }
+      },
+      "PaymentReversedPayload": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebhookEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "const": "payment.reversed",
+                "type": "string"
+              },
+              "status": {
+                "const": "REVERSED",
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "example": {
+          "event": "payment.paid",
+          "reference": "REF-DEMO-001",
+          "our_reference": "REF-DEMO-001",
+          "provider_reference": "FK-EDFALI-DEMO-0001",
+          "transaction_id": "FK-EDFALI-DEMO-0001",
+          "network_reference": null,
+          "amount": "10.5000",
+          "currency": "LYD",
+          "status": "SUCCESS",
+          "env": "SANDBOX",
+          "environment": "SANDBOX"
+        }
+      },
+      "PaymentVoidedPayload": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WebhookEnvelope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "const": "payment.voided",
+                "type": "string"
+              },
+              "status": {
+                "const": "VOIDED",
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "example": {
+          "event": "payment.paid",
+          "reference": "REF-DEMO-001",
+          "our_reference": "REF-DEMO-001",
+          "provider_reference": "FK-EDFALI-DEMO-0001",
+          "transaction_id": "FK-EDFALI-DEMO-0001",
+          "network_reference": null,
+          "amount": "10.5000",
+          "currency": "LYD",
+          "status": "SUCCESS",
+          "env": "SANDBOX",
+          "environment": "SANDBOX"
+        }
+      },
+      "WebhookEnvelope": {
+        "type": "object",
+        "description": "Common Edfali webhook payload fields.",
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "our_reference": {
+            "type": "string"
+          },
+          "provider_reference": {
+            "type": "string"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "network_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "amount": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "env": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "reference",
+          "our_reference",
+          "provider_reference",
+          "amount",
+          "currency",
+          "status"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "webhookSignature": {
+        "type": "httpApiKey",
+        "name": "X-Signature",
+        "in": "header",
+        "description": "Provider webhook signature (SORTED_VALUES_HASH)."
+      }
+    }
+  },
+  "x-provider": {
+    "code": "edfali",
+    "family": "edfali",
+    "gatewayCodes": [
+      "edfali"
+    ],
+    "railCode": "edfali",
+    "aliases": [
+      "adfali",
+      "edfaa li",
+      "edfali"
+    ],
+    "displayName": {
+      "en": "Edfali",
+      "ar": "إدفالي"
+    },
+    "operator": "Banque de Commerce",
+    "country": "LY",
+    "kind": "DIRECT",
+    "status": "supported",
+    "description": "Two-step OTP_PULL payments with retryable OTP confirmation.",
+    "blueprintKeys": [
+      "edfali-sadad-otp"
+    ],
+    "blueprintRailCode": "edfali",
+    "basePath": "/rails/edfali",
+    "providerBasePath": "/providers/edfali/v1",
+    "descriptor": {
+      "name": "Edfali",
+      "defaultOtp": "1234",
+      "otpLength": 4,
+      "collectionModes": [
+        "OTP_PULL"
+      ],
+      "aliases": [
+        "edfali"
+      ]
+    }
+  },
+  "x-signing": {
+    "profileId": "PLUTU_CALLBACK_HASH",
+    "algorithm": "HMAC_SHA256",
+    "canonicalizationMode": "SORTED_VALUES_HASH",
+    "outputEncoding": "HEX_UPPER",
+    "secretEncoding": "UTF8",
+    "signatureHeader": "X-Signature",
+    "timestampHeader": null,
+    "timestampToleranceSeconds": 0,
+    "canonicalString": "sorted leaf values of the callback fields hashed with HMAC-SHA256 (hashed field excluded).",
+    "verificationSteps": [
+      "Read the raw callback body and exclude the `hashed` field.",
+      "Collect leaf values, sort them, compute HMAC-SHA256 with the provider callback secret and encode HEX_UPPER.",
+      "Compare with X-Signature; correlate invoice_no and dedupe by transaction_id."
+    ]
+  },
+  "x-correlation": {
+    "referenceField": "reference",
+    "providerReferenceField": "provider_reference",
+    "dedupeKeyField": "event_id",
+    "attemptLookup": "our_reference",
+    "strategy": "Verify signature and correlation field, resolve the attempt/integration within the same execution plane, then deduplicate before side effects.",
+    "mustInquireWhenChannelRequires": true
+  },
+  "x-retry": {
+    "maxAttempts": 5,
+    "backoffSeconds": [
+      1,
+      2,
+      4,
+      8,
+      16
+    ],
+    "deliverySemantics": "at-least-once",
+    "duplicatePossible": true,
+    "ordering": "not guaranteed",
+    "targetAllowlist": "CORE_INBOUND_BASE_URL host plus explicit webhook allowed hosts; validated at creation and send time."
+  },
+  "x-acknowledgement": {
+    "status": 200,
+    "expected": "any 2xx response within the timeout",
+    "timeoutMs": 10000,
+    "retryOn": "network error, 429 or 5xx",
+    "body": "{\"status\":\"acknowledged\"}"
+  },
+  "x-envelope": {
+    "contentType": "application/json",
+    "eventField": "event",
+    "correlationFields": [
+      "our_reference",
+      "reference",
+      "provider_reference",
+      "transaction_id",
+      "network_reference"
+    ],
+    "headers": {
+      "content-type": "application/json",
+      "X-Signature": "<hmac_sha256-signature>",
+      "x-fake-rails-event": "<event-name>"
+    },
+    "example": {
+      "event": "payment.paid",
+      "reference": "REF-DEMO-001",
+      "our_reference": "REF-DEMO-001",
+      "provider_reference": "FK-EDFALI-DEMO-0001",
+      "transaction_id": "FK-EDFALI-DEMO-0001",
+      "network_reference": null,
+      "amount": "10.5000",
+      "currency": "LYD",
+      "status": "SUCCESS",
+      "env": "SANDBOX",
+      "environment": "SANDBOX"
+    }
+  }
+}

@@ -3,8 +3,8 @@ id: admin-ui.system
 title: Admin UI System
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: landing-performance-2026-12-14
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - packages/ui/src/**
   - packages/ui/src/tokens/**
@@ -50,7 +50,6 @@ code:
   - fake-rails-front/src/App.tsx
   - fake-rails-front/src/uiConfig.tsx
   - fake-rails-front/src/layouts/**
-  - fake-rails-front/src/tables/**
   - fake-rails-front/src/components/**
 design_sources:
   - design/06-ui/portal_ui_abstraction_and_modern_fintech_redesign_2.md
@@ -121,12 +120,13 @@ It does not own page business logic, route authority decisions, table data contr
 | Inputs | `PgTextField`, `PgTextarea`, `PgSearchInput`, `PgAutocomplete`, `PgApiAutocomplete`, `PgDateInput`, `PgDateRangeInput`, `PgCheckbox`, `PgChoice`, `PgSwitch`, `PgRadioGroup`, `PgFileUpload`, `PgOtpInput`, `PgCodeEditor`, `PgField`, `PgFieldsSection`. |
 | Overlays | `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
 | Data and display | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter`, `PgMetricStrip`, `PgMoneyText`, `PgMonoRef`, `PgDescriptionList`, `PgFormChecklist`, `PgSummaryExportCard`, `PgExpansionPanel`, JSON diff/viewer set, `EChart`. |
+| Provider identity | `PgProviderBadge`, `PgProviderSummaryCard`, `PgExecutionPlaneBanner`, backed by `packages/ui/src/lib/providerIdentity.ts` (provider source/environment/plane normalisation, EN/AR glossary, `providerClassOptions`, tones, display names). Unknown/unclassified values render explicitly; nothing is inferred from names/URLs/legacy env. |
 
 All primitives are keyboard reachable, RTL-ready (logical properties, directional icons), dark/light themed and token-driven. `PgDateInput`/`PgDateRangeInput` gain a mobile bottom sheet (`sheet="auto"`, 44 px day cells, scrim, body scroll lock, swipe-to-dismiss, Start/End retargeting) below the `PG_SHEET_MEDIA_QUERY` breakpoint; desktop rendering is unchanged.
 
 ### 2.4 Icons and charts
 
-`scripts/generate-ui-icons.ts` scans the package and all four portals for `mdi-*` names and writes one `actions/icons.generated.ts`. `PgIcon` renders inline SVG, supports directional mirroring in RTL and no MDI webfont is loaded. The current registry is **294 icons**. Charts share one ECharts wrapper (`EChart`) mounted from a Vapor DOM ref with `ResizeObserver` and `dispose`; the heavy chunk stays lazy.
+`scripts/generate-ui-icons.ts` scans the package and all four portals for `mdi-*` names and writes one `actions/icons.generated.ts`. `PgIcon` renders inline SVG, supports directional mirroring in RTL and no MDI webfont is loaded. The current registry is **302 icons**. Charts share one ECharts wrapper (`EChart`) mounted from a Vapor DOM ref with `ResizeObserver` and `dispose`; the heavy chunk stays lazy.
 
 ### 2.5 Shell
 
@@ -170,7 +170,11 @@ A conditional Vapor slot object (`v-slots={condition ? {…} : undefined}`) comp
 | UI-12..UI-19 | Stray `PageHeader` parentheses, VDOM Teleport in the package, undefined `.pg-*` classes, duplicated chart directories, raw controls in route pages, legacy `VAlert`, ad-hoc `pa-4`/`pa-6` and missing generated icons. |
 | UI-20 | Broken conditional Vapor slot objects. |
 
-Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 icons)**. `bun run ui:audit`, `bun run ui:test`, `bun run ui:typecheck` and `bun run ui:icons:check` are the frontend gates; the policy is repeated in the root `AGENTS.md`.
+Current result (2026-12-17 verification): **0 violations across 4 frontends + `@pg/ui` (467 sources, 302 icons)**; `bun run ui:icons:check` reports the 302-icon registry current. `bun run ui:audit`, `bun run ui:test`, `bun run ui:typecheck` and `bun run ui:icons:check` are the frontend gates; the policy is repeated in the root `AGENTS.md`.
+
+### 2.9 Provider identity and execution plane
+
+`pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`).
 
 ## 4. Contracts and invariants
 
@@ -282,7 +286,7 @@ cd fake-rails-front && bun run type-check && bun run build
 - 2026-12-10 — Documented `PgAuthorityMatrix` and `PgAuthorityDiff` in `packages/ui/CATALOG.md`, added anti-escalation lock guards on group selection/restore in `PgAuthorityMatrix`, added `packages/ui/test/authority.test.tsx`, and regenerated `icons.generated.ts` (301 icons, 0 audit violations).
 - 2026-12-08 — Runtime Sandbox visibility and session bootstrap: `sandboxEnabled` from `runtime-config.js` gates the Sandbox menu/routes (`isSandboxEnabled`, fail-closed), a direct `/sandbox/*` load on a deployment without the Sandbox core redirects to the dashboard, `validateLiveSession` probes `/auth/me` once per stored token before a protected route mounts, and the 401 interceptor expires the session once instead of per request.
 - 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
-- 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
+- 2026-12-02 — Historical snapshot. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.
 - 2026-11-27 — `@pg/ui` implementation, interaction audits, `dc` re-render and one-shot render fixes, drawer brand lockup, sidebar scroll/focus, row menus, checklists, KPI strip and dashboard cards.
 - 2026-12-09 — side inspectors: 1000 px approvals drawer, 860-900 px record drawers, 16 px/20 px header and 20 px body padding, 14 px section gap, one content card per row; the approvals drawer adds the decision brief, current-to-proposed table and collapsed technical payload.

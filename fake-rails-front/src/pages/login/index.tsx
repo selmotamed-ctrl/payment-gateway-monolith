@@ -1,35 +1,50 @@
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
-import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgTextField} from "@pg/ui";
-import {SurfaceCard} from "@pg/ui";
-import {StatusBadge} from "@pg/ui";
-import {PgThemeMenu as ThemeMenu} from "@pg/ui";
+import { useRoute, useRouter } from "vue-router";
+import {
+  PgAlert,
+  PgButton,
+  PgCard,
+  PgIcon,
+  PgStatusBadge,
+  PgTextField,
+  PgThemeLanguageControls,
+  useLocale,
+} from "@pg/ui";
 import { api, setToken, setUser, type TesterUser } from "@/utils/api";
+import { describeError } from "@/utils/errors";
 
 const LoginPage = dc(() => {
   const router = useRouter();
+  const route = useRoute();
+  const { t } = useLocale();
   const username = ref("tester_admin");
   const password = ref("");
   const error = ref("");
   const loading = ref(false);
 
   const submit = async () => {
-    loading.value = true;
+    if (loading.value) return;
     error.value = "";
+    if (!username.value.trim() || !password.value) {
+      error.value = t("Enter your tester username and password");
+      return;
+    }
+    loading.value = true;
     try {
       const result = await api<{ token: string; user: TesterUser }>("/portal-api/auth/login", {
         method: "POST",
-        body: { username: username.value, password: password.value },
+        body: { username: username.value.trim(), password: password.value },
+        skipAuthRedirect: true,
       });
       setToken(result.token);
       setUser(result.user);
-      const redirect = typeof router.currentRoute.value.query.redirect === "string"
-        ? router.currentRoute.value.query.redirect
+      const redirect = typeof route.query.redirect === "string" && route.query.redirect.startsWith("/")
+        ? route.query.redirect
         : "/dashboard";
       await router.push(redirect);
     } catch (caught) {
-      error.value = caught instanceof Error ? caught.message : "Login failed";
+      error.value = describeError(caught, t);
     } finally {
       loading.value = false;
     }
@@ -37,43 +52,68 @@ const LoginPage = dc(() => {
 
   return () => (
     <div class="pg-hosted">
-      <SurfaceCard
-        title="Fake Payment Rails"
-        style={{ width: "420px", maxWidth: "96vw" }}
-        v-slots={{
-          headerActions: () => (
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <StatusBadge status="SANDBOX" label="Single tester portal" toneOverride="info" showDot={false} />
-              <ThemeMenu />
+      <div class="pg-hosted__card fr-login-wrap">
+        <div class="d-flex align-center justify-space-between ga-2 mb-4">
+          <div class="d-flex align-center ga-2">
+            <div class="fr-brand-mark" aria-hidden="true">
+              <PgIcon icon="mdi-flask-outline" size={18} />
             </div>
-          ),
-        }}
-      >
-        {error.value ? <PgAlert tone="danger" class="mb-3">{error.value}</PgAlert> : null}
-        <div class="pg-field-wrapper mb-3">
-          <label>Username</label>
-          <PgTextField
-            density="compact"
-            variant="outlined"
-            hideDetails
-            modelValue={username.value}
-            onUpdate:modelValue={(value: string) => { username.value = value; }}
-          />
+            <div>
+              <div class="fr-brand-title">{t("Fake Payment Rails")}</div>
+              <div class="fr-brand-meta">{t("Tester console")}</div>
+            </div>
+          </div>
+          <PgThemeLanguageControls compact />
         </div>
-        <div class="pg-field-wrapper mb-3">
-          <label>Password</label>
-          <PgTextField
-            type="password"
-            density="compact"
-            variant="outlined"
-            hideDetails
-            modelValue={password.value}
-            onUpdate:modelValue={(value: string) => { password.value = value; }}
-            onKeydown={(event: KeyboardEvent) => { if (event.key === "Enter") void submit(); }}
-          />
-        </div>
-        <PgButton block variant="primary" loading={loading.value} onClick={submit}>Sign in</PgButton>
-      </SurfaceCard>
+        <PgCard
+          title={t("Sign in to the tester portal")}
+          subtitle={t("Emulated rails, accounts, webhooks, statements and diagnostics.")}
+        >
+          <div class="fr-page-section" style={{ gap: "14px" }}>
+            {error.value ? <PgAlert tone="danger">{error.value}</PgAlert> : null}
+            <div class="pg-field-wrapper">
+              <label>{t("Username")}</label>
+              <PgTextField aria-label={t("Username")}
+                density="compact"
+                variant="outlined"
+                hideDetails
+                autocomplete="username"
+                modelValue={username.value}
+                onUpdate:modelValue={(value: string) => {
+                  username.value = value;
+                }}
+              />
+            </div>
+            <div class="pg-field-wrapper">
+              <label>{t("Password")}</label>
+              <PgTextField aria-label={t("Password")}
+                type="password"
+                density="compact"
+                variant="outlined"
+                hideDetails
+                autocomplete="current-password"
+                modelValue={password.value}
+                onUpdate:modelValue={(value: string) => {
+                  password.value = value;
+                }}
+                onKeydown={(event: KeyboardEvent) => {
+                  if (event.key === "Enter") void submit();
+                }}
+              />
+            </div>
+            <PgButton block variant="primary" loading={loading.value} disabled={loading.value} onClick={submit}>
+              {t("Sign in")}
+            </PgButton>
+            <div class="d-flex align-center flex-wrap ga-2">
+              <PgStatusBadge status="EMULATOR" label={t("Emulated provider tester")} toneOverride="info" showDot={false} size="sm" />
+              <PgStatusBadge status="SANDBOX" label={t("No real money moves")} toneOverride="warning" showDot={false} size="sm" />
+            </div>
+            <p class="fr-muted" style={{ margin: 0, fontSize: "12px", lineHeight: 1.5 }}>
+              {t("Use the tester credentials configured for this Fake Rails service. The portal and control plane are never used by Live production providers.")}
+            </p>
+          </div>
+        </PgCard>
+      </div>
     </div>
   );
 });

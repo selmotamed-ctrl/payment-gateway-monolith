@@ -124,7 +124,17 @@ fn staff_principal() -> Principal {
     crate::routes::sandbox::support::session_principal(
         None,
         "COMPLIANCE",
-        &[],
+        &[
+            "compliance:read",
+            "gateway:read",
+            "gateway:write",
+            "security:read",
+            "security:write",
+            "sandbox:read",
+            "sandbox:write",
+            "sandbox:secrets",
+            "sandbox:global_reset",
+        ],
         PrincipalKind::Session,
     )
 }
@@ -132,6 +142,84 @@ fn staff_principal() -> Principal {
 // ---------------------------------------------------------------------------------------------
 // Route table
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn staff_control_authorities_separate_reads_writes_secrets_and_resets() {
+    use crate::routes::sandbox::support::assert_control_access_for;
+
+    let staff = |authorities: &[&str]| {
+        crate::routes::sandbox::support::session_principal(
+            None,
+            "COMPLIANCE",
+            authorities,
+            PrincipalKind::Session,
+        )
+    };
+    let low = staff(&["compliance:read"]);
+    assert_eq!(
+        assert_control_access_for(&low, "GET", "/internal/sandbox/admin/overview")
+            .expect_err("low privilege")
+            .code,
+        "AUTHORITY_REQUIRED"
+    );
+    assert_eq!(
+        assert_control_access_for(
+            &staff(&["sandbox:read"]),
+            "GET",
+            "/internal/sandbox/fake-rails/accounts"
+        )
+        .expect_err("secrets")
+        .code,
+        "AUTHORITY_REQUIRED"
+    );
+    assert!(assert_control_access_for(
+        &staff(&["sandbox:secrets"]),
+        "GET",
+        "/internal/sandbox/fake-rails/accounts"
+    )
+    .is_ok());
+    assert!(assert_control_access_for(
+        &staff(&["sandbox:read"]),
+        "GET",
+        "/internal/sandbox/admin/overview"
+    )
+    .is_ok());
+    assert!(assert_control_access_for(
+        &staff(&["sandbox:write"]),
+        "POST",
+        "/internal/sandbox/admin/fake-rails/scenarios/reset"
+    )
+    .is_ok());
+    assert_eq!(
+        assert_control_access_for(
+            &staff(&["sandbox:write"]),
+            "POST",
+            "/internal/sandbox/admin/reset"
+        )
+        .expect_err("global reset")
+        .code,
+        "AUTHORITY_REQUIRED"
+    );
+    assert_eq!(
+        assert_control_access_for(
+            &staff(&["sandbox:write"]),
+            "POST",
+            "/internal/sandbox/fake-rails/accounts/reset"
+        )
+        .expect_err("account reset")
+        .code,
+        "AUTHORITY_REQUIRED"
+    );
+    assert!(assert_control_access_for(
+        &staff(&["sandbox:global_reset"]),
+        "POST",
+        "/internal/sandbox/admin/reset"
+    )
+    .is_ok());
+    assert!(
+        assert_control_access_for(&staff(&["*"]), "POST", "/internal/sandbox/admin/reset").is_ok()
+    );
+}
 
 #[test]
 fn mounts_every_sandbox_get_route_once_with_sandbox_metadata() {

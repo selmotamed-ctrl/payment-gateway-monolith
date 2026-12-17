@@ -61,6 +61,17 @@ pub fn run(cli: &Cli, args: &VerifyArgs) -> crate::commands::Report {
     }
 
     let plan = pg_deploy_plan::plan(&loaded.config);
+    // Mandatory services (Live core, Sandbox core, Fake Rails), core-plane placement and
+    // production plane/TLS policy must hold before a green verification report is issued.
+    let policy_problems =
+        pg_deploy_plan::verify::verification_policy_problems(&loaded.config, &plan);
+    if !policy_problems.is_empty() {
+        return crate::commands::Report {
+            exit: EXIT_PRECONDITION,
+            stdout: Vec::new(),
+            stderr: policy_problems,
+        };
+    }
     let checks: Vec<VerificationCheck> = verification_checks(&plan)
         .into_iter()
         .filter(|check| args.host.as_deref().is_none_or(|h| h == check.host))
@@ -484,6 +495,17 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                     url = shell_quote(url),
                 ));
             }
+            // Production requires the mTLS handshake itself: a bare listener check must never
+            // turn a missing client certificate into a passing verification.
+            let fallback = if config.is_production() {
+                format!(
+                    "echo 'mTLS client certificate missing for port {port}; listener-only fallback is refused in production' >&2\n  exit 3"
+                )
+            } else {
+                format!(
+                    "ss -ltn | grep -qE ':{port}([[:space:]]|$)' && echo 'mtls-listener-active'"
+                )
+            };
             format!(
                 "set -e\n\
                  systemctl is-active --quiet {unit}\n\
@@ -491,20 +513,44 @@ pub fn build_check_script(config: &PgctlConfig, plan: &Plan, check: &Verificatio
                  if [ ! -f \"$CA\" ] && [ -f /etc/pg/pki/internal-ca.crt ]; then CA=/etc/pg/pki/internal-ca.crt; fi\n\
                  {probe}\
                  else\n  \
-                   ss -ltn | grep -qE ':{port}([[:space:]]|$)' && echo 'mtls-listener-active'\n\
+                   {fallback}\n\
                  fi",
                 unit = shell_quote(&systemd_unit),
                 ca = shell_quote(&ca),
                 probe = probe,
-                port = port,
+                fallback = fallback,
             )
         }
         CheckKind::HttpHealth => {
             let url = check.url.as_deref().unwrap_or("http://127.0.0.1/health");
+            // A Fake Rails health check also proves the control plane is authenticated: the
+            // mandatory control token delivered to the service must be accepted on `/control/`.
+            // (An unauthenticated request is expected to return 401 when the token is set.)
+            let control_probe = if check.service.starts_with("pg-fake-rails-back") {
+                let token_file = format!(
+                    "/etc/pg/credentials/{}/fake_rails_control_token",
+                    check.service
+                );
+                let control_url = format!(
+                    "{}/control/accounts?limit=1",
+                    url.trim_end_matches("/health").trim_end_matches('/')
+                );
+                format!(
+                    "if [ -f {token_file} ]; then\n\
+                       TOKEN=$(cat {token_file})\n\
+                       curl -fsS --max-time 10 -H \"x-fake-rails-control-token: $TOKEN\" {control_url} >/dev/null\n\
+                     fi\n",
+                    token_file = shell_quote(&token_file),
+                    control_url = shell_quote(&control_url),
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsS --max-time 10 {url}",
+                "set -e\nsystemctl is-active --quiet {unit}\ncurl -fsS --max-time 10 {url}\n{control_probe}",
                 unit = shell_quote(&systemd_unit),
                 url = shell_quote(url),
+                control_probe = control_probe,
             )
         }
         CheckKind::HttpsHealth => {
@@ -728,7 +774,36 @@ mod tests {
         for check in &checks {
             let script = build_check_script(&cfg, &plan, check);
             assert!(script.contains("set -e"));
+            if check.service.starts_with("pg-fake-rails-back") {
+                assert!(
+                    script.contains("x-fake-rails-control-token")
+                        && script.contains("/control/accounts?limit=1")
+                        && script.contains("/etc/pg/credentials/")
+                        && script.contains("/fake_rails_control_token"),
+                    "Fake Rails verification must prove authenticated control access: {script}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn production_mtls_verification_refuses_the_listener_only_fallback() {
+        let cfg = single_host_config();
+        let plan = pg_deploy_plan::plan(&cfg);
+        let core_check = verification_checks(&plan)
+            .into_iter()
+            .find(|check| check.name == "pg-core-back.health")
+            .expect("core check");
+        let dev_script = build_check_script(&cfg, &plan, &core_check);
+        assert!(dev_script.contains("mtls-listener-active"));
+        assert!(!dev_script.contains("listener-only fallback is refused in production"));
+
+        let mut production = cfg;
+        production.deployment.environment = Environment::Production;
+        let production_script = build_check_script(&production, &plan, &core_check);
+        assert!(production_script.contains("listener-only fallback is refused in production"));
+        assert!(!production_script.contains("mtls-listener-active"));
+        assert!(production_script.contains("exit 3"));
     }
 
     #[test]

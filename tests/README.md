@@ -174,7 +174,7 @@ bun run ui:audit && bun run ui:icons:check && bun run ui:typecheck && bun run ui
 (cd admin-front && bun run build)
 (cd merchant-front && bun run build)
 (cd checkout-front && bun run build)
-(cd fake-rails-front && bun run build)
+(cd fake-rails-front && bun run test:unit && bun run build)
 (cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build)
 (cd uat-studio && bun test && bun run build)
 ```

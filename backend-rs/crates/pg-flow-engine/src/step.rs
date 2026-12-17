@@ -267,9 +267,15 @@ pub struct StepExecutorOptions {
     /// the pinned address is never used for a second DNS answer.
     pub egress_policy: Option<pg_egress::EgressPolicy>,
     pub resolver: Option<Arc<dyn pg_egress::Resolver + Send + Sync>>,
-    /// Sandbox execution plane: every outbound HTTP step must target a scoped Fake Rails host
-    /// (`fake_rails_hosts` ∩ the gateway version allowlist). Live bank URLs are refused.
+    /// Sandbox execution plane: provider policy is enforced for every outbound HTTP step.
+    /// Emulated providers must target a scoped Fake Rails host; official provider sandbox
+    /// integrations may target their explicitly allowlisted HTTPS host (never Fake Rails).
     pub sandbox_plane_pinned: bool,
+    /// Provider source (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) of the attempt integration.
+    /// `None` keeps the legacy sandbox pin treating every target as emulated for old callers.
+    pub provider_source: Option<String>,
+    /// Provider environment (`EMULATOR`, `SANDBOX` or `PRODUCTION`) of the attempt integration.
+    pub provider_environment: Option<String>,
 }
 
 impl Default for StepExecutorOptions {
@@ -287,6 +293,8 @@ impl Default for StepExecutorOptions {
             egress_policy: None,
             resolver: None,
             sandbox_plane_pinned: false,
+            provider_source: None,
+            provider_environment: None,
         }
     }
 }
@@ -957,11 +965,65 @@ impl StepExecutor {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
         let fake_rails = self.is_fake_rails_host(&host);
-        if self.options.sandbox_plane_pinned && !fake_rails {
+        let provider_source = self
+            .options
+            .provider_source
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_uppercase);
+        let provider_environment = self
+            .options
+            .provider_environment
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_uppercase);
+        if self.options.sandbox_plane_pinned {
+            match provider_source.as_deref() {
+                Some("OFFICIAL_PROVIDER") => {
+                    if provider_environment.as_deref() != Some("SANDBOX") {
+                        return Err(EngineError::new(
+                            400,
+                            codes::PROVIDER_ENVIRONMENT_MISMATCH,
+                            "Official provider integrations in the Sandbox execution plane must use the provider SANDBOX environment",
+                        ));
+                    }
+                    if fake_rails {
+                        return Err(EngineError::new(
+                            400,
+                            codes::PROVIDER_POLICY_VIOLATION,
+                            "An official provider sandbox integration cannot target an emulated Fake Rails endpoint",
+                        ));
+                    }
+                    // Official sandbox endpoints use the normal HTTPS/host allowlist and egress
+                    // policy below; no Fake Rails relaxation or injected emulator headers.
+                }
+                Some("EMULATED_FAKE_RAILS") | None => {
+                    if !fake_rails {
+                        return Err(EngineError::new(
+                            400,
+                            codes::SANDBOX_TARGET_NOT_FAKE_RAILS,
+                            "Sandbox execution plane may only call scoped Fake Rails hosts for emulated providers",
+                        ));
+                    }
+                }
+                Some(other) => {
+                    return Err(EngineError::new(
+                        400,
+                        codes::PROVIDER_SOURCE_FORBIDDEN,
+                        format!("Unknown provider source '{other}' on the Sandbox execution plane"),
+                    ));
+                }
+            }
+        } else if provider_source.as_deref() == Some("OFFICIAL_PROVIDER")
+            && provider_environment.as_deref() == Some("SANDBOX")
+            && fake_rails
+        {
             return Err(EngineError::new(
                 400,
-                codes::SANDBOX_TARGET_NOT_FAKE_RAILS,
-                "Sandbox execution plane may only call scoped Fake Rails hosts",
+                codes::PROVIDER_POLICY_VIOLATION,
+                "An official provider sandbox integration cannot target an emulated Fake Rails endpoint",
             ));
         }
         if fake_rails {

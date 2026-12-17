@@ -3,8 +3,8 @@ id: edge.merchant
 title: Merchant Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-03
-verified_against: system-finalization-f1-f5
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/merchant-edge/src/**
   - backend-rs/crates/pg-edge/src/**
@@ -20,6 +20,7 @@ tests:
   - backend-rs/bins/merchant-edge/src/schemas.rs
   - backend-rs/bins/merchant-edge/src/validate.rs
 gaps:
+  - Sandbox mirror forwarding shares the normal merchant schemas/mappers; a mirrored route whose normal contract rejects a field returns the same validation error as Live instead of silently disappearing. Provider-identity badges/filters are portal-side presentation over core fields; no merchant-edge-specific policy logic was added.
   - The edge checks the session token shape and `aud` from unsigned claims; core verifies the signature, expiry, user/merchant status, authorities, session revocation and MFA.
   - The external API validates the `pg_live_`/`pg_test_` token shape (v1 or v2) and applies per-token/IP limits; the token hash, revocation, expiry, scopes and IP allowlist are enforced by core.
   - The POS SSE stream has no `Last-Event-ID` replay; a reconnect starts from the current state.
@@ -152,9 +153,9 @@ Core stamps the application/merchant scope on every external route; the edge nev
 `/api/v1/merchant/sandbox/{*rest}` is the last registered route and forwards only to `SANDBOX_CORE_BACK_URLS`:
 
 - control calls (`/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*`, `/webhooks/test-ping`) map to `/internal/sandbox/merchant|admin/...`;
-- Studio resource lists/creates (`wallets`, `applications`, `links`, `payments`, `tokens`, `accounts`) use the sandbox core's `/internal/merchant/*` (same router, separate database);
-- `/mirror/*` raw-forwards to `/internal/merchant/*` for Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB) and the POS SSE stream;
+- Studio resource lists/creates (`wallets`, `applications`, `links`, `payments`, `tokens`, `accounts`, plus the server-side `fake-rails/accounts/summary`) use the sandbox core's `/internal/merchant/*` or the Sandbox control API (same router, separate database);
 - `pg_test_*` external tokens select the Sandbox pool; the client keeps one pool per URL set, so failover never crosses planes;
+- `/mirror/*` is resolved through the normal merchant route table (`match_route`, params/query/body validation, mappers and authorities) and delivered with an explicit `Plane::Sandbox` (`forward::deliver_on_plane`); the earlier raw `/internal/merchant/*` passthrough is removed. It covers Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB) and POS SSE;
 - an unconfigured Sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`.
 
 ### 3.6 POS stream

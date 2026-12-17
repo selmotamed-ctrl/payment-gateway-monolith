@@ -101,9 +101,11 @@ export interface CreateDraft {
     ownerMerchantId: string;
     externalMerchantId: string;
     settlementTarget: string;
+    providerSource?: string;
+    providerEnvironment?: string;
 }
 
-export type CreateError = "GATEWAY_REQUIRED" | "OWNER_MERCHANT_REQUIRED" | "EXTERNAL_ID_LENGTH";
+export type CreateError = "GATEWAY_REQUIRED" | "OWNER_MERCHANT_REQUIRED" | "EXTERNAL_ID_LENGTH" | "PROVIDER_CLASS_ILLEGAL_PAIR";
 
 export const validateCreateDraft = (draft: CreateDraft): CreateError[] => {
     const errors: CreateError[] = [];
@@ -111,6 +113,14 @@ export const validateCreateDraft = (draft: CreateDraft): CreateError[] => {
     if (draft.ownerType === "MERCHANT" && !draft.ownerMerchantId.trim()) errors.push("OWNER_MERCHANT_REQUIRED");
     const external = draft.externalMerchantId.trim();
     if (external && (external.length < 2 || external.length > 120)) errors.push("EXTERNAL_ID_LENGTH");
+    const source = String(draft.providerSource ?? "").trim().toUpperCase();
+    const environment = String(draft.providerEnvironment ?? "").trim().toUpperCase();
+    if (source || environment) {
+        const legal =
+            (source === "EMULATED_FAKE_RAILS" && environment === "EMULATOR") ||
+            (source === "OFFICIAL_PROVIDER" && (environment === "SANDBOX" || environment === "PRODUCTION"));
+        if (!legal) errors.push("PROVIDER_CLASS_ILLEGAL_PAIR");
+    }
     return errors;
 };
 
@@ -122,6 +132,8 @@ export const toCreatePayload = (draft: CreateDraft, entries: readonly EntryDraft
     ...(draft.ownerType === "MERCHANT" && draft.ownerMerchantId.trim() ? { ownerMerchantId: draft.ownerMerchantId.trim() } : {}),
     ...(draft.externalMerchantId.trim() ? { externalMerchantId: draft.externalMerchantId.trim() } : {}),
     settlementTarget: draft.settlementTarget,
+    ...(draft.providerSource?.trim() ? { providerSource: draft.providerSource.trim().toUpperCase() } : {}),
+    ...(draft.providerEnvironment?.trim() ? { providerEnvironment: draft.providerEnvironment.trim().toUpperCase() } : {}),
     entries: toEntriesPayload(entries),
 });
 
@@ -170,6 +182,8 @@ export const emptyCreateDraft = (): CreateDraft => ({
     ownerMerchantId: "",
     externalMerchantId: "",
     settlementTarget: "PLATFORM_CLEARING",
+    providerSource: "",
+    providerEnvironment: "",
 });
 
 /** A merchant-owned set settles to the merchant by default, a platform one to platform clearing. */

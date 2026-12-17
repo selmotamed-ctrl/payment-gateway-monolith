@@ -1,8 +1,6 @@
 # Single-host test-server deployment (102.203.203.96)
 
-Status: updated and verified on 2026-12-09 (`v0.1.0-831dcebc`, schema 48,
-73 migrations); the `--fast` development redeploy path was added on 2026-12-10. This is a
-**test** environment and is not production-safe.
+Status: deployment runbook last verified on 2026-12-09 (`v0.1.0-831dcebc`, then schema 48 / 73 migrations); documentation updated 2026-12-17 for the provider redesign (current tree: schema 51 / 80 migrations, mandatory Fake Rails + Sandbox, explicit provider classification and testing-server attestation). This is a **test** environment and is not production-safe.
 
 The stack is deployed by `pgctl up` from one `.env` document; the old PM2/`pg-local-stack`
 layout is retired. The current host runs every tier, including the parallel Sandbox plane.
@@ -16,14 +14,14 @@ layout is retired. The current host runs every tier, including the parallel Sand
 | Core (Live) | `pg-core-back` (`core-rs`, mTLS) | `102.203.203.96:4000` |
 | Core (Sandbox) | `pg-core-sandbox` (`core-rs`, mTLS, `EXECUTION_PLANE=SANDBOX`) | `102.203.203.96:4005` |
 | Edges | `pg-admin-back`, `pg-merchant-back`, `pg-checkout-back` | `:4101`, `:4102`, `:4103` |
-| Fake Rails | `pg-fake-rails-back` + tester portal | `127.0.0.1:4104`, public `http://102.203.203.96:8444` |
+| Fake Rails | `pg-fake-rails-back` + tester portal (mandatory; provider auth/credentials, plane namespace) | `127.0.0.1:4104`, public `http://102.203.203.96:8444` (test-only HTTP; production requires HTTPS/TLS) |
 | Backup | `pg-backup-daemon` (pg-native, mTLS) | `:4090` |
 | Object vault | `pg-object-storage-daemon` (pgos1, mTLS, shared by Live/Sandbox) | `:4095` |
 | Portals | static SPA builds served by nginx | `https://admin-pg-dev.duckdns.org`, `https://merchant-pg-dev.duckdns.org`, `https://checkout-pg-dev.duckdns.org` |
 | UAT Studio | Bun server + SQLite + mail sink | `127.0.0.1:5299`, public `https://uat-pg-dev.duckdns.org` |
 | Mail sink | `scripts/local-mail-sink.py` | `127.0.0.1:1025` SMTP, `127.0.0.1:1080` inbox / UAT `/mail/` |
 
-The Live and Sandbox cores share the Fake Rails emulator and the encrypted object vault. The
+The Live and Sandbox cores share the Fake Rails emulator (plane-namespaced rows in one SQLite store) and the encrypted object vault. The
 vault's destructive orphan sweep is disabled on both cores (`OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false`)
 because the two control planes have separate `storage_objects` tables.
 
@@ -44,7 +42,7 @@ with the per-portal `current` symlink switched by nginx.
 | Merchant | `https://merchant-pg-dev.duckdns.org` | Let's Encrypt (SAN) |
 | Checkout | `https://checkout-pg-dev.duckdns.org` | Let's Encrypt (SAN) |
 | UAT Studio | `https://uat-pg-dev.duckdns.org` | Let's Encrypt (basic auth) |
-| Fake Rails tester | `http://102.203.203.96:8444` | HTTP (test only) |
+| Fake Rails tester | `http://102.203.203.96:8444` | HTTP (test-only; production requires HTTPS/TLS + narrow allowlist + explicit secrets) |
 
 The merchant certificate covers `merchant-pg-dev`, `checkout-pg-dev`, `admin-pg-dev` and
 `uat-pg-dev`; the admin/checkout/uat certificates also exist individually. Renewal is the
@@ -82,8 +80,8 @@ PGCTL_SKIP_BOOTSTRAP=1 ./deploy/deploy.sh deploy/deploy.testserver.env \
 ```
 
 The deploy provisions PostgreSQL/Redis/object storage/backups, applies Live and Sandbox
-migrations, seeds base data, creates dev users, syncs Fake Rails, deploys the portals/UAT and runs
-`pg-certbot-renew.timer` and the mail sink. A fresh run refuses a host with existing data unless
+migrations, seeds base data, creates dev users, deploys the portals/UAT and runs
+`pg-certbot-renew.timer` and the mail sink. **Provider seeding note:** since 2026-12-17 `core-rs seed base` no longer seeds provider blueprints and `seed sandbox-providers` (alias `seed fake-rails`) only runs against the SANDBOX database. The orchestrator runs it in the Sandbox database stage and both local launchers do the same; emulated providers are never seeded into Live. A fresh run refuses a host with existing data unless
 `--force-fresh` is passed; the wipe takes a pre-clean dump under `/var/lib/pg-backup/pre-wipe-backups`.
 
 ## Redeploy after a code change
@@ -131,14 +129,12 @@ Rules and expectations:
 ## Sandbox plane
 
 - `payment_gateway_sandbox` is owned by `gw_core_user` and stamped
-  `system_execution_plane.plane = SANDBOX`; it has the full 73-migration schema and the same
-  reference catalog as Live.
-- `pg-core-sandbox` runs on `:4005` with the same KMS/object-vault/Fake Rails credentials.
+  `system_execution_plane.plane = SANDBOX`; it carries the current migration history (80 migrations/schema 51 on the current tree; the live host was last deployed at schema 48/73) and the same reference catalog as Live, plus Sandbox provider classifications when `seed sandbox-providers` has run.
+- `pg-core-sandbox` runs on `:4005` with the KMS/object-vault and scoped Fake Rails control/seeder credentials; the Live core receives no Fake Rails environment/credentials. Fake Rails and the Sandbox core are mandatory services in the deploy plan (`MANDATORY_SERVICE_MISSING` refusal otherwise); `testing_server`/`allow_official_sandbox_on_live` and the Ed25519 attestation are non-production controls (production refuses them).
 - The admin, merchant and checkout edges receive
   `SANDBOX_CORE_BACK_URLS=https://102.203.203.96:4005`; the checkout edge routes `sbx_` links to
   the Sandbox core.
-- Portals read `sandboxEnabled` from `/runtime-config.js`; a deployment without a Sandbox core
-  hides the Sandbox UI and refuses direct routes instead of issuing doomed `503` calls.
+- Portals read `sandboxEnabled` from `/runtime-config.js`; because the Sandbox plane is mandatory the deploy renders it enabled for the current tree (the portal guard remains fail-closed defensively).
 - Demo data: the dev merchant has `Sandbox Primary LYD Wallet` (3,000.00 LYD), one application,
   three `sbx_` links and 20 seeded payments. `POST /api/v1/merchant/sandbox/seed-demo` and
   `/seed-history` recreate/refresh it.
@@ -161,7 +157,7 @@ The UAT Studio is deployed with basic auth (`UAT_STUDIO_BASIC_AUTH_USER`,
 
 The run probe is 15/15 for each track: all four edge APIs, both cores, both daemons, PostgreSQL,
 Redis, the mail inbox and all four portals. The UAT catalog currently has 17 acts, 70 steps and
-485 checks. The running UAT bundle is `/opt/pg-uat/releases/v0.1.0-508e5b9e` (redeployed
+489 checks. The running UAT bundle is `/opt/pg-uat/releases/v0.1.0-508e5b9e` (redeployed
 2026-12-08 from the deployed-environment rewrite with Run Settings interpolation; the SQLite
 database and runs are preserved across UAT releases). `deploy/deploy.testserver.env` sets
 `UAT_STUDIO_TRACKS=ayoub,salem,moatasem`, so a future deploy recreates the per-tester runs
@@ -232,3 +228,5 @@ the status to `ACTIVE` in the access form, then approve the resulting request as
   Restart `pg-admin-back` to clear the in-memory bucket, or wait for the window.
 - The Sandbox “sync from Live” UI is a reference-data synchronization path; the deploy keeps the
   sandbox catalog fresh, but operator-customised Live reference data is not automatically copied.
+
+- 2026-12-17 — runbook updated for mandatory Fake Rails/Sandbox, provider classification/testing-server policy, schema 51/80 migrations and the wired Sandbox provider seed stage (`pgctl up` and local launchers run `seed sandbox-providers` on the Sandbox database).

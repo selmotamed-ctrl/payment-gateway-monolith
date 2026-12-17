@@ -8,7 +8,9 @@ import {
     ALL_STEPS,
     DATA_LAB_ACTIONS,
     EVOLUTION_COVERAGE,
+    KNOWN_BUGS,
     PORTAL_ROUTE_COVERAGE,
+    STEP_BY_ID,
     STORY_ACTS,
     getCatalogSummary,
 } from "../../uat-studio/catalog/index";
@@ -53,23 +55,23 @@ const jsonFilesIn = (dir: string): string[] =>
         .sort();
 
 describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
-    test("Guide counts are 15 books / 147 articles / 166 terms / 27 cards / 36 situations / 73 answers / 33 screens / 140 edge cases", () => {
+    test("Guide counts are 15 books / 148 articles / 173 terms / 27 cards / 36 situations / 75 answers / 33 screens / 140 edge cases", () => {
         expect(guideMeta.counts).toMatchObject({
             books: 15,
-            articles: 147,
-            glossaryTerms: 166,
+            articles: 148,
+            glossaryTerms: 173,
             safeguardCards: 27,
             safeguardChecklistItems: 123,
             situations: 36,
             readingPaths: 8,
-            quickAnswers: 73,
+            quickAnswers: 75,
             dataBlocks: 3,
             contextMapScreens: 33,
             errorCodes: 19,
             edgeCases: 140,
         });
-        expect(guideArticles).toHaveLength(147);
-        expect(new Set(guideArticles.map((article) => article.id)).size).toBe(147);
+        expect(guideArticles).toHaveLength(148);
+        expect(new Set(guideArticles.map((article) => article.id)).size).toBe(148);
 
         // Book 14 is the Evolution book with ten articles.
         const evolutionArticles = guideArticles.filter((article) => article.book === 14);
@@ -80,9 +82,9 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(evolutionArticles.map((article) => article.title).join("\n")).toMatch(/Configuration|Feature flags|Workers/i);
     });
 
-    test("the Arabic overlay set is complete (147/147), localized, and the reader loads it", () => {
-        expect(guideMeta.translations.ar.articles).toBe(147);
-        expect(guideArabic).toHaveLength(147);
+    test("the Arabic overlay set is complete (148/148), localized, and the reader loads it", () => {
+        expect(guideMeta.translations.ar.articles).toBe(148);
+        expect(guideArabic).toHaveLength(148);
         expect(new Set(guideArabic.map((article) => article.id))).toEqual(
             new Set(guideArticles.map((article) => article.id)),
         );
@@ -162,12 +164,26 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(guideText).toContain("checkout-back");
         expect(guideText).toContain("Do not rename them");
 
+        // Fake Rails + Sandbox redesign content truth.
+        expect(guideText).toContain("EMULATED_FAKE_RAILS");
+        expect(guideText).toContain("OFFICIAL_PROVIDER");
+        expect(guideText).toContain("TESTING_SERVER_ATTESTATION");
+        expect(guideText).toContain("seed sandbox-providers");
+        expect(guideText).toContain("never truncates");
+        expect(guideText).not.toContain("Fake Rails must **never run in a production deployment**");
+        expect(guideText).not.toContain("A production deployment refuses to enable it");
+        expect(guideText).not.toContain("truncates those tables");
+
         const academyLessons = readJson<Array<{ id: string; body: string }>>(
             "admin-front/src/content/academy/generated/lessons.en.json",
         );
         const academyText = academyLessons.map((lesson) => lesson.body).join("\n");
         expect(academyText).toContain("core-rs");
         expect(academyText).toContain("there is no PM2");
+        expect(academyText).toContain("EMULATED_FAKE_RAILS");
+        expect(academyText).toContain("seed sandbox-providers");
+        expect(academyText).not.toContain("never runs in production");
+        expect(academyText).not.toContain("Fake Rails must never run in production");
     });
 
     test("the mTLS CN table matches the certificate identities the generated content warns about", () => {
@@ -182,11 +198,11 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(table).toContain("Some(&[])");
     });
 
-    test("UAT Studio is the 17-act / 70-step / 485-check / 138-route / 27-action / 9-Evolution catalogue", () => {
+    test("UAT Studio is the 17-act / 70-step / 489-check / 138-route / 27-action / 9-Evolution catalogue", () => {
         const summary = getCatalogSummary();
         expect(summary.totalActs).toBe(17);
         expect(summary.totalSteps).toBe(70);
-        expect(summary.totalChecks).toBe(485);
+        expect(summary.totalChecks).toBe(489);
         expect(summary.totalRoutes).toBe(138);
         expect(summary.totalDataActions).toBe(27);
         expect(summary.totalEvolutionFeatures).toBe(9);
@@ -196,6 +212,22 @@ describe("Finalized Guide, Academy and UAT catalogue contracts", () => {
         expect(PORTAL_ROUTE_COVERAGE).toHaveLength(138);
         expect(DATA_LAB_ACTIONS).toHaveLength(27);
         expect(EVOLUTION_COVERAGE).toHaveLength(9);
+
+        // Fake Rails + Sandbox redesign truth: no retired paths, fixed-bug claims, or stale mirror count.
+        const uatText = JSON.stringify(STORY_ACTS);
+        expect(uatText).not.toContain("/portal/auth/");
+        expect(uatText).not.toContain("/portal/chaos");
+        expect(uatText).not.toContain("BUG-09");
+        expect(uatText).not.toContain("34-route");
+        expect(uatText).toContain("EMULATED_FAKE_RAILS");
+        expect(uatText).toContain("OFFICIAL_PROVIDER");
+        expect(uatText).toContain("TESTING_SERVER_ATTESTATION");
+        expect(uatText).toContain("provider-contracts");
+        expect(KNOWN_BUGS.map((bug) => bug.id)).not.toContain("BUG-09");
+        const fakeRailsStep = STEP_BY_ID.get("act04-s03");
+        expect(fakeRailsStep?.apis).toContain("POST /portal-api/auth/login (Fake Rails)");
+        expect(fakeRailsStep?.knownBugIds ?? []).toEqual([]);
+        expect(JSON.stringify(fakeRailsStep)).not.toContain("BUG-09");
 
         const act17 = STORY_ACTS.find((act) => act.id === "act-17");
         expect(act17).toBeDefined();

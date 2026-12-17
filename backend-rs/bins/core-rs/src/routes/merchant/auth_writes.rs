@@ -2982,6 +2982,10 @@ const ADMIN_UI_PROJECTION: &[(&str, &[&str])] = &[
     ("system:storage:read", &["system.storage"]),
     ("system:storage:admin", &["system.storage"]),
     ("system:storage:legal-hold", &["system.storage"]),
+    ("sandbox:read", &["sandbox.read"]),
+    ("sandbox:write", &["sandbox.write"]),
+    ("sandbox:secrets", &["sandbox.secrets"]),
+    ("sandbox:global_reset", &["sandbox.global_reset"]),
 ];
 
 /// `buildUiAuthoritiesMap` for the admin portal.

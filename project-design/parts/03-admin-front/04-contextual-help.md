@@ -3,8 +3,8 @@ id: admin-ui.help
 title: Contextual Help
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - admin-front/src/components/guide/ContextHelpButton.tsx
   - admin-front/src/components/guide/ContextHelpDrawer.tsx
@@ -118,6 +118,7 @@ The content has 27 cards; **26 are wired** to action points across approvals, ad
 
 ## 6. Change history
 
+- 2026-12-17 — Context-map Gateways/Sandbox summaries and Guide articles updated for provider identity/mandatory Fake Rails/Sandbox; 33 screens unchanged, components unchanged.
 - 2026-12-02 — Current: 33 screens (Transactions and the Operations/Evolution screens included), 26 wired safeguard cards of 27, full-height drawer, control-keyboard shortcuts.
 - 2026-11-27 — Screen resolver and Transactions screen; drawer rebuilt on `@pg/ui`.
 - 2026-11-04 — Initial canonical contextual-help part.

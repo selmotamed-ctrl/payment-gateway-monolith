@@ -6,7 +6,7 @@ Generated from: `edge.shared`, `edge.admin`.
 
 ## Shared Core Upstream Client
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -70,8 +70,8 @@ A plane is selected by the caller, not by a redirect:
 
 | Edge | Live marker | Sandbox marker |
 | :--- | :--- | :--- |
-| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*`), explicit `Plane::Sandbox` |
-| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*`, `pg_test_*` external tokens |
+| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*` resolved through the normal route table), explicit `Plane::Sandbox` |
+| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*` (mirror routes resolved through the normal merchant route table), `pg_test_*` external tokens |
 | `checkout-edge` | `pl_*` link keys and `LIVE` inbound | `sbx_*` link keys and `SANDBOX` inbound |
 
 Every Sandbox call adds:
@@ -195,6 +195,10 @@ There is no polling fallback at the edge when an established stream breaks.
 ### 3.9 Coexistence/shadow mode (retained, dormant)
 
 `pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
+
+## 3.x Mirror forwarding (2026-12-17)
+
+Both admin-edge and merchant-edge Live Mirror requests are resolved through their normal route tables (path match, params/query/body schemas, mappers, authorities) and then delivered to the Sandbox core with an explicit `Plane::Sandbox`. The earlier raw `/internal/{admin,merchant}/*` passthrough is removed; a mirrored path that does not match a normal route returns 404 and no method bypasses edge validation. Provider classification returned by core (gateway/credential/route/attempt DTOs) is passed through unchanged.
 
 ## 4. Contracts and invariants
 
@@ -322,7 +326,7 @@ Coverage:
 
 ## Admin Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-08
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -406,7 +410,7 @@ Raw downloads (KYB content, brand asset content, statements, report outputs) rel
 - `/mirror/reconciliation/runs/summary[/export]` → the core `/internal/admin/reconciliation/summary[/export]` routes (the old path was parsed as a run id);
 - every other `/mirror/*` raw-forwards to `/internal/admin/*` for the Live-parity pages.
 
-Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body, and `/mirror/*` never forwards it. The report-engine mirror body uses the 24 MB JSON budget.
+Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body. **`/mirror/*` (2026-12-17):** mirror requests are resolved through the normal admin route table (`match_route` path+method, params/query/body schemas, route mapper, authority hints), then delivered with an explicit `Plane::Sandbox` (`sandbox_mirror_forward`/`forward_on_plane`); reconciliation `summary[/export]` aliases map to `/reconciliation/summary[/export]`. The previous raw body passthrough to `/internal/admin/*` is removed. The report-engine mirror body uses the same 24 MB JSON budget.
 
 ### 3.5 Route map
 
@@ -511,7 +515,8 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 - mTLS pool, channel confinement, retries, trace/identity headers, LSN propagation and rate-limit-header relay.
 - Advisory session shape/authority guards, cookie mode with CSRF, search/academy/backup/upload limiters.
 - Multipart parsing with magic-byte validation, hashed raw upload and raw download disposition/CSP.
-- Sandbox Studio proxy and Live-parity mirror.
+- Sandbox Studio proxy and Live-parity mirror resolved through regular route/schema/mapper validation (no raw passthrough).
+- Provider-identity fields on gateway/credential/route/attempt/sandbox responses and provider filters pass through the strict contract translators.
 - Report-engine 24 MB paths, object-storage console, Evolution config/workers/flags/policies and sandbox sync forwards.
 - Optional loopback Prometheus metrics and structured access logs.
 

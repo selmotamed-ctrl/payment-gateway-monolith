@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgAutocomplete, PgTextField, PgTextarea} from "@pg/ui";
+import {PgAlert, PgButton, PgAutocomplete, PgProviderBadge, PgTextField, PgTextarea} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SummaryExportCard} from "@pg/ui";
@@ -153,6 +153,11 @@ const SandboxApplicationsPage = dc(() => {
             </StateView>
             <FormModal modelValue={createOpen.value} onUpdate:modelValue={(v: any) => (createOpen.value = v)} title={t("Create sandbox application")} size="md" loading={creating.value} errorMessage={formError.value} submitLabel={t("Create")} onSubmit={() => void create()}>
                 <SectionFields title={t("Application details")}>
+                    <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                        <PgProviderBadge providerSource="EMULATED_FAKE_RAILS" providerEnvironment="EMULATOR" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
+                        <PgProviderBadge providerSource="OFFICIAL_PROVIDER" providerEnvironment="SANDBOX" executionPlane="SANDBOX" showEnvironment={true} showPlane={true} size="sm" />
+                        <span class="text-caption text-medium-emphasis">{t("Applications can route to emulated or official sandbox providers available in this plane.")}</span>
+                    </div>
                     <FormField label={t("Application name")} required><PgTextField modelValue={form.value.name} onUpdate:modelValue={(v: string) => (form.value.name = v)} hideDetails /></FormField>
                     <FormField label={t("Description")}><PgTextarea modelValue={form.value.description} onUpdate:modelValue={(v: string) => (form.value.description = v)} rows={3} hideDetails /></FormField>
                     <FormField label={t("Expected monthly volume")}><PgTextField type="number" modelValue={form.value.expectedMonthlyVolume} onUpdate:modelValue={(v: string) => (form.value.expectedMonthlyVolume = v)} hideDetails /></FormField>

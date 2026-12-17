@@ -1737,7 +1737,8 @@ pub fn render_deploy_env(
     set_env(&mut env, "KMS_MASTER_KEY", "***");
     set_env(&mut env, "BASE_CURRENCY", "LYD");
     set_env(&mut env, "GATEWAY_TIMEZONE", "Africa/Tripoli");
-    set_env(&mut env, "IS_TEST_SERVER", "true");
+    set_env(&mut env, "TESTING_SERVER", "true");
+    set_env(&mut env, "SANDBOX_ENABLED", "true");
     for prefix in SSH_PREFIXES {
         set_env(
             &mut env,
@@ -1752,7 +1753,6 @@ pub fn render_deploy_env(
         set_env(&mut env, &format!("{prefix}_SUDO_PASSWORD"), "***");
     }
     set_env(&mut env, "FAKE_RAILS_ENABLED", "true");
-    set_env(&mut env, "FAKE_RAILS_ALLOW_IN_PRODUCTION", "true");
     let mut hosts: Vec<String> = doc
         .machines
         .iter()

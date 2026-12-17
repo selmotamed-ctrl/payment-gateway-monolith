@@ -1,0 +1,567 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:payment-gateway:provider-contracts:manifest:1.0",
+  "title": "Provider Contract Manifest",
+  "description": "Versioned provider contract manifest for an emulated Fake Rails provider family. The canonical TypeScript structural validator lives in scripts/provider-contracts/validate.ts.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "contractVersion",
+    "provider",
+    "capabilities",
+    "operations",
+    "auth",
+    "amount",
+    "lifecycle",
+    "endpoints",
+    "webhooks",
+    "hosted",
+    "testing",
+    "examples",
+    "reconciliation",
+    "errors",
+    "changelog"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "contractVersion": { "type": "string", "pattern": "^v[0-9]+$" },
+    "provider": {
+      "type": "object",
+      "required": [
+        "code",
+        "family",
+        "gatewayCodes",
+        "railCode",
+        "aliases",
+        "displayName",
+        "operator",
+        "country",
+        "kind",
+        "status",
+        "description",
+        "blueprintKeys",
+        "blueprintRailCode",
+        "basePath",
+        "providerBasePath",
+        "descriptor"
+      ],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "family": { "type": "string", "minLength": 1 },
+        "gatewayCodes": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "railCode": { "type": "string", "minLength": 1 },
+        "aliases": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "displayName": {
+          "type": "object",
+          "required": ["en", "ar"],
+          "properties": {
+            "en": { "type": "string", "minLength": 1 },
+            "ar": { "type": "string", "minLength": 1 }
+          }
+        },
+        "operator": { "type": "string", "minLength": 1 },
+        "country": { "type": "string", "minLength": 2 },
+        "kind": { "type": "string", "enum": ["DIRECT", "AGGREGATOR", "NATIVE_ADAPTER", "INTERNAL"] },
+        "status": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "blueprintKeys": { "type": "array", "items": { "type": "string" } },
+        "blueprintRailCode": { "type": ["string", "null"] },
+        "basePath": { "type": "string", "pattern": "^/" },
+        "providerBasePath": { "type": "string", "pattern": "^/" },
+        "descriptor": {
+          "type": "object",
+          "required": ["name", "defaultOtp", "otpLength", "collectionModes", "aliases"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "defaultOtp": { "type": "string", "minLength": 1 },
+            "otpLength": { "type": "integer", "minimum": 4 },
+            "collectionModes": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "aliases": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": ["collectionModes", "collectionModeDetails", "operations", "features"],
+      "properties": {
+        "collectionModes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["OTP_PULL", "REDIRECT", "EMBEDDED", "PUSH_APPROVAL", "QR_DISPLAY", "PAY_CODE", "DEEP_LINK", "HYBRID", "MANUAL"]
+          }
+        },
+        "collectionModeDetails": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["mode", "description", "customerAction"],
+            "properties": {
+              "mode": { "type": "string" },
+              "description": { "type": "string", "minLength": 1 },
+              "customerAction": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "operations": {
+          "type": "object",
+          "required": [
+            "credential_check",
+            "pre_initiate",
+            "initiate",
+            "submit",
+            "verify",
+            "cancel",
+            "void",
+            "capture",
+            "refund_full",
+            "refund_partial",
+            "reversal",
+            "settlement"
+          ],
+          "additionalProperties": { "type": "boolean" }
+        },
+        "features": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 12,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "phase", "supported", "mode", "endpointIds", "description"],
+        "properties": {
+          "id": {
+            "enum": [
+              "credential_check",
+              "pre_initiate",
+              "initiate",
+              "submit",
+              "verify",
+              "cancel",
+              "void",
+              "capture",
+              "refund_full",
+              "refund_partial",
+              "reversal",
+              "settlement"
+            ]
+          },
+          "name": { "type": "string", "minLength": 1 },
+          "phase": { "$ref": "#/$defs/flowPhase" },
+          "supported": { "type": "boolean" },
+          "mode": { "type": "string", "minLength": 1 },
+          "endpointIds": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "description": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "required": ["profiles", "inboundVerification", "rotation"],
+      "properties": {
+        "profiles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "type",
+              "apply",
+              "required",
+              "credentialRef",
+              "credentialFields",
+              "headers",
+              "description",
+              "rotation"
+            ],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "type": { "enum": ["API_KEY", "PERMANENT_TOKEN", "TOKEN_ENDPOINT", "REQUEST_SIGNATURE", "BASIC", "MUTUAL_TLS"] },
+              "apply": { "type": "string", "minLength": 1 },
+              "required": { "type": "boolean" },
+              "credentialRef": { "type": "string", "minLength": 1 },
+              "credentialFields": { "type": "array", "minItems": 1 },
+              "headers": { "type": "array" },
+              "description": { "type": "string", "minLength": 1 },
+              "tokenEndpoint": { "type": ["object", "null"] },
+              "signature": { "type": ["object", "null"] },
+              "mtls": { "type": ["object", "null"] },
+              "rotation": { "type": "object" }
+            }
+          }
+        },
+        "inboundVerification": { "type": "object" },
+        "rotation": { "type": "object" }
+      }
+    },
+    "amount": {
+      "type": "object",
+      "required": ["currencyProfile", "referenceFormat"],
+      "properties": {
+        "currencyProfile": {
+          "type": "object",
+          "required": [
+            "defaultCurrency",
+            "supportedCurrencies",
+            "amountScale",
+            "amountPrecision",
+            "rounding",
+            "wireFormat",
+            "minAmount",
+            "maxAmount"
+          ],
+          "properties": {
+            "defaultCurrency": { "type": "string", "minLength": 3 },
+            "supportedCurrencies": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "amountScale": { "type": "number", "exclusiveMinimum": 0 },
+            "amountPrecision": { "type": "integer", "minimum": 0 },
+            "rounding": { "type": "string", "minLength": 1 },
+            "wireFormat": { "type": "string", "minLength": 1 },
+            "minAmount": { "type": "string", "minLength": 1 },
+            "maxAmount": { "type": "string", "minLength": 1 }
+          }
+        },
+        "referenceFormat": {
+          "type": "object",
+          "required": ["prefix", "template", "pattern"],
+          "properties": {
+            "prefix": { "type": "string" },
+            "template": { "type": "string" },
+            "pattern": { "type": "string" }
+          }
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "required": ["states", "initialState", "terminalStates", "transitions", "wireStatuses", "statusMappings", "holds", "refunds"],
+      "properties": {
+        "states": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "initialState": { "type": "string" },
+        "terminalStates": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "transitions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["from", "to", "trigger"],
+            "properties": {
+              "from": { "type": "string" },
+              "to": { "type": "string" },
+              "trigger": { "type": "string" }
+            }
+          }
+        },
+        "wireStatuses": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } },
+        "statusMappings": { "type": "array", "minItems": 1 },
+        "holds": { "type": "object" },
+        "refunds": { "type": "object" }
+      }
+    },
+    "endpoints": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/endpoint" }
+    },
+    "webhooks": {
+      "type": "object",
+      "required": ["envelope", "signing", "correlation", "events", "retry", "acknowledgement"],
+      "properties": {
+        "envelope": {
+          "type": "object",
+          "required": ["contentType", "eventField", "correlationFields", "example"],
+          "properties": {
+            "contentType": { "type": "string" },
+            "eventField": { "type": "string" },
+            "correlationFields": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "example": { "type": "object" }
+          }
+        },
+        "signing": {
+          "type": "object",
+          "required": ["algorithm", "canonicalizationMode", "outputEncoding", "secretEncoding", "signatureHeader"],
+          "properties": {
+            "algorithm": { "type": "string", "minLength": 1 },
+            "canonicalizationMode": { "type": "string", "minLength": 1 },
+            "outputEncoding": { "type": "string", "minLength": 1 },
+            "secretEncoding": { "type": "string", "minLength": 1 },
+            "signatureHeader": { "type": "string", "minLength": 1 }
+          }
+        },
+        "correlation": {
+          "type": "object",
+          "required": ["referenceField", "providerReferenceField"],
+          "properties": {
+            "referenceField": { "type": "string", "minLength": 1 },
+            "providerReferenceField": { "type": "string", "minLength": 1 }
+          }
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "description", "canonicalStatus"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "description": { "type": "string", "minLength": 1 },
+              "wireStatus": { "type": "string" },
+              "canonicalStatus": { "type": "string" }
+            }
+          }
+        },
+        "retry": { "type": "object", "required": ["maxAttempts"], "properties": { "maxAttempts": { "type": "integer", "minimum": 1 } } },
+        "acknowledgement": { "type": "object", "required": ["status"], "properties": { "status": { "type": "integer" } } },
+        "channels": { "type": "array" }
+      }
+    },
+    "hosted": {
+      "type": "object",
+      "required": ["hostedCheckout", "redirect", "embedded", "qr", "deepLink", "pushApproval", "payCode", "sdk"],
+      "properties": {
+        "hostedCheckout": { "type": "object" },
+        "redirect": { "$ref": "#/$defs/hostedSurface" },
+        "embedded": { "$ref": "#/$defs/hostedSurface" },
+        "qr": { "$ref": "#/$defs/hostedSurface" },
+        "deepLink": { "$ref": "#/$defs/hostedSurface" },
+        "pushApproval": { "$ref": "#/$defs/hostedSurface" },
+        "payCode": { "$ref": "#/$defs/hostedSurface" },
+        "sdk": { "$ref": "#/$defs/hostedSurface" }
+      }
+    },
+    "testing": {
+      "type": "object",
+      "required": ["accounts", "accountConventions", "scenarios", "magicInputs", "chaosModes"],
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["holderName", "identifier", "status", "availableBalanceLyd"],
+            "properties": {
+              "holderName": { "type": "string", "minLength": 1 },
+              "identifier": { "type": "string", "minLength": 1 },
+              "status": { "type": "string", "minLength": 1 },
+              "availableBalanceLyd": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "accountConventions": { "type": "object" },
+        "scenarios": { "type": "array", "minItems": 1 },
+        "magicInputs": { "type": "array", "minItems": 1 },
+        "chaosModes": { "type": "array", "minItems": 1 }
+      }
+    },
+    "examples": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["name", "request", "response"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["endpoint", "webhook"] },
+          "endpointId": { "type": "string" },
+          "event": { "type": "string" },
+          "request": { "type": "object" },
+          "response": { "type": "object" }
+        }
+      }
+    },
+    "reconciliation": {
+      "type": "object",
+      "required": ["statement", "clearing"],
+      "properties": {
+        "statement": {
+          "type": "object",
+          "required": ["endpointId", "formats", "csvColumns", "settledStatuses"],
+          "properties": {
+            "endpointId": { "type": "string", "minLength": 1 },
+            "formats": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "csvColumns": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "settledStatuses": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+          }
+        },
+        "clearing": { "type": "object" }
+      }
+    },
+    "errors": {
+      "type": "object",
+      "required": ["envelope", "catalog"],
+      "properties": {
+        "envelope": { "type": "object" },
+        "catalog": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["code", "httpStatus", "retryable", "description"],
+            "properties": {
+              "code": { "type": "string", "minLength": 1 },
+              "httpStatus": { "type": "integer", "minimum": 100, "maximum": 599 },
+              "retryable": { "type": "boolean" },
+              "canonicalError": { "type": "string" },
+              "classification": { "type": "string" },
+              "description": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "changelog": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["version", "date", "breaking", "changes"],
+        "properties": {
+          "version": { "type": "string", "minLength": 1 },
+          "date": { "type": "string", "minLength": 1 },
+          "breaking": { "type": "boolean" },
+          "changes": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "flowPhase": {
+      "enum": [
+        "CREDENTIAL_CHECK",
+        "PRE_INITIATE",
+        "INITIATE",
+        "SUBMIT",
+        "VERIFY",
+        "CANCEL",
+        "REFUND",
+        "VOID",
+        "CAPTURE",
+        "SETTLEMENT_FETCH"
+      ]
+    },
+    "hostedSurface": {
+      "type": "object",
+      "required": ["supported"],
+      "properties": {
+        "supported": { "type": "boolean" }
+      }
+    },
+    "fieldSpec": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1 },
+        "required": { "type": "boolean" },
+        "description": { "type": "string" },
+        "enum": { "type": "array" },
+        "format": { "type": "string" },
+        "default": {},
+        "sensitive": { "type": "boolean" }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "id",
+        "operation",
+        "phase",
+        "method",
+        "path",
+        "contentTypes",
+        "auth",
+        "summary",
+        "idempotency",
+        "request",
+        "response",
+        "statusMap",
+        "errorMap"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "operation": {
+          "enum": [
+            "credential_check",
+            "pre_initiate",
+            "initiate",
+            "submit",
+            "verify",
+            "cancel",
+            "void",
+            "capture",
+            "refund_full",
+            "refund_partial",
+            "reversal",
+            "settlement"
+          ]
+        },
+        "relatedOperations": { "type": "array", "items": { "type": "string" } },
+        "phase": { "$ref": "#/$defs/flowPhase" },
+        "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
+        "path": { "type": "string", "pattern": "^/" },
+        "legacyPaths": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["method", "path"],
+            "properties": {
+              "method": { "type": "string" },
+              "path": { "type": "string" }
+            }
+          }
+        },
+        "subMode": { "type": "string" },
+        "contentTypes": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "auth": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "idempotency": {
+          "type": "object",
+          "required": ["supported"],
+          "properties": { "supported": { "type": "boolean" } }
+        },
+        "request": {
+          "type": "object",
+          "required": ["contentType", "fields", "example"],
+          "properties": {
+            "contentType": { "type": ["string", "null"] },
+            "fields": { "type": "object", "additionalProperties": { "$ref": "#/$defs/fieldSpec" } },
+            "requiredFields": { "type": "array", "items": { "type": "string" } },
+            "pathParameters": { "type": "array" },
+            "queryParameters": { "type": "array" },
+            "example": { "type": "object" }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": ["status", "contentType", "fields", "example"],
+          "properties": {
+            "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+            "contentType": { "type": "string", "minLength": 1 },
+            "fields": { "type": "object", "additionalProperties": { "$ref": "#/$defs/fieldSpec" } },
+            "example": {}
+          }
+        },
+        "statusMap": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } },
+        "errorMap": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["httpStatus", "retryable"],
+            "properties": {
+              "httpStatus": { "type": "integer" },
+              "retryable": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

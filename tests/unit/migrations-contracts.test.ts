@@ -14,14 +14,14 @@ const MIGRATION_NAMES = readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
     .sort();
 const LAST_MIGRATION = MIGRATION_NAMES.at(-1) as string;
 
-describe("Schema v50 migration contracts", () => {
+describe("Schema v51 migration contracts", () => {
     test("ordered migrations exist and the SHA-256 manifest covers every file", () => {
         // Derive the expected count from the directory so adding a migration only requires
         // updating the manifest and the Rust history; a hard-coded count made the 60th
         // migration fail CI even though every manifest entry was correct.
         expect(MIGRATION_NAMES.length).toBeGreaterThan(0);
         expect(MIGRATION_NAMES[0]).toBe("20261103000000_postgres18_init");
-        expect(LAST_MIGRATION).toBe("20261216090000_gateway_suspension_and_health");
+        expect(LAST_MIGRATION).toBe("20261217091000_provider_identity_indexes");
         expect(MIGRATION_NAMES).toContain("20261203090000_system_finalization_runtime");
 
         const manifest = read("backend-rs/db/migrations.sha256").trim().split("\n");
@@ -84,15 +84,15 @@ describe("Schema v50 migration contracts", () => {
         expect(sql).toContain('WHERE "revoked" = false');
     });
 
-    test("the generated schema catalog and snapshot agree on version 50 and 158 models", () => {
+    test("the generated schema catalog and snapshot agree on version 51 and 158 models", () => {
         const catalog = readJson<{
             schemaVersion: number;
             models: Array<{ name: string; table: string }>;
             enums: Array<{ name: string }>;
         }>("backend-rs/db/report-schema-catalog.json");
-        expect(catalog.schemaVersion).toBe(50);
+        expect(catalog.schemaVersion).toBe(51);
         expect(catalog.models).toHaveLength(158);
-        expect(catalog.enums.length).toBe(131);
+        expect(catalog.enums.length).toBe(133);
 
         const snapshot = read("backend-rs/db/schema-snapshot.sql");
         expect(snapshot).toContain("CREATE TABLE public.inbound_event_dedupe");
@@ -111,10 +111,10 @@ describe("Schema v50 migration contracts", () => {
         }
     });
 
-    test("the boot schema gate, migration history test and generated metadata all pin schema 50", () => {
+    test("the boot schema gate, migration history test and generated metadata all pin schema 51", () => {
         const meta = read("backend-rs/crates/pg-types/src/generated/meta.rs");
-        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 50;");
-        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 50;");
+        expect(meta).toContain("pub const REQUIRED_SCHEMA_VERSION: u32 = 51;");
+        expect(meta).toContain("pub const GENERATED_SCHEMA_VERSION: u32 = 51;");
         expect(meta).toContain("assert_eq!(TABLES.len(), 158);");
 
         const history = read("backend-rs/bins/core-rs/src/migrate/history.rs");

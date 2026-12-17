@@ -965,13 +965,13 @@ const main = (): void => {
 
     const expectedCounts: Record<keyof typeof counts, number> = {
         books: 15,
-        articles: 147,
-        glossaryTerms: 166,
+        articles: 148,
+        glossaryTerms: 173,
         safeguardCards: 27,
         safeguardChecklistItems: 123,
         situations: 36,
         readingPaths: 8,
-        quickAnswers: 73,
+        quickAnswers: 75,
         dataBlocks: 3,
         contextMapScreens: 33,
         errorCodes: 19,

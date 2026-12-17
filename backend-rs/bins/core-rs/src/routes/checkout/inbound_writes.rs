@@ -234,6 +234,15 @@ async fn process_inbound(
             "The inbound environment is invalid",
         ));
     }
+    if channel.execution_plane != state.config.execution_plane.as_str()
+        || channel.execution_plane != environment
+    {
+        return Err(ApiError::new(
+            403,
+            "INBOUND_PLANE_MISMATCH",
+            "The inbound channel is bound to another execution plane",
+        ));
+    }
     if !environment_bound(pool, &channel, environment)
         .await
         .map_err(database_error)?
@@ -573,6 +582,7 @@ const LOAD_CHANNEL_SQL: &str = "SELECT cc.id,
        cc.must_inquire,
        cc.ack_status,
        cc.ack_body_template,
+       cc.execution_plane::text AS execution_plane,
        cp.algorithm::text AS profile_algorithm,
        cp.secret_key_ref AS profile_secret_key_ref,
        cp.secret_key_encoding::text AS profile_secret_key_encoding,
@@ -602,6 +612,7 @@ struct ChannelDbRow {
     must_inquire: bool,
     ack_status: i32,
     ack_body_template: Option<String>,
+    execution_plane: String,
     profile_algorithm: Option<String>,
     profile_secret_key_ref: Option<String>,
     profile_secret_key_encoding: Option<String>,
@@ -629,6 +640,7 @@ struct InboundChannel {
     must_inquire: bool,
     ack_status: i32,
     ack_body_template: Option<String>,
+    execution_plane: String,
     profile: Option<CryptoProfile>,
 }
 
@@ -682,6 +694,7 @@ fn into_channel(row: ChannelDbRow) -> InboundChannel {
         must_inquire,
         ack_status,
         ack_body_template,
+        execution_plane,
         profile_algorithm,
         profile_secret_key_ref,
         profile_secret_key_encoding,
@@ -717,6 +730,7 @@ fn into_channel(row: ChannelDbRow) -> InboundChannel {
         must_inquire,
         ack_status,
         ack_body_template,
+        execution_plane,
         profile,
     }
 }
@@ -999,6 +1013,9 @@ impl InboundCallbackVerifier {
             return Ok(CallbackVerification::rejected("INBOUND_CHANNEL_UNKNOWN"));
         };
 
+        if channel.execution_plane != request.environment {
+            return Ok(CallbackVerification::rejected("INBOUND_PLANE_MISMATCH"));
+        }
         if !ip_allowed(&request.source_ip, channel.ip_allowlist.as_ref()) {
             return Ok(CallbackVerification::rejected("INBOUND_IP_NOT_ALLOWED"));
         }
@@ -1968,8 +1985,14 @@ async fn build_engine(
         }
     }
     let callback_verifier: Arc<dyn CallbackVerifier> = verifier;
+    let (provider_source, provider_environment) = match attempt {
+        Some(attempt) => {
+            super::service::attempt_provider_identity(&checkout.pool, &attempt.id).await
+        }
+        None => (None, None),
+    };
     let executor = StepExecutor::new(egress, checkout.clock.clone(), checkout.rng.clone())
-        .with_options(executor_options());
+        .with_options(executor_options(provider_source, provider_environment));
     RailEngine::new(RailEngineOptions {
         store: checkout.store.clone(),
         slots: checkout.slots.clone(),
@@ -2110,7 +2133,10 @@ pub(crate) async fn retry_stored_inbound(
 
 /// The `StepExecutorOptions` of `CheckoutPorts::engine` (same env keys; the service reads them once
 /// at boot, this path reads them per request).
-fn executor_options() -> StepExecutorOptions {
+fn executor_options(
+    provider_source: Option<String>,
+    provider_environment: Option<String>,
+) -> StepExecutorOptions {
     let truthy = |key: &str| {
         std::env::var(key).ok().is_some_and(|value| {
             matches!(
@@ -2149,6 +2175,8 @@ fn executor_options() -> StepExecutorOptions {
         egress_policy: None,
         resolver: None,
         sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
+        provider_source,
+        provider_environment,
     }
 }
 
@@ -2350,6 +2378,7 @@ mod tests {
             must_inquire: false,
             ack_status: 200,
             ack_body_template: None,
+            execution_plane: "LIVE".to_owned(),
             profile: Some(profile("TIMESTAMP_DOT_RAW_BODY")),
         };
         let payload = json!({"ts": 1_700_000_000, "reference": "R-1"});

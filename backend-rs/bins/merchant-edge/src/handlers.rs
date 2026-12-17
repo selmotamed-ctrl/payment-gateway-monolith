@@ -793,30 +793,22 @@ pub async fn sandbox_proxy(
             )
             .await;
         }
-        let response = call_core(
-            app,
-            prepared,
-            Some(Plane::Sandbox),
-            method_of(&req.method),
-            format!("/internal/merchant{mirror_path}"),
-            all_query(req),
-            body_bytes(prepared, &req.method),
-            None,
-            &[],
-            None,
-        )
-        .await?;
-        let mut edge = EdgeResponse::bytes(response.status, response.body.clone());
-        if let Some(content_type) = response.header("content-type") {
-            edge.set_header("content-type", content_type);
-        }
-        if let Some(disposition) = response.header("content-disposition") {
-            edge.set_header("content-disposition", disposition);
-        }
-        for (name, value) in crate::access_log::rate_limit_headers(&response) {
-            edge.set_header(&name, &value);
-        }
-        return Ok(edge);
+        // Resolve the mirror request through the normal merchant route table (schemas, mappers,
+        // authorities) and send the validated call to the Sandbox pool. No raw `/internal/*`
+        // passthrough exists on this path.
+        let lookup_method = if req.method == "HEAD" {
+            "GET"
+        } else {
+            req.method.as_str()
+        };
+        let normal_path = format!("/api/v1/merchant{mirror_path}");
+        let Some((route, params)) = crate::routes::match_route(lookup_method, &normal_path) else {
+            return Err(EdgeApiError::not_found(&req.method, &req.path));
+        };
+        let crate::routes::Action::Forward(spec) = &route.action else {
+            return Err(EdgeApiError::not_found(&req.method, &req.path));
+        };
+        return forward::deliver_on_plane(app, prepared, spec, &params, Plane::Sandbox).await;
     }
     let path = proxy_path(sub_path);
     let response = call_core(

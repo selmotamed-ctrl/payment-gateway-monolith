@@ -2766,8 +2766,8 @@ mod tests {
         let found: Vec<&str> = plan.notes.iter().map(|note| note.code.as_str()).collect();
         assert!(found.contains(&codes::CORE_METRICS_LOOPBACK));
         assert!(found.contains(&codes::REDIS_EXPORTER_ABSENT));
-        // The sandbox core is not planned: no sandbox job.
-        assert!(plan.scrape_job("pg-core-sandbox").is_none());
+        // The Sandbox core is mandatory and planned: its scrape job is present.
+        assert!(plan.scrape_job("pg-core-sandbox").is_some());
         // Every plan now scrapes the Rust `/metrics` listener at its mapped port, not the service
         // listener, and never over mTLS.
         for job in &plan.scrape_jobs {

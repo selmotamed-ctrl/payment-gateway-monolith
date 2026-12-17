@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn execute_without_a_planned_host_fails_before_any_connection() {
+    fn execute_with_a_disabled_mandatory_service_fails_before_any_connection() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("pgctl.toml");
         let mut config = PgctlConfig::new(Environment::Development);
@@ -432,6 +432,10 @@ mod tests {
         assert!(report
             .stderr
             .iter()
-            .any(|line| line.contains("no Nginx host")));
+            .any(|line| line.contains("blocking findings")));
+        assert!(report
+            .stderr
+            .iter()
+            .any(|line| line.contains("FAKE_RAILS_MANDATORY")));
     }
 }

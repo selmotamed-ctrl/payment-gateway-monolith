@@ -81,3 +81,6 @@
 | `20261210000000_access_roles_and_direct_authorities` | 198 | Access roles, additive/direct authority overrides and lossless backfill. |
 | `20261210010000_schema_version_49` | 8 | Advance singleton schema_versions row to 49 for 20261210000000_access_roles_and_direct_authorities. |
 | `20261211140000_merchant_runtime_default_privileges` | 8 | GAP-092: `pgw_merchant_rt` received SELECT/INSERT/UPDATE on the tables that existed at schema 48 |
+| `20261216090000_gateway_suspension_and_health` | 129 | pgw:no-transaction |
+| `20261217090000_provider_identity_and_plane_policy` | 572 | Provider identity, execution-plane hardening and provider policy enforcement (schema 51). |
+| `20261217091000_provider_identity_indexes` | 13 | pgw:no-transaction |

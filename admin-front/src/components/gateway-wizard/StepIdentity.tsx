@@ -1,9 +1,11 @@
 import { dc } from "@/utils/dc";
+import { computed } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAutocomplete, PgTextField} from "@pg/ui";
+import {PgAlert, PgAutocomplete, PgProviderBadge, PgTextField, providerClassOptions} from "@pg/ui";
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 import {FormField} from "@pg/ui";
+import { sandboxMode } from "@/state/sandbox";
 import type { WizardDraft } from "./types";
 
 export type WizardStepProps = {
@@ -30,11 +32,34 @@ const gridStyle = {
 export const StepIdentity = dc(
     (props: WizardStepProps) => {
         const { t } = useLocale();
+        const plane = computed(() => (sandboxMode.value ? "SANDBOX" : "LIVE") as "SANDBOX" | "LIVE");
+        const providerClassItems = computed(() =>
+            providerClassOptions(plane.value).map((entry) => ({
+                title: `${t(entry.sourceLabelKey)} · ${t(entry.environmentLabelKey)}`,
+                value: `${entry.source}|${entry.environment}`,
+            })),
+        );
+        const classification = computed(() => ({
+            providerSource: props.model.provider?.providerSource ?? "",
+            providerEnvironment: props.model.provider?.providerEnvironment ?? "",
+        }));
+        const providerValue = computed(() =>
+            classification.value.providerSource && classification.value.providerEnvironment
+                ? `${classification.value.providerSource}|${classification.value.providerEnvironment}`
+                : "",
+        );
 
         const update = (patch: Partial<WizardDraft["identity"]>) => {
             props.onChange({
                 ...props.model,
                 identity: { ...props.model.identity, ...patch },
+            });
+        };
+
+        const updateProvider = (patch: Partial<WizardDraft["provider"]>) => {
+            props.onChange({
+                ...props.model,
+                provider: { ...(props.model.provider ?? { providerSource: "", providerEnvironment: "" }), ...patch },
             });
         };
 
@@ -105,6 +130,40 @@ export const StepIdentity = dc(
                             />
                         </FormField>
                     </div>
+
+                    <div style={gridStyle}>
+                        <FormField label={t("Provider class")} required>
+                            <PgAutocomplete
+                                items={providerClassItems.value}
+                                modelValue={providerValue.value}
+                                onUpdate:modelValue={(value: string) => {
+                                    const [source, environment] = String(value ?? "").split("|");
+                                    updateProvider({
+                                        providerSource: (source as WizardDraft["provider"]["providerSource"]) ?? "",
+                                        providerEnvironment: (environment as WizardDraft["provider"]["providerEnvironment"]) ?? "",
+                                    });
+                                }}
+                            />
+                        </FormField>
+                        <FormField label={t("Provider identity preview")}>
+                            <PgProviderBadge
+                                providerSource={classification.value.providerSource}
+                                providerEnvironment={classification.value.providerEnvironment}
+                                executionPlane={plane.value}
+                                family={props.model.identity.name || props.model.identity.code}
+                                showEnvironment={true}
+                                showPlane={true}
+                            />
+                        </FormField>
+                    </div>
+                    {providerClassItems.value.length === 0 && (
+                        <PgAlert tone="warning" density="compact">
+                            {t("No provider classes are available on the current execution plane.")}
+                        </PgAlert>
+                    )}
+                    <PgAlert tone="info" density="compact">
+                        {t("Provider source and environment are explicit and cannot be inferred from a name or URL.")}
+                    </PgAlert>
                 </SurfaceCardText>
             </SurfaceCard>
         );

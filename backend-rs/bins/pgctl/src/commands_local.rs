@@ -1544,57 +1544,83 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
         "true".to_owned(),
     );
     env.insert("LEDGER_STRICT_CONTEXT".to_owned(), "true".to_owned());
+    // One shared pure policy (same function as the remote config.env renderer): the Sandbox
+    // core gets the scoped Fake Rails environment/credentials; the Live core gets none, and an
+    // attested non-production testing-server Live core gets only the testing-server flag and
+    // the signed attestation.
+    let policy = pg_deploy_config::core_provider_policy(&ctx.config, sandbox);
+    env.insert(
+        "DEPLOYMENT_NAME".to_owned(),
+        ctx.config.deployment.name.clone(),
+    );
+    env.insert(
+        "DEPLOYMENT_ENV".to_owned(),
+        ctx.config.deployment.environment.as_str().to_owned(),
+    );
+    env.insert(
+        "TESTING_SERVER".to_owned(),
+        bool_text(policy.testing_server).to_owned(),
+    );
+    env.insert(
+        "ALLOW_OFFICIAL_SANDBOX_ON_LIVE".to_owned(),
+        bool_text(policy.allow_official_sandbox_on_live).to_owned(),
+    );
     env.insert(
         "IS_TEST_SERVER".to_owned(),
-        bool_text(core.is_test_server).to_owned(),
+        bool_text(policy.testing_server).to_owned(),
     );
+    if policy.attestation_enabled {
+        env.insert(
+            "TESTING_SERVER_ATTESTATION".to_owned(),
+            ctx.secrets.resolve(
+                "secret:TESTING_SERVER_ATTESTATION",
+                "TESTING_SERVER_ATTESTATION",
+            )?,
+        );
+        env.insert(
+            "TESTING_SERVER_ATTESTATION_PUBKEY".to_owned(),
+            ctx.secrets.resolve(
+                "secret:TESTING_SERVER_ATTESTATION_PUBKEY",
+                "TESTING_SERVER_ATTESTATION_PUBKEY",
+            )?,
+        );
+    }
     if sandbox {
         env.insert(
             "SANDBOX_DB_NAME".to_owned(),
             ctx.config.sandbox.db_name.clone(),
         );
-        env.insert(
-            "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE".to_owned(),
-            "false".to_owned(),
-        );
-    } else {
-        env.insert(
-            "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE".to_owned(),
-            bool_text(ctx.config.services.fake_rails.enabled && !ctx.config.is_production())
-                .to_owned(),
-        );
     }
-    if ctx.config.services.fake_rails.enabled {
+    if policy.fake_rails_env_enabled {
         env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
-        env.insert(
-            "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
-            bool_text(ctx.config.services.fake_rails.allow_in_production).to_owned(),
-        );
-        env.insert(
-            "FAKE_RAILS_PUBLIC_BASE_URL".to_owned(),
-            fake_rails_endpoint(ctx)
-                .map(|(host, port)| format!("http://{}:{port}", normalize_host(&host)))
-                .unwrap_or_else(|| ctx.config.services.fake_rails.public_base_url.clone()),
-        );
+        let fake_rails = &ctx.config.services.fake_rails;
+        let local_base = fake_rails_endpoint(ctx)
+            .map(|(host, port)| format!("http://{}:{port}", normalize_host(&host)));
+        let public_base = if fake_rails.public_base_url.trim().is_empty() {
+            local_base.clone().unwrap_or_default()
+        } else {
+            fake_rails
+                .public_base_url
+                .trim()
+                .trim_end_matches('/')
+                .to_owned()
+        };
+        env.insert("FAKE_RAILS_PUBLIC_BASE_URL".to_owned(), public_base);
         env.insert("ALLOW_FAKE_RAILS_HOSTS".to_owned(), "true".to_owned());
         // The browser-facing host list is operator configuration: a public test deployment
         // reaches the tester portal through nginx, not on loopback.
-        let allowed_hosts = if ctx.config.services.fake_rails.allowed_hosts.is_empty() {
+        let allowed_hosts = if fake_rails.allowed_hosts.is_empty() {
             vec!["127.0.0.1".to_owned(), "localhost".to_owned()]
         } else {
-            ctx.config.services.fake_rails.allowed_hosts.clone()
+            fake_rails.allowed_hosts.clone()
         };
         env.insert(
             "FAKE_RAILS_ALLOWED_HOSTS".to_owned(),
             allowed_hosts.join(","),
         );
-        let fake_rails_base = fake_rails_endpoint(ctx)
-            .map(|(host, port)| format!("http://{}:{port}", normalize_host(&host)))
-            .unwrap_or_else(|| ctx.config.services.fake_rails.public_base_url.clone());
-        let insecure_http = fake_rails_base.trim_start().starts_with("http://")
-            && (ctx.config.services.core.is_test_server
-                || !ctx.config.is_production()
-                || ctx.config.services.fake_rails.allow_in_production);
+        let fake_rails_base = local_base.unwrap_or_else(|| fake_rails.public_base_url.clone());
+        let insecure_http = policy.fake_rails_insecure_http_allowed
+            && fake_rails_base.trim_start().starts_with("http://");
         if insecure_http {
             env.insert(
                 "FAKE_RAILS_ALLOW_INSECURE_HTTP".to_owned(),
@@ -1609,19 +1635,17 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             );
         }
         if let Some(token) = ctx.secrets.optional(
-            ctx.config.services.fake_rails.seeder_token.as_deref(),
+            fake_rails.seeder_token.as_deref(),
             "services.fake_rails.seeder_token",
         )? {
             env.insert("FAKE_RAILS_SEEDER_TOKEN".to_owned(), token);
         }
         if let Some(token) = ctx.secrets.optional(
-            ctx.config.services.fake_rails.control_token.as_deref(),
+            fake_rails.control_token.as_deref(),
             "services.fake_rails.control_token",
         )? {
             env.insert("FAKE_RAILS_CONTROL_TOKEN".to_owned(), token);
         }
-    } else {
-        env.insert("FAKE_RAILS_ENABLED".to_owned(), "false".to_owned());
     }
     if let Some((host, port)) = object_storage_endpoint(ctx) {
         env.insert(
@@ -1660,9 +1684,11 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             "OBJECT_STORAGE_GC_GRACE_HOURS".to_owned(),
             ctx.config.object_storage.gc_grace_hours.to_string(),
         );
+        // The Sandbox core is mandatory and shares the vault with the Live core, so a plane-local
+        // orphan sweep would delete the other plane's active blobs.
         env.insert(
             "OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED".to_owned(),
-            bool_text(!ctx.config.sandbox.enabled).to_owned(),
+            "false".to_owned(),
         );
         env.insert(
             "OBJECT_STORAGE_ALLOW_INSECURE_HTTP".to_owned(),
@@ -2069,10 +2095,6 @@ fn fake_rails_env(ctx: &LocalContext, service: &PlannedService) -> Result<EnvMap
     );
     env.insert("LOG_LEVEL".to_owned(), "info".to_owned());
     env.insert("FAKE_RAILS_ENABLED".to_owned(), "true".to_owned());
-    env.insert(
-        "FAKE_RAILS_ALLOW_IN_PRODUCTION".to_owned(),
-        bool_text(fake.allow_in_production).to_owned(),
-    );
     // The seeded SDK scripts and hosted links are opened by a browser, so the daemon's public
     // base URL must be the externally reachable one, not the loopback listener it binds to.
     let public_base_url = if fake.public_base_url.trim().is_empty() {
@@ -3193,7 +3215,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
             }
         }
     };
-    let secrets = match SecretResolver::load(&config) {
+    let mut secrets = match SecretResolver::load(&config) {
         Ok(secrets) => secrets,
         Err(error) => {
             return Report {
@@ -3203,6 +3225,16 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
             }
         }
     };
+    let attestation_now = i64::try_from(util::now_unix()).unwrap_or(i64::MAX);
+    if let Err(error) =
+        crate::attestation::prepare(&config, &state.root, &mut secrets.values, attestation_now)
+    {
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: Vec::new(),
+            stderr: vec![format!("testing-server attestation: {error}")],
+        };
+    }
     let release = config
         .deployment
         .release
@@ -4285,11 +4317,11 @@ mod tests {
             ),
             (
                 "FAKE_RAILS_JWT_SECRET".to_owned(),
-                "a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned(),
+                "f3a8c2e19d7b6504a1e8c3f72b9d605e".to_owned(),
             ),
             (
                 "FAKE_RAILS_SEEDER_TOKEN".to_owned(),
-                "0f1e2d3c4b5a69788796a5b4c3d2e1f0".to_owned(),
+                "7b3e9d1c6a4f80e25d9c2b7a1f603e84".to_owned(),
             ),
             (
                 "SESSION_SIGNING_ED25519_SEED".to_owned(),
@@ -4300,15 +4332,19 @@ mod tests {
 
     fn test_context(config: PgctlConfig, directory: &Path) -> LocalContext {
         let desired = plan(&config);
+        let state = LocalState::new(directory.join("state"));
+        let mut values = secret_map();
+        crate::attestation::prepare(&config, &state.root, &mut values, 1_000)
+            .expect("prepare attestation");
         LocalContext {
             config,
             plan: desired,
             profile: LocalProfile::Core,
             repo_root: directory.to_path_buf(),
-            state: LocalState::new(directory.join("state")),
+            state,
             cert_dir: directory.join("certs"),
             bin_dir: directory.join("bin"),
-            secrets: SecretResolver::new(secret_map()),
+            secrets: SecretResolver::new(values),
             release: "test".to_owned(),
             commit: "test".to_owned(),
             config_path: directory.join("pgctl.toml"),
@@ -4666,10 +4702,65 @@ enabled = false
             .get("DATABASE_URL")
             .is_some_and(|url| url.contains("payment_gateway_sandbox")));
         assert_eq!(
-            env.get("PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE")
-                .map(String::as_str),
-            Some("false")
+            env.get("FAKE_RAILS_ENABLED").map(String::as_str),
+            Some("true")
         );
+        assert!(env.contains_key("FAKE_RAILS_CONTROL_URL"));
+        assert!(env.contains_key("FAKE_RAILS_PUBLIC_BASE_URL"));
+        assert!(!env.contains_key("PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE"));
+        assert_eq!(
+            env.get("DEPLOYMENT_ENV").map(String::as_str),
+            Some("development")
+        );
+        assert_eq!(
+            env.get("DEPLOYMENT_NAME").map(String::as_str),
+            Some("payment-gateway")
+        );
+
+        // The Live core gets no Fake Rails environment or control credentials.
+        let live_service = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-core-back-rs")
+            .expect("planned live core");
+        let live_env = render_env(&ctx, live_service, ServiceKind::LiveCore).expect("live env");
+        assert!(!live_env.contains_key("FAKE_RAILS_ENABLED"));
+        assert!(!live_env.contains_key("FAKE_RAILS_CONTROL_URL"));
+        assert!(!live_env.contains_key("FAKE_RAILS_CONTROL_TOKEN"));
+        assert!(!live_env.contains_key("PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE"));
+    }
+
+    #[test]
+    fn testing_server_live_core_and_sandbox_receive_the_signed_attestation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = development_config();
+        config.deployment.testing_server = true;
+        config.deployment.allow_official_sandbox_on_live = true;
+        let ctx = test_context(config, dir.path());
+        let live = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-core-back-rs")
+            .expect("planned live core");
+        let env = render_env(&ctx, live, ServiceKind::LiveCore).expect("env");
+        assert_eq!(env.get("TESTING_SERVER").map(String::as_str), Some("true"));
+        assert_eq!(env.get("IS_TEST_SERVER").map(String::as_str), Some("true"));
+        assert_eq!(
+            env.get("ALLOW_OFFICIAL_SANDBOX_ON_LIVE")
+                .map(String::as_str),
+            Some("true")
+        );
+        let token = env
+            .get("TESTING_SERVER_ATTESTATION")
+            .expect("attestation token");
+        let pubkey = env
+            .get("TESTING_SERVER_ATTESTATION_PUBKEY")
+            .expect("attestation public key");
+        assert!(!env.contains_key("FAKE_RAILS_ENABLED"));
+        crate::attestation::verify_rendered(token, pubkey, &ctx.config, 1_500)
+            .expect("the rendered attestation verifies");
     }
 
     #[test]

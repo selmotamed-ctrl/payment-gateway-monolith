@@ -647,25 +647,52 @@ A **certificate** is a digital ID card issued by an authority we trust. In ordin
 Changing a secret on a schedule, or immediately after a leak, is **rotation**. An overlap where old and new secrets both work briefly is implemented for **merchant webhook signing secrets**. A gateway credential set is different: its **Rotate secrets** action replaces every entry, leaves the set `UNTESTED` and needs a fresh **Verify**; there is no overlap window.
 @@end
 
-@@article id=b01-08 book=1 order=8 title="Sandbox versus Live: test money and real money" roles=ALL minutes=2 ui=AVAILABLE related=b06-10,b12-06
+@@article id=b01-08 book=1 order=8 title="Sandbox versus Live: test money and real money" roles=ALL minutes=3 ui=AVAILABLE related=b06-10,b06-18,b12-06
 :::summary Big picture in 20 seconds
-Sandbox is a separate practice world with its own core service, database, test-money wallets, `sbx_` links and `pg_test_` API tokens. Live is the real world. Nothing created in one can post to the other.
+Four separate ideas decide what you are looking at: the deployment environment, the execution plane (`LIVE` or `SANDBOX`), the provider source (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) and the provider environment (`EMULATOR`, `SANDBOX` or `PRODUCTION`). Sandbox is a separate core service and database. Fake Rails runs in every deployment but is isolated to Sandbox; production Live accepts only official production providers.
 :::
 
-The platform runs two worlds and keeps them apart:
+### Four questions, not two
+When a screen says "sandbox" or "live", it can mean four different things. Keep them apart. Reading only the colour of the screen is not enough.
 
-* **SANDBOX** — the practice world. It has its own core service and its own database, with test-money wallets, `sbx_` payment links and `pg_test_` API tokens. Every rail is answered by **Fake Rails**, our emulator of the payment companies, so no real partner is contacted.
-* **LIVE** — the real world: real money, real customers, real consequences, `pl_` payment links and `pg_live_` API tokens.
+| Idea | Values | What it decides |
+| :--- | :--- | :--- |
+| Deployment environment | `development`, `test`, `staging`, `production` | Which configuration profile the servers use: TLS rules, secret handling, backup policy and which test tooling is allowed. A **testing server** is a special non-production deployment, never production. |
+| Execution plane | `LIVE` or `SANDBOX` | Which core service and database own the record. Live uses `pl_` links and `pg_live_` tokens. Sandbox has its own core, its own database, test money, `sbx_` links and `pg_test_` tokens. |
+| Provider source | `EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER` | Who really answers the gateway call: our Fake Rails emulator or a commercial payment provider. |
+| Provider environment | `EMULATOR`, `SANDBOX` or `PRODUCTION` | Which upstream API is called: the emulator, the provider's test API, or the provider's production API. |
 
-A gateway's `SANDBOX` and `LIVE` environments are separate too. Each has its own addresses, allowed hosts, allowed sender IP addresses and credentials. A `pg_test_` token cannot call Live, an `sbx_` link cannot take a Live payment, and a webhook sent to the wrong environment is rejected. A sandbox payment never appears in Live reports, cash-outs or reconciliation, and a Live payment never appears in sandbox.
+### The two execution planes
+Sandbox is a separate practice world: its own core service (`pg-core-sandbox`), its own PostgreSQL database, test-money wallets, `sbx_` payment links and `pg_test_` API tokens. Live is the real world: real money, real customers, `pl_` payment links and `pg_live_` API tokens.
 
-:::warning Always check the badge
-Sandbox screens carry an amber `SANDBOX` badge or banner, and a sandbox checkout adds a test helper. Before you act on any payment, case or gateway screen, read the environment marker. Acting on live data believing it is practice (or the reverse) is a classic mistake. Never put real customer data or live credentials in sandbox.
+Nothing created in one plane can post to the other. A `pg_test_` token cannot call Live, an `sbx_` link cannot take a Live payment, and a webhook sent to the wrong plane or wrong provider environment is rejected. A sandbox payment never appears in Live reports, cash-outs or reconciliation, and a Live payment never appears in Sandbox.
+
+### Two provider sources inside Sandbox
+Sandbox is not only the emulator. It supports both provider sources:
+
+* **Emulated Fake Rails**: provider source `EMULATED_FAKE_RAILS`, provider environment `EMULATOR`. The gateway calls our Fake Rails emulator, which answers with provider-shaped contracts, test accounts, chaos and synthetic statements.
+* **Official provider sandbox**: provider source `OFFICIAL_PROVIDER`, provider environment `SANDBOX`. The gateway calls the real provider's test API with sandbox-only endpoints and credentials. It is a genuine provider integration, not Fake Rails.
+
+Live, outside a testing-server exception, accepts only the **official live** class: `OFFICIAL_PROVIDER` with provider environment `PRODUCTION`. Production Live never permits Fake Rails or an official provider's sandbox API. The full matrix is in [[a:b06-18|Provider identity: sources, environments and the policy matrix]].
+
+### Fake Rails runs in every deployment, isolated to Sandbox
+**Fake Rails** is our standalone emulator service. It is mandatory infrastructure in development, test, staging and production, and it is reachable only from the Sandbox plane. In production the Sandbox plane still offers both emulated Fake Rails providers and official provider test APIs, while Live stays strictly on official production providers. Fake Rails never receives Live credentials or real customer data.
+
+A **testing server** is an explicit non-production deployment marked `deployment.testing_server` (`TESTING_SERVER`). It is protected by a signed Ed25519 attestation that the core verifies at boot. On an attested testing server's Live plane, the emulator can be integrated through the normal gateway integration path, and official provider sandbox APIs may be used only when the explicit `allow_official_sandbox_on_live` setting is on. Production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`; there is no production bypass.
+
+### On the screen: badge, provider badge and test mode
+Sandbox screens carry an amber `SANDBOX` badge or banner, and the checkout shows a test-mode notice when the server marks the payment as a test. Next to the execution plane, the provider badge names the provider class: **Emulated · Fake Rails**, **Official sandbox**, or **Official provider live**. A Sandbox payment on an official provider test API is still on the Sandbox plane, but it is not an emulator payment and does not get the Fake Rails test helper.
+
+On checkout the server decides whether the test helper is available (`sandboxInspectorEnabled`). The helper is never shown for an official provider integration. The checkout summary also carries `executionPlane`, `providerSource`, `providerEnvironment` and `testMode`.
+
+:::warning Always check both badges
+Before you act on any payment, case or gateway screen, read the execution-plane marker and the provider badge. Acting on live data believing it is practice (or the reverse) is a classic mistake. Never put real customer data or live credentials in Sandbox.
 :::
 
-The merchant portal's **Sandbox Studio** lets a merchant or tester fund a test wallet, create test links and tokens, and practise refunds, disputes and cash-outs. Staff use the admin **Sandbox** screens to inspect that plane, reset one merchant's sandbox workspace and control the Fake Rails test customers and clearing pools. A merchant waiting for approval can train there, but Live payments stay locked until the merchant is approved.
+### Sandbox Studio, resets and backups
+The merchant portal's **Sandbox Studio** lets a merchant or tester fund a test wallet, create test links and tokens, and practise refunds, disputes and cash-outs. Staff use the admin **Sandbox** screens to inspect the plane, reset one merchant's sandbox workspace, seed synthetic history and control the emulated Fake Rails test customers and clearing pools. Seeded history is labelled synthetic; it is not proof that a provider test payment succeeded. A merchant waiting for approval can train in Sandbox, but Live payments stay locked until the merchant is approved.
 
-**Fake Rails** is for test and training only. A production deployment refuses to enable it, and it must never receive live credentials or real customer data (Book 12).
+A reset in Sandbox deletes Sandbox data only. Logical backup targets do not copy Sandbox or Fake Rails state. If the Sandbox database shares a physical PostgreSQL cluster with Live, a physical base backup can contain the Sandbox database as well; Fake Rails keeps its own separate store. Treat Sandbox and Fake Rails as rebuildable test data, check the drill report before assuming what a backup includes, and never restore Sandbox data over Live.
 @@end
 
 @@article id=b01-09 book=1 order=9 title="Why we write money down twice (a first look)" roles=ALL minutes=1 ui=AVAILABLE related=b08-01
@@ -1162,7 +1189,7 @@ This section is about the connections to payment partners.
 
 | Screen | What it is for | Typically used by | Read more |
 | :--- | :--- | :--- | :--- |
-| **Gateways** | partner connections, versions and go-live | GATEWAY_ADMIN | [[a:b06-01]] |
+| **Gateways** | partner connections with their provider class, versions and go-live | GATEWAY_ADMIN | [[a:b06-01]], [[a:b06-18]] |
 | **Credential Sets** | the vault of login details we hold for each partner | GATEWAY_ADMIN | [[a:b03-12]] |
 | **Rails** | the payment methods a customer can pick | GATEWAY_ADMIN | [[a:b06-11]] |
 | **Routes** | which gateway serves which rail, in what order | GATEWAY_ADMIN | [[a:b06-11]] |
@@ -1172,12 +1199,12 @@ This section is about the separate practice plane. Nothing here moves real money
 
 | Screen | What it is for | Typically used by | Read more |
 | :--- | :--- | :--- | :--- |
-| **Sandbox Overview** | the sandbox plane's health, its merchants and the Fake Rails controls | SECURITY_ADMIN, GATEWAY_ADMIN | [[a:b06-10]], [[a:b12-06]] |
+| **Sandbox Overview** | the sandbox plane's health, provider readiness for both emulated and official sandbox sources, and reset controls | SECURITY_ADMIN, GATEWAY_ADMIN | [[a:b06-10]], [[a:b12-06]] |
 | **Sandbox Merchants** | create and inspect a sandbox merchant, its wallet, applications, links and payments | OPERATOR, COMPLIANCE | [[a:b12-06]] |
-| **Fake Rails Accounts & Clearing** | the emulator's accounts, holds, clearing pools, chaos scenarios and simulated statements | GATEWAY_ADMIN | [[a:b12-06]] |
+| **Fake Rails Accounts & Clearing** | the emulated provider's accounts, holds, clearing pools, chaos scenarios and synthetic statements (Sandbox plane only) | GATEWAY_ADMIN | [[a:b12-06]] |
 
 ### Sandbox Live Mirror
-This section repeats the ordinary operational screens against the sandbox core. It is how you compare a sandbox result with the same screen you use in Live, and any action you take affects sandbox data only.
+This section repeats the ordinary operational screens against the sandbox core. Mirrored requests pass through the normal route schemas, mappers and authority checks and are sent to the Sandbox pool; there is no raw internal passthrough. It is how you compare a sandbox result with the same screen you use in Live, and any action you take affects sandbox data only.
 
 | Screen | What it is for | Typically used by | Read more |
 | :--- | :--- | :--- | :--- |
@@ -1332,7 +1359,7 @@ The tabs are **Applications**, **API tokens**, **Payment links** and **POS termi
 
 **API tokens tab.** Every API token on the platform, across all applications. Columns: **Token** (name and the last four characters only), **Application**, **Merchant**, **Environment**, **Scopes**, **IP allowlist**, **Last used**, **Expires**, **Status**, **Created**, **Action**. **IP allowlist** shows the allowed CIDRs when it is on. If a merchant turned the allow-list off but the CIDRs are still stored, the cell says **Off** and shows the stored CIDRs so you do not mistake them for active rules. The tiles for this tab count **Active**, **Revoked tokens**, **Expired tokens** and **IP allowlists**. Use the **Status**, **Environment** and **IP allowlist** filters to find, for example, every token with no IP restriction.
 
-A token is created in one of two formats: **v2** (`pg_live_<publicId>_<secret>`, recommended; the secret is verified through a keyed HMAC and never stored in clear) or **v1** (the legacy opaque token, stored as a SHA-256 hash). The admin list never shows the secret or the format; the merchant's **Developer Tokens** screen shows the format. See [[a:b05-07|Payment links, POS terminals and API tokens]].
+A token is created in one of two formats: **v2** (`pg_live_<publicId>_<secret>` in Live or `pg_test_<publicId>_<secret>` in Sandbox, recommended; the secret is verified through a keyed HMAC and never stored in clear) or **v1** (the legacy opaque token, stored as a SHA-256 hash). The admin list never shows the secret or the format; the merchant's **Developer Tokens** screen shows the format. The **Environment** column is the execution plane (`LIVE` or `SANDBOX`), not the provider environment: an official provider sandbox integration in the Sandbox plane still uses `pg_test_` tokens. Provider identity is carried on the gateway, route and payment records, not on the token. See [[a:b05-07|Payment links, POS terminals and API tokens]].
 
 **Payment links tab.** Columns: **Link**, **Application**, **Merchant**, **Amount**, **Fee bearer**, **Uses**, **State**, **Expires**, **Created**, **Action**. A link's **State** is `PENDING`, `COMPLETED`, `EXPIRED` or `CANCELLED`. **Uses** reads "n / ∞" for a link that can be paid many times.
 
@@ -1418,7 +1445,7 @@ Columns: **Reference**, **Status**, **Amount**, **Merchant**, **Rail**, **Provid
 Each row has **Inspect**, and a menu with **Schedule inquiry** and **Open merchant**.
 
 ### The attempt drawer
-The drawer is titled **Transaction detail** and shows the reference, the status, the environment (`SANDBOX` or `LIVE`) and the mode. It has four tabs.
+The drawer is titled **Transaction detail** and shows the reference, the status, the environment (`SANDBOX` or `LIVE`), the provider source and environment snapshot (Emulated Fake Rails, Official sandbox or Official provider live) and the mode. Each attempt freezes its provider identity at start; later edits cannot rewrite it. It has four tabs.
 
 1. **Summary.** The facts in blocks: **Payment** (who, which rail and gateway, when it expires, fee bearer, settlement target), **Amounts and references** (requested, surcharge, total charged, settled, gateway fee, platform commission, net to merchant, and the partner's references), **Customer fields (masked)**, and links to any **Operator cases**, **Disputes** and **Adjustments** on this attempt. How to read these fields is in [[a:b07-01|Reading a payment]].
 2. **Step logs.** One card per call the engine made to the partner, with the phase, the HTTP code, the outcome and how long it took. Open a card to read the request and the response as labelled rows. **Payloads are redacted**: secrets show a **Redacted** chip. Long payloads are cut off after 120 rows.
@@ -1975,7 +2002,7 @@ The second table shows what each state allows. A **cash-out** is a request to mo
 
 | State | New payments | Payments already in progress | Cash-out | API keys and POS |
 | :--- | :--- | :--- | :--- | :--- |
-| `PENDING` | Blocked on `LIVE`; allowed in the separate `SANDBOX` plane, where the merchant's sandbox copy is `ACTIVE`. | None. | Blocked. | `SANDBOX` only. |
+| `PENDING` | Blocked on `LIVE`; allowed in the separate `SANDBOX` plane, where the merchant's sandbox copy is `ACTIVE` and can call either an emulated Fake Rails or an official sandbox provider. | None. | Blocked. | `SANDBOX` only (`pg_test_`). |
 | `ACTIVE` | Allowed. | Normal. | Allowed. | Allowed. |
 | `SUSPENDED` | Blocked. | See the note below the table. | Blocked. | API keys return a generic error; POS screens show a neutral message. |
 | `REJECTED` | Blocked. | None. | None. | None. |
@@ -2316,13 +2343,13 @@ A **POS terminal** is a counter in a shop. A **POS screen** is a display paired 
 
 ### API access tokens
 A merchant's own software can create links through the Merchant API. It proves who it is with a **token**. These are the rules for tokens:
-* A Live token starts with `pg_live_`; a Sandbox token starts with `pg_test_`.
-* There are two formats. **v2** (recommended) looks like `pg_live_<publicId>_<secret>`: the public id finds the token, and only a keyed HMAC of the secret is stored. **v1** (legacy) is the older opaque `pg_live_` string, stored as a SHA-256 hash.
+* A Live token starts with `pg_live_`; a Sandbox token starts with `pg_test_`. The prefix follows the execution plane, not the provider source: an official provider sandbox integration in the Sandbox plane still uses a `pg_test_` token.
+* There are two formats. **v2** (recommended) looks like `pg_live_<publicId>_<secret>` or `pg_test_<publicId>_<secret>`: the public id finds the token, and only a keyed HMAC of the secret is stored. **v1** (legacy) is the older opaque `pg_live_`/`pg_test_` string, stored as a SHA-256 hash.
 * Some scopes exist only in v2: `event:read`, `payment:write`, `webhook:manage` and `report:read`. Choosing one creates a v2 token.
 * The token is **shown once**, when created, and never again. We never store the token itself: v1 keeps a fingerprint, and v2 keeps the public id plus a keyed HMAC of the secret.
 * Creating a token requires the `token:manage` authority. There is no fresh sign-in or step-up challenge in the current code; protect the token like a password.
 * A token may be limited to listed IP address ranges. Adding addresses and turning the limit off are both direct changes in the current code; treat them as sensitive and review the audit row.
-* Revoking is immediate. A token belongs to one application and one plane, and it cannot be used on the other plane.
+* Revoking is immediate. A token belongs to one application and one plane, and it cannot be used on the other plane. Provider identity (Emulated Fake Rails vs Official provider sandbox) is configured on the gateway and route and shown on the payment and checkout, not encoded in the token.
 
 :::warning If a merchant says "my token leaked"
 Tell them to revoke it immediately in their portal and create a new one. Support staff never see token values and must never ask for one.
@@ -2452,9 +2479,9 @@ Businesses change. A check done three years ago says nothing about who owns the 
 
 ### BOOK 6 — GATEWAYS, RAILS & THE ENGINE
 
-@@article id=b06-01 book=6 order=1 title="Gateways in depth: kinds, statuses, versions and the Gateways screen" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b02-06,b06-10,b06-13
+@@article id=b06-01 book=6 order=1 title="Gateways in depth: kinds, statuses, versions and the Gateways screen" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b02-06,b06-10,b06-13,b06-18
 :::summary Big picture in 20 seconds
-A gateway is the stored record of one connection to one outside payment company. Its settings are never edited in place: every change is a new sealed version that goes live only after approval, so payments in progress are never disturbed.
+A gateway is the stored record of one connection to one outside payment company. It carries an explicit provider class, and its settings are never edited in place: every change is a new sealed version that goes live only after approval, so payments in progress are never disturbed.
 :::
 
 ### What a gateway is
@@ -2467,6 +2494,7 @@ Read this list as the "identity card" of a gateway. For Sadad it would start wit
 * **Aliases**: other spellings people use for the same partner, such as `Edfali`, `Edfaa Li` and `Adfali`.
 * A **kind**: how we connect (see the next table).
 * A **verification state** and a **risk class**: how sure we are about the partner's behaviour, and how risky it is.
+* A **provider identity**: the provider family, **provider source** (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) and **provider environment** (`EMULATOR`, `SANDBOX` or `PRODUCTION`), plus the provenance (where the record came from) and the provider contract version and hash. The classification is explicit and immutable; the platform never guesses it from a name or URL. [[a:b06-18|Provider identity: sources, environments and the policy matrix]] explains the legal combinations and which are allowed on each plane.
 
 ### The four kinds
 The kind says who is on the other side of the connection. Use this table to look up a kind.
@@ -2503,10 +2531,10 @@ Each version has its own state. This table shows the life of a version.
 | `SUPERSEDED` | Replaced by a newer live version. |
 | `ROLLED_BACK` | Withdrawn in favour of its named rollback version. |
 
-Every payment attempt records the version it started with. Promoting a new version affects **new** payments only. Payments already started finish on the old version. That is how a configuration can change safely while money is moving.
+Every payment attempt records the version it started with, together with the provider source and environment snapshot. Promoting a new version affects **new** payments only. Payments already started finish on the old version. That is how a configuration can change safely while money is moving.
 
 :::tip On the Gateways screen
-**New Gateway** creates a record and opens its wizard; see [[a:b06-13|the Add-a-Gateway wizard]]. **Smart AI Integration** starts the AI-assisted import; see [[a:b06-14|Smart AI Integration]].
+**New Gateway** creates a record and opens its wizard; see [[a:b06-13|the Add-a-Gateway wizard]]. **Smart AI Integration** starts the AI-assisted import; see [[a:b06-14|Smart AI Integration]]. The Gateways list shows a provider badge and exposes **Provider source** and **Provider environment** filters, with the same identity on the detail page and credential-set tables.
 :::
 @@end
 
@@ -2949,29 +2977,37 @@ Secrets are the most dangerous data in the system, so six rules protect them.
 The **CREDENTIAL_CHECK** button on the wizard's second step only previews the compiled phases; the current endpoint does **not** call the partner or test the credentials. The real check is the **Verify** action on the **Credential Sets** screen; a passed live check moves the set to `VERIFIED`. A set that is not `VERIFIED` makes its route invisible to customers; see [[a:b06-12|the visible-rails formula]].
 @@end
 
-@@article id=b06-10 book=6 order=10 title="Sandbox, live, rollback and what changes for new versus running payments" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b01-08,b06-01,b12-06
+@@article id=b06-10 book=6 order=10 title="Sandbox, live, rollback and what changes for new versus running payments" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b01-08,b06-01,b06-18,b12-06
 :::summary Big picture in 20 seconds
-Every gateway version has a test environment (`SANDBOX`) and a real one (`LIVE`), kept apart. A change to a live version affects new payments only; payments already running finish on the settings they started with.
+Every gateway integration has an explicit provider source and provider environment, and its execution plane decides which provider classes are legal. A change to a live version affects new payments only; payments already running finish on the settings they started with.
 :::
 
-A gateway version is a sealed set of settings. Before a version touches real money, we test it in a place where real money does not exist. When it goes live, we keep a way back. This article explains both, and then shows what a change does and does not touch.
+A gateway version is a sealed set of settings. Before a version touches real money, we test it in the Sandbox plane or the provider's sandbox environment. When it goes live, we keep a way back. This article explains provider identity, the path to live, and what a change does and does not touch.
 
-### Two environments per gateway
-Each version has a `SANDBOX` environment for testing and a `LIVE` environment for real payments. Each environment has its own:
+### Provider identity comes first
+Each gateway integration is one explicit class: provider source plus provider environment. The legal pairs are Emulated Fake Rails (`EMULATED_FAKE_RAILS`/`EMULATOR`), Official sandbox (`OFFICIAL_PROVIDER`/`SANDBOX`) and Official live (`OFFICIAL_PROVIDER`/`PRODUCTION`). The deployment environment and execution plane decide which are allowed:
 
-* web addresses,
-* **allowed hosts** (the only hosts the gateway may call),
+* **Sandbox plane**: emulated Fake Rails and official provider sandbox integrations are both allowed.
+* **Production Live plane**: only official provider production integrations are allowed. Emulated Fake Rails and official sandbox APIs are refused with `PROVIDER_POLICY_VIOLATION`.
+* **Attested testing-server Live plane** (non-production only): the emulator and official production are allowed; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE`. Production can never enable the testing-server designation.
+
+[[a:b06-18|Provider identity: sources, environments and the policy matrix]] has the full table and the error codes.
+
+### What one integration holds
+An integration (gateway record and its version) belongs to the current execution plane and provider class. Its environment settings include:
+
+* the base address and **allowed hosts** (the only hosts the gateway may call),
 * **allowed sender IP addresses** (the addresses the partner's messages may come from),
-* secrets,
-* webhook address (the environment plus the channel's secret path).
+* the authentication method and secret references for that environment,
+* the webhook address (execution plane, provider environment and the channel's secret path).
 
-A webhook that arrives at the wrong environment's address is rejected, so it cannot change a payment. A sandbox payment can never create a live ledger entry.
+Gateway environments, auth rows, credential sets and confirmation channels are bound to the execution plane. A credential secret cannot be reused across environments, and a merchant-owned credential needs the owning merchant. A webhook that arrives at the wrong plane or provider environment's address is rejected, so it cannot change a payment. A sandbox payment can never create a live ledger entry.
 
 ### The path to live
 A version moves through these steps, in this order:
 
-1. Build it as a draft.
-2. Test it on sandbox.
+1. Build it as a draft with its explicit provider class.
+2. Test it on Sandbox (emulated Fake Rails or official provider sandbox, as configured).
 3. Pass the automatic checks.
 4. Name a rollback version.
 5. Submit it for approval.
@@ -3139,17 +3175,18 @@ The widget below lets you try it yourself. Change the amount, the currency, the 
 {{widget:visible-rails}}
 @@end
 
-@@article id=b06-13 book=6 order=13 title="The Add-a-Gateway wizard: all eight steps" roles=GATEWAY_ADMIN minutes=5 ui=AVAILABLE related=b06-14,b06-16,b06-03
+@@article id=b06-13 book=6 order=13 title="The Add-a-Gateway wizard: all eight steps" roles=GATEWAY_ADMIN minutes=5 ui=AVAILABLE related=b06-14,b06-16,b06-03,b06-18
 :::summary Big picture in 20 seconds
-The wizard builds a new gateway in eight steps, and every step is saved into a draft version, so nothing here can change a live payment. Step 8 tests the draft and sends it for approval.
+The wizard builds a new gateway in eight steps, and every step is saved into a draft version, so nothing here can change a live payment. Step 1 sets the explicit provider class, step 2 keeps auth and credentials separate per environment, and step 8 tests the draft and sends it for approval.
 :::
 
 Adding a gateway is like filling in a long form for a new partner. You describe who the partner is, where it lives, what the customer types, how we sign messages, and what each answer means. The wizard splits that form into eight steps so you can do one part at a time.
 
-Open **Gateways** and choose **New Gateway** (or open an existing gateway). The wizard has eight steps, in this order. Each step is saved as part of a **draft version**; nothing you do here changes a live payment. [[a:b06-01|Gateways in depth]] explains versions and the other words used on this page.
+Open **Gateways** and choose **New Gateway** (or open an existing gateway). The wizard has eight steps, in this order. Each step is saved as part of a **draft version**; nothing you do here changes a live payment. [[a:b06-01|Gateways in depth]] explains versions and the other words used on this page. [[a:b06-18|Provider identity: sources, environments and the policy matrix]] explains the provider classes.
 
 ### Words you will meet in the steps
 * A **rail** is the payment method the customer picks. A **credential set** is the group of secrets we use to log in to the partner.
+* A **provider class** is the explicit pair of provider source (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) and provider environment (`EMULATOR`, `SANDBOX` or `PRODUCTION`). The wizard offers the classes allowed on the current execution plane: Sandbox offers Emulated Fake Rails and Official sandbox; ordinary Live offers Official provider live. The backend policy validates every choice.
 * A **crypto profile** is a recipe for signing our messages to the partner, and for checking the partner's signatures.
 * A **channel** is a way the platform hears about a payment result, for example the customer's browser coming back, a webhook, or polling. A **weak channel** is one we cannot trust alone. The platform must still *ask the partner* for the real status.
 * The **amount scale** is the unit the partner expects. For example, a partner may want whole dirhams, and 1 LYD is 1000 dirhams. So 25.500 LYD is sent as `25500`. A wrong scale is the "1000-times error": the partner would charge 1000 times too much or too little.
@@ -3159,8 +3196,8 @@ Read each row as one step. The last column is a trap to avoid at that step.
 
 | Step | Name | What you do | The trap to avoid |
 | :--- | :--- | :--- | :--- |
-| 1 | Identity & Basics | Code, name, operator, country, aliases, kind, verification state, risk class. | Choosing `NORMAL` for a gateway that has neither signed webhooks nor a status question. |
-| 2 | Environments & Auth | Sandbox and live addresses, allowed hosts, allowed sender IPs, the authentication method, and the credential set. **CREDENTIAL_CHECK** in the wizard only previews the compiled phases; the real live verification is **Verify** on the Credential Sets screen. | Putting a live address in the sandbox section, or the reverse. |
+| 1 | Identity & Basics | Code, name, operator, country, aliases, kind, verification state, risk class, and the **provider class** (provider source + provider environment) with its badge preview. | Leaving the provider class blank or picking one that the current plane forbids. |
+| 2 | Environments & Auth | Base addresses, allowed hosts, allowed sender IPs, and a separate auth form for each environment (`SANDBOX` and `LIVE`). Credential sets carry their own environment, owner and settlement target; a `MERCHANT` credential needs the owning merchant. **CREDENTIAL_CHECK** in the wizard only previews the compiled phases; the real live verification is **Verify** on the Credential Sets screen. | Putting a live address in the sandbox section, the reverse, reusing the same secret across environments, or omitting the owning merchant. |
 | 3 | Customer Catalog | Build the rail and its form fields in Arabic and English, with patterns and normalisers. | A phone pattern that rejects valid numbers. |
 | 4 | Crypto Profiles | Build signing and checking recipes; test them with the partner's own sample. | Testing with your own made-up sample instead of the partner's. |
 | 5 | Flow Builder | Build the steps of each phase with parameters, transforms, side effects and retry rules. | Forgetting `NEVER` retry on the money step. |
@@ -3170,6 +3207,9 @@ Read each row as one step. The last column is a trap to avoid at that step.
 
 A few of these rows have a short explanation behind them:
 
+* **Step 1 provider class.** The classification is explicit and cannot be inferred from the code or a URL. A Sandbox gateway may be Emulated Fake Rails or Official sandbox; an ordinary Live gateway must be Official provider live. The database keeps the classification immutable once created.
+* **Step 2 environment separation.** The two environment sections have independent base addresses and independent auth forms. The wizard sends auth for each configured environment, and it refuses a credential secret reused across environments (`SECRET_REUSED_ACROSS_ENVIRONMENTS`). A Sandbox route and credential stay in the Sandbox plane; a Live route and credential stay in Live.
+* **Step 2 route and credential identity.** When the wizard creates a route it sends the environment and provider class, and the route is validated against its gateway and credential set. Generated Sandbox integrations are seeded separately with `core-rs seed sandbox-providers`; base seeding no longer creates provider integrations.
 * **Step 1 trap.** A gateway with neither a signed webhook nor a status question is `HIGH_RISK`, not `NORMAL`.
 * **Step 3 patterns and normalisers.** A pattern says what a valid phone number looks like. A normaliser tidies what the customer typed into one standard form.
 * **Step 5.** The step types and the retry rules are explained in [[a:b06-03|The engine: phases, steps, side effects and the retry boundary]].
@@ -3194,6 +3234,8 @@ The simulator runs **15 automatic scenarios** against the built-in mock gateway.
 13. amount mismatch
 14. a three-decimal rounding case
 15. a webhook sent to the wrong environment
+
+For an emulated provider, the generated contract and manuals under `docs/providers/<provider>/v1/` are the reference for auth, endpoints, lifecycle, webhooks and test personas. The generated files come from `provider-contracts/<provider>/v1/manifest.json`; regenerate or check them with `bun scripts/provider-contracts/build.ts` and `--check`. Never edit `docs/providers/` by hand.
 
 :::note Save-time safety checks
 The wizard checks the shape and allowed values as you save. The strict money-safety rules (money steps never retry, no answer-based value on the first step, weak channels must verify) are enforced by the Smart AI import validator and by the go-live gates; the ordinary save does not currently block every one of them, so the reviewer must read the flow.
@@ -3327,7 +3369,7 @@ A gateway version cannot become `LIVE` until all twelve gates pass. The gates pr
 
 Before a pilot flies passengers, a checklist must be complete. No single item is optional. Our go-live gates work the same way: twelve checks, and one failure stops the version.
 
-A gateway version cannot become `LIVE` until **all twelve** gates pass. Gate 1 is about people: a second person must approve. Gates 2 to 5 are tests that the platform runs. The other gates check the partner evidence, the money rules and the safety nets.
+A gateway version cannot become `LIVE` until **all twelve** gates pass. Gate 1 is about people: a second person must approve. Gates 2 to 5 are tests that the platform runs. The other gates check the partner evidence, the money rules and the safety nets. Before any gate, the integration must also carry an explicit provider class allowed on the current execution plane (for example Official provider live on production Live; Emulated Fake Rails or Official sandbox on Sandbox); an illegal or plane-forbidden class is refused with `PROVIDER_POLICY_VIOLATION`.
 
 ### How to read the table
 Each row is one gate. "What it proves" says what the gate shows. "What a failure usually means" is the most likely cause when the gate is red. An empty last cell means there is no usual cause to list.
@@ -3411,6 +3453,70 @@ The time limits are the engine's own. [[a:b06-03|The engine article]] lists them
 A second example uses invented numbers. A token expires while 40 payments arrive. Safeguard 3 means one refresh request, not 40. Safeguard 4 means the servers do not all refresh in the same second.
 @@end
 
+
+@@article id=b06-18 book=6 order=18 title="Provider identity: sources, environments and the policy matrix" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=4 ui=AVAILABLE related=b01-08,b06-10,b06-13,b12-06
+:::summary Big picture in 20 seconds
+Every provider integration has an explicit, immutable classification: a provider source plus a provider environment. Only three pairs are legal, and the deployment environment plus the execution plane decide which pairs are allowed. No one guesses the class from a name, URL or prefix.
+:::
+
+### The three legal provider classes
+A **provider class** is the pair `(provider_source, provider_environment)` stored on the gateway integration. There are only three legal pairs.
+
+| Badge in the portal | Provider source | Provider environment | What answers the call |
+| :--- | :--- | :--- | :--- |
+| Emulated · Fake Rails | `EMULATED_FAKE_RAILS` | `EMULATOR` | Our Fake Rails emulator. |
+| Official sandbox | `OFFICIAL_PROVIDER` | `SANDBOX` | The commercial provider's test API. |
+| Official provider live | `OFFICIAL_PROVIDER` | `PRODUCTION` | The commercial provider's production API. |
+
+Any other pair is rejected by the shared policy crate and by the database with `PROVIDER_POLICY_VIOLATION`.
+
+### The policy matrix
+Read the table by row. The deployment environment and the execution plane are shown on the left; the allowed provider classes on the right.
+
+| Deployment environment | Execution plane | Allowed provider classes |
+| :--- | :--- | :--- |
+| Production | Live | Official provider live only |
+| Production | Sandbox | Emulated Fake Rails, Official sandbox |
+| Development, test or staging (not a testing server) | Live | Official provider live only |
+| Development, test or staging (not a testing server) | Sandbox | Emulated Fake Rails, Official sandbox |
+| Attested testing server (never production) | Live | Emulated Fake Rails; Official sandbox only when `allow_official_sandbox_on_live` is on; Official provider live |
+| Any deployment (including testing server) | Sandbox | Emulated Fake Rails, Official sandbox (Official provider live is never allowed in Sandbox) |
+
+One pure crate, `pg-provider-policy`, holds this matrix. It is evaluated at gateway creation and update, at core boot against stored rows, on every outbound provider call, and when an inbound webhook is resolved. Schema version 51 adds the provider columns, immutability trigger, child-row plane checks and attempt snapshots that enforce the same rules in the database.
+
+### Testing server: the only Live exception
+A **testing server** is a non-production deployment used to exercise the normal integration path against emulators and provider test APIs. It is a deployment property, not a provider environment.
+
+* Set `deployment.testing_server = true` (`TESTING_SERVER=true`). Production refuses it with `TESTING_SERVER_PRODUCTION_FORBIDDEN` before any key is generated.
+* The core also requires a signed Ed25519 attestation: `TESTING_SERVER_ATTESTATION` and `TESTING_SERVER_ATTESTATION_PUBKEY`. The signed payload is bound to the deployment name, deployment environment and expiry. A missing, tampered or expired attestation fails closed with `TESTING_SERVER_ATTESTATION_INVALID`.
+* On an attested testing server's Live plane, emulated integrations are allowed through the ordinary integration path. Official sandbox APIs on Live require the explicit `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true` setting. Official production integrations remain allowed.
+* `IS_TEST_SERVER` is a deprecated alias; new configurations use the canonical testing-server field.
+
+### Where the identity is stored and shown
+* The gateway record stores `provider_family`, `provider_source`, `provider_environment`, `provenance` (for example `SEED`, `EMULATOR_FIXTURE`, `PROVIDER_IMPORT` or `MANUAL`) and contract version/hash. Classification is immutable: changing source or environment requires a new integration row.
+* Gateway environments, auth rows, credential sets and confirmation channels are bound to the database execution plane. Routes inherit and must match their gateway's provider class.
+* Each payment attempt and gateway wire log snapshots the provider source and environment at start; the snapshot cannot be rewritten later. Lists and exports can filter by `providerSource` and `providerEnvironment`.
+* The admin portal shows provider badges and filters on Gateways, Routes, Credential Sets, Sandbox pages and checkout. The wizard's provider-class list follows the current plane: Sandbox offers Emulated Fake Rails and Official sandbox; ordinary Live offers Official provider live. The provider-policy API still validates every class against the full matrix.
+
+### Provider contracts and generated manuals
+Each emulated provider family has a versioned manifest at `provider-contracts/<provider>/v1/manifest.json`. The manifests cover 20 families and the full provider surface: capabilities, auth profiles, endpoints, request/response schemas, status and error maps, lifecycle, webhooks, test personas, chaos modes, statements and examples.
+
+Do not hand-write the provider docs. Run the generator:
+
+```bash
+bun scripts/provider-contracts/build.ts          # validate manifests and write docs/providers/**
+bun scripts/provider-contracts/build.ts --check  # fail on malformed, uncovered or stale output
+```
+
+It writes `docs/providers/INDEX.md` and, for each provider, the generated manual pages plus `openapi.json` (OpenAPI 3.1) and `asyncapi.json` (AsyncAPI 3.0). Released `v1` files are immutable snapshots. The generator also fails when a runtime descriptor or production blueprint has no matching manifest. Use these generated documents for manual integration, AI-assisted drafting and contract tests.
+
+### Seeding and provisioning
+* `core-rs seed base` seeds reference data, templates and settings only. It does not create executable provider integrations.
+* `core-rs seed sandbox-providers` (historical alias `seed fake-rails`) provisions the emulated Sandbox integrations from Fake Rails. It refuses to run against a Live-plane database.
+* Official provider integrations, whether in Sandbox or Live, are created through the admin gateway wizard, Smart AI Integration or the provider API with an explicit legal provider class.
+
+See [[a:b12-06|Test environments: Sandbox, Fake Rails and the provider policy]] for the services and test accounts.
+@@end
 
 ### BOOK 7 — PAYMENTS IN OPERATION
 
@@ -3673,7 +3779,7 @@ Sometimes the partner does not wait for us to ask. It calls us and says "this pa
 
 ### What happens when a partner calls us
 For example, a partner sends a webhook saying that Layla's 25.500 LYD payment to Noon Mart succeeded. These are the steps.
-1. The call arrives at a **secret address** that belongs to one gateway and one environment.
+1. The call arrives at a **secret address** that belongs to one gateway, one execution plane and one provider environment. An emulated Fake Rails webhook and an official provider webhook each have their own channel and secrets.
 2. The raw message is **stored first**, exactly as received, before anything else happens. The inbox is append-only while retention is off; when the retention worker is enabled, `inbound_events` older than the retention period are purged.
 3. The platform answers the partner quickly with the reply the partner expects (in a few milliseconds), so the partner does not keep retrying.
 4. Verification is **synchronous** on receipt: the platform checks the signature, the sender's IP address and the timestamp, works out which payment it belongs to, and decides what it means. The signature is a code calculated from the message and a secret. It proves the message came from the partner. A body over **64 KiB** that has not been verified is not retained.
@@ -3689,7 +3795,7 @@ Read the first column as what you see, the second as what it means, and the thir
 | Message about a reference we do not know | Stored with no payment attached, rejected, and not retried; nothing changes | A spike may mean an attack or a partner mix-up; tell the Security Admin. |
 | Duplicate message | Absorbed by the permanent unique key; answer is OK again. | Nothing. |
 | Out-of-order messages | `SUCCEEDED` is never downgraded. | Nothing. |
-| Message from the sandbox arrives at the live address | Rejected; nothing changes. | If it repeats, tell the Gateway Admin to correct the partner's sandbox settings. |
+| Message from the sandbox or emulator arrives at the live address | Rejected because the channel is bound to the wrong execution plane or provider environment; nothing changes. | If it repeats, tell the Gateway Admin to correct the partner's sandbox or webhook settings. |
 | A rise in signature failures | The partner may have changed how it signs. | Runbook [[a:b10-03]]. |
 | A valid signature from an unlisted IP address | The partner may have changed servers. | Runbook [[a:b10-03]]. |
 | Weak channel (hint only) | The platform asks the partner before believing. | Nothing. |
@@ -5413,7 +5519,7 @@ Breaking these rules can lead to disciplinary action, and for some acts (tipping
 The deployment has fourteen roles: six compute roles and eight storage roles. They can share a host or be spread across many, but the rules about who may connect to whom never change.
 :::
 
-A **role** is one job that a server does. There are **fourteen**: six deployment roles (`db`, `core`, `admin`, `merchant`, `checkout`, `fake-rails`) and eight storage roles (`pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `object-storage`). The **sandbox core** is a second instance of the `core` role (`pg-core-sandbox`), not a separate role. In a large installation every role can have its own machine; in a small one, one machine does several. The access rules below stay the same in both cases.
+A **role** is one job that a server does. There are **fourteen**: six deployment roles (`db`, `core`, `admin`, `merchant`, `checkout`, `fake-rails`) and eight storage roles (`pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `object-storage`). The **sandbox core** is a second instance of the `core` role (`pg-core-sandbox`), not a separate role. Fake Rails is mandatory in every deployment and is isolated to the Sandbox plane; the Live core in production receives neither Fake Rails addresses nor its control token. In a large installation every role can have its own machine; in a small one, one machine does several. The access rules below stay the same in both cases.
 
 ### The roles
 Read the table by row. The last column tells you who is allowed to open a connection to that role. The admin, merchant and checkout hosts are called the **edge hosts** because they sit at the edge, where staff, merchants and payers connect. The core accepts connections only from the three edge hosts and the other internal services that need it.
@@ -5427,7 +5533,7 @@ Read the table by row. The last column tells you who is allowed to open a connec
 | Admin | `admin-edge` (4101) and the Back Office pages through a LAN-only web server | office network only |
 | Merchant | `merchant-edge` (4102) and the merchant portal through a public web server | the public internet, encrypted; 4102 restricted to the LAN/proxy |
 | Checkout | `checkout-edge` (4103) and the checkout through a public web server | the public internet, encrypted; 4103 restricted to the LAN/proxy |
-| `fake-rails` | The emulator, when enabled | its portal users and the core, in a test or development deployment |
+| `fake-rails` | The standalone emulator service (mandatory in every deployment, isolated to Sandbox) | its portal users and the Sandbox core; the Sandbox core calls a co-located loopback endpoint or the internal-TLS control vhost when remote |
 | `backup` | The backup daemon | core and the PostgreSQL hosts that push WAL |
 | `object-storage` | The shared encrypted vault | core and the backup daemon |
 
@@ -5504,7 +5610,7 @@ The deployment tool creates an internal certificate authority and a certificate 
 * a client certificate for **admin-edge** (`admin-back` CN), one for **merchant-edge** (`merchant-back` CN), and one for **checkout-edge** (`checkout-back` CN),
 * a **backup** client certificate and a **WAL-archive** client certificate (WAL ingest only),
 * an **object-storage** client certificate for the shared vault,
-* a **Fake Rails server** certificate for its HTTPS vhost when that service is enabled,
+* a **Fake Rails server** certificate for its HTTPS vhost, and the internal-TLS client certificate for the remote Fake Rails control API, because Fake Rails is deployed in every environment,
 * storage certificates issued by `pgctl pki` for PostgreSQL, PgBouncer and Redis (server certificates plus per-role client certificates such as `pg-client` and `redis-client`).
 
 The names `admin-back`, `merchant-back` and `checkout-back` are the **real certificate identities** that the core checks; they are not labels for this guide. Do not rename them in a deployment, and do not copy one host's certificate to another host.
@@ -5512,7 +5618,7 @@ The names `admin-back`, `merchant-back` and `checkout-back` are the **real certi
 ### Storage links
 * **PostgreSQL** is provisioned TLS-only: `ssl = on` with the internal CA, and `pg_hba.conf` has only `hostssl` rules (no plaintext TCP rule at all). The owner role (migrations, maintenance) must present a client certificate whose name is checked (`clientcert=verify-full`). The application role is checked the same way when it connects directly; behind a PgBouncer one pooler certificate serves every pooled role, so that rule is `verify-ca` (chain checked, name not matched) and the planner prints a `TLS_DOWNGRADE` warning. Replication uses SCRAM passwords over TLS.
 * **PgBouncer** speaks TLS on both sides and, by default, requires a client certificate from the application.
-* **Redis** is rendered as a TLS-only listener (`port 0`, `tls-port`, `tls-auth-clients yes`) with ACL users when the Redis TLS setting is on, and `pgctl pki` issues the `redis-client` certificate. Be aware that the current `core-rs` build connects to Redis with a plain `redis://` address built from `REDIS_NODES` (or `REDIS_URL`); confirm with engineering that the Redis listener mode and the core's Redis address match before a release, and keep Redis on the private network either way.
+* **Redis** is rendered as a TLS-only listener (`port 0`, `tls-port`, `tls-auth-clients yes`) with ACL users when the Redis TLS setting is on, and `pgctl pki` issues the `redis-client` certificate. Core receives the CA and `redis-client` certificate/key as systemd credentials and opens `rediss://` when Redis TLS is enabled; confirm the rendered `REDIS_URL`/`REDIS_NODES` scheme matches the listener mode, and keep Redis on the private network either way.
 * **Object storage and backups:** `core-rs` reaches `object-storage-daemon-rs` and `backup-daemon-rs` over mutual TLS; each daemon accepts only the client certificate names on its allow-list.
 
 ### Least privilege
@@ -5594,30 +5700,55 @@ Undo does **not** reverse database changes. Database changes only go forward (th
 * `--execute` is required for the systemd handoff; without it the tool only records and prints.
 @@end
 
-@@article id=b12-06 book=12 order=6 title="Test environments: sandbox and the Fake Rails service" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=1 ui=AVAILABLE related=b01-08,b06-10,b12-07
+@@article id=b12-06 book=12 order=6 title="Test environments: Sandbox, Fake Rails and the provider policy" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b01-08,b06-10,b06-18,b12-07
 :::summary Big picture in 20 seconds
-We test in two safe places: the platform's separate Sandbox plane and the partner's sandbox environment. Both avoid real money, and inside our Sandbox the Fake Rails service answers every rail.
+There are two different "sandboxes": our platform's Sandbox execution plane and a commercial provider's sandbox API. Fake Rails is our standalone emulator; it runs in every deployment, including production, but is isolated to the Sandbox plane. Production Live accepts only official production providers; a non-production testing server can integrate the emulator on Live through a signed attestation.
 :::
 
-Before real money moves, we need a place where mistakes cost nothing. There are two such places.
+Before real money moves, we need places where mistakes cost nothing. Separate the words carefully: a **Sandbox plane** is one of our own core services and databases; an **official provider sandbox** is a commercial partner's test API; **Fake Rails** is our emulator service.
 
-### Sandbox
-Every gateway has a sandbox environment on the partner's side. A gateway is our set-up for one payment company, and the partner is that payment company. The sandbox is the partner's practice environment. It is where building and testing happen. For the difference between sandbox and live, see [[a:b06-10|Sandbox, live, rollback and what changes for new versus running payments]].
+### Two provider sources inside the Sandbox plane
+Our platform always runs a **Sandbox** execution plane: a separate core service (`pg-core-sandbox`) and database reached from the merchant portal's **Sandbox Studio** and the admin **Sandbox** screens. Sandbox links start with `sbx_` and sandbox API tokens with `pg_test_`.
 
-Our platform also runs its own **Sandbox** plane. It has a separate core service and database, reached from the merchant portal's **Sandbox Studio** and the admin **Sandbox** screens. Sandbox links start with `sbx_` and sandbox API tokens with `pg_test_`. The seeded sandbox catalog points every rail at Fake Rails, and every outbound gateway step in the Sandbox plane is **pinned** to a scoped Fake Rails host: a step that points anywhere else is refused with `SANDBOX_TARGET_NOT_FAKE_RAILS`. A merchant who is still waiting for approval can train in the seeded plane; Live stays locked until the merchant is approved.
+The Sandbox plane supports two provider classes side by side:
 
-### Fake Rails
-**Fake Rails** is our own testing service that **imitates payment companies**. It answers every rail inside the Sandbox plane. It can be configured to behave badly on purpose, so we can practise and test how the platform reacts. The bad behaviours are:
-* timeouts,
-* wrong codes,
-* duplicate or forged messages,
-* conflicting answers.
+* **Emulated Fake Rails** (`EMULATED_FAKE_RAILS` / `EMULATOR`): the gateway calls Fake Rails. A fresh Sandbox is provisioned with `core-rs seed sandbox-providers` (historical alias `seed fake-rails`), which refuses to run against a Live-plane database. Base seeding no longer creates provider integrations.
+* **Official provider sandbox** (`OFFICIAL_PROVIDER` / `SANDBOX`): the gateway calls the commercial provider's test API with sandbox-only endpoints and credentials. It is configured like a normal provider integration and does not use Fake Rails.
+
+Both appear in Sandbox Studio with provider badges. Fake Rails test-account controls apply only to the emulated source; an official sandbox integration never gets the emulator helper at checkout.
+
+### Fake Rails is mandatory in every deployment
+**Fake Rails** is our standalone Rust emulator service. It imitates payment companies with provider-shaped APIs, test accounts, chaos faults, webhooks and synthetic statements. It runs in development, test, staging and production, and it is reachable only from the Sandbox plane. Production Live never points at Fake Rails or an official sandbox API.
+
+* Fake Rails keeps its own state, namespaced by execution plane and merchant, separate from the core database. The current embedded build uses its own SQLite store; `FAKE_RAILS_STORE=postgres` is validated but refused at startup by the embedded build until the PostgreSQL repository is compiled in. That is the target for production multi-instance persistence, not a current capability.
+* In production, `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and a control token are mandatory, and all tester, JWT and seeder secrets must be strong and distinct. Provider credential issuance, rotation, plane namespaces and idempotency records are present; full provider authentication across every legacy `/rails/*` route remains an ongoing hardening item, so treat Fake Rails as an internal, network-isolated Sandbox service.
+* The historical `FAKE_RAILS_ALLOW_IN_PRODUCTION` switch no longer blocks or enables Fake Rails in production: the service is mandatory, and its safety comes from Sandbox isolation, production credential hardening and the provider policy, not from refusing to start.
+
+### Provider contracts and manuals
+Fake Rails emulated providers are described by 20 versioned manifests under `provider-contracts/<provider>/v1/manifest.json`. Generate and verify the provider manuals, OpenAPI 3.1 and AsyncAPI 3.0 documents with:
+
+```bash
+bun scripts/provider-contracts/build.ts
+bun scripts/provider-contracts/build.ts --check
+```
+
+The output lives under `docs/providers/<provider>/v1/` with `docs/providers/INDEX.md`. Do not edit `docs/providers/` by hand; change the manifest and regenerate.
+
+### Testing servers
+A **testing server** is a non-production deployment used to exercise the normal integration path against the emulator and provider test APIs. It is marked with `deployment.testing_server` (`TESTING_SERVER=true`) and must present a valid signed Ed25519 attestation (`TESTING_SERVER_ATTESTATION` and `TESTING_SERVER_ATTESTATION_PUBKEY`) that the core verifies at boot. Production refuses the testing-server designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`.
+
+On an attested testing server's Live plane, emulated integrations may be created through the ordinary integration path; official sandbox APIs on Live need `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`; official production providers remain allowed. Everywhere else, non-production Live accepts only official production providers. See [[a:b06-18|Provider identity: sources, environments and the policy matrix]].
+
+### Resets, backups and synthetic history
+A merchant reset or global Sandbox reset deletes Sandbox rows only; Live data is never touched. Seeded payment history is **synthetic** and is labelled as such: it is not proof that a provider test payment succeeded. Official sandbox payments should be verified through the configured provider.
+
+Logical backup targets cover the Live core, audit and optional Redis, not the Sandbox database or Fake Rails state. If Sandbox shares one physical PostgreSQL cluster with Live, a physical base backup can still contain the Sandbox database; Fake Rails keeps its own store. Treat Sandbox and Fake Rails as rebuildable test data, check the restore-drill report for exactly what was restored, and never restore Sandbox data over Live.
 
 ### Rules
-* Fake Rails must **never run in a production deployment**. The service runs with `NODE_ENV=production` on a deployed host, so it guards on that and requires the explicit `FAKE_RAILS_ALLOW_IN_PRODUCTION=true` opt-in; the deploy validator requires the same opt-in for any Fake Rails host. It is protected by explicit switches and allowed-host lists. Never set that opt-in on a real-money deployment.
-* Never point live credentials at it.
+* Never point Live credentials at Fake Rails.
 * Never use real customer data in any test environment.
-* Always check the **SANDBOX/LIVE** badge before acting.
+* Always check the **SANDBOX/LIVE** badge and the provider badge (Emulated · Fake Rails, Official sandbox, Official provider live).
+* A seeded demo workspace is for practice only; it is not evidence of provider readiness.
 @@end
 
 @@article id=b12-07 book=12 order=7 title="Releases, rollback, backups and health checks" roles=SECURITY_ADMIN,GATEWAY_ADMIN minutes=3 ui=AVAILABLE related=b12-05,b12-08,b12-09,b12-10,b12-11
@@ -6018,8 +6149,9 @@ These are the **seeded default switches**, not the server's authority. The serve
 | Document expiry notices | 30 and 7 days before |
 | Go-live gates | 12 |
 | Automatic sandbox scenarios | 15 (against the mock gateway) |
-| Database tables | 119 |
-| Context-help screens | 31 |
+| Database migrations / schema version | 80 migrations, schema version 51 |
+| Database tables (current snapshot, including partitions) | 245 |
+| Context-help screens | 33 |
 | Edge cases catalogued | 140 |
 @@end
 
@@ -6204,34 +6336,41 @@ The outbox backlog grows and `outbox-relay` reports failures. The worker is mone
 
 @@article id=b14-05 book=14 order=5 title="Sandbox reference sync: safe copying without money or personal data" roles=SECURITY_ADMIN,GATEWAY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b14-04,b01-08,b12-06
 :::summary Big picture in 20 seconds
-Sandbox reference sync copies catalog and policy data from Live to Sandbox, never money, people, credentials or tokens. The console plans and audits a sync; the actual copy runs through pgctl and truncates only the safe tables.
+Sandbox reference sync copies catalog and policy data from Live to Sandbox, never money, people, credentials or tokens. The console plans and audits a sync; the actual copy runs through `pgctl sandbox sync` as a transactional upsert merge — it never truncates the safe tables. Provider integrations are provisioned separately.
 :::
 
 ### Why it exists
 A sandbox that has stale rails, currencies or policies teaches the wrong behaviour. Copying the whole Live database is unacceptable: it would put real merchants, balances and secrets into a test plane. Reference sync copies only the safe catalog and policy tables.
 
 ### What is safe to copy
-The safe list is: currencies, configuration definitions, worker controls, feature flags, retry policies, SLA policies, case types, AML policies, jurisdictions, business calendar, regulator profiles and gateways.
+The safe list is closed: currencies, configuration definitions, worker controls, feature flags, retry policies, SLA policies, case types, AML policies, jurisdictions, business calendar, regulator profiles and gateways.
 
 ### What must never be copied
-The forbidden list is: users, merchants, wallets, GL accounts, journal entries and lines, payment attempts and their details, payment links, API tokens, refresh-token families, credential sets, audit logs and PII access logs.
+The forbidden list is absolute: users, merchants, wallets, GL accounts, journal entries and lines, payment attempts and their details, payment links, API tokens, refresh-token families, credential sets, audit logs and PII access logs.
 
 A request that names a forbidden table is refused with `400 SANDBOX_SYNC_FORBIDDEN_TABLE` and nothing is copied. An unknown table is skipped and reported.
 
 ### The console action
-**Operations → Jobs & Outbox → Workers & Ops Health** has a **Sandbox reference sync** card. Turn on **Dry run** to plan without changing anything, then choose **Run sandbox sync**. The action validates the plan, counts the source rows and refuses forbidden tables; a real (non-dry) run also writes a **sync audit** that appears in the card. Today the console action plans and audits; it does not copy rows into the sandbox database.
+**Operations → Jobs & Outbox → Workers & Ops Health** has a **Sandbox reference sync** card. Turn on **Dry run** to plan without changing anything, then choose **Run sandbox sync**. The action validates the plan, counts the source rows and refuses forbidden tables; a real (non-dry) run also writes a **sync audit** that appears in the card. The console action plans and audits; it does not copy rows into the sandbox database.
 
 ### The real copy
-The row copy runs from the deployment workstation with `pgctl sandbox sync`. Without `--execute` it prints the plan; with `--execute` it dumps the safe tables from Live, truncates those tables in the Sandbox database and loads the rows in one transaction, then writes a sync audit. It never touches a forbidden table.
+The row copy runs from the deployment workstation with `pgctl sandbox sync`. Without `--execute` it prints the plan. With `--execute` it checks that the source database is tagged `LIVE` and the target is tagged `SANDBOX` (and that they are not the same database), introspects both schemas, streams the safe tables into a staging table in the Sandbox transaction and merges them with `INSERT … ON CONFLICT (primary key) DO UPDATE`. It never truncates a table. The merge, the audit row in `sandbox_sync_audits` and the `live_sync_revision` bump commit together, so a failure leaves no partial rows.
+
+A table that is missing on either side, has drifting columns or has no primary key is skipped and reported. Forbidden tables are refused before any connection opens.
+
+### Provider integrations are not copied
+The safe list contains the `gateways` table, not gateway versions, environments, auth rows, rails, routes or credentials. Because schema version 51 makes a gateway's provider source and environment immutable and checks them against the execution plane, copying a Live `OFFICIAL_PROVIDER`/`PRODUCTION` gateway row into the Sandbox database is refused with `PROVIDER_POLICY_VIOLATION`. The sync transaction rolls back.
+
+Provision emulated Sandbox integrations with `core-rs seed sandbox-providers` (Sandbox database only; the historical alias `seed fake-rails` refuses Live), and configure official sandbox integrations through the normal admin integration flow. A semantic provider-configuration bundle sync is a planned follow-up; do not rely on raw `gateways` copying to reproduce provider configuration.
 
 ### Cautions
-* **Gateways are copied, credentials are not.** A copied gateway may still point at a live address. Check that the sandbox catalog points at Fake Rails; the Sandbox plane refuses a non-Fake-Rails target with `SANDBOX_TARGET_NOT_FAKE_RAILS`.
-* **Feature flags and worker controls are copied.** A flag that is on in Live becomes on in Sandbox. Review the evaluation before you test.
-* **The copy is destructive for the safe tables.** The sandbox versions of those tables are replaced. That is intended for reference data, but do not store sandbox-only test fixtures in them.
-* **Audit the result.** The sync audit records the plan and the row counts. Keep it with the test evidence.
+* **Feature flags and worker controls are merged from Live.** A flag that is on in Live becomes on in Sandbox. Review the evaluation before you test.
+* **The merge updates matching primary keys and inserts missing rows; it does not delete sandbox-only rows.** Local test edits to a matched row are overwritten by the Live value. Do not store sandbox-only test fixtures in these tables; re-apply deliberate edits after the sync and record why.
+* **Audit the result.** The sync audit records the plan, merged row counts, skipped tables and the revision. Keep it with the test evidence.
+* **Know the backup boundary.** Sync is not a backup; Sandbox and Fake Rails remain rebuildable test data.
 
 ### A worked example
-A new rail is added in Live and the sandbox still shows the old catalog. The admin runs a dry run: the plan lists `gateways` and the policy tables, and no forbidden table. They run `pgctl sandbox sync --execute`, then open Sandbox Studio and confirm the rail is visible and points at Fake Rails. The sync audit is attached to the test ticket.
+A new rail is added in Live and the sandbox still shows the old catalog. The admin runs a dry run: the plan lists the policy tables and no forbidden table. They run `pgctl sandbox sync --execute` for the safe reference tables, then check that the sandbox provider integrations still point at their Sandbox configuration (emulated Fake Rails or official sandbox) and open Sandbox Studio to confirm the rail is visible. If a gateway row was skipped or refused because of provider policy, they run `core-rs seed sandbox-providers` or re-apply the provider configuration through the admin flow. The sync audit is attached to the test ticket.
 @@end
 
 @@article id=b14-06 book=14 order=6 title="API tokens v2: public IDs, HMAC secrets and least privilege" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b05-07,b14-07,b11-04
@@ -6260,7 +6399,7 @@ Some scopes exist only in v2: `event:read`, `payment:write`, `webhook:manage` an
 Give the token the smallest set of scopes that does the job. A token that only reads events does not need `payment:write`. A v2 token can only be granted scopes the merchant itself holds; a request for more is refused.
 
 ### Plane and application
-A token belongs to the plane in which it was created and to one application. A Live token cannot be used on Sandbox and the reverse is also true. A token without an application is refused at creation (`APPLICATION_REQUIRED`).
+A token belongs to the plane in which it was created and to one application. A Live token cannot be used on Sandbox and the reverse is also true. A token without an application is refused at creation (`APPLICATION_REQUIRED`). The plane prefix (`pg_live_` or `pg_test_`) says nothing about the provider source: an official provider sandbox integration lives in the Sandbox plane with `pg_test_` tokens, while provider identity is recorded on the gateway, route and attempt.
 
 ### IP allow-list
 The allow-list is a list of CIDR ranges. When it is on, a request from any other address is refused. Turning it off keeps the stored ranges but stops enforcing them; the admin list shows **Off** so nobody mistakes stored ranges for an active rule.
@@ -6435,7 +6574,7 @@ A support user opens a wallet link for merchant A but edits the id to merchant B
 @@term slug=wallet term="Wallet" aliases="merchant wallet" ar="المحفظة" related=ledger :: A merchant's balance on our books. A number we owe the merchant, calculated from the ledger, not a bank account.
 @@term slug=payment-link term="Payment link" aliases="link" ar="رابط الدفع" related=slot,fee-bearer :: A request to pay one fixed amount, with a secret key. Single-use or multi-use.
 @@term slug=pos term="POS" aliases="point of sale;terminal" ar="نقطة البيع" related=payment-link :: The in-shop counter. A terminal is the place; a screen is a display paired to it.
-@@term slug=access-token term="Access token" aliases="API key;token;pg_live;pg_test" ar="رمز الوصول" related=secret :: A secret string that lets a merchant's software create links. Live tokens start `pg_live_`; sandbox tokens start `pg_test_`. Shown once.
+@@term slug=access-token term="Access token" aliases="API key;token;pg_live;pg_test" ar="رمز الوصول" related=secret :: A secret string that lets a merchant's software call the API. Live-plane tokens start `pg_live_`; Sandbox-plane tokens start `pg_test_` (including official provider sandbox integrations). Shown once.
 @@term slug=lyd term="LYD" aliases="Libyan dinar;dinar" ar="الدينار الليبي" related=dirham :: The Libyan dinar. 1 LYD = 1000 dirhams, so amounts have three decimals.
 @@term slug=dirham term="Dirham" aliases="dirhams" ar="درهم" related=lyd,scale :: One thousandth of a dinar.
 @@term slug=scale term="Amount scale" aliases="scale;minor units" ar="مقياس المبلغ" related=dirham,rounding :: The multiplier used to write an amount for a partner (1, 100 or 1000). A wrong scale makes an amount 1000 times wrong.
@@ -6469,9 +6608,9 @@ A support user opens a wallet link for merchant A but edits the id to merchant B
 @@term slug=timeout term="Timeout" aliases="silence" ar="انتهاء المهلة" related=unknown :: No answer within the time limit. On a money step it makes a payment unknown.
 @@term slug=json term="JSON" aliases="" ar="جيسون" related=selector :: A text format for data, like `{"amount":"10.50"}`.
 @@term slug=selector term="Selector" aliases="dot path" ar="المحدد" related=json :: A path such as `result.transaction_id` that picks one value out of an answer.
-@@term slug=sandbox term="Sandbox" aliases="SANDBOX;test environment" ar="بيئة تجريبية" related=live :: A separate practice plane with its own core service, database and test money; nothing real moves.
-@@term slug=live term="Live" aliases="LIVE;production" ar="البيئة الحية" related=sandbox :: The real world: real money, real customers.
-@@term slug=fake-rails term="Fake Rails" aliases="fake rails service" ar="سكك الدفع الوهمية" related=sandbox :: Our emulator of the payment companies. It answers every rail in the Sandbox plane; never in production.
+@@term slug=sandbox term="Sandbox" aliases="SANDBOX;test environment" ar="بيئة تجريبية" related=live,execution-plane :: A separate practice execution plane with its own core service, database and test money; it supports emulated Fake Rails and official provider sandbox sources. Nothing real moves.
+@@term slug=live term="Live" aliases="LIVE;production" ar="البيئة الحية" related=sandbox,execution-plane :: The real execution plane: real money and real customers. Outside an attested non-production testing server it accepts only official provider production integrations.
+@@term slug=fake-rails term="Fake Rails" aliases="fake rails service" ar="سكك الدفع الوهمية" related=sandbox,provider-source,provider-contracts :: Our standalone emulator of payment companies. It is deployed in every environment but isolated to the Sandbox plane (an attested testing server may also integrate it on Live through the normal path); it never receives live credentials in production.
 @@term slug=attempt term="Payment attempt" aliases="attempt" ar="محاولة دفع" related=payment-state,reference :: One try to pay a link, with its own state, references and pinned configuration.
 @@term slug=payment-state term="Payment state" aliases="status;state" ar="حالة الدفع" related=attempt :: One of 14 states of an attempt (for example `UNKNOWN`, `SUCCEEDED`).
 @@term slug=unknown term="UNKNOWN" aliases="unknown state" ar="غير معروف" related=inquiry,slot :: We do not know whether money moved. Never guess; use Inquire.
@@ -6928,8 +7067,8 @@ You are asking a Security Admin to approve a configuration for live money.
 - [ ] The 15-scenario suite and contract tests are green.
 - [ ] The money step cannot retry automatically.
 - [ ] Every weak channel must ask the partner.
-- [ ] I named a rollback version and a canary plan.
-- [ ] I did not use a real secret in any example.
+- [ ] The provider class matches this execution plane and the two environment auth/credential sets are separate.
+- [ ] I named a rollback version and a canary plan, and used no real secret in any example.
 
 **Never**
 - Never submit with a failing gate.
@@ -7224,9 +7363,9 @@ Stop. Tell your manager. Do not edit; offset with a new approved entry.
 Tell the Security Admin now. The secret must be rotated.
 @@end
 
-@@situation id=s-sandbox-live title="I am not sure if this is sandbox or live" screens=Dashboard cases=71,26 articles=b01-08,b06-10
+@@situation id=s-sandbox-live title="I am not sure if this is sandbox or live" screens=Dashboard cases=71,26 articles=b01-08,b06-10,b06-18
 ### What to do
-Stop. Read the badge. If still unsure, ask before acting.
+Stop. Read the execution-plane badge (SANDBOX or LIVE) and the provider badge (Emulated · Fake Rails, Official sandbox, Official provider live). Remember that a Sandbox screen can be running either an emulated Fake Rails provider or an official provider sandbox integration, and only an attested testing server can put an emulator on the Live plane. Open the checkout test-mode notice if it is a payment page. If still unsure, ask before acting.
 @@end
 
 @@situation id=s-gateway-live-bad title="A new gateway version is misbehaving" screens=GatewayWizard,Gateways cases=68,69 articles=b06-10,b10-02
@@ -7304,19 +7443,19 @@ Work is waiting. If it is a money-critical worker, payments, ledger checkpoints 
 Do not stop a money-critical worker to "reset" it. Do not shorten the interval to one second; that multiplies load.
 @@end
 
-@@situation id=s-sandbox-stale title="The Sandbox catalog is missing a rail or policy" screens=Sandbox cases=71,26 articles=b14-05,b12-06,b01-08
+@@situation id=s-sandbox-stale title="The Sandbox catalog is missing a rail or policy" screens=Sandbox cases=71,26 articles=b14-05,b12-06,b01-08,b06-18
 ### What you are seeing
 A rail, gateway, currency or policy that exists in Live is missing or different in the Sandbox plane.
 ### What it means
-The sandbox reference data is stale. It is not a Live incident, but a test on it proves nothing.
+The sandbox reference data is stale, or a provider integration was never provisioned. It is not a Live incident, but a test on it proves nothing.
 ### What to do
-1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync**.
+1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync** and attach the sync audit.
 2. Run a **Dry run** and read the plan: the safe tables are listed and forbidden tables are refused.
-3. Run `pgctl sandbox sync --execute` from the deployment workstation.
-4. Open **Sandbox Studio** and confirm the rail or policy appears and points at Fake Rails.
-5. Attach the sync audit to the test ticket.
+3. Run `pgctl sandbox sync --execute` from the deployment workstation; it merges rows by primary key and never truncates.
+4. For emulated providers run `core-rs seed sandbox-providers` against the Sandbox database (Sandbox only), or configure official provider sandbox integrations through the admin gateway flow. The raw sync does not copy gateway versions, credentials or endpoints, and a Live official-production gateway row is refused by the Sandbox provider-policy trigger.
+5. Open **Sandbox Studio** and confirm the rail or policy appears with the expected provider badge (Emulated · Fake Rails or Official sandbox).
 ### What not to do
-Do not copy the Live database or a Live credential. Do not point a sandbox route at a real partner; the plane refuses it.
+Do not copy the Live database or a Live credential. Do not point a sandbox route at a real partner production API; the policy refuses it.
 @@end
 
 @@situation id=s-statement-source title="A statement source cannot be created or reads the wrong columns" screens=Reconciliation cases=42,47,102 articles=b08-06,b14-08,b10-05
@@ -7343,8 +7482,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
 @@path role=FINANCE title="Finance" :: b04-05,b08-01,b08-02,b08-03,b08-04,b08-05,b08-06,b08-07,b08-08,b08-09,b08-10,b08-11,b08-13,b10-05,b07-03,b14-08
 @@path role=COMPLIANCE title="Compliance" :: b05-03,b05-04,b05-05,b09-01,b09-02,b09-03,b09-04,b09-05,b09-06,b09-07,b09-08,b09-09,b09-10,b04-04,b14-03
 @@path role=MLRO title="MLRO" :: b09-01,b09-05,b09-06,b09-07,b09-08,b04-04,b04-05,b09-04
-@@path role=GATEWAY_ADMIN title="Gateway Admin" :: b06-01,b06-02,b06-03,b06-04,b06-05,b06-06,b06-07,b06-08,b06-09,b06-10,b06-11,b06-12,b06-13,b06-14,b06-16,b12-09,b12-10,b10-02,b10-03,b10-06,b14-06,b14-07,b14-09
-@@path role=SECURITY_ADMIN title="Security Admin" :: b04-05,b06-16,b06-17,b11-01,b11-03,b12-01,b12-02,b12-03,b12-04,b12-05,b12-07,b12-09,b12-10,b12-11,b10-03,b10-07,b14-01,b14-02,b14-03,b14-04,b14-05,b14-06,b14-07,b14-08,b14-09,b14-10
+@@path role=GATEWAY_ADMIN title="Gateway Admin" :: b06-01,b06-18,b06-02,b06-03,b06-04,b06-05,b06-06,b06-07,b06-08,b06-09,b06-10,b06-11,b06-12,b06-13,b06-14,b06-16,b12-09,b12-10,b10-02,b10-03,b10-06,b14-06,b14-07,b14-09
+@@path role=SECURITY_ADMIN title="Security Admin" :: b04-05,b06-16,b06-17,b06-18,b11-01,b11-03,b12-01,b12-02,b12-03,b12-04,b12-05,b12-06,b12-07,b12-09,b12-10,b12-11,b10-03,b10-07,b14-01,b14-02,b14-03,b14-04,b14-05,b14-06,b14-07,b14-08,b14-09,b14-10
 
 ## III-F. Data blocks
 
@@ -7792,7 +7931,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
    "pageDir": "pages/transactions",
    "summary": "Look up any payment attempt and every partner message. It is mostly for reading; the only action that touches a payment is Schedule inquiry, for attempts stuck in UNKNOWN or VERIFYING.",
    "articles": [
-    "b03-11"
+    "b03-11",
+    "b06-18"
    ],
    "cards": [],
    "situations": []
@@ -7936,16 +8076,18 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
    "screenId": "Gateways",
    "routeNames": [
     "Gateways",
-    "CredentialSets"
+    "CredentialSets",
+    "GatewayDetail"
    ],
    "pageDir": "pages/gateways",
-   "summary": "The list of payment-company integrations. Create a gateway, open its wizard, or start the AI-assisted import. Gateways are versioned; the live version is never edited in place.",
+   "summary": "The list of payment-company integrations: create a gateway with an explicit provider class, open its wizard, or start the AI-assisted import. Gateways are versioned and show provider badges and filters.",
    "articles": [
     "b06-01",
     "b06-13",
     "b06-14",
     "b06-16",
-    "b03-12"
+    "b03-12",
+    "b06-18"
    ],
    "cards": [],
    "situations": [
@@ -7966,7 +8108,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "b06-03",
     "b06-04",
     "b06-06",
-    "b06-16"
+    "b06-16",
+    "b06-18"
    ],
    "cards": [
     "sg-submit-gateway-version"
@@ -8021,7 +8164,8 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
    "articles": [
     "b06-11",
     "b06-12",
-    "b10-02"
+    "b10-02",
+    "b06-18"
    ],
    "cards": [
     "sg-edit-route"
@@ -8147,13 +8291,16 @@ Do not edit a statement file to fit a wrong map. Do not reuse a source for a dif
     "SandboxMirrorReportsMerchantReports",
     "SandboxMirrorPlatformSettings",
     "SandboxMirrorJobsOutbox",
-    "SandboxMirrorObjectStorage"
+    "SandboxMirrorObjectStorage",
+    "SandboxMirrorGatewayDetail"
    ],
    "pageDir": "pages/sandbox",
-   "summary": "The isolated Sandbox execution plane: inspect the separate core node and database, reset one merchant's sandbox workspace, and control the Fake Rails test customers, their balances and the synthetic clearing pools. Nothing on this screen reads or writes Live money.",
+   "summary": "The isolated Sandbox execution plane: inspect provider readiness for emulated Fake Rails and official provider sandbox integrations, reset a sandbox workspace, manage Fake Rails test accounts and opening balances, and compare against Live with mirrored screens that reuse normal route validation. Sandbox and Fake Rails data are rebuildable test data; never restore them over Live.",
    "articles": [
     "b01-08",
-    "b14-05"
+    "b14-05",
+    "b06-18",
+    "b12-06"
    ],
    "cards": [],
    "situations": [
@@ -8535,12 +8682,12 @@ It is LAN-only by design. It is not reachable from the internet.
 
 @@faq id=q-055 article=b12-06
 Q: What is Fake Rails?
-Our emulator of the payment companies. It answers every rail in the Sandbox plane. It must never run in production.
+Our standalone emulator of payment companies. It is deployed in every environment, including production, but isolated to the Sandbox plane. Production Live never points at it; an attested non-production testing server may integrate it on Live through the normal path.
 @@end
 
 @@faq id=q-056 article=b01-08
 Q: What is the difference between sandbox and live?
-Sandbox is a separate practice plane with its own core service, database and test money. Live is real money. Nothing created in one can post to the other; always check the badge before acting.
+Four separate ideas: the deployment environment (development/test/staging/production), the execution plane (LIVE or SANDBOX, with separate cores and databases), the provider source (Emulated Fake Rails or Official provider) and the provider environment (Emulator, provider Sandbox or Production). Sandbox supports both provider sources; production Live accepts only official production. Always check both the badge and the provider badge before acting.
 @@end
 
 @@faq id=q-057 article=b13-04
@@ -8626,7 +8773,14 @@ Request the lift with a correcting reason. A different authorized checker approv
 @@term slug=business-calendar term="Business calendar" aliases="holidays;working days" ar="التقويم التجاري" related=jurisdiction-profile,retry-policy :: The working weekdays plus per-date exceptions (holiday, half day, workday override) used to count business-day deadlines.
 @@term slug=jurisdiction-profile term="Jurisdiction profile" aliases="jurisdiction;country profile" ar="ملف الولاية القضائية" related=business-calendar :: A country or market profile with its time zone, working weekdays, base currency and regulator code.
 @@term slug=worker-control term="Worker control" aliases="worker settings;pause worker" ar="تحكم العامل" related=feature-flag,retry-policy :: The stored enabled, interval, batch, concurrency, dry-run and pause settings for one background worker, with a version.
-@@term slug=sandbox-reference-sync term="Sandbox reference sync" aliases="sandbox sync;reference sync" ar="مزامنة بيانات الساندبوكس" related=feature-flag,config-registry :: A one-way copy of catalog and policy tables from Live to Sandbox that never includes money, people, credentials or tokens.
+@@term slug=sandbox-reference-sync term="Sandbox reference sync" aliases="sandbox sync;reference sync" ar="مزامنة بيانات الساندبوكس" related=feature-flag,config-registry :: A one-way transactional upsert merge of allowlisted catalog and policy tables from Live to Sandbox; it never truncates tables and never includes money, people, credentials or tokens. Provider integrations are seeded or configured separately.
+@@term slug=provider-source term="Provider source" aliases="EMULATED_FAKE_RAILS;OFFICIAL_PROVIDER;provider source" ar="مصدر المزوّد" related=sandbox,fake-rails,provider-class :: Who supplies the upstream: `EMULATED_FAKE_RAILS` (our Fake Rails emulator) or `OFFICIAL_PROVIDER` (a commercial payment provider).
+@@term slug=provider-environment term="Provider environment" aliases="EMULATOR;provider test API;provider live API" ar="بيئة المزوّد" related=provider-source,provider-class :: Which upstream API is called: `EMULATOR`, `SANDBOX` (the provider's test API) or `PRODUCTION`. It is separate from the execution plane.
+@@term slug=execution-plane term="Execution plane" aliases="LIVE plane;SANDBOX plane;execution plane" ar="مستوى التنفيذ" related=sandbox,live :: The database and process boundary: `LIVE` for real money and `SANDBOX` for practice. Each plane has its own core service and database.
+@@term slug=testing-server term="Testing server" aliases="TESTING_SERVER;attested testing server" ar="خادم الاختبار" related=execution-plane,provider-source :: A non-production deployment with a signed Ed25519 attestation that may integrate emulated providers on its Live plane (and official sandbox APIs only with `allow_official_sandbox_on_live`). Production cannot enable it.
+@@term slug=provider-class term="Provider class" aliases="provider classification;policy matrix" ar="فئة المزوّد" related=provider-source,provider-environment :: A legal pair of provider source and provider environment: Emulated Fake Rails, Official sandbox or Official provider live. The deployment environment and execution plane decide which classes are allowed.
+@@term slug=official-sandbox term="Official provider sandbox" aliases="official sandbox;provider test API" ar="بيئة الاختبار الرسمية للمزوّد" related=provider-class,provider-environment :: A commercial provider's test API integrated with `OFFICIAL_PROVIDER`/`SANDBOX`. It runs in the Sandbox plane with its own endpoints and credentials and never uses Fake Rails.
+@@term slug=provider-contracts term="Provider contracts" aliases="provider manifests;docs/providers" ar="عقود المزوّدين" related=fake-rails,provider-source :: The versioned manifests under `provider-contracts/` and their generated manuals, OpenAPI 3.1 and AsyncAPI 3.0 under `docs/providers/`. Regenerate and check them with `bun scripts/provider-contracts/build.ts`.
 @@term slug=api-token-v2 term="API token v2" aliases="v2 token;public id token;pg_live public id" ar="رمز واجهة الإصدار الثاني" related=access-token,secret :: A merchant API token shaped `pg_live_<publicId>_<secret>` whose public id is indexed and whose secret is stored only as a keyed HMAC.
 @@term slug=event-feed term="Event feed" aliases="merchant events;event replay" ar="تدفق الأحداث" related=webhook :: A keyset-paginated, replayable list of merchant events that a merchant can pull with a cursor.
 @@term slug=blind-index term="Blind index" aliases="blind index;HMAC index" ar="فهرس أعمى" related=secret,encryption :: An HMAC of a normalised value stored beside encrypted data so exact-match search works without storing the plaintext.
@@ -8679,7 +8833,7 @@ Read the backlog, failure count and last error first. Raise batch size or concur
 
 @@faq id=q-068 article=b14-05
 Q: Does sandbox reference sync copy real merchants or money?
-No. It copies only catalog and policy tables such as currencies, configuration definitions, flags, policies, jurisdictions and gateways. Users, merchants, wallets, ledger rows, attempts, links, tokens, credentials and audit logs are refused. The console plans and audits; `pgctl sandbox sync --execute` performs the copy.
+No. It merges only the allowlisted catalog and policy tables with a transactional upsert (`ON CONFLICT … DO UPDATE`); it never truncates the tables. Users, merchants, wallets, ledger rows, attempts, links, tokens, credentials and audit logs are refused. The console plans and audits; `pgctl sandbox sync --execute` performs the merge. Provider versions, credentials and endpoint configuration are not copied: provision emulated Sandbox integrations with `core-rs seed sandbox-providers` and configure official sandbox integrations separately.
 @@end
 
 @@faq id=q-069 article=b14-06
@@ -8705,6 +8859,16 @@ CSV, JSON, MT940 and camt.053 are parsed on the server. XLSX is refused with `XL
 @@faq id=q-073 article=b14-10
 Q: Why can't I copy an encrypted value to another record?
 Vault v2 binds the ciphertext to the table, column, row id and key version. A copied value fails authentication instead of decrypting. To move data, re-encrypt it in the target record; never copy ciphertext.
+@@end
+
+@@faq id=q-074 article=b06-18
+Q: What are the three provider classes?
+Emulated Fake Rails (`EMULATED_FAKE_RAILS`/`EMULATOR`), Official sandbox (`OFFICIAL_PROVIDER`/`SANDBOX`) and Official provider live (`OFFICIAL_PROVIDER`/`PRODUCTION`). Sandbox accepts emulated and official sandbox; production Live accepts only official production; an attested non-production testing server may also allow emulated on Live.
+@@end
+
+@@faq id=q-075 article=b01-08
+Q: What is a testing server?
+A non-production deployment marked `deployment.testing_server` (`TESTING_SERVER=true`) with a signed Ed25519 attestation verified by the core at boot. It may integrate emulated providers on its Live plane through the normal path; official sandbox APIs on Live require `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`. Production refuses the designation with `TESTING_SERVER_PRODUCTION_FORBIDDEN`.
 @@end
 
 <!-- CONTENT:END -->

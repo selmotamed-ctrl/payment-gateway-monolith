@@ -3,8 +3,8 @@ id: deploy.health
 title: Health Verification, Rollback and Recovery
 status: implemented
 confidence: high
-last_verified: 2026-12-04
-verified_against: rust-deploy-engine-pgctl-v3+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-deploy-plan/src/verify.rs
   - backend-rs/crates/pg-deploy-plan/src/plan.rs
@@ -39,6 +39,7 @@ tests:
   - backend-rs/bins/pgctl/src/lab/gates.rs
   - backend-rs/bins/backup-daemon-rs/src/drill.rs
 gaps:
+  - Verification now requires the mandatory service set (`pg-core-back`, `pg-core-sandbox`, `pg-fake-rails-back`) and fails an incomplete plan (`MANDATORY_SERVICE_MISSING`); production mTLS checks refuse listener-only fallback. There is still no single command that executes a full multi-host verification (composition of stage probes/lab gates); no live multi-host/attested-testing-server verification is recorded.
   - "A single-node restart is not zero-downtime for stateful daemons or provisioner-managed services; only handoff-capable Rust services use `@next`."
   - "Continuous monitoring after `pgctl up` exits is delegated to the deployed `observability` stack (Prometheus/Alertmanager/Grafana)."
 ---
@@ -98,7 +99,7 @@ The code provides rolling/handoff releases and health gates, but not a single cr
 - `release`/`commit` come from the rendered environment (`APP_RELEASE`, `APP_COMMIT`), so a stale listener behind the port fails the handoff even when it says `OK`.
 - `leader` is present only when leader election is configured; it is informational (a `null` leader does not by itself change `msg`), but a multi-node deployment should treat it as an alert because singleton workers cannot run without it.
 
-`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`.
+`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`; `MANDATORY_SERVICE_PREFIXES`/`missing_mandatory_services` require the Live core, Sandbox core and Fake Rails to be planned, and production refuses the listener-only mTLS fallback. The testing-server attestation is verified by core at boot/deploy validation, not by `pgctl verify`; fleet verification checks service health and release identity.
 
 ### 3.2 Edge health contract
 
@@ -353,3 +354,5 @@ Covered: queue/leader/worker payloads and degraded conditions, verification chec
 - 2026-12-03: updated live watch / Stage 16 `pgctl up` exit codes (`EXIT_ROLLBACK_OK = 4`, `EXIT_ROLLBACK_FAILED = 5`) and aligned status sections with cross-host verification, remote auto-rollback, and `keep_releases` pruning.
 - 2026-12-04 (deploy-engine hardening): `pgctl verify` and Stage 15 use `verify_fleet_with_secrets` (resolving secret-backed `host.sudo_password`), resolve systemd units from `Plan` (`pg-postgres-*`/`pg-audit-db`/`pg-log-db`, `pg-pgbouncer`, `pg-redis`, `*-nginx`), execute `MtlsHealth` and PostgreSQL `TcpConnect` checks privileged, and pick service-matched client certificates for `pg-backup-daemon`, `pg-object-storage-daemon`, and `pg-core*`.
 - 2026-12-04 (verification resilience): check timeout 20s -> 45s, curl probes 5s -> 10s, and one automatic reconnect + whole-host retry when the transport itself fails. Handoff readiness ports moved to `port+20000` current / `port+21000` next to stop co-located collisions.
+
+- 2026-12-17 — Mandatory service verification guard (`MANDATORY_SERVICE_MISSING`), production fail-closed mTLS probing, mandatory Sandbox/Fake Rails health checks; attestation verification remains a core boot responsibility.

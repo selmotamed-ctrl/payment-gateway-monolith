@@ -8,28 +8,30 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::accounts::{
-    adjust_account, capture_hold, create_account, generate_clearing_statement, get_account,
-    list_account_holds, list_account_movements, list_accounts, list_accounts_page,
-    list_clearing_pools, mark_clearing_settled, mark_statement_included, release_hold,
-    reset_accounts, restore_preset_account, AccountFilters, AdjustAccount, ClearingFilters,
-    NewAccount,
+    adjust_account_in_plane, capture_hold_conn, create_account_in_plane,
+    generate_clearing_statement_in_plane, get_account_in_plane, list_account_holds,
+    list_account_movements, list_accounts_in_plane, list_accounts_page_in_plane,
+    list_clearing_pools_in_plane, mark_clearing_settled_in_plane, mark_statement_included_in_plane,
+    refund_transaction_conn, release_hold_conn, reset_accounts_in_plane,
+    restore_preset_account_in_plane, AccountFilters, AdjustAccount, ClearingFilters, NewAccount,
 };
 use crate::chaos::{
-    apply_preset, descriptor_json, get_scenario, list_scenarios, merge_scenario,
-    reset_all_scenarios, resolve_rail, save_scenario, RAIL_DESCRIPTORS,
+    apply_preset, descriptor_json, get_scenario_in_plane, list_scenarios_in_plane, merge_scenario,
+    reset_all_scenarios_in_plane, resolve_rail, save_scenario_in_plane, RAIL_DESCRIPTORS,
 };
 use crate::crypto::{
     constant_time_eq, hex_lower, hmac_sha256, sha256_hex, sign_jwt, verify_jwt, JWT_TTL_SECONDS,
 };
 use crate::db::{
-    find_transaction_any, list_step_events, list_transactions, now_iso, update_transaction,
-    uuid_v7, SeedStepEvent, Transaction, TransactionFilters,
+    find_transaction_any_in_plane, list_step_events, list_transactions, now_iso,
+    update_transaction, update_transaction_conn, uuid_v7, SeedStepEvent, Transaction,
+    TransactionFilters,
 };
 use crate::error::{invalid_body_details, ApiError, ApiResult};
 use crate::http::{AppResponse, IncomingRequest};
 use crate::money::{lyd, micros};
 use crate::state::AppState;
-use crate::statements::{generate_statement, statement_xlsx, to_csv, Anomalies};
+use crate::statements::{statement_xlsx, to_csv, Anomalies};
 use crate::webhook::{
     allowed_webhook_hosts, webhook_target_allowed, DispatchInput, WebhookBehavior,
 };
@@ -48,8 +50,6 @@ const SEEDER_TOKEN_HEADER: &str = "x-fake-rails-seeder-token";
 const CONTROL_TOKEN_HEADER: &str = "x-fake-rails-control-token";
 /// Replay window for a signed request, in seconds (past or future).
 pub const SIGNATURE_TOLERANCE_SECONDS: i64 = 300;
-
-const TERMINAL_STATUSES: [&str; 3] = ["PAID", "REFUNDED", "CANCELLED"];
 
 // ---------------------------------------------------------------------------------------------
 // Entry points and authentication
@@ -370,7 +370,7 @@ fn consume_sse_ticket(state: &AppState, ticket: &str) -> bool {
     true
 }
 
-fn verified_hosted_action_token(
+fn consume_hosted_action_token(
     state: &AppState,
     token: Option<&str>,
     transaction_id: &str,
@@ -381,8 +381,31 @@ fn verified_hosted_action_token(
     let Some(payload) = verify_jwt(token, &state.config.jwt_secret) else {
         return false;
     };
-    payload.get("role").and_then(Value::as_str) == Some(HOSTED_ACTION_ROLE)
-        && payload.get("sub").and_then(Value::as_str) == Some(transaction_id)
+    if payload.get("role").and_then(Value::as_str) != Some(HOSTED_ACTION_ROLE)
+        || payload.get("sub").and_then(Value::as_str) != Some(transaction_id)
+    {
+        return false;
+    }
+    let Some(jti) = payload.get("jti").and_then(Value::as_str) else {
+        return false;
+    };
+    let now = AppState::now_ms();
+    let expires_ms = payload
+        .get("exp")
+        .and_then(Value::as_i64)
+        .map_or(now + HOSTED_ACTION_TTL_SECONDS * 1000, |exp| exp * 1000);
+    if expires_ms <= now {
+        return false;
+    }
+    let Ok(mut used) = state.used_hosted_actions.lock() else {
+        return false;
+    };
+    used.retain(|_, expires_at| *expires_at * 1000 > now);
+    if used.contains_key(jti) {
+        return false;
+    }
+    used.insert(jti.to_owned(), expires_ms / 1000);
+    true
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -395,6 +418,7 @@ async fn handle_authenticated(
     actor: &str,
     allow_auth_routes: bool,
 ) -> ApiResult<AppResponse> {
+    let plane = crate::plane::resolve_http_plane(state, request)?;
     let segments: Vec<&str> = request
         .path
         .split('/')
@@ -402,6 +426,17 @@ async fn handle_authenticated(
         .collect();
     if let ["webhooks", id, "send-now"] = segments.as_slice() {
         if request.method == "POST" {
+            let existing = state
+                .webhooks
+                .get(id)?
+                .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+            if existing
+                .get("execution_plane")
+                .and_then(Value::as_str)
+                .is_some_and(|delivery_plane| delivery_plane != plane)
+            {
+                return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
+            }
             let delivery = state
                 .webhooks
                 .send(id)
@@ -414,7 +449,7 @@ async fn handle_authenticated(
     let request = request.clone();
     let actor = actor.to_owned();
     tokio::task::spawn_blocking(move || {
-        handle_authenticated_sync(&state, &request, &actor, allow_auth_routes)
+        handle_authenticated_sync(&state, &request, &actor, allow_auth_routes, &plane)
     })
     .await
     .map_err(|error| {
@@ -431,15 +466,338 @@ fn handle_authenticated_sync(
     request: &IncomingRequest,
     actor: &str,
     allow_auth_routes: bool,
+    plane: &str,
 ) -> ApiResult<AppResponse> {
     let path = request.path.as_str();
     let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     match segments.as_slice() {
+        // Provider credential domain (issue / list / rotate / revoke), plane-scoped.
+        ["credentials"] if request.method == "GET" => {
+            let provider = request.query.get("provider").map(String::as_str);
+            let merchant = request.query.get("merchantId").map(String::as_str);
+            let status = request.query.get("status").map(String::as_str);
+            let credentials =
+                crate::provider_auth::list_credentials(&state.db, Some(plane), provider)?
+                    .into_iter()
+                    .filter(|credential| {
+                        merchant
+                            .is_none_or(|wanted| credential.merchant_id.as_deref() == Some(wanted))
+                            && status
+                                .is_none_or(|wanted| credential.status.eq_ignore_ascii_case(wanted))
+                    })
+                    .map(|credential| credential.json())
+                    .collect::<Vec<_>>();
+            Ok(AppResponse::json(
+                200,
+                json!({"credentials": credentials, "plane": plane}),
+            ))
+        }
+        ["credentials"] if request.method == "POST" => {
+            let body = request.json_body();
+            let provider = body
+                .get("provider")
+                .or_else(|| body.get("providerCode"))
+                .or_else(|| body.get("gatewayCode"))
+                .or_else(|| body.get("railCode"))
+                .or_else(|| body.get("gateway"))
+                .and_then(Value::as_str)
+                .unwrap_or("*")
+                .to_owned();
+            let merchant_id = body
+                .get("merchantId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let label = body.get("label").and_then(Value::as_str).map(str::to_owned);
+            let scheme = body
+                .get("scheme")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let expires_in_seconds = body
+                .get("expiresInSeconds")
+                .or_else(|| body.get("ttlSeconds"))
+                .and_then(Value::as_i64);
+            let issued = crate::provider_auth::issue_credential(
+                &state.db,
+                &state.config.seeder_token,
+                &crate::provider_auth::IssueInput {
+                    provider,
+                    merchant_id,
+                    execution_plane: plane.to_owned(),
+                    label,
+                    scheme,
+                    expires_in_seconds,
+                },
+            )?;
+            state.hub.broadcast(
+                "credential.issued",
+                json!({"id": issued.credential.id, "keyId": issued.credential.key_id, "plane": plane, "provider": issued.credential.provider}),
+            );
+            Ok(AppResponse::json(201, issued.json()))
+        }
+        ["credentials", id, "rotate"] if request.method == "POST" => {
+            let issued = crate::provider_auth::rotate_credential(
+                &state.db,
+                &state.config.seeder_token,
+                id,
+                Some(plane),
+            )?;
+            state.hub.broadcast(
+                "credential.rotated",
+                json!({"id": issued.credential.id, "rotatedFrom": id, "plane": plane}),
+            );
+            Ok(AppResponse::json(200, issued.json()))
+        }
+        ["credentials", id, "revoke"] if request.method == "POST" => {
+            let revoked = crate::provider_auth::revoke_credential(&state.db, id, Some(plane))?;
+            state.hub.broadcast(
+                "credential.revoked",
+                json!({"id": revoked.id, "plane": plane}),
+            );
+            Ok(AppResponse::json(
+                200,
+                json!({"credential": revoked.json()}),
+            ))
+        }
+        ["credentials", id] if request.method == "DELETE" => {
+            let revoked = crate::provider_auth::revoke_credential(&state.db, id, Some(plane))?;
+            Ok(AppResponse::json(
+                200,
+                json!({"credential": revoked.json()}),
+            ))
+        }
+        ["providers", provider, "credentials"] if request.method == "GET" => {
+            let credentials =
+                crate::provider_auth::list_credentials(&state.db, Some(plane), Some(provider))?
+                    .into_iter()
+                    .map(|credential| credential.json())
+                    .collect::<Vec<_>>();
+            Ok(AppResponse::json(
+                200,
+                json!({"credentials": credentials, "plane": plane, "provider": provider}),
+            ))
+        }
+        ["providers", provider, "credentials"] if request.method == "POST" => {
+            let body = request.json_body();
+            let issuer = provider.trim().to_ascii_lowercase();
+            let merchant_id = body
+                .get("merchantId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let issued = crate::provider_auth::issue_credential(
+                &state.db,
+                &state.config.seeder_token,
+                &crate::provider_auth::IssueInput {
+                    provider: issuer,
+                    merchant_id,
+                    execution_plane: plane.to_owned(),
+                    label: body.get("label").and_then(Value::as_str).map(str::to_owned),
+                    scheme: body
+                        .get("scheme")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    expires_in_seconds: body
+                        .get("expiresInSeconds")
+                        .or_else(|| body.get("ttlSeconds"))
+                        .and_then(Value::as_i64),
+                },
+            )?;
+            Ok(AppResponse::json(201, issued.json()))
+        }
+        ["providers"] if request.method == "GET" => {
+            let rows: Vec<Value> = RAIL_DESCRIPTORS
+                .iter()
+                .map(|rail| {
+                    let mut value = descriptor_json(rail);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "providerAuthRequired".to_owned(),
+                            json!(
+                                state.config.require_provider_auth
+                                    || crate::provider_auth::list_credentials(
+                                        &state.db,
+                                        Some(plane),
+                                        Some(rail.gateway_code),
+                                    )
+                                    .map(|rows| !rows.is_empty())
+                                    .unwrap_or(false)
+                            ),
+                        );
+                        object.insert(
+                            "endpoints".to_owned(),
+                            json!(crate::rails::provider_endpoint_summary(rail.gateway_code)),
+                        );
+                    }
+                    value
+                })
+                .collect();
+            Ok(AppResponse::json(
+                200,
+                json!({"providers": rows, "plane": plane, "storeMode": state.config.store_mode}),
+            ))
+        }
+        ["providers", code] if request.method == "GET" => {
+            let descriptor = resolve_rail(code)
+                .ok_or_else(|| ApiError::new(404, "UNKNOWN_RAIL", "Unknown provider"))?;
+            let mut value = descriptor_json(descriptor);
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "endpoints".to_owned(),
+                    json!(crate::rails::provider_endpoint_summary(
+                        descriptor.gateway_code
+                    )),
+                );
+                object.insert("executionPlane".to_owned(), json!(plane));
+                object.insert(
+                    "latestSupportedSchema".to_owned(),
+                    json!(crate::migrations::LATEST_SQLITE_VERSION),
+                );
+            }
+            Ok(AppResponse::json(200, json!({"provider": value})))
+        }
+        ["providers", code, "openapi.json"] if request.method == "GET" => {
+            let descriptor = resolve_rail(code)
+                .ok_or_else(|| ApiError::new(404, "UNKNOWN_RAIL", "Unknown provider"))?;
+            let mut paths = serde_json::Map::new();
+            for endpoint in crate::rails::provider_endpoint_summary(descriptor.gateway_code) {
+                if endpoint.get("generic").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let method = endpoint["method"]
+                    .as_str()
+                    .unwrap_or("post")
+                    .to_ascii_lowercase();
+                let path = endpoint["path"].as_str().unwrap_or("/");
+                let openapi_path = path
+                    .split('/')
+                    .map(|segment| {
+                        if let Some(name) = segment.strip_prefix(':') {
+                            format!("{{{name}}}")
+                        } else {
+                            segment.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let full_path =
+                    format!("/providers/{}/v1{}", descriptor.gateway_code, openapi_path);
+                let entry = paths.entry(full_path).or_insert_with(|| json!({}));
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert(
+                        method,
+                        json!({
+                            "operationId": endpoint["operation"],
+                            "summary": format!("{} {} ({})", endpoint["method"].as_str().unwrap_or(""), path, endpoint["phase"].as_str().unwrap_or("")),
+                            "security": [{"providerAuth": []}],
+                            "responses": {
+                                "200": {"description": "Provider response"},
+                                "400": {"description": "Invalid request or OTP required"},
+                                "401": {"description": "Provider authentication required or invalid"},
+                                "403": {"description": "Credential scope denied, revoked or expired"},
+                                "409": {"description": "Invalid state or idempotency conflict"},
+                                "404": {"description": "Unknown provider, endpoint or transaction"}
+                            }
+                        }),
+                    );
+                }
+            }
+            Ok(AppResponse::json(
+                200,
+                json!({
+                    "openapi": "3.1.0",
+                    "info": {
+                        "title": format!("Fake Rails — {}", descriptor.name),
+                        "version": "v1",
+                        "description": "Emulated provider contract for the Fake Rails standalone engine."
+                    },
+                    "servers": [{"url": "/"}],
+                    "components": {
+                        "securitySchemes": {
+                            "providerAuth": {
+                                "type": "apiKey",
+                                "in": "header",
+                                "name": "Authorization",
+                                "description": "Bearer <keyId>.<secret> (or X-Api-Key + X-Api-Secret)"
+                            }
+                        }
+                    },
+                    "paths": paths
+                }),
+            ))
+        }
+        ["providers", code, "asyncapi.json"] if request.method == "GET" => {
+            let descriptor = resolve_rail(code)
+                .ok_or_else(|| ApiError::new(404, "UNKNOWN_RAIL", "Unknown provider"))?;
+            let mut channels = serde_json::Map::new();
+            let mut messages = serde_json::Map::new();
+            for event in ["payment.paid", "payment.refunded", "payment.failed"] {
+                let message_name = format!("{}-message", event.replace('.', "-"));
+                channels.insert(
+                    event.to_owned(),
+                    json!({"subscribe": {"message": {"$ref": format!("#/components/messages/{message_name}")}}}),
+                );
+                messages.insert(
+                    message_name,
+                    json!({
+                        "name": event,
+                        "payload": {
+                            "type": "object",
+                            "properties": {
+                                "event": {"type": "string", "const": event},
+                                "status": {"type": "string"},
+                                "reference": {"type": "string"},
+                                "provider_reference": {"type": "string"},
+                                "amount": {"type": "string"},
+                                "currency": {"type": "string"}
+                            }
+                        }
+                    }),
+                );
+            }
+            Ok(AppResponse::json(
+                200,
+                json!({
+                    "asyncapi": "2.6.0",
+                    "info": {
+                        "title": format!("Fake Rails — {} webhooks", descriptor.name),
+                        "version": "v1",
+                        "description": "Signed outbound webhooks delivered to allowlisted callback URLs."
+                    },
+                    "channels": channels,
+                    "components": {"messages": messages}
+                }),
+            ))
+        }
+        ["providers", code, "docs"] if request.method == "GET" => {
+            let descriptor = resolve_rail(code)
+                .ok_or_else(|| ApiError::new(404, "UNKNOWN_RAIL", "Unknown provider"))?;
+            let mut doc = format!(
+                "# {} — Fake Rails provider contract (v1)\n\nCollection modes: {}\n\nAuthentication: `Authorization: Bearer <keyId>.<secret>` or `X-Api-Key` + `X-Api-Secret`. Provider auth is required when credentials exist for the provider/plane or `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true`.\n\nEndpoints:\n",
+                descriptor.name,
+                descriptor.collection_modes.join(", ")
+            );
+            for endpoint in crate::rails::provider_endpoint_summary(descriptor.gateway_code) {
+                doc.push_str(&format!(
+                    "- `{} /providers/{}/v1{}` ({})\n",
+                    endpoint["method"].as_str().unwrap_or(""),
+                    descriptor.gateway_code,
+                    endpoint["path"].as_str().unwrap_or("/"),
+                    endpoint["phase"].as_str().unwrap_or("")
+                ));
+            }
+            doc.push_str("\nWebhooks: `payment.paid`, `payment.refunded`, `payment.failed` with provider-specific signature headers.\n");
+            Ok(AppResponse::text(200, "text/markdown; charset=utf-8", doc))
+        }
         ["auth", "me"] if allow_auth_routes => Ok(AppResponse::json(
             200,
             json!({"user": {"username": actor, "role": TESTER_ROLE, "environment": environment_label(state)}}),
         )),
-        ["transactions"] if request.method == "GET" => list_transaction_route(state, request),
+        ["transactions"] if request.method == "GET" => {
+            list_transaction_route(state, request, plane)
+        }
         ["transactions", "stream-ticket"] if request.method == "POST" => {
             let ticket = sign_jwt(
                 &[
@@ -456,13 +814,13 @@ fn handle_authenticated_sync(
             ))
         }
         ["transactions", "stream"] => Ok(AppResponse::sse()),
-        ["transactions", "summary"] => transaction_summary(state),
-        ["transactions", id] => transaction_detail(state, id),
+        ["transactions", "summary"] => transaction_summary(state, plane),
+        ["transactions", id] => transaction_detail(state, id, plane),
         ["transactions", id, "action"] if request.method == "POST" => {
-            transaction_action(state, request, actor, id)
+            transaction_action(state, request, actor, id, plane)
         }
         ["transactions", id, "events"] => {
-            let transaction = transaction_for(state, id)?;
+            let transaction = transaction_for(state, id, plane)?;
             Ok(AppResponse::json(
                 200,
                 json!({"events": list_step_events(&state.db, &transaction.id)?}),
@@ -472,11 +830,11 @@ fn handle_authenticated_sync(
             200,
             json!({
                 "rails": RAIL_DESCRIPTORS.iter().map(descriptor_json).collect::<Vec<_>>(),
-                "scenarios": list_scenarios(&state.db)?,
+                "scenarios": list_scenarios_in_plane(&state.db, plane)?,
             }),
         )),
         ["scenarios", "reset"] if request.method == "POST" => {
-            let scenarios = reset_all_scenarios(&state.db)?;
+            let scenarios = reset_all_scenarios_in_plane(&state.db, plane)?;
             state
                 .hub
                 .broadcast("scenario.reset", json!({"count": scenarios.len()}));
@@ -485,10 +843,10 @@ fn handle_authenticated_sync(
         ["scenarios", "global", preset] if request.method == "POST" => {
             let mut scenarios = Vec::new();
             for rail in &RAIL_DESCRIPTORS {
-                let base = get_scenario(&state.db, rail.rail_code)?;
+                let base = get_scenario_in_plane(&state.db, rail.rail_code, plane)?;
                 let updated = apply_preset(&base, preset)
                     .ok_or_else(|| ApiError::new(400, "UNKNOWN_PRESET", "Unknown preset"))?;
-                scenarios.push(save_scenario(&state.db, &updated)?);
+                scenarios.push(save_scenario_in_plane(&state.db, plane, &updated)?);
             }
             state.hub.broadcast(
                 "scenario.reset",
@@ -499,10 +857,10 @@ fn handle_authenticated_sync(
         ["scenarios", "preset", rail, preset] if request.method == "POST" => {
             let descriptor = resolve_rail(rail)
                 .ok_or_else(|| ApiError::new(404, "UNKNOWN_RAIL", "Unknown rail"))?;
-            let base = get_scenario(&state.db, descriptor.rail_code)?;
+            let base = get_scenario_in_plane(&state.db, descriptor.rail_code, plane)?;
             let updated = apply_preset(&base, preset)
                 .ok_or_else(|| ApiError::new(400, "UNKNOWN_PRESET", "Unknown preset"))?;
-            let saved = save_scenario(&state.db, &updated)?;
+            let saved = save_scenario_in_plane(&state.db, plane, &updated)?;
             state.hub.broadcast(
                 "scenario.updated",
                 json!({"railCode": saved.rail_code, "scenario": saved}),
@@ -510,25 +868,41 @@ fn handle_authenticated_sync(
             Ok(AppResponse::json(200, json!({"scenario": saved})))
         }
         ["scenarios", rail, "audit"] if request.method == "GET" => {
-            let rows = state.db.query_json(
-                "SELECT * FROM fake_portal_audit WHERE target = ? ORDER BY created_at DESC LIMIT 100",
-                vec![crate::db::text(*rail)],
+            let mut rows = state.db.query_json(
+                "SELECT * FROM fake_portal_audit WHERE target = ? AND execution_plane = ? ORDER BY created_at DESC LIMIT 100",
+                vec![crate::db::text(*rail), crate::db::text(plane)],
             )?;
+            for row in &mut rows {
+                if let Some(Value::String(payload)) = row.get_mut("payload_json") {
+                    *payload = crate::redact::redact_body(payload);
+                }
+            }
             Ok(AppResponse::json(
                 200,
                 json!({"audit": rows, "at": now_iso()}),
             ))
         }
-        ["scenarios", rail] => scenario_route(state, request, rail),
+        ["scenarios", rail] => scenario_route(state, request, rail, plane),
         ["webhooks"] if request.method == "GET" => {
             let transaction_id = request.query.get("transactionId").map(String::as_str);
             Ok(AppResponse::json(
                 200,
-                json!({"deliveries": state.webhooks.list(transaction_id)?}),
+                json!({"deliveries": state.webhooks.list_in_plane(transaction_id, plane)?}),
             ))
         }
         ["webhooks", id, "replay"] if request.method == "POST" => {
             let tamper = request.query.get("tamper").map(String::as_str) == Some("true");
+            let existing = state
+                .webhooks
+                .get(id)?
+                .ok_or_else(|| ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"))?;
+            if existing
+                .get("execution_plane")
+                .and_then(Value::as_str)
+                .is_some_and(|delivery_plane| delivery_plane != plane)
+            {
+                return Err(ApiError::new(404, "DELIVERY_NOT_FOUND", "Unknown delivery"));
+            }
             let delivery = state
                 .webhooks
                 .replay(id, tamper)?
@@ -539,31 +913,35 @@ fn handle_authenticated_sync(
             );
             Ok(AppResponse::json(200, json!({"delivery": delivery})))
         }
-        ["webhooks", id, "fire"] if request.method == "POST" => fire_webhook(state, request, id),
-        ["webhooks", id, "dispute"] if request.method == "POST" => dispute_webhook(state, id),
+        ["webhooks", id, "fire"] if request.method == "POST" => {
+            fire_webhook(state, request, id, plane)
+        }
+        ["webhooks", id, "dispute"] if request.method == "POST" => {
+            dispute_webhook(state, id, plane)
+        }
         ["statements"] if request.method == "GET" => {
             let rows = state.db.query_json(
-                "SELECT * FROM fake_statements ORDER BY created_at DESC LIMIT 100",
-                vec![],
+                "SELECT * FROM fake_statements WHERE execution_plane = ? ORDER BY created_at DESC LIMIT 100",
+                vec![crate::db::text(plane)],
             )?;
             Ok(AppResponse::json(200, json!({"statements": rows})))
         }
         ["statements", "generate"] if request.method == "POST" => {
-            generate_statement_route(state, request)
+            generate_statement_route(state, request, plane)
         }
-        ["accounts"] if request.method == "GET" => accounts_route(state, request),
-        ["accounts"] if request.method == "POST" => create_account_route(state, request),
+        ["accounts"] if request.method == "GET" => accounts_route(state, request, plane),
+        ["accounts"] if request.method == "POST" => create_account_route(state, request, plane),
         ["accounts", "reset"] if request.method == "POST" => {
             let body = request.json_body();
             let merchant_id = body.get("merchantId").and_then(Value::as_str);
-            let removed = reset_accounts(&state.db, merchant_id)?;
+            let removed = reset_accounts_in_plane(&state.db, merchant_id, plane)?;
             Ok(AppResponse::json(
                 200,
-                json!({"ok": true, "removed": removed, "merchantId": merchant_id}),
+                json!({"ok": true, "removed": removed, "merchantId": merchant_id, "plane": plane}),
             ))
         }
         ["accounts", id] if request.method == "GET" => {
-            let account = get_account(&state.db, id)?.ok_or_else(|| {
+            let account = get_account_in_plane(&state.db, id, plane)?.ok_or_else(|| {
                 ApiError::new(
                     404,
                     "FAKE_ACCOUNT_NOT_FOUND",
@@ -575,9 +953,11 @@ fn handle_authenticated_sync(
                 json!({"account": account_json(&account)}),
             ))
         }
-        ["accounts", id] if request.method == "PATCH" => patch_account_route(state, request, id),
+        ["accounts", id] if request.method == "PATCH" => {
+            patch_account_route(state, request, id, plane)
+        }
         ["accounts", id, "movements"] => {
-            ensure_account(state, id)?;
+            ensure_account(state, id, plane)?;
             let limit = query_i64(request, "limit", 100);
             Ok(AppResponse::json(
                 200,
@@ -585,7 +965,7 @@ fn handle_authenticated_sync(
             ))
         }
         ["accounts", id, "holds"] => {
-            ensure_account(state, id)?;
+            ensure_account(state, id, plane)?;
             let limit = query_i64(request, "limit", 100);
             Ok(AppResponse::json(
                 200,
@@ -593,7 +973,7 @@ fn handle_authenticated_sync(
             ))
         }
         ["accounts", id, "restore"] if request.method == "POST" => {
-            let restored = restore_preset_account(&state.db, id)?;
+            let restored = restore_preset_account_in_plane(&state.db, id, plane)?;
             state.hub.broadcast(
                 "account.updated",
                 json!({"account": account_json(&restored)}),
@@ -604,17 +984,17 @@ fn handle_authenticated_sync(
             ))
         }
         ["checkout-helper", reference] if request.method == "GET" => {
-            checkout_helper(state, reference)
+            checkout_helper(state, reference, plane)
         }
         ["checkout-helper", reference, "simulate-action"] if request.method == "POST" => {
-            checkout_simulate(state, request, reference)
+            checkout_simulate(state, request, reference, plane)
         }
         ["clearing", "pools"] => Ok(AppResponse::json(
             200,
-            json!({"pools": list_clearing_pools(&state.db)?}),
+            json!({"pools": list_clearing_pools_in_plane(&state.db, plane)?}),
         )),
         ["clearing", "generate-statement"] if request.method == "POST" => {
-            clearing_statement(state, request)
+            clearing_statement(state, request, plane)
         }
         ["clearing", "mark-included"] if request.method == "POST" => {
             let body = request.json_body();
@@ -639,7 +1019,7 @@ fn handle_authenticated_sync(
                     json!({"code": "RUN_ID_REQUIRED", "message": "runId is required"}),
                 ));
             }
-            let updated = mark_statement_included(&state.db, &entry_ids, run_id)?;
+            let updated = mark_statement_included_in_plane(&state.db, &entry_ids, run_id, plane)?;
             Ok(AppResponse::json(
                 200,
                 json!({"ok": true, "updated": updated}),
@@ -648,15 +1028,15 @@ fn handle_authenticated_sync(
         ["clearing", "settle"] if request.method == "POST" => {
             let body = request.json_body();
             let gateway_code = body.get("gatewayCode").and_then(Value::as_str);
-            let settled = mark_clearing_settled(&state.db, gateway_code)?;
+            let settled = mark_clearing_settled_in_plane(&state.db, gateway_code, plane)?;
             Ok(AppResponse::json(
                 200,
                 json!({"ok": true, "settled": settled}),
             ))
         }
-        ["hosted", "session", id] if request.method == "GET" => hosted_session(state, id),
+        ["hosted", "session", id] if request.method == "GET" => hosted_session(state, id, plane),
         ["hosted", "session", id, "action"] if request.method == "POST" => {
-            hosted_action(state, request, id)
+            hosted_action(state, request, id, plane)
         }
         ["internal", "seeder-handshake"] if request.method == "POST" => {
             let count = state
@@ -675,12 +1055,15 @@ fn handle_authenticated_sync(
                     "ready": true,
                     "rails": RAIL_DESCRIPTORS.len(),
                     "transactionCount": count,
+                    "executionPlane": plane,
+                    "storeMode": state.config.store_mode,
+                    "schemaVersion": state.db.schema_version().ok(),
                     "at": now_iso(),
                     "check": check,
                 }),
             ))
         }
-        ["internal", "bulk-seed"] if request.method == "POST" => bulk_seed(state, request),
+        ["internal", "bulk-seed"] if request.method == "POST" => bulk_seed(state, request, plane),
         _ => Err(ApiError::new(404, "NOT_FOUND", "Route not found")),
     }
 }
@@ -697,10 +1080,15 @@ fn query_i64(request: &IncomingRequest, name: &str, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
-fn list_transaction_route(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
+fn list_transaction_route(
+    state: &AppState,
+    request: &IncomingRequest,
+    plane: &str,
+) -> ApiResult<AppResponse> {
     let (rows, total) = list_transactions(
         &state.db,
         &TransactionFilters {
+            execution_plane: Some(plane.to_owned()),
             rail_code: request.query.get("railCode").cloned(),
             gateway_code: request.query.get("gatewayCode").cloned(),
             status: request.query.get("status").cloned(),
@@ -713,26 +1101,27 @@ fn list_transaction_route(state: &AppState, request: &IncomingRequest) -> ApiRes
     )?;
     Ok(AppResponse::json(
         200,
-        json!({"total": total, "rows": rows}),
+        json!({"total": total, "rows": rows, "plane": plane}),
     ))
 }
 
-fn transaction_summary(state: &AppState) -> ApiResult<AppResponse> {
+fn transaction_summary(state: &AppState, plane: &str) -> ApiResult<AppResponse> {
     let totals = state.db.query_json(
         "SELECT status, COUNT(*) AS count, COALESCE(SUM(CAST(normalized_amount_lyd AS REAL)), 0) AS amount
-         FROM fake_transactions GROUP BY status",
-        vec![],
+         FROM fake_transactions WHERE execution_plane = ? GROUP BY status",
+        vec![crate::db::text(plane)],
     )?;
     let rails = state.db.query_json(
-        "SELECT rail_code, COUNT(*) AS count FROM fake_transactions GROUP BY rail_code ORDER BY count DESC",
-        vec![],
+        "SELECT rail_code, COUNT(*) AS count FROM fake_transactions WHERE execution_plane = ? GROUP BY rail_code ORDER BY count DESC",
+        vec![crate::db::text(plane)],
     )?;
     let pending = state.db.query_json(
         "SELECT id, rail_code, gateway_code, our_reference, provider_reference, expected_otp,
                 normalized_amount_lyd, collection_mode, created_at
-         FROM fake_transactions WHERE status IN ('AWAITING_ACTION','INITIATED')
+         FROM fake_transactions
+         WHERE execution_plane = ? AND status IN ('AWAITING_ACTION','INITIATED')
          ORDER BY created_at DESC LIMIT 50",
-        vec![],
+        vec![crate::db::text(plane)],
     )?;
     Ok(AppResponse::json(
         200,
@@ -740,13 +1129,14 @@ fn transaction_summary(state: &AppState) -> ApiResult<AppResponse> {
             "totals": totals,
             "rails": rails,
             "pendingActions": pending,
+            "plane": plane,
             "at": now_iso(),
         }),
     ))
 }
 
-fn transaction_for(state: &AppState, id: &str) -> ApiResult<Transaction> {
-    find_transaction_any(&state.db, id)?.ok_or_else(|| {
+fn transaction_for(state: &AppState, id: &str, plane: &str) -> ApiResult<Transaction> {
+    find_transaction_any_in_plane(&state.db, id, plane)?.ok_or_else(|| {
         ApiError::new(
             404,
             "TRANSACTION_NOT_FOUND",
@@ -755,14 +1145,14 @@ fn transaction_for(state: &AppState, id: &str) -> ApiResult<Transaction> {
     })
 }
 
-fn transaction_detail(state: &AppState, id: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id)?;
+fn transaction_detail(state: &AppState, id: &str, plane: &str) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane)?;
     Ok(AppResponse::json(
         200,
         json!({
             "transaction": transaction_json(&transaction),
             "events": list_step_events(&state.db, &transaction.id)?,
-            "deliveries": state.webhooks.list(Some(&transaction.id))?,
+            "deliveries": state.webhooks.list_in_plane(Some(&transaction.id), plane)?,
         }),
     ))
 }
@@ -772,8 +1162,9 @@ fn transaction_action(
     request: &IncomingRequest,
     actor: &str,
     id: &str,
+    plane: &str,
 ) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id)?;
+    let transaction = transaction_for(state, id, plane)?;
     let body = request.json_body();
     let action = body
         .get("action")
@@ -787,26 +1178,30 @@ fn transaction_action(
         "APPROVE_LATE",
         "FORCE_OUTCOME",
         "CANCEL",
+        "VOID",
+        "CAPTURE",
+        "REFUND",
     ]
     .contains(&action.as_str())
     {
         return Err(invalid_body_details("action", "unknown action"));
     }
     assert_open(&transaction, &action)?;
+    let today = state.db.business_date();
     match action.as_str() {
         "APPROVE" => {
-            let _ = capture_hold(&state.db, &transaction.id, None);
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    (
-                        "settled_amount_lyd",
-                        json!(transaction.normalized_amount_lyd),
-                    ),
-                ],
-            )?;
+            let settled = transaction.normalized_amount_lyd.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled)),
+                    ],
+                )
+            })?;
             dispatch_action_webhook(
                 state,
                 &transaction,
@@ -823,15 +1218,18 @@ fn transaction_action(
         }
         "APPROVE_MISMATCH" => {
             let settled = lyd(micros(&transaction.normalized_amount_lyd) + 500);
-            let _ = capture_hold(&state.db, &transaction.id, Some(&settled));
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    ("settled_amount_lyd", json!(settled)),
-                ],
-            )?;
+            let settled_for_tx = settled.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, Some(&settled))?;
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled_for_tx)),
+                    ],
+                )
+            })?;
             dispatch_action_webhook(
                 state,
                 &transaction,
@@ -847,18 +1245,18 @@ fn transaction_action(
             )?;
         }
         "APPROVE_LATE" => {
-            let _ = capture_hold(&state.db, &transaction.id, None);
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    (
-                        "settled_amount_lyd",
-                        json!(transaction.normalized_amount_lyd),
-                    ),
-                ],
-            )?;
+            let settled = transaction.normalized_amount_lyd.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled)),
+                    ],
+                )
+            })?;
             dispatch_action_webhook(
                 state,
                 &transaction,
@@ -878,12 +1276,14 @@ fn transaction_action(
             )?;
         }
         "REJECT" => {
-            let _ = release_hold(
-                &state.db,
-                &transaction.id,
-                "Rejected by the Fake Rails tester",
-            );
-            update_transaction(&state.db, &transaction.id, &[("status", json!("FAILED"))])?;
+            state.db.transaction(|connection| {
+                let _ = release_hold_conn(
+                    connection,
+                    &transaction.id,
+                    "Rejected by the Fake Rails tester",
+                )?;
+                update_transaction_conn(connection, &transaction.id, &[("status", json!("FAILED"))])
+            })?;
             dispatch_action_webhook(
                 state,
                 &transaction,
@@ -898,15 +1298,134 @@ fn transaction_action(
             )?;
         }
         "CANCEL" => {
-            let _ = release_hold(
-                &state.db,
-                &transaction.id,
-                "Cancelled by the Fake Rails tester",
+            state.db.transaction(|connection| {
+                let _ = release_hold_conn(
+                    connection,
+                    &transaction.id,
+                    "Cancelled by the Fake Rails tester",
+                )?;
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[("status", json!("CANCELLED"))],
+                )
+            })?;
+        }
+        "CAPTURE" => {
+            let settled = transaction.normalized_amount_lyd.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled)),
+                    ],
+                )
+            })?;
+            dispatch_action_webhook(
+                state,
+                &transaction,
+                "payment.paid",
+                json!({
+                    "reference": transaction.our_reference,
+                    "provider_reference": transaction.provider_reference,
+                    "amount": transaction.normalized_amount_lyd,
+                    "currency": transaction.currency,
+                    "status": "PAID",
+                }),
+                WebhookBehavior::default(),
+            )?;
+        }
+        "VOID" => {
+            state.db.transaction(|connection| {
+                let _ = release_hold_conn(
+                    connection,
+                    &transaction.id,
+                    "Voided by the Fake Rails tester",
+                )?;
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("VOIDED")),
+                        ("settled_amount_lyd", Value::Null),
+                    ],
+                )
+            })?;
+        }
+        "REFUND" => {
+            let remaining = micros(
+                transaction
+                    .settled_amount_lyd
+                    .as_deref()
+                    .unwrap_or(&transaction.normalized_amount_lyd),
             );
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[("status", json!("CANCELLED"))],
+            if remaining <= 0 {
+                return Err(ApiError::new(
+                    409,
+                    "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+                    "The transaction has nothing left to refund",
+                ));
+            }
+            let requested = match body.get("amount").and_then(Value::as_str) {
+                Some(raw) => crate::money::parse_scaled(raw, 4)
+                    .and_then(|value| i64::try_from(value).ok())
+                    .filter(|amount| *amount > 0)
+                    .ok_or_else(|| {
+                        invalid_body_details(
+                            "amount",
+                            "must be a positive decimal with at most 4 decimals",
+                        )
+                    })?,
+                None => remaining,
+            };
+            if requested > remaining {
+                return Err(ApiError::new(
+                    409,
+                    "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+                    "Refund would exceed the remaining captured amount",
+                ));
+            }
+            let next_remaining = remaining - requested;
+            let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
+            let next_remaining_lyd = lyd(next_remaining);
+            let refunded_lyd = lyd(requested);
+            state.db.transaction(|connection| {
+                update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!(status)),
+                        ("settled_amount_lyd", json!(next_remaining_lyd)),
+                    ],
+                )?;
+                let _ = refund_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    Some(&refunded_lyd),
+                    "Refund issued by the Fake Rails tester",
+                )?;
+                Ok(())
+            })?;
+            let mut payload = json!({
+                "reference": transaction.our_reference,
+                "provider_reference": transaction.provider_reference,
+                "amount": refunded_lyd,
+                "remaining_amount": next_remaining_lyd,
+                "currency": transaction.currency,
+                "status": status,
+            });
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("event".to_owned(), json!("payment.refunded"));
+            }
+            dispatch_action_webhook(
+                state,
+                &transaction,
+                "payment.refunded",
+                payload,
+                WebhookBehavior::default(),
             )?;
         }
         "FORCE_OUTCOME" => {
@@ -929,22 +1448,24 @@ fn transaction_action(
         }
         _ => {}
     }
+    let redacted_payload = crate::redact::redact_body(&body.to_string());
     state.db.execute(
-        "INSERT INTO fake_portal_audit (id, actor, action, target, payload_json, created_at) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO fake_portal_audit (id, execution_plane, actor, action, target, payload_json, created_at) VALUES (?,?,?,?,?,?,?)",
         vec![
             crate::db::text(uuid_v7()),
+            crate::db::text(plane),
             crate::db::text(actor),
             crate::db::text(action.clone()),
             crate::db::text(transaction.id.clone()),
-            crate::db::text(body.to_string()),
+            crate::db::text(redacted_payload),
             crate::db::text(now_iso()),
         ],
     )?;
     state.hub.broadcast(
         "transaction.action",
-        json!({"transactionId": transaction.id, "action": action, "actor": actor}),
+        json!({"transactionId": transaction.id, "action": action, "actor": actor, "plane": plane}),
     );
-    let updated = transaction_for(state, &transaction.id)?;
+    let updated = transaction_for(state, &transaction.id, plane)?;
     Ok(AppResponse::json(
         200,
         json!({"ok": true, "transaction": transaction_json(&updated)}),
@@ -952,10 +1473,15 @@ fn transaction_action(
 }
 
 fn assert_open(transaction: &Transaction, action: &str) -> ApiResult<()> {
-    if TERMINAL_STATUSES.contains(&transaction.status.as_str())
-        && !(action == "APPROVE" && transaction.status == "PAID")
-    {
-        return Err(ApiError::new(
+    use crate::lifecycle::Operation;
+    let operation = match action {
+        "CANCEL" | "REJECT" => Operation::Cancel,
+        "VOID" => Operation::Void,
+        "REFUND" => Operation::Refund,
+        _ => Operation::Confirm,
+    };
+    crate::lifecycle::validate_operation(&transaction.status, operation).map_err(|error| {
+        ApiError::new(
             409,
             "TRANSACTION_STATE_INVALID",
             format!(
@@ -963,9 +1489,9 @@ fn assert_open(transaction: &Transaction, action: &str) -> ApiResult<()> {
                 action.to_ascii_lowercase().replace('_', " "),
                 transaction.status
             ),
-        ));
-    }
-    Ok(())
+        )
+        .with_details(json!({"cause": error.message}))
+    })
 }
 
 fn dispatch_action_webhook(
@@ -994,21 +1520,22 @@ fn scenario_route(
     state: &AppState,
     request: &IncomingRequest,
     rail: &str,
+    plane: &str,
 ) -> ApiResult<AppResponse> {
     match request.method.as_str() {
         "GET" => Ok(AppResponse::json(
             200,
-            json!({"scenario": get_scenario(&state.db, rail)?}),
+            json!({"scenario": get_scenario_in_plane(&state.db, rail, plane)?, "plane": plane}),
         )),
         "PUT" => {
             let descriptor = resolve_rail(rail)
                 .ok_or_else(|| ApiError::new(404, "UNKNOWN_RAIL", "Unknown rail"))?;
-            let base = get_scenario(&state.db, descriptor.rail_code)?;
+            let base = get_scenario_in_plane(&state.db, descriptor.rail_code, plane)?;
             let merged = merge_scenario(&base, &request.json_body());
-            let saved = save_scenario(&state.db, &merged)?;
+            let saved = save_scenario_in_plane(&state.db, plane, &merged)?;
             state.hub.broadcast(
                 "scenario.updated",
-                json!({"railCode": saved.rail_code, "scenario": saved}),
+                json!({"railCode": saved.rail_code, "scenario": saved, "plane": plane}),
             );
             Ok(AppResponse::json(200, json!({"scenario": saved})))
         }
@@ -1020,8 +1547,13 @@ fn scenario_route(
 // Webhooks
 // ---------------------------------------------------------------------------------------------
 
-fn fire_webhook(state: &AppState, request: &IncomingRequest, id: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id)?;
+fn fire_webhook(
+    state: &AppState,
+    request: &IncomingRequest,
+    id: &str,
+    plane: &str,
+) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane)?;
     let body = request.json_body();
     let event = body
         .get("event")
@@ -1070,8 +1602,8 @@ fn fire_webhook(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRes
     Ok(AppResponse::json(202, json!({"deliveries": deliveries})))
 }
 
-fn dispute_webhook(state: &AppState, id: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id)?;
+fn dispute_webhook(state: &AppState, id: &str, plane: &str) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane)?;
     let deliveries = state.webhooks.dispatch(&DispatchInput {
         transaction: &transaction,
         event: "DISPUTE_OPENED",
@@ -1099,7 +1631,11 @@ fn dispute_webhook(state: &AppState, id: &str) -> ApiResult<AppResponse> {
 // Statements
 // ---------------------------------------------------------------------------------------------
 
-fn generate_statement_route(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
+fn generate_statement_route(
+    state: &AppState,
+    request: &IncomingRequest,
+    plane: &str,
+) -> ApiResult<AppResponse> {
     let body = request.json_body();
     let gateway_code = body
         .get("gatewayCode")
@@ -1135,7 +1671,15 @@ fn generate_statement_route(state: &AppState, request: &IncomingRequest) -> ApiR
     };
     let from = body.get("from").and_then(Value::as_str);
     let to = body.get("to").and_then(Value::as_str);
-    let generated = generate_statement(&state.db, &gateway_code, from, to, format, &anomalies)?;
+    let generated = crate::statements::generate_statement_in_plane(
+        &state.db,
+        &gateway_code,
+        from,
+        to,
+        format,
+        &anomalies,
+        plane,
+    )?;
     state.hub.broadcast(
         "statement.generated",
         json!({
@@ -1153,8 +1697,12 @@ fn generate_statement_route(state: &AppState, request: &IncomingRequest) -> ApiR
                 json!({
                     "id": generated.id,
                     "gatewayCode": generated.gateway_code,
+                    "executionPlane": generated.execution_plane,
+                    "currency": generated.currency,
                     "from": generated.from,
                     "to": generated.to,
+                    "rows": lines.len(),
+                    "truncated": false,
                     "lines": lines,
                 }),
             ))
@@ -1189,6 +1737,7 @@ fn account_json(account: &crate::accounts::Account) -> Value {
         "id": account.id,
         "rail_code": account.rail_code,
         "gateway_code": account.gateway_code,
+        "execution_plane": account.execution_plane,
         "merchant_id": account.merchant_id,
         "instrument_type": account.instrument_type,
         "identifier": account.identifier,
@@ -1210,7 +1759,11 @@ fn account_json(account: &crate::accounts::Account) -> Value {
     })
 }
 
-fn accounts_route(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
+fn accounts_route(
+    state: &AppState,
+    request: &IncomingRequest,
+    plane: &str,
+) -> ApiResult<AppResponse> {
     let page = request
         .query
         .get("page")
@@ -1235,7 +1788,7 @@ fn accounts_route(state: &AppState, request: &IncomingRequest) -> ApiResult<AppR
         include_global: request.query.get("includeGlobal").map(String::as_str) == Some("true"),
     };
     if page.is_some() || page_size.is_some() || search.is_some() {
-        let result = list_accounts_page(&state.db, &filters)?;
+        let result = list_accounts_page_in_plane(&state.db, &filters, plane)?;
         return Ok(AppResponse::json(
             200,
             json!({
@@ -1248,7 +1801,7 @@ fn accounts_route(state: &AppState, request: &IncomingRequest) -> ApiResult<AppR
     }
     Ok(AppResponse::json(
         200,
-        json!({"accounts": list_accounts(&state.db, &filters)?}),
+        json!({"accounts": list_accounts_in_plane(&state.db, &filters, plane)?, "plane": plane}),
     ))
 }
 
@@ -1271,7 +1824,11 @@ fn ensure_amount(field: &str, value: &str) -> ApiResult<()> {
     }
 }
 
-fn create_account_route(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
+fn create_account_route(
+    state: &AppState,
+    request: &IncomingRequest,
+    plane: &str,
+) -> ApiResult<AppResponse> {
     let body = request.json_body();
     let rail_code = body
         .get("railCode")
@@ -1342,11 +1899,24 @@ fn create_account_route(state: &AppState, request: &IncomingRequest) -> ApiResul
     }
     let expiry = body.get("expiry").and_then(Value::as_str);
     let notes = body.get("notes").and_then(Value::as_str);
-    let account = create_account(
+    let currency = body
+        .get("currency")
+        .and_then(Value::as_str)
+        .unwrap_or("LYD")
+        .trim()
+        .to_ascii_uppercase();
+    if currency.len() != 3 || !currency.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return Err(invalid_body_details(
+            "currency",
+            "must be a 3-letter ISO currency code",
+        ));
+    }
+    let account = create_account_in_plane(
         &state.db,
         &NewAccount {
             rail_code,
             gateway_code,
+            currency: &currency,
             merchant_id,
             instrument_type,
             identifier,
@@ -1359,6 +1929,7 @@ fn create_account_route(state: &AppState, request: &IncomingRequest) -> ApiResul
             static_otp,
             notes,
         },
+        plane,
     )?;
     Ok(AppResponse::json(
         201,
@@ -1370,9 +1941,10 @@ fn patch_account_route(
     state: &AppState,
     request: &IncomingRequest,
     id: &str,
+    plane: &str,
 ) -> ApiResult<AppResponse> {
     let body = request.json_body();
-    let current = get_account(&state.db, id)?.ok_or_else(|| {
+    let current = get_account_in_plane(&state.db, id, plane)?.ok_or_else(|| {
         ApiError::new(
             404,
             "FAKE_ACCOUNT_NOT_FOUND",
@@ -1450,7 +2022,7 @@ fn patch_account_route(
         || format!("Quick preset: {}", quick.unwrap_or("manual edit")),
         str::to_owned,
     );
-    let updated = adjust_account(
+    let updated = adjust_account_in_plane(
         &state.db,
         &AdjustAccount {
             account_id: id,
@@ -1464,6 +2036,7 @@ fn patch_account_route(
             actor: None,
             reason: Some(&reason),
         },
+        plane,
     )?;
     state.hub.broadcast(
         "account.updated",
@@ -1475,40 +2048,45 @@ fn patch_account_route(
     ))
 }
 
-fn ensure_account(state: &AppState, id: &str) -> ApiResult<()> {
-    get_account(&state.db, id)?.map(|_| ()).ok_or_else(|| {
-        ApiError::new(
-            404,
-            "FAKE_ACCOUNT_NOT_FOUND",
-            format!("Account {id} not found"),
-        )
-    })
+fn ensure_account(state: &AppState, id: &str, plane: &str) -> ApiResult<()> {
+    get_account_in_plane(&state.db, id, plane)?
+        .map(|_| ())
+        .ok_or_else(|| {
+            ApiError::new(
+                404,
+                "FAKE_ACCOUNT_NOT_FOUND",
+                format!("Account {id} not found"),
+            )
+        })
 }
 
-fn checkout_helper(state: &AppState, reference: &str) -> ApiResult<AppResponse> {
-    let Some(transaction) = find_transaction_any(&state.db, reference)? else {
+fn checkout_helper(state: &AppState, reference: &str, plane: &str) -> ApiResult<AppResponse> {
+    let Some(transaction) = find_transaction_any_in_plane(&state.db, reference, plane)? else {
         return Ok(AppResponse::json(
             200,
             json!({"activeAttemptSecrets": Value::Null}),
         ));
     };
     let hold = state.db.query_one_json(
-        "SELECT * FROM fake_account_holds WHERE transaction_id = ?",
-        vec![crate::db::text(transaction.id.clone())],
+        "SELECT * FROM fake_account_holds WHERE transaction_id = ? AND execution_plane = ?",
+        vec![
+            crate::db::text(transaction.id.clone()),
+            crate::db::text(plane),
+        ],
     )?;
     let account = match hold
         .as_ref()
         .and_then(|row| row.get("account_id"))
         .and_then(Value::as_str)
     {
-        Some(account_id) => get_account(&state.db, account_id)?,
+        Some(account_id) => get_account_in_plane(&state.db, account_id, plane)?,
         None => None,
     };
     let events = state.db.query_json(
         "SELECT phase, response_status as status, injected_fault as fault,
                 duration_ms as durationMs, created_at as createdAt
-           FROM fake_step_events WHERE transaction_id = ? ORDER BY created_at DESC LIMIT 10",
-        vec![crate::db::text(transaction.id.clone())],
+           FROM fake_step_events WHERE transaction_id = ? AND execution_plane = ? ORDER BY created_at DESC LIMIT 10",
+        vec![crate::db::text(transaction.id.clone()), crate::db::text(plane)],
     )?;
     let async_modes = [
         "QR_DISPLAY",
@@ -1549,14 +2127,16 @@ fn checkout_simulate(
     state: &AppState,
     request: &IncomingRequest,
     reference: &str,
+    plane: &str,
 ) -> ApiResult<AppResponse> {
-    let transaction = find_transaction_any(&state.db, reference)?.ok_or_else(|| {
-        ApiError::new(
-            404,
-            "FAKE_TX_NOT_FOUND",
-            format!("Transaction {reference} not found"),
-        )
-    })?;
+    let transaction =
+        find_transaction_any_in_plane(&state.db, reference, plane)?.ok_or_else(|| {
+            ApiError::new(
+                404,
+                "FAKE_TX_NOT_FOUND",
+                format!("Transaction {reference} not found"),
+            )
+        })?;
     let body = request.json_body();
     let action = body
         .get("action")
@@ -1582,20 +2162,25 @@ fn checkout_simulate(
         "amount": transaction.normalized_amount_lyd,
         "currency": transaction.currency,
     });
+    let today = state.db.business_date();
     match action {
         "APPROVE_PUSH_OR_QR" | "FIRE_WEBHOOK_NOW" => {
-            let _ = capture_hold(&state.db, &transaction.id, None);
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    (
-                        "settled_amount_lyd",
-                        json!(transaction.normalized_amount_lyd),
-                    ),
-                ],
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Confirm,
             )?;
+            let settled = transaction.normalized_amount_lyd.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
+                crate::db::update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled)),
+                    ],
+                )
+            })?;
             let mut payload = base_payload;
             payload["status"] = json!("PAID");
             dispatch_action_webhook(
@@ -1607,16 +2192,23 @@ fn checkout_simulate(
             )?;
         }
         "APPROVE_WITH_VARIANCE" => {
-            let settled = lyd(micros(&transaction.normalized_amount_lyd) + 500);
-            let _ = capture_hold(&state.db, &transaction.id, Some(&settled));
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    ("settled_amount_lyd", json!(settled)),
-                ],
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Confirm,
             )?;
+            let settled = lyd(micros(&transaction.normalized_amount_lyd) + 500);
+            let settled_for_tx = settled.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, Some(&settled))?;
+                crate::db::update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled_for_tx)),
+                    ],
+                )
+            })?;
             let mut payload = base_payload;
             payload["amount"] = json!(settled);
             payload["settled_amount"] = json!(settled);
@@ -1630,12 +2222,22 @@ fn checkout_simulate(
             )?;
         }
         "DECLINE_PUSH_OR_QR" => {
-            let _ = release_hold(
-                &state.db,
-                &transaction.id,
-                "Customer rejected push/QR on the simulated mobile app",
-            );
-            update_transaction(&state.db, &transaction.id, &[("status", json!("FAILED"))])?;
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Cancel,
+            )?;
+            state.db.transaction(|connection| {
+                let _ = release_hold_conn(
+                    connection,
+                    &transaction.id,
+                    "Customer rejected push/QR on the simulated mobile app",
+                )?;
+                crate::db::update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[("status", json!("FAILED"))],
+                )
+            })?;
             let mut payload = base_payload;
             payload["status"] = json!("FAILED");
             payload["error"] = json!("CUSTOMER_REJECTED");
@@ -1679,13 +2281,17 @@ fn checkout_simulate(
     }
     Ok(AppResponse::json(
         200,
-        json!({"ok": true, "action": action, "transactionId": transaction.id}),
+        json!({"ok": true, "action": action, "transactionId": transaction.id, "plane": plane}),
     ))
 }
 
-fn clearing_statement(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
+fn clearing_statement(
+    state: &AppState,
+    request: &IncomingRequest,
+    plane: &str,
+) -> ApiResult<AppResponse> {
     let body = request.json_body();
-    let statement = generate_clearing_statement(
+    let statement = generate_clearing_statement_in_plane(
         &state.db,
         &ClearingFilters {
             from: body.get("from").and_then(Value::as_str),
@@ -1701,6 +2307,7 @@ fn clearing_statement(state: &AppState, request: &IncomingRequest) -> ApiResult<
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         },
+        plane,
     )?;
     Ok(AppResponse::json(
         200,
@@ -1721,12 +2328,13 @@ fn clearing_statement(state: &AppState, request: &IncomingRequest) -> ApiResult<
 // Hosted pages
 // ---------------------------------------------------------------------------------------------
 
-fn hosted_session(state: &AppState, id: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id)?;
+fn hosted_session(state: &AppState, id: &str, plane: &str) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane)?;
     let action_token = sign_jwt(
         &[
             ("sub", json!(transaction.id)),
             ("role", json!(HOSTED_ACTION_ROLE)),
+            ("jti", json!(uuid_v7())),
         ],
         &state.config.jwt_secret,
         HOSTED_ACTION_TTL_SECONDS,
@@ -1750,9 +2358,14 @@ fn public_hosted_transaction(transaction: &Transaction) -> Value {
     object
 }
 
-fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiResult<AppResponse> {
-    let transaction = transaction_for(state, id)?;
-    if !verified_hosted_action_token(
+fn hosted_action(
+    state: &AppState,
+    request: &IncomingRequest,
+    id: &str,
+    plane: &str,
+) -> ApiResult<AppResponse> {
+    let transaction = transaction_for(state, id, plane)?;
+    if !consume_hosted_action_token(
         state,
         request.header("x-hosted-action-token"),
         &transaction.id,
@@ -1760,7 +2373,7 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
         return Err(ApiError::new(
             401,
             "HOSTED_ACTION_TOKEN_REQUIRED",
-            "A valid X-Hosted-Action-Token for this session is required",
+            "A valid single-use X-Hosted-Action-Token for this session is required",
         ));
     }
     let body = request.json_body();
@@ -1771,7 +2384,6 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
     let base = state.config.public_origin();
     let payload = json!({
         "reference": transaction.our_reference,
-        "our_reference": transaction.our_reference,
         "provider_reference": transaction.provider_reference,
         "transaction_id": transaction.provider_reference,
         "amount": transaction.normalized_amount_lyd,
@@ -1782,20 +2394,25 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
         .return_url
         .clone()
         .unwrap_or_else(|| format!("{base}/hosted/done"));
+    let today = state.db.business_date();
     match action {
-        "APPROVE" => {
-            let _ = capture_hold(&state.db, &transaction.id, None);
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    (
-                        "settled_amount_lyd",
-                        json!(transaction.normalized_amount_lyd),
-                    ),
-                ],
+        "APPROVE" | "APPROVE_TAMPERED" => {
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Confirm,
             )?;
+            let settled = transaction.normalized_amount_lyd.clone();
+            state.db.transaction(|connection| {
+                let _ = capture_hold_conn(connection, &today, &transaction.id, None)?;
+                crate::db::update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[
+                        ("status", json!("PAID")),
+                        ("settled_amount_lyd", json!(settled)),
+                    ],
+                )
+            })?;
             dispatch_action_webhook(
                 state,
                 &transaction,
@@ -1803,31 +2420,16 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
                 payload,
                 WebhookBehavior::default(),
             )?;
-        }
-        "APPROVE_TAMPERED" => {
-            let _ = capture_hold(&state.db, &transaction.id, None);
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[
-                    ("status", json!("PAID")),
-                    (
-                        "settled_amount_lyd",
-                        json!(transaction.normalized_amount_lyd),
-                    ),
-                ],
-            )?;
-            dispatch_action_webhook(
-                state,
-                &transaction,
-                "payment.paid",
-                payload,
-                WebhookBehavior::default(),
-            )?;
-            let separator = if redirect_url.contains('?') { "&" } else { "?" };
-            redirect_url = format!("{redirect_url}{separator}status=failed&amount=0.01");
+            if action == "APPROVE_TAMPERED" {
+                let separator = if redirect_url.contains('?') { "&" } else { "?" };
+                redirect_url = format!("{redirect_url}{separator}status=failed&amount=0.01");
+            }
         }
         "DROP_WEBHOOK" => {
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Confirm,
+            )?;
             update_transaction(
                 &state.db,
                 &transaction.id,
@@ -1835,6 +2437,10 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
             )?;
         }
         "ABANDON" => {
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Confirm,
+            )?;
             update_transaction(
                 &state.db,
                 &transaction.id,
@@ -1852,44 +2458,60 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
             )?;
         }
         "DECLINE" => {
-            let _ = release_hold(
-                &state.db,
-                &transaction.id,
-                "Customer declined on the hosted page",
-            );
-            update_transaction(&state.db, &transaction.id, &[("status", json!("FAILED"))])?;
-            let mut payload = payload;
-            payload["status"] = json!("FAILED");
-            payload["error"] = json!("INSUFFICIENT_FUNDS");
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Cancel,
+            )?;
+            state.db.transaction(|connection| {
+                let _ = release_hold_conn(
+                    connection,
+                    &transaction.id,
+                    "Customer declined on the hosted page",
+                )?;
+                crate::db::update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[("status", json!("FAILED"))],
+                )
+            })?;
+            let mut failed_payload = payload;
+            failed_payload["status"] = json!("FAILED");
+            failed_payload["error"] = json!("INSUFFICIENT_FUNDS");
             dispatch_action_webhook(
                 state,
                 &transaction,
                 "payment.failed",
-                payload,
+                failed_payload,
                 WebhookBehavior::default(),
             )?;
             redirect_url = transaction.cancel_url.clone().unwrap_or(redirect_url);
         }
         "CANCEL" => {
-            let _ = release_hold(
-                &state.db,
-                &transaction.id,
-                "Customer cancelled on the hosted page",
-            );
-            update_transaction(
-                &state.db,
-                &transaction.id,
-                &[("status", json!("CANCELLED"))],
+            crate::lifecycle::validate_operation(
+                &transaction.status,
+                crate::lifecycle::Operation::Cancel,
             )?;
+            state.db.transaction(|connection| {
+                let _ = release_hold_conn(
+                    connection,
+                    &transaction.id,
+                    "Customer cancelled on the hosted page",
+                )?;
+                crate::db::update_transaction_conn(
+                    connection,
+                    &transaction.id,
+                    &[("status", json!("CANCELLED"))],
+                )
+            })?;
             redirect_url = transaction.cancel_url.clone().unwrap_or(redirect_url);
         }
         _ => return Err(invalid_body_details("action", "unknown action")),
     }
     state.hub.broadcast(
         "hosted.action",
-        json!({"transactionId": transaction.id, "action": action}),
+        json!({"transactionId": transaction.id, "action": action, "plane": plane}),
     );
-    let updated = transaction_for(state, &transaction.id)?;
+    let updated = transaction_for(state, &transaction.id, plane)?;
     Ok(AppResponse::json(
         200,
         json!({
@@ -1905,7 +2527,7 @@ fn hosted_action(state: &AppState, request: &IncomingRequest, id: &str) -> ApiRe
 // Seeder sync
 // ---------------------------------------------------------------------------------------------
 
-fn bulk_seed(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
+fn bulk_seed(state: &AppState, request: &IncomingRequest, plane: &str) -> ApiResult<AppResponse> {
     let parsed: Value = if request
         .content_type()
         .is_some_and(|value| value.starts_with("text/plain"))
@@ -1945,7 +2567,7 @@ fn bulk_seed(state: &AppState, request: &IncomingRequest) -> ApiResult<AppRespon
     let allowed = allowed_webhook_hosts(&state.config);
     let inserted = state.db.transaction(|connection| {
         for value in &transactions {
-            let transaction = transaction_from_seed(value, &allowed)?;
+            let transaction = transaction_from_seed(value, &allowed, plane)?;
             crate::db::insert_transaction_conn(connection, &transaction)?;
         }
         for value in &events {
@@ -1969,7 +2591,7 @@ fn bulk_seed(state: &AppState, request: &IncomingRequest) -> ApiResult<AppRespon
     ))
 }
 
-fn transaction_from_seed(value: &Value, allowed: &[String]) -> ApiResult<Transaction> {
+fn transaction_from_seed(value: &Value, allowed: &[String], plane: &str) -> ApiResult<Transaction> {
     let text = |field: &str| -> ApiResult<String> {
         value
             .get(field)
@@ -1988,7 +2610,8 @@ fn transaction_from_seed(value: &Value, allowed: &[String]) -> ApiResult<Transac
         id: text("id")?,
         gateway_code: text("gateway_code")?,
         rail_code: text("rail_code")?,
-        env: optional_text("env").unwrap_or_else(|| "SANDBOX".to_owned()),
+        execution_plane: plane.to_owned(),
+        env: optional_text("env").unwrap_or_else(|| plane.to_owned()),
         our_reference: text("our_reference")?,
         provider_reference: text("provider_reference")?,
         network_reference: optional_text("network_reference"),
@@ -2081,6 +2704,7 @@ fn transaction_json(transaction: &Transaction) -> Value {
         "id": transaction.id,
         "gateway_code": transaction.gateway_code,
         "rail_code": transaction.rail_code,
+        "execution_plane": transaction.execution_plane,
         "env": transaction.env,
         "our_reference": transaction.our_reference,
         "provider_reference": transaction.provider_reference,
@@ -2238,17 +2862,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_control_plane_is_refused_in_production_without_a_token() {
+    async fn production_requires_control_token_and_provider_auth_at_startup() {
         let mut config = crate::config::Config::test_config(":memory:");
         config.node_env = "production".to_owned();
         config.allow_in_production = true;
+        config.require_provider_auth = true;
+        let error =
+            crate::state::AppState::new(config.clone()).expect_err("control token required");
+        assert_eq!(error.code, "FAKE_RAILS_WEAK_CREDENTIALS");
+        config.require_provider_auth = false;
+        config.control_token = Some("control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd".to_owned());
+        let error =
+            crate::state::AppState::new(config.clone()).expect_err("provider auth required");
+        assert_eq!(error.code, "FAKE_RAILS_INSECURE_PROVIDER_AUTH");
+        config.require_provider_auth = true;
         let state = crate::state::AppState::new(config).expect("state");
         let request = request("GET", "/accounts", "");
         let error = handle_control(&state, &request)
             .await
             .expect_err("production control");
-        assert_eq!(error.code, "FAKE_RAILS_CONTROL_DISABLED");
-        assert_eq!(error.status, 503);
+        assert_eq!(error.code, "FAKE_RAILS_CONTROL_UNAUTHORIZED");
+        assert_eq!(error.status, 401);
     }
 
     fn state_with_control_token() -> AppState {

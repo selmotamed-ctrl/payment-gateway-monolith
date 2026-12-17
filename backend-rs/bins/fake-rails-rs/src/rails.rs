@@ -11,22 +11,21 @@ use std::time::Instant;
 use serde_json::{json, Map, Value};
 
 use crate::accounts::{
-    capture_hold_conn, ensure_merchant_presets, refund_transaction_conn, release_hold_conn,
-    reserve_account_funds_conn, Reserve,
+    capture_hold_conn, ensure_merchant_presets_in_plane, refund_transaction_conn,
+    release_hold_conn, reserve_account_funds_conn, Reserve,
 };
 use crate::chaos::{
-    assign_fate, evaluate, get_scenario_cached, latency_for, resolve_rail, FailPhase, FailureMode,
-    RailDescriptor, Scenario,
+    assign_fate, evaluate, get_scenario_cached_in_plane, latency_for, resolve_rail, FailPhase,
+    FailureMode, RailDescriptor, Scenario,
 };
 use crate::crypto::derive_otp;
 use crate::db::{
-    find_transaction_by_reference_conn, insert_step_event_new_conn, insert_transaction_conn,
-    now_iso, update_transaction_conn, uuid_v7, NewStepEvent, Transaction,
+    find_transaction_by_reference_in_plane_conn, insert_step_event_new_conn,
+    insert_transaction_conn, now_iso, update_transaction_conn, uuid_v7, NewStepEvent, Transaction,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::money::{lyd, mask_customer, micros, normalize_amount};
 use crate::state::AppState;
-use crate::statements::gateway_statement;
 use crate::webhook::{DispatchInput, WebhookBehavior};
 
 #[derive(Debug, Clone)]
@@ -116,6 +115,8 @@ enum Handler {
     Refund,
     Cancel,
     AsyncConfirm,
+    Void,
+    Capture,
     Token,
     LedgerExport,
     Statement,
@@ -185,6 +186,152 @@ static STATEMENT_CODE_SETS: [&[&str]; 22] = [
 fn route_table() -> &'static [RailRoute] {
     static ROUTES: std::sync::OnceLock<Vec<RailRoute>> = std::sync::OnceLock::new();
     ROUTES.get_or_init(build_route_table).as_slice()
+}
+
+static GENERIC_OPERATION_ROUTES: [RailRoute; 8] = [
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/void",
+        phase: FailPhase::Refund,
+        handler: Handler::Void,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/void/:ref",
+        phase: FailPhase::Refund,
+        handler: Handler::Void,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/cancel",
+        phase: FailPhase::Submit,
+        handler: Handler::Cancel,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/cancel/:ref",
+        phase: FailPhase::Submit,
+        handler: Handler::Cancel,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/capture",
+        phase: FailPhase::Submit,
+        handler: Handler::Capture,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/capture/:ref",
+        phase: FailPhase::Submit,
+        handler: Handler::Capture,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/refund",
+        phase: FailPhase::Refund,
+        handler: Handler::Refund,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/refund/:ref",
+        phase: FailPhase::Refund,
+        handler: Handler::Refund,
+    },
+];
+
+fn match_generic_route(
+    method: &str,
+    path: &str,
+) -> Option<(&'static RailRoute, BTreeMap<String, String>)> {
+    let normalized = if path.len() > 1 {
+        path.trim_end_matches('/')
+    } else {
+        path
+    };
+    GENERIC_OPERATION_ROUTES.iter().find_map(|route| {
+        if route.method != method {
+            return None;
+        }
+        match_path(route.path, normalized).map(|params| (route, params))
+    })
+}
+
+fn handler_name(handler: Handler) -> &'static str {
+    match handler {
+        Handler::OtpInitiate => "otp_initiate",
+        Handler::OtpConfirm => "otp_confirm",
+        Handler::AsyncInitiate => "async_initiate",
+        Handler::RedirectInitiate => "redirect_initiate",
+        Handler::Inquiry => "inquiry",
+        Handler::Refund => "refund",
+        Handler::Cancel => "cancel",
+        Handler::AsyncConfirm => "async_confirm",
+        Handler::Void => "void",
+        Handler::Capture => "capture",
+        Handler::Token => "token",
+        Handler::LedgerExport => "ledger_export",
+        Handler::Statement => "statement",
+    }
+}
+
+fn handler_operation(handler: Handler) -> Option<crate::lifecycle::Operation> {
+    use crate::lifecycle::Operation;
+    match handler {
+        Handler::OtpInitiate | Handler::AsyncInitiate | Handler::RedirectInitiate => {
+            Some(Operation::Initiate)
+        }
+        Handler::OtpConfirm | Handler::AsyncConfirm => Some(Operation::Confirm),
+        Handler::Cancel => Some(Operation::Cancel),
+        Handler::Void => Some(Operation::Void),
+        Handler::Capture => Some(Operation::Capture),
+        Handler::Refund => Some(Operation::Refund),
+        Handler::Inquiry => Some(Operation::Inquiry),
+        Handler::Token | Handler::LedgerExport | Handler::Statement => None,
+    }
+}
+
+/// Machine-readable endpoint list for one provider (portals/docs use it).
+#[must_use]
+pub fn provider_endpoint_summary(gateway_code: &str) -> Vec<Value> {
+    let Some(descriptor) = resolve_rail(gateway_code) else {
+        return Vec::new();
+    };
+    let codes: Vec<&str> = match descriptor.rail_code {
+        "ly_pay" => vec!["ly_pay", "cbl_lypay"],
+        "evopay" => vec!["evopay", "evo_pay"],
+        _ => vec![descriptor.gateway_code],
+    };
+    let mut endpoints = Vec::new();
+    for route in route_table() {
+        if route.gateway_codes.iter().any(|code| codes.contains(code)) {
+            endpoints.push(json!({
+                "method": route.method,
+                "path": route.path,
+                "phase": route.phase.as_str(),
+                "operation": handler_name(route.handler),
+                "authRequired": true,
+            }));
+        }
+    }
+    for route in &GENERIC_OPERATION_ROUTES {
+        endpoints.push(json!({
+            "method": route.method,
+            "path": route.path,
+            "phase": route.phase.as_str(),
+            "operation": handler_name(route.handler),
+            "generic": true,
+            "authRequired": true,
+        }));
+    }
+    endpoints
 }
 
 fn build_route_table() -> Vec<RailRoute> {
@@ -886,17 +1033,23 @@ impl RailContext<'_> {
         &self,
         event: &str,
     ) -> ApiResult<Vec<crate::webhook::PreparedDelivery>> {
+        let status = self.transaction.status.clone();
+        let amount = if status.contains("REFUND") {
+            self.transaction
+                .settled_amount_lyd
+                .clone()
+                .unwrap_or_else(|| self.transaction.normalized_amount_lyd.clone())
+        } else {
+            self.transaction
+                .settled_amount_lyd
+                .clone()
+                .unwrap_or_else(|| self.transaction.normalized_amount_lyd.clone())
+        };
         let mut payload = self.success_base();
         payload.insert("event".to_owned(), json!(event));
-        payload.insert("status".to_owned(), json!("PAID"));
-        payload.insert(
-            "amount".to_owned(),
-            json!(self.transaction.normalized_amount_lyd),
-        );
-        let transaction = Transaction {
-            status: "PAID".to_owned(),
-            ..self.transaction.clone()
-        };
+        payload.insert("status".to_owned(), json!(status));
+        payload.insert("amount".to_owned(), json!(amount));
+        let transaction = self.transaction.clone();
         self.state.webhooks.prepare_dispatch(&DispatchInput {
             transaction: &transaction,
             event,
@@ -1217,10 +1370,11 @@ fn commit_action_conn(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_ascii_uppercase();
+    let effect = account_effect_for_transition(&context.transaction, &outcome_status, &patch);
     if !patch.is_empty() {
         update_transaction_conn(connection, &context.transaction.id, &patch)?;
     }
-    apply_account_outcome_conn(connection, today, &context.transaction.id, &outcome_status);
+    apply_account_effect_conn(connection, today, &context.transaction.id, &effect)?;
     if !prepared_deliveries.is_empty() {
         crate::webhook::WebhookService::insert_deliveries_conn(connection, &prepared_deliveries)?;
     }
@@ -1250,6 +1404,7 @@ async fn commit_rail_outcome(
         .unwrap_or_default()
         .to_ascii_uppercase();
     let today = context.state.db.business_date();
+    let effect = account_effect_for_transition(&context.transaction, &outcome_status, &patch);
 
     if let Some(store) = &context.state.tx_store {
         if !patch.is_empty() {
@@ -1299,7 +1454,7 @@ async fn commit_rail_outcome(
             if !patch_owned.is_empty() {
                 update_transaction_conn(connection, &tx_id, &patch_owned)?;
             }
-            apply_account_outcome_conn(connection, &today, &tx_id, &outcome_status);
+            apply_account_effect_conn(connection, &today, &tx_id, &effect)?;
             if !prepared_deliveries.is_empty() {
                 crate::webhook::WebhookService::insert_deliveries_conn(
                     connection,
@@ -1344,6 +1499,7 @@ fn build_new_transaction(
     descriptor: &'static RailDescriptor,
     reference: &str,
     scenario: &Scenario,
+    execution_plane: &str,
 ) -> ApiResult<Transaction> {
     let wire = extract_amount(&request.body);
     let (requested_wire, normalized_lyd, _scale) = normalize_amount(descriptor.gateway_code, &wire);
@@ -1375,14 +1531,13 @@ fn build_new_transaction(
     }
     let environment = request
         .header("x-pg-environment")
+        .or_else(|| request.header("x-pg-plane"))
         .map(str::to_owned)
-        .or_else(|| deep_find(&request.body, &["env", "environment"], 0))
-        .unwrap_or_else(|| "SANDBOX".to_owned())
-        .to_ascii_uppercase();
-    let env = if environment.contains("LIVE") {
-        "LIVE"
-    } else {
-        "SANDBOX"
+        .or_else(|| deep_find(&request.body, &["env", "environment"], 0));
+    let env: String = match environment {
+        Some(value) if value.to_ascii_uppercase().contains("LIVE") => "LIVE".to_owned(),
+        Some(_) => "SANDBOX".to_owned(),
+        None => execution_plane.to_owned(),
     };
     let currency = deep_find(&request.body, &["currency", "Currency"], 0)
         .unwrap_or_else(|| "LYD".to_owned())
@@ -1420,7 +1575,8 @@ fn build_new_transaction(
         id: uuid_v7(),
         gateway_code: descriptor.gateway_code.to_owned(),
         rail_code: descriptor.rail_code.to_owned(),
-        env: env.to_owned(),
+        execution_plane: execution_plane.to_owned(),
+        env: env.clone(),
         our_reference: reference.to_owned(),
         provider_reference,
         network_reference,
@@ -1469,32 +1625,100 @@ fn build_new_transaction(
     Ok(transaction)
 }
 
-fn apply_account_outcome_conn(
+#[derive(Debug, Clone)]
+enum AccountEffect {
+    None,
+    Capture { settled: Option<String> },
+    Release,
+    Refund { amount: String },
+}
+
+fn patch_value<'a>(patch: &'a [(&str, Value)], column: &str) -> Option<&'a Value> {
+    patch
+        .iter()
+        .rev()
+        .find(|(name, _)| *name == column)
+        .map(|(_, value)| value)
+}
+
+fn account_effect_for_transition(
+    transaction: &Transaction,
+    outcome_status: &str,
+    patch: &[(&str, Value)],
+) -> AccountEffect {
+    let status = outcome_status.to_ascii_uppercase();
+    match status.as_str() {
+        "PAID" | "SUCCEEDED" | "CAPTURED" => {
+            let settled = patch_value(patch, "settled_amount_lyd")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| transaction.normalized_amount_lyd.clone());
+            AccountEffect::Capture {
+                settled: Some(settled),
+            }
+        }
+        "REFUNDED" | "PARTIALLY_REFUNDED" => {
+            let old_remaining = transaction
+                .settled_amount_lyd
+                .clone()
+                .unwrap_or_else(|| transaction.normalized_amount_lyd.clone());
+            let new_remaining = patch_value(patch, "settled_amount_lyd")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if status == "REFUNDED" {
+                        "0.0000".to_owned()
+                    } else {
+                        old_remaining.clone()
+                    }
+                });
+            let old_micros = micros(&old_remaining);
+            let new_micros = micros(&new_remaining);
+            let amount = if new_micros < old_micros {
+                old_micros - new_micros
+            } else if status == "REFUNDED" {
+                old_micros
+            } else {
+                0
+            };
+            if amount > 0 {
+                AccountEffect::Refund {
+                    amount: lyd(amount),
+                }
+            } else {
+                AccountEffect::None
+            }
+        }
+        "FAILED" | "CANCELLED" | "VOIDED" | "EXPIRED" => AccountEffect::Release,
+        _ => AccountEffect::None,
+    }
+}
+
+fn apply_account_effect_conn(
     connection: &rusqlite::Connection,
     today: &str,
     transaction_id: &str,
-    status: &str,
-) {
-    match status {
-        "PAID" | "SUCCEEDED" => {
-            let _ = capture_hold_conn(connection, today, transaction_id, None);
+    effect: &AccountEffect,
+) -> ApiResult<()> {
+    match effect {
+        AccountEffect::None => Ok(()),
+        AccountEffect::Capture { settled } => {
+            let _ = capture_hold_conn(connection, today, transaction_id, settled.as_deref())?;
+            Ok(())
         }
-        "REFUNDED" => {
+        AccountEffect::Release => {
+            let _ = release_hold_conn(connection, transaction_id, "Payment failed or cancelled")?;
+            Ok(())
+        }
+        AccountEffect::Refund { amount } => {
             let _ = refund_transaction_conn(
                 connection,
                 transaction_id,
-                None,
+                Some(amount.as_str()),
                 "Refund returned to the test customer account",
-            );
+            )?;
+            Ok(())
         }
-        "FAILED" | "CANCELLED" => {
-            let _ = release_hold_conn(
-                connection,
-                transaction_id,
-                &format!("Rail answered {status}"),
-            );
-        }
-        _ => {}
     }
 }
 
@@ -1564,6 +1788,8 @@ fn run_pure_handler(handler: Handler, context: &mut RailContext<'_>) -> Option<R
         }),
         Handler::Refund => Some(refund(context)),
         Handler::Cancel => Some(cancel(context)),
+        Handler::Void => Some(void_operation(context)),
+        Handler::Capture => Some(capture_operation(context)),
         Handler::AsyncConfirm => Some(async_confirm(context)),
         Handler::Token => Some(RailAction {
             response: token_endpoint(context),
@@ -1582,6 +1808,14 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             format!("No emulated gateway '{}'", request.gateway_code),
         )
     })?;
+    let execution_plane =
+        crate::plane::resolve_provider_plane(state, &request.headers, &request.body)?;
+    let _authenticated_provider = crate::provider_auth::authenticate_provider_request(
+        state,
+        &request.gateway_code,
+        &execution_plane,
+        &request.headers,
+    )?;
     // The gateway environment base URL (`<origin>/rails/<gateway>`) is what the
     // credential/route-health probe GETs. It is not a payment endpoint, but a 200 here
     // proves the emulated gateway is reachable; without it every route probe records a
@@ -1594,6 +1828,8 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                 "gateway": descriptor.gateway_code,
                 "railCode": descriptor.rail_code,
                 "collectionModes": descriptor.collection_modes,
+                "executionPlane": execution_plane,
+                "storeMode": state.config.store_mode,
             }),
         ));
     }
@@ -1604,14 +1840,18 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         "evopay" => vec!["evopay", "evo_pay"],
         _ => vec![descriptor.gateway_code],
     };
-    let route = match_route(table, &codes, &request.method, &request.path).or_else(|| {
-        match_route(
-            table,
-            &codes,
-            &request.method,
-            request.path.trim_end_matches('/'),
-        )
-    });
+    let plane_was_explicit =
+        crate::plane::provider_plane_is_explicit(&request.headers, &request.body);
+    let route = match_route(table, &codes, &request.method, &request.path)
+        .or_else(|| {
+            match_route(
+                table,
+                &codes,
+                &request.method,
+                request.path.trim_end_matches('/'),
+            )
+        })
+        .or_else(|| match_generic_route(&request.method, &request.path));
     let Some((route, params)) = route else {
         return Err(ApiError::new(
             404,
@@ -1623,20 +1863,34 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         ));
     };
     let started_at = Instant::now();
-    let scenario = if let Some(cached) = state.db.cached_scenario(descriptor.rail_code) {
-        cached
-    } else {
+    // Endpoints that do not operate on a single transaction (token, ledger export, statements)
+    // are served directly; they must not fabricate transaction rows.
+    match route.handler {
+        Handler::Token => return Ok(token_response(descriptor)),
+        Handler::Statement => {
+            return statement_direct(state, request, descriptor.gateway_code, &execution_plane)
+                .await
+        }
+        Handler::LedgerExport => {
+            return ledger_export_direct(state, descriptor.gateway_code, &execution_plane).await
+        }
+        _ => {}
+    }
+    let scenario = {
         let db = state.db.clone();
-        let rail_code = descriptor.rail_code;
-        tokio::task::spawn_blocking(move || get_scenario_cached(&db, rail_code))
-            .await
-            .map_err(|error| {
-                ApiError::new(
-                    500,
-                    "DB_TASK_JOIN_FAILED",
-                    format!("scenario lookup failed: {error}"),
-                )
-            })??
+        let rail_code = descriptor.rail_code.to_owned();
+        let plane_for_scenario = execution_plane.clone();
+        tokio::task::spawn_blocking(move || {
+            get_scenario_cached_in_plane(&db, &rail_code, &plane_for_scenario)
+        })
+        .await
+        .map_err(|error| {
+            ApiError::new(
+                500,
+                "DB_TASK_JOIN_FAILED",
+                format!("scenario lookup failed: {error}"),
+            )
+        })??
     };
     let path_reference = params
         .get("ref")
@@ -1645,8 +1899,26 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .or_else(|| reference_from_path(&request.path));
-    let reference = path_reference.unwrap_or_else(|| extract_reference(&request.body, request));
-    let is_initiate = route.phase == FailPhase::Initiate;
+    let query_reference = [
+        "reference",
+        "ref",
+        "id",
+        "uuid",
+        "our_reference",
+        "merchantRef",
+    ]
+    .iter()
+    .find_map(|key| request.query.get(*key))
+    .map(|value| value.trim().to_owned())
+    .filter(|value| !value.is_empty());
+    let reference = path_reference
+        .or(query_reference)
+        .unwrap_or_else(|| extract_reference(&request.body, request));
+    let route_handler = route.handler;
+    let is_initiate = matches!(
+        route_handler,
+        Handler::OtpInitiate | Handler::AsyncInitiate | Handler::RedirectInitiate
+    );
     if is_initiate && state.tx_store.is_none() {
         if let Some(merchant_id) = request
             .header("x-pg-merchant-id")
@@ -1654,25 +1926,27 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            if !state.db.is_merchant_seeded(merchant_id) {
+            if !state.db.is_merchant_seeded(&execution_plane, merchant_id) {
                 let db = state.db.clone();
                 let merchant_id = merchant_id.to_owned();
-                tokio::task::spawn_blocking(move || ensure_merchant_presets(&db, &merchant_id))
-                    .await
-                    .map_err(|error| {
-                        ApiError::new(
-                            500,
-                            "DB_TASK_JOIN_FAILED",
-                            format!("merchant preset seed failed: {error}"),
-                        )
-                    })??;
+                let plane_for_presets = execution_plane.clone();
+                tokio::task::spawn_blocking(move || {
+                    ensure_merchant_presets_in_plane(&db, &merchant_id, &plane_for_presets)
+                })
+                .await
+                .map_err(|error| {
+                    ApiError::new(
+                        500,
+                        "DB_TASK_JOIN_FAILED",
+                        format!("merchant preset seed failed: {error}"),
+                    )
+                })??;
             }
         }
     }
 
     let today = state.db.business_date();
     let route_phase = route.phase;
-    let route_handler = route.handler;
     let skip_events = should_skip_step_events(state);
     let audit = precompute_request_audit(request, skip_events);
 
@@ -1681,29 +1955,73 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
     // handler logic, webhook HMAC signing/JSON serialization, and header redaction all run
     // outside the writer lock.
     let existing_tx = if !is_initiate {
-        if let Some(store) = &state.tx_store {
+        let found = if let Some(store) = &state.tx_store {
             if let Some(tx) = store.get_by_reference(descriptor.gateway_code, &reference) {
                 Some(tx)
             } else {
                 let gateway_code = descriptor.gateway_code;
                 let ref_lookup = reference.clone();
+                let plane_lookup = execution_plane.clone();
                 state
                     .db
                     .read_async(move |connection| {
-                        find_transaction_by_reference_conn(connection, gateway_code, &ref_lookup)
+                        find_transaction_by_reference_in_plane_conn(
+                            connection,
+                            gateway_code,
+                            &ref_lookup,
+                            &plane_lookup,
+                        )
                     })
                     .await?
             }
         } else {
             let gateway_code = descriptor.gateway_code;
             let ref_lookup = reference.clone();
+            let plane_lookup = execution_plane.clone();
             state
                 .db
                 .read_async(move |connection| {
-                    find_transaction_by_reference_conn(connection, gateway_code, &ref_lookup)
+                    find_transaction_by_reference_in_plane_conn(
+                        connection,
+                        gateway_code,
+                        &ref_lookup,
+                        &plane_lookup,
+                    )
                 })
                 .await?
+        };
+        let mut found = found;
+        if found.is_none() && !plane_was_explicit && route_handler == Handler::Inquiry {
+            let other_plane = if execution_plane == "LIVE" {
+                "SANDBOX"
+            } else {
+                "LIVE"
+            };
+            let gateway_code = descriptor.gateway_code;
+            let ref_lookup = reference.clone();
+            let plane_lookup = other_plane.to_owned();
+            found = state
+                .db
+                .read_async(move |connection| {
+                    find_transaction_by_reference_in_plane_conn(
+                        connection,
+                        gateway_code,
+                        &ref_lookup,
+                        &plane_lookup,
+                    )
+                })
+                .await?;
         }
+        let tx = found.ok_or_else(|| {
+            ApiError::not_found(format!(
+                "No Fake Rails transaction found for reference '{}'",
+                reference
+            ))
+        })?;
+        if let Some(operation) = handler_operation(route_handler) {
+            crate::lifecycle::validate_operation(&tx.status, operation)?;
+        }
+        Some(tx)
     } else {
         None
     };
@@ -1857,18 +2175,18 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
                             .fault
                             .as_ref()
                             .map(|fault| fault.failure_mode.as_str());
+                        let effect = account_effect_for_transition(
+                            &context.transaction,
+                            &outcome_status,
+                            &patch,
+                        );
                         let (event_id, deliveries) = state
                             .db
                             .transaction_async(move |connection| {
                                 if !patch.is_empty() {
                                     update_transaction_conn(connection, &tx_id, &patch)?;
                                 }
-                                apply_account_outcome_conn(
-                                    connection,
-                                    &today,
-                                    &tx_id,
-                                    &outcome_status,
-                                );
+                                apply_account_effect_conn(connection, &today, &tx_id, &effect)?;
                                 if !prepared_deliveries.is_empty() {
                                     crate::webhook::WebhookService::insert_deliveries_conn(
                                         connection,
@@ -1919,10 +2237,23 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         }
     } else if let Some(store) = &state.tx_store {
         let mut tx = match store.get_by_reference(descriptor.gateway_code, &reference) {
-            Some(existing) => existing,
-            None => {
-                build_new_transaction(&state.config, request, descriptor, &reference, &scenario)?
+            Some(existing) => {
+                if is_initiate {
+                    crate::lifecycle::validate_operation(
+                        &existing.status,
+                        crate::lifecycle::Operation::Initiate,
+                    )?;
+                }
+                existing
             }
+            None => build_new_transaction(
+                &state.config,
+                request,
+                descriptor,
+                &reference,
+                &scenario,
+                &execution_plane,
+            )?,
         };
         let mut declined_hold = None;
         if is_initiate && tx.account_id.is_none() {
@@ -2077,22 +2408,36 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
         let state_owned = state.clone();
         let request_owned = request.clone();
         let scenario_for_tx = scenario.clone();
+        let plane_for_tx = execution_plane.clone();
         state
             .db
             .transaction_async(move |connection| {
-                let mut tx = match find_transaction_by_reference_conn(
+                let mut tx = match find_transaction_by_reference_in_plane_conn(
                     connection,
                     descriptor.gateway_code,
                     &reference,
+                    &plane_for_tx,
                 )? {
-                    Some(existing) => existing,
+                    Some(existing) => {
+                        if is_initiate {
+                            crate::lifecycle::validate_operation(
+                                &existing.status,
+                                crate::lifecycle::Operation::Initiate,
+                            )?;
+                        }
+                        existing
+                    }
                     None => {
+                        if !is_initiate {
+                            return Err(ApiError::not_found("Transaction not found"));
+                        }
                         let created = build_new_transaction(
                             &state_owned.config,
                             &request_owned,
                             descriptor,
                             &reference,
                             &scenario_for_tx,
+                            &plane_for_tx,
                         )?;
                         insert_transaction_conn(connection, &created)?;
                         created
@@ -2334,19 +2679,13 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
 
             let action = match run_pure_handler(route.handler, &mut context) {
                 Some(action) => action,
-                None => match route.handler {
-                    Handler::LedgerExport => RailAction {
-                        response: ledger_export(state, &context).await?,
-                        patch: Vec::new(),
-                        webhook_event: None,
-                    },
-                    Handler::Statement => RailAction {
-                        response: statement(state, &context).await?,
-                        patch: Vec::new(),
-                        webhook_event: None,
-                    },
-                    _ => unreachable!("all other handlers are pure"),
-                },
+                None => {
+                    return Err(ApiError::new(
+                        500,
+                        "INTERNAL_STATE",
+                        "non-transaction provider endpoint reached the transaction flow",
+                    ))
+                }
             };
             commit_rail_outcome(&context, action).await
         }
@@ -2469,12 +2808,37 @@ fn finalize_fault(
     }
 }
 
+fn otp_required_response(context: &RailContext<'_>) -> RailAction {
+    RailAction {
+        response: RailResponse::json(
+            400,
+            json!({
+                "code": "OTP_REQUIRED",
+                "error": "OTP_REQUIRED",
+                "message": "An OTP is required to confirm this transaction",
+                "reference": context.reference,
+                "status": "AWAITING_CUSTOMER",
+                "success": false,
+            }),
+        ),
+        patch: Vec::new(),
+        webhook_event: None,
+    }
+}
+
 fn otp_confirm(context: &mut RailContext<'_>) -> RailAction {
-    let provided = extract_otp(&context.body);
-    let matches = provided
-        .as_deref()
-        .is_none_or(|otp| Some(otp) == context.transaction.expected_otp.as_deref());
-    if !matches {
+    let Some(expected) = context.transaction.expected_otp.clone() else {
+        let mut extra = Map::new();
+        extra.insert(
+            "transaction_id".to_owned(),
+            json!(context.transaction.provider_reference),
+        );
+        return success_response_action(context, "PAID", extra, Some("payment.paid"));
+    };
+    let Some(provided) = extract_otp(&context.body) else {
+        return otp_required_response(context);
+    };
+    if provided != expected {
         context.transaction.status = "AWAITING_ACTION".to_owned();
         return RailAction {
             response: RailResponse::json(
@@ -2512,7 +2876,10 @@ fn async_initiate(context: &mut RailContext<'_>) -> RailAction {
         context.transaction.provider_reference,
         context.transaction.normalized_amount_lyd
     );
-    let deep_link = format!("{base}/hosted/redirect/{}", context.transaction.id);
+    let deep_link = format!(
+        "{base}/hosted/redirect/{}?plane={}",
+        context.transaction.id, context.transaction.execution_plane
+    );
     context.transaction.qr_payload = Some(qr_payload.clone());
     context.transaction.deep_link_url = Some(deep_link.clone());
     let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(15))
@@ -2543,7 +2910,10 @@ fn async_initiate(context: &mut RailContext<'_>) -> RailAction {
 
 fn redirect_initiate(context: &mut RailContext<'_>) -> RailAction {
     let base = context.state.config.public_origin();
-    let redirect_url = format!("{base}/hosted/redirect/{}", context.transaction.id);
+    let redirect_url = format!(
+        "{base}/hosted/redirect/{}?plane={}",
+        context.transaction.id, context.transaction.execution_plane
+    );
     context.transaction.status = "AWAITING_ACTION".to_owned();
     context.transaction.redirect_url = Some(redirect_url.clone());
     RailAction {
@@ -2577,8 +2947,21 @@ fn inquiry(context: &RailContext<'_>) -> RailResponse {
         .inquiry_override_status
         .clone()
         .unwrap_or_else(|| context.transaction.status.clone());
-    let paid = status == "PAID" || status == "SUCCEEDED";
-    let failed = status == "FAILED";
+    let paid = matches!(
+        status.as_str(),
+        "PAID" | "SUCCEEDED" | "PARTIALLY_REFUNDED" | "REFUNDED"
+    );
+    let failed = matches!(
+        status.as_str(),
+        "FAILED" | "CANCELLED" | "VOIDED" | "EXPIRED"
+    );
+    let wire_status = match status.as_str() {
+        "PARTIALLY_REFUNDED" => "PARTIALLY_REFUNDED",
+        "REFUNDED" => "REFUNDED",
+        _ if paid => "PAID",
+        _ if failed => "FAILED",
+        _ => "PENDING",
+    };
     RailResponse::json(
         200,
         json!({
@@ -2587,53 +2970,121 @@ fn inquiry(context: &RailContext<'_>) -> RailResponse {
             "provider_reference": context.transaction.provider_reference,
             "transaction_id": context.transaction.provider_reference,
             "network_reference": context.transaction.network_reference,
-            "status": if paid { "PAID" } else if failed { "FAILED" } else { "PENDING" },
+            "status": wire_status,
             "result": if paid { "SUCCESS" } else if failed { "FAILED" } else { "PENDING" },
             "payment": { "status": if paid { "Captured" } else if failed { "Declined" } else { "Pending" } },
             "amount": context.transaction.settled_amount_lyd.clone().unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone()),
             "currency": context.transaction.currency,
             "env": context.transaction.env,
             "environment": context.transaction.env,
+            "execution_plane": context.transaction.execution_plane,
             "ActionCode": if paid { "00" } else if failed { "05" } else { "09" },
         }),
     )
 }
 
 fn refund(context: &mut RailContext<'_>) -> RailAction {
-    if context.transaction.status != "PAID" && context.transaction.status != "SUCCEEDED" {
+    let remaining_str = context
+        .transaction
+        .settled_amount_lyd
+        .clone()
+        .unwrap_or_else(|| context.transaction.normalized_amount_lyd.clone());
+    let remaining = micros(&remaining_str);
+    if remaining <= 0 {
         return RailAction {
             response: RailResponse::json(
-                200,
+                409,
                 json!({
+                    "code": "REFUND_EXCEEDS_CAPTURED_AMOUNT",
                     "reference": context.reference,
-                    "status": "FAILED",
+                    "status": "REFUNDED",
                     "success": false,
-                    "error": "NOT_REFUNDABLE",
-                    "message": "The transaction is not in a refundable state",
+                    "message": "The transaction has nothing left to refund",
                 }),
             ),
             patch: Vec::new(),
             webhook_event: None,
         };
     }
-    context.transaction.status = "REFUNDED".to_owned();
-    context.transaction.settled_amount_lyd = Some("0.0000".to_owned());
+    let requested_raw = deep_find(
+        &context.body,
+        &[
+            "refund_amount",
+            "refundAmount",
+            "amount",
+            "Amount",
+            "amount_lyd",
+            "value",
+        ],
+        0,
+    );
+    let requested = match requested_raw {
+        Some(raw) => {
+            match crate::money::parse_scaled(&raw, 4).and_then(|v| i64::try_from(v).ok()) {
+                Some(amount) if amount > 0 => amount,
+                _ => {
+                    return RailAction {
+                        response: RailResponse::json(
+                            400,
+                            json!({
+                                "code": "INVALID_AMOUNT",
+                                "message": "Refund amount must be a positive decimal with at most 4 decimals",
+                            }),
+                        ),
+                        patch: Vec::new(),
+                        webhook_event: None,
+                    };
+                }
+            }
+        }
+        None => remaining,
+    };
+    if requested > remaining {
+        return RailAction {
+            response: RailResponse::json(
+                409,
+                json!({
+                    "code": "REFUND_EXCEEDS_CAPTURED_AMOUNT",
+                    "reference": context.reference,
+                    "success": false,
+                    "message": format!(
+                        "Refund {} LYD would exceed the remaining captured amount {} LYD",
+                        lyd(requested),
+                        lyd(remaining)
+                    ),
+                    "remaining_amount": lyd(remaining),
+                }),
+            ),
+            patch: Vec::new(),
+            webhook_event: None,
+        };
+    }
+    let next_remaining = remaining - requested;
+    let status = crate::lifecycle::refund_result_status(next_remaining).to_owned();
+    let next_remaining_lyd = lyd(next_remaining);
+    let refunded_lyd = lyd(requested);
+    context.transaction.status = status.clone();
+    context.transaction.settled_amount_lyd = Some(next_remaining_lyd.clone());
     RailAction {
         response: RailResponse::json(
             200,
             json!({
                 "reference": context.reference,
                 "provider_reference": context.transaction.provider_reference,
-                "provider_refund_ref": format!("RF-{}", context.transaction.provider_reference),
-                "status": "REFUNDED",
+                "transaction_id": context.transaction.provider_reference,
+                "provider_refund_ref": format!("RF-{}-{}", context.transaction.provider_reference, uuid_v7().chars().take(8).collect::<String>()),
+                "status": status,
                 "success": true,
-                "amount": context.transaction.normalized_amount_lyd,
+                "amount": refunded_lyd,
+                "refunded_amount": refunded_lyd,
+                "remaining_amount": next_remaining_lyd,
                 "currency": context.transaction.currency,
+                "partial": status == "PARTIALLY_REFUNDED",
             }),
         ),
         patch: vec![
-            ("status", json!("REFUNDED")),
-            ("settled_amount_lyd", json!("0.0000")),
+            ("status", json!(status)),
+            ("settled_amount_lyd", json!(next_remaining_lyd)),
         ],
         webhook_event: Some("payment.refunded"),
     }
@@ -2641,6 +3092,7 @@ fn refund(context: &mut RailContext<'_>) -> RailAction {
 
 fn cancel(context: &mut RailContext<'_>) -> RailAction {
     context.transaction.status = "CANCELLED".to_owned();
+    context.transaction.settled_amount_lyd = None;
     RailAction {
         response: RailResponse::json(
             200,
@@ -2656,6 +3108,41 @@ fn cancel(context: &mut RailContext<'_>) -> RailAction {
     }
 }
 
+fn void_operation(context: &mut RailContext<'_>) -> RailAction {
+    context.transaction.status = "VOIDED".to_owned();
+    context.transaction.settled_amount_lyd = None;
+    RailAction {
+        response: RailResponse::json(
+            200,
+            json!({
+                "reference": context.reference,
+                "provider_reference": context.transaction.provider_reference,
+                "status": "VOIDED",
+                "success": true,
+            }),
+        ),
+        patch: vec![
+            ("status", json!("VOIDED")),
+            ("settled_amount_lyd", Value::Null),
+        ],
+        webhook_event: None,
+    }
+}
+
+fn capture_operation(context: &mut RailContext<'_>) -> RailAction {
+    let needs_otp = context.transaction.expected_otp.is_some()
+        && context.transaction.collection_mode == "OTP_PULL";
+    if needs_otp {
+        return otp_confirm(context);
+    }
+    let mut extra = Map::new();
+    extra.insert(
+        "transaction_id".to_owned(),
+        json!(context.transaction.provider_reference),
+    );
+    success_response_action(context, "PAID", extra, Some("payment.paid"))
+}
+
 fn async_confirm(context: &mut RailContext<'_>) -> RailAction {
     let mut extra = Map::new();
     extra.insert(
@@ -2665,28 +3152,41 @@ fn async_confirm(context: &mut RailContext<'_>) -> RailAction {
     success_response_action(context, "PAID", extra, Some("payment.paid"))
 }
 
-fn token_endpoint(context: &RailContext<'_>) -> RailResponse {
+fn token_response(descriptor: &RailDescriptor) -> RailResponse {
     RailResponse::json(
         200,
         json!({
-            "access_token": format!("fake-access-{}-{}", context.descriptor.gateway_code, AppState::now_ms()),
+            "access_token": format!("fake-access-{}-{}", descriptor.gateway_code, AppState::now_ms()),
             "token_type": "Bearer",
-            "expires_in": if context.descriptor.gateway_code == "mypay" { 600 } else { 3600 },
+            "expires_in": if descriptor.gateway_code == "mypay" { 600 } else { 3600 },
             "scope": "payments",
         }),
     )
 }
 
-async fn ledger_export(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailResponse> {
-    let rows = state
-        .db
+fn token_endpoint(context: &RailContext<'_>) -> RailResponse {
+    token_response(context.descriptor)
+}
+
+async fn ledger_export_direct(
+    state: &AppState,
+    gateway_code: &str,
+    execution_plane: &str,
+) -> ApiResult<RailResponse> {
+    let db = state.db.clone();
+    let gateway = gateway_code.to_owned();
+    let plane = execution_plane.to_owned();
+    let rows = db
         .query_json_async(
             "SELECT provider_reference, our_reference, normalized_amount_lyd, settled_amount_lyd,
                     gateway_fee_lyd, status, created_at
-             FROM fake_transactions WHERE gateway_code = 'neompay'
+             FROM fake_transactions WHERE gateway_code = ? AND execution_plane = ?
              ORDER BY created_at DESC LIMIT 5000"
                 .to_owned(),
-            vec![],
+            vec![
+                crate::db::text(gateway.clone()),
+                crate::db::text(plane.clone()),
+            ],
         )
         .await?;
     let entries: Vec<Value> = rows
@@ -2706,28 +3206,40 @@ async fn ledger_export(state: &AppState, context: &RailContext<'_>) -> ApiResult
     Ok(RailResponse::json(
         200,
         json!({
-            "gateway": "neompay",
+            "gateway": gateway,
+            "execution_plane": plane,
             "exported_at": now_iso(),
             "currency": "LYD",
             "entries": entries,
-            "reference": context.reference,
         }),
     ))
 }
 
-async fn statement(state: &AppState, context: &RailContext<'_>) -> ApiResult<RailResponse> {
-    let format = context
-        .request
+async fn statement_direct(
+    state: &AppState,
+    request: &RailRequest,
+    gateway_code: &str,
+    execution_plane: &str,
+) -> ApiResult<RailResponse> {
+    let format = request
         .query
         .get("format")
         .map_or("csv", String::as_str)
         .to_ascii_lowercase();
-    let from = context.request.query.get("from").cloned();
-    let to = context.request.query.get("to").cloned();
+    let from = request.query.get("from").cloned();
+    let to = request.query.get("to").cloned();
     let db = state.db.clone();
-    let gateway_code = context.descriptor.gateway_code;
+    let gateway_code = gateway_code.to_owned();
+    let plane = execution_plane.to_owned();
     let (content_type, body) = tokio::task::spawn_blocking(move || {
-        gateway_statement(&db, gateway_code, from.as_deref(), to.as_deref(), &format)
+        crate::statements::gateway_statement_in_plane(
+            &db,
+            &gateway_code,
+            from.as_deref(),
+            to.as_deref(),
+            &format,
+            &plane,
+        )
     })
     .await
     .map_err(|error| {

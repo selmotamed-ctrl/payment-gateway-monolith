@@ -93,6 +93,10 @@ const REPORT_STATUS = ["DRAFT", "PENDING_CHECKER", "APPROVED", "SUBMITTED", "ACK
 const RULE_TYPES = ["SINGLE_AMOUNT", "CUMULATIVE_WINDOW", "STRUCTURING", "RISK_TIER", "COUNTERPARTY_COUNTRY", "RAIL", "MERCHANT_DIRECT_AMOUNT"];
 const RULE_ACTIONS = ["HOLD", "FLAG", "BLOCK", "CASE_ONLY"];
 const ROUTE_STATUS = ["ACTIVE", "PAUSED", "DRAINING"];
+const PROVIDER_SOURCE = ["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"];
+const PROVIDER_ENVIRONMENT = ["EMULATOR", "SANDBOX", "PRODUCTION"];
+const EXECUTION_PLANE = ["LIVE", "SANDBOX"];
+const ROUTE_ENVIRONMENT = ["sandbox", "test", "uat", "live"];
 const ADMIN_USER_ROLES = ["GATEWAY_ADMIN", "SECURITY_ADMIN", "FINANCE", "OPERATOR", "COMPLIANCE", "MLRO", "SUPPORT"];
 const ADMIN_USER_STATUS = ["INVITED", "ACTIVE", "SUSPENDED", "DISABLED"];
 const ROUTE_HEALTH = ["HEALTHY", "DEGRADED", "OPEN_BREAKER"];
@@ -108,6 +112,26 @@ export const tableRegistry: Record<string, TableServerConfig> = {
             { key: "verificationState", label: "Verification", type: "data-autocomplete", options: options(["VERIFIED", "UNVERIFIED"]) },
             { key: "status", label: "Status", type: "data-autocomplete", options: options(GATEWAY_STATUS), multiple: true },
             { key: "riskClass", label: "Risk class", type: "data-autocomplete", options: options(["NORMAL", "HIGH_RISK"]) },
+            {
+                key: "providerSource",
+                label: "Provider source",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+                    { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+                ],
+            },
+            {
+                key: "providerEnvironment",
+                label: "Provider environment",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulator", value: "EMULATOR", tone: "warning" },
+                    { title: "Provider test API", value: "SANDBOX", tone: "info" },
+                    { title: "Provider live API", value: "PRODUCTION", tone: "success" },
+                ],
+            },
+            { key: "executionPlane", label: "Execution plane", type: "data-autocomplete", options: options(EXECUTION_PLANE) },
             { key: "date", label: "Created", type: "date" },
         ],
         defaultSort: { key: "code", direction: "asc" },
@@ -152,11 +176,61 @@ export const tableRegistry: Record<string, TableServerConfig> = {
             { key: "railId", label: "Rail", type: "api-autocomplete", load: rails },
             { key: "gatewayId", label: "Gateway", type: "api-autocomplete", load: gateways },
             { key: "credentialPolicy", label: "Credential policy", type: "data-autocomplete", options: options(CREDENTIAL_POLICY) },
+            { key: "environment", label: "Environment", type: "data-autocomplete", options: options(ROUTE_ENVIRONMENT) },
+            {
+                key: "providerSource",
+                label: "Provider source",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+                    { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+                ],
+            },
+            {
+                key: "providerEnvironment",
+                label: "Provider environment",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulator", value: "EMULATOR", tone: "warning" },
+                    { title: "Provider test API", value: "SANDBOX", tone: "info" },
+                    { title: "Provider live API", value: "PRODUCTION", tone: "success" },
+                ],
+            },
             { key: "status", label: "Status", type: "data-autocomplete", options: options(ROUTE_STATUS), multiple: true },
             { key: "healthState", label: "Health", type: "data-autocomplete", options: options(ROUTE_HEALTH) },
             { key: "amount", label: "Minimum amount", type: "number-range" },
         ],
         defaultSort: { key: "priority", direction: "asc" },
+    },
+    CredentialSets: {
+        url: urlsMap.credentialSetsList,
+        listKey: "credentialSets",
+        filters: [
+            {
+                key: "providerSource",
+                label: "Provider source",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulated · Fake Rails", value: "EMULATED_FAKE_RAILS", tone: "warning" },
+                    { title: "Official provider", value: "OFFICIAL_PROVIDER", tone: "info" },
+                ],
+            },
+            {
+                key: "providerEnvironment",
+                label: "Provider environment",
+                type: "data-autocomplete",
+                options: [
+                    { title: "Emulator", value: "EMULATOR", tone: "warning" },
+                    { title: "Provider test API", value: "SANDBOX", tone: "info" },
+                    { title: "Provider live API", value: "PRODUCTION", tone: "success" },
+                ],
+            },
+            { key: "executionPlane", label: "Execution plane", type: "data-autocomplete", options: options(EXECUTION_PLANE) },
+            { key: "env", label: "Environment", type: "data-autocomplete", options: options(["SANDBOX", "LIVE"]) },
+            { key: "ownerType", label: "Owner", type: "data-autocomplete", options: options(["PLATFORM", "MERCHANT"]) },
+            { key: "status", label: "Status", type: "data-autocomplete", options: options(["UNTESTED", "VERIFIED", "FAILING", "REVOKED"]), multiple: true },
+        ],
+        defaultSort: { key: "createdAt", direction: "desc" },
     },
     Merchants: {
         url: urlsMap.merchantsList,

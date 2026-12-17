@@ -30,6 +30,7 @@
 
 pub mod import_env;
 pub mod model;
+pub mod policy;
 pub mod ports;
 pub mod problem;
 pub mod schema;
@@ -53,6 +54,10 @@ pub use model::{
     Sms, Smtp, SmtpSecurity, StateBackupConfig, Tls, TlsMode, Watch, ALERTMANAGER_PORT,
     CONFIG_VERSION, CORE_METRICS_PORT, GRAFANA_PORT, NODE_EXPORTER_PORT, POSTGRES_EXPORTER_PORT,
     PROMETHEUS_PORT, REDIS_EXPORTER_PORT,
+};
+pub use policy::{
+    allowed_provider_classes_for, core_provider_policy, policy_context, provider_environment,
+    validate_provider_policy, validate_testing_server_flag, CoreProviderPolicy,
 };
 pub use ports::*;
 pub use problem::{codes, has_errors, ConfigProblem, Severity};

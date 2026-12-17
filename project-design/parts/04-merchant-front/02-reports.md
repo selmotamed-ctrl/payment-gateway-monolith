@@ -3,8 +3,8 @@ id: merchant-ui.reports
 title: Merchant Reports
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-f1-f5+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - merchant-front/src/pages/reports/index.tsx
   - merchant-front/src/pages/reports/studio/index.tsx
@@ -73,7 +73,7 @@ Every execution:
 
 ## 5. Staff oversight
 
-`admin-front` `/reports/merchant-reports` lists merchant-authored reports per merchant with execution history and a `SUSPEND`/`RESUME` Studio action (`security:write`, audited). The merchant registry, usage rows and execution audit are separate tables (schema version 33; current schema 48).
+`admin-front` `/reports/merchant-reports` lists merchant-authored reports per merchant with execution history and a `SUSPEND`/`RESUME` Studio action (`security:write`, audited). The merchant registry, usage rows and execution audit are separate tables (introduced at schema version 33; current schema 51).
 
 ## 6. Merchant branding chrome and migration
 
@@ -97,7 +97,7 @@ Partial: no scheduling/email delivery; migration prompts are merchant-host gener
 
 ## 10. Change history
 
-- 2026-12-02 — Current: Rust paths, signed asset links, schema 48, mock/live preview, merchant chrome lifecycle.
+- 2026-12-02 — Historical: Rust paths, signed asset links, schema 48, mock/live preview, merchant chrome lifecycle.
 - 2026-11-16 — Shared preview canvas and print rules.
 - 2026-11-11 — Merchant chrome branding and migration.
 - 2026-11-09 — Merchant report runner.

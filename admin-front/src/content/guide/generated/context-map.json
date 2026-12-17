@@ -237,7 +237,8 @@
       "pageDir": "pages/transactions",
       "summary": "Look up any payment attempt and every partner message. It is mostly for reading; the only action that touches a payment is Schedule inquiry, for attempts stuck in UNKNOWN or VERIFYING.",
       "articles": [
-        "b03-11"
+        "b03-11",
+        "b06-18"
       ],
       "cards": [],
       "situations": []
@@ -381,16 +382,18 @@
       "screenId": "Gateways",
       "routeNames": [
         "Gateways",
-        "CredentialSets"
+        "CredentialSets",
+        "GatewayDetail"
       ],
       "pageDir": "pages/gateways",
-      "summary": "The list of payment-company integrations. Create a gateway, open its wizard, or start the AI-assisted import. Gateways are versioned; the live version is never edited in place.",
+      "summary": "The list of payment-company integrations: create a gateway with an explicit provider class, open its wizard, or start the AI-assisted import. Gateways are versioned and show provider badges and filters.",
       "articles": [
         "b06-01",
         "b06-13",
         "b06-14",
         "b06-16",
-        "b03-12"
+        "b03-12",
+        "b06-18"
       ],
       "cards": [],
       "situations": [
@@ -411,7 +414,8 @@
         "b06-03",
         "b06-04",
         "b06-06",
-        "b06-16"
+        "b06-16",
+        "b06-18"
       ],
       "cards": [
         "sg-submit-gateway-version"
@@ -466,7 +470,8 @@
       "articles": [
         "b06-11",
         "b06-12",
-        "b10-02"
+        "b10-02",
+        "b06-18"
       ],
       "cards": [
         "sg-edit-route"
@@ -592,13 +597,16 @@
         "SandboxMirrorReportsMerchantReports",
         "SandboxMirrorPlatformSettings",
         "SandboxMirrorJobsOutbox",
-        "SandboxMirrorObjectStorage"
+        "SandboxMirrorObjectStorage",
+        "SandboxMirrorGatewayDetail"
       ],
       "pageDir": "pages/sandbox",
-      "summary": "The isolated Sandbox execution plane: inspect the separate core node and database, reset one merchant's sandbox workspace, and control the Fake Rails test customers, their balances and the synthetic clearing pools. Nothing on this screen reads or writes Live money.",
+      "summary": "The isolated Sandbox execution plane: inspect provider readiness for emulated Fake Rails and official provider sandbox integrations, reset a sandbox workspace, manage Fake Rails test accounts and opening balances, and compare against Live with mirrored screens that reuse normal route validation. Sandbox and Fake Rails data are rebuildable test data; never restore them over Live.",
       "articles": [
         "b01-08",
-        "b14-05"
+        "b14-05",
+        "b06-18",
+        "b12-06"
       ],
       "cards": [],
       "situations": [

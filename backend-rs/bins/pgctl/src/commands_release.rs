@@ -1397,11 +1397,16 @@ impl = "rs"
         let report = deploy_release(&second, "2", "bbb", &text_state, false);
         assert_eq!(report.exit, 0, "{report:?}");
         let printed = report.stdout.join("\n");
+        // Sandbox is mandatory and shares the core-rs binary, so both core planes are handed off.
         assert!(
-            printed.contains("handoff: 1 single-instance Rust service(s)"),
+            printed.contains("handoff: 2 single-instance Rust service(s)"),
             "{printed}"
         );
         assert!(printed.contains("pg-core-back@next.service"), "{printed}");
+        assert!(
+            printed.contains("pg-core-sandbox@next.service"),
+            "{printed}"
+        );
         assert!(printed.contains("start-next"), "{printed}");
         assert!(printed.contains("wait-next-ready"), "{printed}");
         assert!(printed.contains("mark-current"), "{printed}");
@@ -1419,12 +1424,14 @@ impl = "rs"
         assert_eq!(report.exit, 0, "{report:?}");
         let payload: serde_json::Value =
             serde_json::from_str(&report.stdout[0]).expect("deploy JSON");
+        assert_eq!(payload["handoff"].as_array().map(Vec::len), Some(2));
         assert_eq!(payload["handoff"][0]["service"], "pg-core-back");
         assert_eq!(
             payload["handoff"][0]["next_unit"],
             "pg-core-back@next.service"
         );
         assert_eq!(payload["handoff"][0]["unit"], "pg-core-back.service");
+        assert_eq!(payload["handoff"][1]["service"], "pg-core-sandbox");
         assert_eq!(payload["executed"], false);
     }
 

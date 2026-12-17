@@ -6,6 +6,7 @@ import router from "./router";
 import { initTheme } from "./state/theme";
 import "./assets/fonts/fonts.css";
 import "@pg/ui/tokens/index.css";
+import "./styles/portal.css";
 
 const app = createVaporApp(App);
 app.use(i18n);

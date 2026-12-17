@@ -3,8 +3,8 @@ id: deploy.topology
 title: Deploy Topology and Configuration
 status: implemented
 confidence: high
-last_verified: 2026-12-14
-verified_against: rust-deploy-engine-pgctl-v3+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-deploy-config/src/model.rs
   - backend-rs/crates/pg-deploy-config/src/storage_model.rs
@@ -12,6 +12,9 @@ code:
   - backend-rs/crates/pg-deploy-config/src/validate.rs
   - backend-rs/crates/pg-deploy-config/src/problem.rs
   - backend-rs/crates/pg-deploy-config/src/import_env.rs
+  - backend-rs/crates/pg-deploy-config/src/policy.rs
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
   - backend-rs/crates/pg-deploy-config/src/schema.rs
   - backend-rs/crates/pg-deploy-config/src/ports.rs
   - backend-rs/bins/pgctl/src/cli.rs
@@ -35,6 +38,9 @@ tests:
   - backend-rs/crates/pg-deploy-plan/tests/**
   - backend-rs/bins/pgctl/src/**
 gaps:
+  - Fake Rails and the Sandbox plane are mandatory in every environment; deploy seeding of emulated Sandbox providers is wired into the Sandbox database stage of `pgctl up` and the local launchers (a live fresh-deploy run of the new stage is not yet recorded).
+  - Fake Rails production hardening is validated (HTTPS/TLS/allowlist/secrets), but its runtime still uses embedded SQLite; no PostgreSQL store mode is available.
+  - Testing-server attestation keys/signing are implemented in pgctl; a live attested testing-server deploy and forged-attestation negative run are not recorded.
   - "`pgctl config import` keeps legacy `deploy.env` keys without a TOML field under `[extra]`; they round-trip but do not drive a plan until mapped."
   - "Multi-host provisioning is covered by unit and plan tests; live multi-host SSH execution is exercised outside CI when target nodes are available."
   - "SSH credentials are per host, not per role: one `[[hosts]]` entry cannot carry two keys or two sudo passwords."
@@ -71,11 +77,11 @@ The design requires a flexible 1..N topology:
 
 | Table | Purpose |
 | :--- | :--- |
-| `[deployment]` | Name, environment (`production` default), mode, pinned release, `keep_releases`, `rolling_batch_size`, Bun pin, `[deployment.watch]`. |
+| `[deployment]` | Name, environment (`production` default), mode, pinned release, `keep_releases`, `rolling_batch_size`, Bun pin, `testing_server`, `allow_official_sandbox_on_live`, `[deployment.watch]`. |
 | `[[hosts]]` | One row per machine: `name`, `address`, `ssh_port`, `ssh_user`, `roles`, `private_ip`, `public_ip`, `service_port`, `ssh_key`, `sudo_password`. |
-| `[services.core]` | Listener, replicas, remote dir, KMS references, session signing, Vault v2, shard width, KYB scanner, currency/timezone, `is_test_server`. |
+| `[services.core]` | Listener, replicas, remote dir, KMS references, session signing, Vault v2, shard width, KYB scanner, currency/timezone; deprecated `is_test_server` alias. |
 | `[services.edges]` | Edge switch, replicas, `[services.edges.admin]`, `[services.edges.merchant]`, `[services.edges.checkout]`. |
-| `[services.fake-rails]` | Emulator switch, ports, allowlist, tester credentials, legacy SSH fields. |
+| `[services.fake-rails]` | Mandatory emulator switch (`enabled` must be true), ports, TLS/public host/base URL, allowlist CIDRs/hosts, tester credentials, JWT/seeder/control secrets; deprecated/ignored `allow_in_production`. |
 | `[services.backup]` / `[services.object-storage]` | Daemon switches, listeners, replicas. |
 | `[database]` | Mode (`managed`/`external`), host/port/name, owner/app/replication roles and secret refs, PgBouncer, TLS, leader-election URL, PostgreSQL version/data dirs/IO/RAM. |
 | `[audit_database]` / `[log_database]` | Dedicated audit and operational-log clusters. |
@@ -83,7 +89,7 @@ The design requires a flexible 1..N topology:
 | `[communication]` | SMTP, SMS and Google sign-in bootstrap. |
 | `[object_storage]` / `[backup]` | Vault KEK/retention and backup engine/S3/schedule/retention. |
 | `[secrets]` / `[network]` / `[tls]` | Secret store, proxy/CORS/LAN policy, PKI and ACME domains. |
-| `[sandbox]` / `[seed]` / `[observability]` | Parallel plane, seeding, optional monitoring stack. |
+| `[sandbox]` / `[seed]` / `[observability]` | Mandatory parallel plane (`enabled` must be true; optional dedicated host without the core role), seeding, optional monitoring stack. |
 | `[storage.*]` | Optional fine-grained provisioner overrides (`postgres`, `pgbouncer`, `patroni`, `redis`, `audit`, `log`, `clamav`); `pgctl provision` reads them, `pgctl plan`/`config validate` do not. |
 
 Every table sets `deny_unknown_fields`, so a typo such as `prot = 4000` fails while parsing, before validation or SSH. `PgctlConfig::default()` fills every optional field; `version` must equal `CONFIG_VERSION` (1). `[extra]` is an importer-only escape hatch and is skipped by the JSON Schema.
@@ -111,7 +117,7 @@ A host that terminates public vhosts should set `public_ip`; the verification pl
 
 **Edges** (`[services.edges]`). Admin is LAN-only by default: backend 4101 and Nginx 8443 with `ssl = true`. A deployment may publish the admin portal with `expose_public = true` and a `public_host` (`ADMIN_EXPOSE_PUBLIC`, `ADMIN_PUBLIC_HOST`): the vhost then drops the LAN allowlist, adds the HTTP→HTTPS redirect + ACME listener on 80, listens dual-stack on `nginx_port` (443 to share the public listener) and the firewall opens it to any source. Outside `development`/`test` this also requires `acknowledge_public_risk = true` (`ADMIN_ACKNOWLEDGE_PUBLIC_RISK`, error `ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`); every exposure is reported as the warning `ADMIN_PUBLIC_EXPOSURE`, and `expose_public` without a `public_host` is `ADMIN_PUBLIC_HOST_REQUIRED`. The importer adds `ADMIN_PUBLIC_HOST` to `tls.certbot_domains` when exposure is on. Merchant and checkout default to backends 4102/4103, public HTTP 80 and HTTPS 443, LAN 8081/8082. `public_host` is a TLS identity and must be in `certbot_domains`; `domain` is the Nginx `server_name` (admin LAN only). `show_checklists` is the master UI flag and falls back to `show_snapshot_export_checklist`; `show_help_panels` is independent. Checkout carries `pay_rate_limit_max` (default 120).
 
-**Fake Rails**. Disabled by default. It needs `allow_in_production = true` to run in production, and its JWT secret, seeder token and control token are secret references. `public_base_url` is the URL the core uses, `public_host`/`ssl` configure the tester vhost, and `allowed_cidrs`/`allowed_hosts` are enforced by the vhost and the application.
+**Fake Rails**. Mandatory (`enabled` defaults true; validation refuses false with `FAKE_RAILS_MANDATORY`). Production is accepted without an opt-in flag: `allow_in_production` is deprecated and ignored (`FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED` warning). Production requires HTTPS `public_base_url` (`FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS`), `ssl = true` (`FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION`), narrow `allowed_cidrs` at most `/24` IPv4 or `/64` IPv6 (`FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION`), and explicit `secret:` references for admin password, JWT secret, seeder token and control token (`FAKE_RAILS_SECRET_REQUIRED`, plus weak-value checks `FAKE_RAILS_WEAK_SECRET`). Non-production `.env` compilation auto-generates missing Fake Rails secrets when `auto_generate_missing_secrets` is enabled. `public_host`/`ssl` configure the tester vhost; `allowed_hosts` are enforced by the application and egress allowlist.
 
 **Backup and object storage** are daemon services; their settings live in `[backup]` and `[object_storage]` (section 3.5).
 
@@ -128,7 +134,7 @@ A host that terminates public vhosts should set `public_ip`; the verification pl
 
 `[audit_database]` and `[log_database]` each carry `manage_via_ssh`, `name`, `user`, `password` and SSH defaults; the log database also carries `retention_months`. `[redis]` carries `enabled`, `host`, `port`, `db`, `tls`, `password`, `manage_via_ssh`, `maxmemory` and SSH defaults. A production Redis link must use TLS (`REDIS_TLS_REQUIRED_IN_PRODUCTION`).
 
-Schema 48 (71 migrations) is applied by `core-rs migrate deploy`; the deploy engine never edits the schema. The RLS policy `pgw_tenant_isolation` and the tenant tables come from that migration. The four NOLOGIN runtime groups (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are created and converged by the PostgreSQL bootstrap SQL, not by the migration.
+Schema 51 (80 migrations) is applied by `core-rs migrate deploy`; the deploy engine never edits the schema. The RLS policy `pgw_tenant_isolation` and the tenant tables come from that migration. The four NOLOGIN runtime groups (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are created and converged by the PostgreSQL bootstrap SQL, not by the migration.
 
 ### 3.5 Object storage, backup, communication, observability, sandbox and seed
 
@@ -140,7 +146,7 @@ Schema 48 (71 migrations) is applied by `core-rs migrate deploy`; the deploy eng
 
 **Observability** (`[observability]`). Disabled by default. When enabled it requires `host` and plans Prometheus, Alertmanager, Grafana, `node_exporter` on every host, `postgres_exporter` beside the primary and an optional operator-provided `redis_exporter` scrape target. Alert rules are validated (name, single-line PromQL, unique names, severity).
 
-**Sandbox** (`[sandbox]`). `enabled`, `db_name` (must differ from `[database].name`), optional `host` (default: first core host) and `remote_dir` (must differ from the core's). Sandbox requires Fake Rails (`SANDBOX_REQUIRES_FAKE_RAILS`).
+**Sandbox** (`[sandbox]`). Mandatory (`enabled` defaults true; validation refuses false with `SANDBOX_MANDATORY`). `db_name` must differ from `[database].name` (`SANDBOX_DB_NAME_CONFLICT`); `host` may name a dedicated Sandbox host that does not carry the `core` role (matched by name/address/private IP, defaults to the first core host); `remote_dir` must differ from the core's. Fake Rails is also mandatory (`FAKE_RAILS_MANDATORY`); legacy `SANDBOX_REQUIRES_FAKE_RAILS` remains in the code table for compatibility.
 
 **Admin bootstrap and seeded users** (`[admin_bootstrap]`). `email`/`password`/`full_name` create the initial administrator; `create_dev_users` (refused in production) runs `core-rs admin dev-users` with `dev_password` (a required `secret:` reference, `DEV_PASSWORD`), optional `dev_admin_email`/`dev_checker_email`/`dev_merchant_email` (`DEV_*_EMAIL`) and `dev_extra_admins` (`DEV_EXTRA_ADMIN_EMAILS`, comma list): additional named superuser admins (GATEWAY_ADMIN, all authorities, maker + checker, MFA off) for a test team.
 
@@ -166,7 +172,7 @@ Validation runs on the parsed document (`validate(&config)`) and returns `Config
 - production guards: `PRODUCTION_REQUIRES_TLS`, `FAKE_RAILS_PRODUCTION_GUARD_BLOCKED`, `SEED_PRODUCTION_GUARD`, `OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN`, `BACKUP_INSECURE_HTTP_FORBIDDEN`, `BACKUP_S3_INSECURE_HTTP_FORBIDDEN`, `REDIS_TLS_REQUIRED_IN_PRODUCTION`;
 - storage: `OBJECT_STORAGE_HOST_REQUIRED`, `OBJECT_STORAGE_HOST_DUPLICATE`, `OBJECT_STORAGE_ROOT_UNSAFE`, `OBJECT_STORAGE_KEK_REQUIRED`, `OBJECT_STORAGE_KEK_MUST_BE_REFERENCE`, `OBJECT_STORAGE_CLIENT_CN_REQUIRED`, `MULTI_NODE_SHARED_STORAGE_REQUIRED`;
 - TLS/network: `INVALID_DOMAIN`, `CERT_SAN_MISMATCH`, `INVALID_CIDR`, `INVALID_CORS_ORIGIN`, `CORE_BACK_URL_INVALID`;
-- sandbox: `SANDBOX_DB_NAME_CONFLICT`, `SANDBOX_REQUIRES_FAKE_RAILS`;
+- sandbox: `SANDBOX_MANDATORY`, `FAKE_RAILS_MANDATORY`, `SANDBOX_DB_NAME_CONFLICT`, `SANDBOX_REQUIRES_FAKE_RAILS` (legacy), `FAKE_RAILS_ALLOW_IN_PRODUCTION_DEPRECATED`, `FAKE_RAILS_PUBLIC_URL_REQUIRES_HTTPS`, `FAKE_RAILS_TLS_REQUIRED_IN_PRODUCTION`, `FAKE_RAILS_BROAD_ALLOWLIST_IN_PRODUCTION`, `FAKE_RAILS_SECRET_REQUIRED`, `FAKE_RAILS_WEAK_SECRET`, `TESTING_SERVER_PRODUCTION_FORBIDDEN`, `DEPRECATED_IS_TEST_SERVER`, `PROVIDER_POLICY_VIOLATION`;
 - backup/observability: `BACKUP_S3_INCOMPLETE`, `BACKUP_RETENTION_INVALID`, `BACKUP_SETTING_INVALID`, `OBSERVABILITY_*`;
 - admin exposure: `ADMIN_PUBLIC_EXPOSURE` (warning), `ADMIN_PUBLIC_EXPOSURE_UNACKNOWLEDGED`, `ADMIN_PUBLIC_HOST_REQUIRED`;
 - values/secrets: `PAN_RAIL_GUARD`, `SECRET_REFERENCE_INVALID`, `WEAK_SECRET`, `SECRET_EXTRACTED`, `INVALID_NODE_LIST`, `UNMAPPED`, `INVALID_ENV_VALUE`, `IGNORED_ENV_KEY`, `WATCH_INVALID`.
@@ -177,7 +183,7 @@ Notable cross-field rules:
 - the same host may not expose two compute roles on one port, and a storage listener may not collide with a compute listener;
 - `database.mode = "managed"` requires `host`, and `tls = true` because the generated `pg_hba.conf` is `hostssl`-only with `clientcert=verify-full`;
 - `pgbouncer` on an external database needs an explicit `url`/`leader_election_url` that already provides the session route; a managed pooler without TLS produces a warning (production requires encrypted database traffic);
-- production refuses Fake Rails unless `allow_in_production`, and refuses the synthetic seed unless `is_test_server` (which production itself refuses);
+- production accepts Fake Rails with hardening (no `allow_in_production` opt-in) and refuses `testing_server=true` (`TESTING_SERVER_PRODUCTION_FORBIDDEN`), `allow_official_sandbox_on_live=true` (`PROVIDER_POLICY_VIOLATION`), weak/broad production Fake Rails settings, and the synthetic seed in production (`SEED_PRODUCTION_GUARD`); the synthetic seed requires a non-production attested `testing_server`;
 - the `PAN_RAIL_GUARD` rejects a key naming a PAN/CVV/card rail and a Luhn-valid 13-19 digit value anywhere in the document;
 - `object_storage` and `backup` certificate directories must differ and neither may be nested under the other.
 
@@ -199,7 +205,7 @@ The model no longer has separate legacy single-host fields: `hosts[]` is authori
 - A secret value never appears in `pgctl.toml`, a plan, a rendered file or a log; only `secret:<name>` references do.
 - Validation and secret resolution happen before the first SSH connection.
 - A database is `managed` only when pgctl owns the cluster; `external` never gets provisioned.
-- Production refuses test tooling (Fake Rails without opt-in, synthetic seeding, insecure HTTP) at validation time.
+- Production refuses `testing_server`/`allow_official_sandbox_on_live`, synthetic seeding, insecure HTTP, weak/broad Fake Rails exposure or secrets at validation time; Fake Rails itself is mandatory with hardening.
 - The private address set drives SANs, firewall sources and peer URLs from one place.
 - `[extra]` never carries a secret value.
 
@@ -264,7 +270,7 @@ Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --exe
 - Declarative model with unknown-key rejection and secret references.
 - Schema generation and stable validation codes.
 - Lossless one-off import of the retired `deploy.env` (secrets reported, never copied).
-- Standalone/co-located/multi-host topology, including Sandbox and observability.
+- Standalone/co-located/multi-host topology, including mandatory Sandbox/Fake Rails and observability; dedicated Sandbox host without the core role; testing-server designation/attestation policy.
 - KMS key ring and Ed25519 session seed delivery through `LoadCredential`.
 - Sandbox LIVE→SANDBOX sync with plane fencing, upsert merge and audit.
 
@@ -325,3 +331,5 @@ The config crate covers parsing, every validation rule, the JSON Schema, port co
 - 2026-12-03 (remote single-server hardening): optional public admin exposure (`expose_public` + `acknowledge_public_risk`, dev/test exempt from the acknowledgement), dev-user/extra-admin seeding fields, UAT Studio basic auth + tracks, new validation codes and importer keys. Verified by the 102.203.203.96 test-server deployment (`deploy/pg-dev/`).
 - 2026-12-04 (deploy-engine hardening): `config_load::load_from_env` resolves default PKI directories without explicit `TLS_PKI_DIR` across sibling `<env_dir>/pki`, writable existing `/etc/pg/pki`, or `<state_root>/pki`; `config_load::resolve_sudo_password` resolves secret-backed `host.sudo_password` consistently across `orchestrate`, `commands_verify`, `commands_ops`, `commands_firewall`, and `deploy_remote`; `core-rs admin dev-users` binds `DEV_USERS_ALLOW_PRODUCTION`.
 - 2026-12-14 (`D-22` control-host state backup & production secret ban): added `[state_backup]` / `[state_backup.gdrive]` (`DEPLOY_STATE_BACKUP_*`, `DEPLOY_STATE_GDRIVE_*`, default `enabled = true` in all environments including development), `SecretId` entries for `DeployStateBackupPassphrase` and Google Drive Service Account / OAuth 2.0 secrets, passphrase entropy and `AIza...` public API key rejection, and hard ban on `AUTO_GENERATE_MISSING_SECRETS=true` (and `.pgctl-state/<name>/generated-secrets.env`) in production (`PRODUCTION_FORBIDS_AUTO_GENERATED_SECRETS`, `PRODUCTION_DATA_KEY_REQUIRED`).
+
+- 2026-12-17 — Mandatory Fake Rails/Sandbox config defaults/validation (no opt-in in production, hardening checks, placeholder secret rejection, auto-generation in non-production), `testing_server`/`allow_official_sandbox_on_live` fields and import (`TESTING_SERVER`/`ALLOW_OFFICIAL_SANDBOX_ON_LIVE`, legacy `IS_TEST_SERVER` alias), provider policy validation export and shared `core_provider_policy`.

@@ -659,6 +659,9 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
                 "Environment=FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN\n",
             );
         }
+        if has("FAKE_RAILS_SEEDER_TOKEN") {
+            lines.push_str("Environment=FAKE_RAILS_SEEDER_TOKEN_PATH=%d/FAKE_RAILS_SEEDER_TOKEN\n");
+        }
         if has("tls-ca") && has("fake-rails-client-cert") && has("fake-rails-client-key") {
             lines.push_str("Environment=FAKE_RAILS_CONTROL_CA_PATH=%d/tls-ca\n");
             lines.push_str(
@@ -666,6 +669,16 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
             );
             lines.push_str(
                 "Environment=FAKE_RAILS_CONTROL_CLIENT_KEY_PATH=%d/fake-rails-client-key\n",
+            );
+        }
+        if has("TESTING_SERVER_ATTESTATION") {
+            lines.push_str(
+                "Environment=TESTING_SERVER_ATTESTATION_PATH=%d/TESTING_SERVER_ATTESTATION\n",
+            );
+        }
+        if has("TESTING_SERVER_ATTESTATION_PUBKEY") {
+            lines.push_str(
+                "Environment=TESTING_SERVER_ATTESTATION_PUBKEY_PATH=%d/TESTING_SERVER_ATTESTATION_PUBKEY\n",
             );
         }
         if has("SMTP_PASSWORD") {
@@ -692,6 +705,15 @@ fn credential_environment_lines(service_name: &str, credentials: &[Credential]) 
         }
         if has("tls-crl") {
             lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
+        }
+    } else if service_name.starts_with("pg-fake-rails-back") {
+        if has("FAKE_RAILS_CONTROL_TOKEN") {
+            lines.push_str(
+                "Environment=FAKE_RAILS_CONTROL_TOKEN_PATH=%d/FAKE_RAILS_CONTROL_TOKEN\n",
+            );
+        }
+        if has("FAKE_RAILS_SEEDER_TOKEN") {
+            lines.push_str("Environment=FAKE_RAILS_SEEDER_TOKEN_PATH=%d/FAKE_RAILS_SEEDER_TOKEN\n");
         }
     }
     lines

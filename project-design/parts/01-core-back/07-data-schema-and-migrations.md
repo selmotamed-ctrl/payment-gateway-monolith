@@ -3,8 +3,8 @@ id: core.data
 title: Data Schema and Migrations
 status: implemented
 confidence: high
-last_verified: 2026-12-13
-verified_against: access-roles-direct-authorities-2026-12-10
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/db/migrations/**
   - backend-rs/db/migrations.sha256
@@ -17,6 +17,12 @@ code:
   - backend-rs/bins/core-rs/src/synthetic_seed/**
   - backend-rs/crates/pg-db/src/**
   - backend-rs/crates/pg-ledger/src/projection.rs
+  - backend-rs/db/migrations/20261217090000_provider_identity_and_plane_policy
+  - backend-rs/db/migrations/20261217091000_provider_identity_indexes
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/bins/core-rs/src/seed/fake_rails.rs
+  - backend-rs/bins/core-rs/src/seed/blueprints.rs
+  - tests/unit/migrations-contracts.test.ts
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#7-database-schema
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#5-database-schema
@@ -28,11 +34,14 @@ tests:
   - backend-rs/bins/core-rs/tests/seed_base_db.rs
   - backend-rs/crates/pg-db/tests/live_pg.rs
   - backend-rs/crates/pg-ledger/tests/live_pg.rs
+  - tests/unit/migrations-contracts.test.ts
 gaps:
   - The migration history is forward-only; there are no down migrations. Recovery is restore/PITR or a new forward migration.
-  - Schema 49 is the current version constant (window `[48,49]`); migrations 56–74 add tables/columns/indexes inside the 48 window without bumping the version, migration 75 (`20261210000000_access_roles_and_direct_authorities`) adds access-role tables and user direct/denied authority overrides, and migration 76 (`20261210010000_schema_version_49`) advances `schema_versions.version` to 49.
+  - Schema 51 is the current version constant (window `[50,51]`), with 80 migrations, 158 tables/metadata entries, 133 enums and SQL-only fingerprints regenerated for the provider-identity migration.
+  - Migration `20261217090000_provider_identity_and_plane_policy` performs a destructive cleanup/backfill for pre-existing development databases: it deletes non-plane `gateway_environments`/`gateway_auth`/`credential_sets` rows, backfills classification from URLs/plane heuristics, and fails with `PROVIDER_POLICY_VIOLATION` on a Live database containing legacy Fake Rails gateways without testing-server flags. Fresh provisioning/reseed is the supported upgrade path for legacy dev data; reviewed production-shaped data migration is not implemented.
+  - `20261217091000_provider_identity_indexes` adds the provider/identity query indexes (including concurrent-safe definitions as written) and is the current tail migration.
   - Legacy tables use `timestamp(3)` without time zone; new/Evolution tables use `timestamptz(3)`. `core-rs schema list-naive-timestamps` reports the remaining naive columns by relation size.
-  - The SQL-only allowlist fingerprints 527 objects; a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
+  - The SQL-only allowlist fingerprints the reviewed objects (count regenerated; the exact current list is in `db/sql-only-objects.allowlist.json`); a changed definition with the same name is detected by `check-sql-objects --strict` only when the fingerprint changes, not by a semantic diff.
   - The generated metadata/codegen is a parity bridge; there is no runtime Prisma client.
 ---
 
@@ -44,11 +53,10 @@ This part owns the PostgreSQL 18 relational model, the committed migration histo
 
 As-built:
 
-- **schema version 49** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
-- **77 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
-- **160 tables** (156 metadata-modelled domain tables plus 4 migration/schema/queue support tables that are intentionally SQL-only);
-- **131 enums**;
-- **527 fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express).
+- **schema version 51** (`REQUIRED_SCHEMA_VERSION` in `pg-types::generated::meta`, consumed by `pg-db`);
+- **80 migrations** in `backend-rs/db/migrations` (+ `migration_lock.toml`);
+- **158 tables/metadata entries** and **133 enums** (generated metadata and catalog agree);
+- **fingerprinted SQL-only objects** (triggers, functions, views, constraints/indexes that the metadata cannot express; current count is regenerated in `sql-only-objects.allowlist.json`).
 
 The generated `appendices/schema-catalog.md` and `migration-catalog.md` are authoritative for the per-table and per-migration lists. The canonical DDL snapshot is `backend-rs/db/schema-snapshot.sql`.
 
@@ -75,23 +83,23 @@ There is no runtime Prisma schema/client. The source of truth is the SQL migrati
 | `backend-rs/db/migrations/**` | forward-only migration history (Prisma-shaped names/checksums) |
 | `backend-rs/db/migrations.sha256` | checksum manifest |
 | `backend-rs/db/schema-snapshot.sql` | canonical DDL snapshot; `core-rs schema snapshot --check` |
-| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (527) |
+| `backend-rs/db/sql-only-objects.allowlist.json` | reviewed fingerprints for objects not expressible in metadata (538) |
 | `backend-rs/db/lint-baseline.json` | allowed findings for the imported history (155) |
-| `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 153 table metadata entries, model structs and 131 enums generated from the live catalog |
+| `backend-rs/crates/pg-types/src/generated/{meta,models,enums}.rs` | 158 table metadata entries, 158 model structs and 133 enums generated from the live catalog |
 | `backend-rs/db/schema/introspected.rs` | read-only catalog introspection (`schema codegen`) |
 
 `core-rs schema codegen [--check] [--write-pg-types]` diffs the live catalog against the committed metadata; `schema snapshot --check` verifies the DDL snapshot; `schema check-sql-objects --strict` verifies every trigger/function/view/fingerprint. CI runs all three. The snapshot normalizer drops auto-generated `<table>_<column>_not_null` constraint names (the `NOT NULL` keyword stays), because PostgreSQL 18 `pg_dump` emits those names for columns created with the table but not for columns added by `ALTER TABLE`, so the check must not depend on how a table was built.
 
 ### 3.2 Schema version and boot gate
 
-`REQUIRED_SCHEMA_VERSION = 49`. `schema_versions` is a single row (`id = 1`), updated by the migration that introduces a schema change. The boot gate (`pg_db::assert_schema_compatible`) accepts `[48, 49]`:
+`REQUIRED_SCHEMA_VERSION = 51`. `schema_versions` is a single row (`id = 1`), updated by the migration that introduces a schema change. The boot gate (`pg_db::assert_schema_compatible`) accepts `[50, 51]`:
 
 - N−1 is the rolling-deploy window: the new binary may run while the previous schema is still applied;
-- older/newer versions are refused with `SCHEMA_VERSION_INCOMPATIBLE have=X need=[48,49]` (or `have=missing`);
+- older/newer versions are refused with `SCHEMA_VERSION_INCOMPATIBLE have=X need=[50,51]` (or `have=missing`);
 - a missing table/row is refused, not treated as empty;
 - migrations run before a deploy starts the new binary; the seeders also call `ensure_schema_version`.
 
-Migrations 56–74 add objects inside the 48 window and do not bump the version; migration 75 (`20261210000000_access_roles_and_direct_authorities`) introduces the access-role schema and migration 76 (`20261210010000_schema_version_49`) updates `schema_versions.version` to `49`.
+Later migrations added objects inside the 48 window, then schema-49 access roles, schema-50 additions and finally schema 51: `20261217090000_provider_identity_and_plane_policy` adds explicit provider classification/immutability/plane-policy triggers, owner-only `system_execution_plane`, unconditional fences, channel execution-plane binding and attempt/wire-log/route snapshots and sets `schema_versions.version = 51`; `20261217091000_provider_identity_indexes` adds the supporting indexes.
 
 ### 3.3 Migration history in phases
 
@@ -113,6 +121,7 @@ The history is generated in the migration catalog; the phases are:
 | System finalization | `20261202090000_system_finalization_checkout_and_logs`, `20261202100000_gateway_wire_logs`, `20261203090000_system_finalization_runtime`, `20261203100000_finalization_followups` | client action/OTP resend, `gateway_wire_logs` + corrected report lineage, inbound dedupe/webhook attempts/refresh MFA/wire-log index |
 | Campaign v2 hot paths (schema 48) | `20261207010000_r1_ledger_shards_trigger_hot_indexes` … `20261207080000_r9_outbox_autovacuum_and_index`, `20261207120000_v2_r1_created_keyset_index`, `20261207121000_v2_r1_merchant_read_indexes`, `20261207122000_v2_r1_search_recency_indexes` | ledger/shard trigger + route/AML/reporting-rules indexes, outbox autovacuum; `payment_attempts (created_at DESC, id DESC)` for the admin list/search recency window, `payment_attempts (merchant_id, rail_id)` and `adjustments (source_attempt_id)`, ordered-scan indexes for the secondary search providers; index-only 20k search window (covering index, replaces the plain created/id index); grace-expiry partial index; unused `created_at_tz` index dropped |
 | Access roles & schema 49 | `20261209120000_approval_single_open_subject`, `20261210000000_access_roles_and_direct_authorities`, `20261210010000_schema_version_49` | single-open-approval integrity index (schema 48); `access_roles`, `access_role_authorities`, `user_access_roles`, `users.{direct,denied}_authorities` + lossless backfill; forward `schema_versions.version = 49` bump |
+| Provider identity & plane policy (schema 51) | `20261217090000_provider_identity_and_plane_policy`, `20261217091000_provider_identity_indexes` | `ProviderSource`/`ProviderEnvironment` enums, gateway classification columns/check/immutability, `confirmation_channels.execution_plane`, attempt/wire-log/route snapshots, unconditional plane fences, owner-maintained `system_execution_plane`, backfill/cleanup and provider indexes |
 
 ### 3.4 Constraints and triggers
 
@@ -159,15 +168,14 @@ Evolution creates `pgw_core_rt` (BYPASSRLS), `pgw_merchant_rt` (NOBYPASSRLS), `p
 
 ### 3.8 Seeding
 
-`core-rs seed base` (port of the Prisma seed) is idempotent:
+`core-rs seed base` (port of the Prisma seed) is idempotent and safe on both planes; it no longer seeds production blueprints by default (`SeedOptions::blueprints = false`):
 
 - platform settings, including `join_request.four_eyes_policy`, `onboarding.required_documents`, `kyb.refresh_policy`, `screening.fail_closed`, `SELF_PAYMENT_POLICY`, `calendar.holidays`;
 - system GL accounts for `LYD`/`USD`/`EUR` with stable `seed_key`s;
-- the blueprint catalogue (gateways, versions, rails, routes, flows, steps, status/error maps);
-- platform credential sets, bilingual notification templates, reporting rules and checkout support;
+- bilingual notification templates, reporting rules and checkout support;
 - the Evolution policy/worker/flag seeds.
 
-`core-rs seed fake-rails` points seeded gateways at the emulator, rewrites base URLs/allowed hosts, updates widget definitions and derives inbound secrets from the seeder token; it refuses production unless the explicit opt-in is set. `core-rs seed synthetic` is the multi-year history seeder (see `10-synthetic-seeder.md`); it requires the Fake Rails safety gate, uses the runtime system principal and writes a completed-run marker.
+Blueprints are seeded by `core-rs seed sandbox-providers` (alias `seed fake-rails`) only against a SANDBOX database (refuses Live): it seeds the current plane's blueprint rows with explicit `provider_family`/classification (`EMULATED_FAKE_RAILS`/`EMULATOR`, provenance `EMULATOR_FIXTURE`), creates only the plane's `gateway_environments`/`gateway_auth`/`credential_sets`, then points only emulated gateways at Fake Rails (base URLs, allowed hosts, widgets, webhook channels, derived demo credential sets). Official production/sandbox integrations are created through the normal admin integration flow; testing-server Live emulated integration uses the same normal flow. `core-rs seed synthetic` is the multi-year history seeder (see `10-synthetic-seeder.md`); it requires the testing-server/Fake Rails safety gate, uses the runtime system principal, writes a completed-run marker and filters credential sets by the database plane.
 
 Seeders call `ensure_schema_version` first and refuse a mismatch.
 
@@ -217,7 +225,7 @@ To add a migration:
 
 ### Commands
 
-`core-rs migrate {deploy,status,rehearse,lint,new,resolve,reset,audit,log}`, `core-rs schema {version,check-sql-objects,codegen,snapshot,list-naive-timestamps}`, `core-rs seed {base,fake-rails,synthetic}`.
+`core-rs migrate {deploy,status,rehearse,lint,new,resolve,reset,audit,log}`, `core-rs schema {version,check-sql-objects,codegen,snapshot,list-naive-timestamps}`, `core-rs seed {base,sandbox-providers,fake-rails,synthetic}` (`fake-rails` is a historical alias of `sandbox-providers`).
 
 ### Environment
 
@@ -225,7 +233,7 @@ To add a migration:
 
 ### Deployment
 
-Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base`. Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
+Fresh install: `migrate deploy` runs the 80 migrations in order, then `seed base`; the Sandbox plane additionally runs `seed sandbox-providers` (wired in `pgctl up` and both local launchers; see `05-sandbox-execution-plane.md`). Update: `migrate status --check` → pre-migration dump (deploy) → `migrate deploy` → new binary passes the boot gate. A managed database must provision the runtime/append-only roles and RLS policies itself; the migration reports a notice when `CREATE ROLE` is forbidden.
 
 ## 6. Operational usage
 
@@ -255,15 +263,15 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 
 ### Implemented
 
-- Schema 48 with 74 migrations and a boot gate.
-- 160 tables / 156 metadata entries / 131 enums.
+- Schema 51 with 80 migrations and a boot gate.
+- 158 tables/metadata entries and 133 enums.
 - Prisma-compatible migrator, checksums, lock, rehearse, lint, resolve, reset.
-- SQL-only object fingerprints (527) and DDL snapshot/codegen gates.
+- SQL-only object fingerprints (538) and DDL snapshot/codegen gates.
 - Alembic-style online-migration lint with an imported-history baseline (155).
 - Monthly journal partitions + worker, covering/BRIN/trigram indexes, insert autovacuum.
 - Balanced-entry trigger, append-only guards, maker-checker/slot/shard constraints, RLS roles.
 - Bundle/UUIDv7/timestamp conventions and a naive-timestamp report.
-- Idempotent base/Fake-Rails/synthetic seeders with the schema gate.
+- Idempotent base/Sandbox-providers/synthetic seeders with the schema gate; base no longer seeds provider blueprints.
 
 ### Partial
 
@@ -316,6 +324,8 @@ Fresh install: `migrate deploy` runs the 74 migrations in order, then `seed base
 - `project-design/appendices/test-inventory.md`
 
 ## 10. Change history
+
+- 2026-12-17 — schema 51, 80 migrations, 158 models/tables, 133 enums: provider identity/plane policy migration and indexes, owner-maintained `system_execution_plane`, immutable provider classification, attempt/wire-log/route snapshots, unconditional fences and seed split (`base` no blueprints, `sandbox-providers` Sandbox-only).
 
 - 2026-12-13 — migration contract test tail (v3opt 01): `tests/unit/migrations-contracts.test.ts` now asserts the current last migration directory `20261211140000_merchant_runtime_default_privileges` (the manifest, Rust history and directory already agreed); every other contract check is unchanged.
 - 2026-11-03: Initial canonical data part.

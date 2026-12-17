@@ -615,6 +615,11 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/gateway-inquiries/:id/cancel` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/gateway-inquiries/:id/run-now` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/gateway-inquiries/:id/retry` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/gateways/:id/suspend` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/gateways/:id/resume` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/gateways/:id/retire` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/gateways/:id/health/override` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/gateways/:id/health/override/clear` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways/ai-transcript` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/gateways/spec-verify` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/gateways/spec-import` |

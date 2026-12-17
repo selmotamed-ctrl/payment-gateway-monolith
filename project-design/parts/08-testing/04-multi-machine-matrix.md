@@ -3,8 +3,8 @@ id: testing.multi-machine-matrix
 title: Multi-Machine Topology and Stress Matrix
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/lab
   - backend-rs/bins/pgctl/src/lab.rs

@@ -2,7 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
-import {PgAlert, PgButton, PgTextField} from "@pg/ui";
+import {PgAlert, PgButton, PgTextField, PgProviderBadge} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {SurfaceCard} from "@pg/ui";
@@ -20,6 +20,7 @@ import {FormChecklist} from "@pg/ui";
 import { areChecklistsVisible } from "@/constants/env";
 import {SectionFields} from "@pg/ui";
 import { adminSandbox, sandboxPost, type AdminSandboxMerchantRow, type AdminSandboxOverview } from "@/api/sandbox";
+import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
@@ -50,6 +51,7 @@ const AdminSandboxOverviewPage = dc(() => {
     const resetConfirm = ref("");
     const exportLoading = ref(false);
     const showChecklists = areChecklistsVisible();
+    const canGlobalReset = computed(() => hasOneOfAuthorities(["sandbox:global_reset"]));
     const resetChecklist = ref<Record<string, boolean>>({});
     const resetChecklistComplete = computed(() => !showChecklists || RESET_CHECKS.every((check) => resetChecklist.value[check.key] === true));
     const exportChecklist = ref<Record<string, boolean>>({});
@@ -179,7 +181,7 @@ const AdminSandboxOverviewPage = dc(() => {
 
     return () => (
         <ScreenContainer>
-            <PageHeader title={t("Sandbox & Fake Rails Health")} subtitle={t("Inspect the isolated sandbox plane, its reference catalog and recent merchant activity.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => void load()}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-content-copy" disabled={!overview.value} onClick={() => void copySandboxSummary()}>{t("Copy summary")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton variant="tonal" prependIcon="mdi-storefront-outline" onClick={() => void router.push("/sandbox/merchants")}>{t("Merchants")}</PgButton><PgButton variant="tonal" color="error" prependIcon="mdi-restore" onClick={() => { resetConfirm.value = ""; resetChecklist.value = {}; resetOpen.value = true; }}>{t("Reset all sandbox data")}</PgButton></div></PageHeader>
+            <PageHeader title={t("Sandbox & Fake Rails Health")} subtitle={t("Inspect the isolated sandbox plane, its reference catalog and recent merchant activity.")} badge="SANDBOX" badgeTone="warning"><div class="d-flex flex-wrap ga-2"><PgButton variant="tonal" prependIcon="mdi-refresh" onClick={() => void load()}>{t("Refresh")}</PgButton><PgButton variant="tonal" prependIcon="mdi-content-copy" disabled={!overview.value} onClick={() => void copySandboxSummary()}>{t("Copy summary")}</PgButton><PgButton variant="tonal" prependIcon="mdi-download" loading={exportLoading.value} onClick={() => void exportSummary()}>{t("Export summary")}</PgButton><PgButton variant="tonal" prependIcon="mdi-storefront-outline" onClick={() => void router.push("/sandbox/merchants")}>{t("Merchants")}</PgButton>{canGlobalReset.value ? <PgButton variant="tonal" color="error" prependIcon="mdi-restore" onClick={() => { resetConfirm.value = ""; resetChecklist.value = {}; resetOpen.value = true; }}>{t("Reset all sandbox data")}</PgButton> : null}</div></PageHeader>
             <SandboxBanner />
             {error.value ? <PgAlert tone="danger" class="mb-4">{error.value}</PgAlert> : null}
             <StateView loading={loading.value} minHeight="180px">
@@ -196,13 +198,41 @@ const AdminSandboxOverviewPage = dc(() => {
                                 { label: t("Reference catalog"), value: overview.value?.reference?.ready ? t("Ready") : t("Incomplete") },
                             ]} />
                         </SurfaceCard>
+                        <SurfaceCard title={t("Provider readiness")} style={{ flex: "1 1 400px" }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                                    <PgProviderBadge
+                                        providerSource="EMULATED_FAKE_RAILS"
+                                        providerEnvironment="EMULATOR"
+                                        executionPlane="SANDBOX"
+                                        showEnvironment={true}
+                                        showPlane={true}
+                                        size="sm"
+                                    />
+                                    <PgProviderBadge
+                                        providerSource="OFFICIAL_PROVIDER"
+                                        providerEnvironment="SANDBOX"
+                                        executionPlane="SANDBOX"
+                                        showEnvironment={true}
+                                        showPlane={true}
+                                        size="sm"
+                                    />
+                                </div>
+                                <p class="text-caption text-medium-emphasis" style={{ margin: 0 }}>
+                                    {t("Sandbox supports both emulated providers (Fake Rails) and official provider test APIs. Live plane accepts official production providers only.")}
+                                </p>
+                                <p class="text-caption text-medium-emphasis" style={{ margin: 0 }}>
+                                    {t("History created by the synthetic seeder is labelled synthetic; it is not provider proof.")}
+                                </p>
+                            </div>
+                        </SurfaceCard>
                         <SurfaceCard title={t("Control center")} style={{ flex: "1 1 400px" }}>
                             <div class="d-flex flex-wrap ga-2">
                                 <PgButton variant="tonal" prependIcon="mdi-bank-outline" onClick={() => void router.push("/sandbox/fake-rails")}>{t("Fake Rails accounts & clearing")}</PgButton>
                                 <PgButton variant="tonal" prependIcon="mdi-storefront-outline" onClick={() => void router.push("/sandbox/merchants")}>{t("Sandbox merchants")}</PgButton>
                                 <PgButton variant="tonal" prependIcon="mdi-history" onClick={() => void router.push("/sandbox/mirror/audit-logs")}>{t("Audit logs")}</PgButton>
                             </div>
-                            <p class="text-caption text-medium-emphasis mt-3">{t("Sandbox and Fake Rails data are deliberately excluded from backup targets.")}</p>
+                            <p class="text-caption text-medium-emphasis mt-3">{t("Sandbox and Fake Rails data are rebuildable test fixtures; backups are authoritative for Live recovery only and are never restored into Live.")}</p>
                         </SurfaceCard>
                     </div>
                     <DataTable title={t("Recent sandbox merchants")} data={merchants.value} headers={merchantHeaders} loading={false} showNumber={false} xlsx={false} noElevation={true} numberOfItemsPerPage={8} />

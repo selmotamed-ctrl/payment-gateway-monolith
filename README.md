@@ -2,7 +2,7 @@
 
 A multi-rail payment gateway and payment-links platform written in Rust (`ntex` + `sqlx`) with Vue 3.6 Vapor portals. One private core service (`core-rs`) owns PostgreSQL 18, the encryption keys, the double-entry ledger and outbound gateway execution. Three mutually-authenticated edge BFFs (`admin-edge`, `merchant-edge`, `checkout-edge`) serve the admin, merchant and payer surfaces, and four Vue portals exercise them.
 
-The only supported runtime database is PostgreSQL 18. Money is handled with `rust_decimal::Decimal` and `NUMERIC(18,4)`, never floating point. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificates. The current database schema is **v48** (`backend-rs/db/migrations`, applied with `core-rs migrate deploy`).
+The only supported runtime database is PostgreSQL 18. Money is handled with `rust_decimal::Decimal` and `NUMERIC(18,4)`, never floating point. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificates. The current database schema is **v51** (`backend-rs/db/migrations`, 80 migrations, applied with `core-rs migrate deploy`). The **parallel Sandbox plane and Fake Rails emulator are mandatory in every deployment**; provider integrations carry explicit `provider_source`/`provider_environment` classification and **testing-server** Live emulator use requires a non-production deploy-signed Ed25519 attestation (production always refuses the testing-server designation). Fake Rails supports provider credentials, persisted HTTP idempotency, `/providers/{provider}/v1/*` aliases and descriptor-derived docs endpoints; its tester portal is rebuilt with EN/AR and theme controls, 11 unit tests and mocked-API Playwright specs (no live-stack portal journey yet).
 
 ## Design entrypoint
 
@@ -20,11 +20,12 @@ Read the canonical design before changing behavior:
 
 | Workspace | Role |
 | :--- | :--- |
-| `backend-rs/` | Rust/ntex platform (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch`). |
+| `backend-rs/` | Rust/ntex platform (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch`; 31 library crates including `pg-provider-policy`). |
 | `admin-front/` | Vue 3.6 Vapor + `@pg/ui` + TSX admin portal. |
 | `merchant-front/` | Vue 3.6 Vapor + `@pg/ui` + TSX merchant portal. |
 | `checkout-front/` | Vue 3.6 Vapor + `@pg/ui` + TSX hosted payer checkout. |
-| `fake-rails-front/` | Optional Fake Payment Rails tester portal (Vue 3.6 Vapor + `@pg/ui`). |
+| `fake-rails-front/` | Fake Payment Rails tester portal (mandatory emulator tier; rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts, scenarios, webhooks, EN/AR and theme controls). |
+| `provider-contracts/` | 20 versioned provider manifests + schema; `scripts/provider-contracts/build.ts` generates `docs/providers/**` manuals, OpenAPI 3.1 and AsyncAPI 3.0 (`--check` gate). |
 | `tests/` | Playwright and Vitest suites, including mocked UI, exhaustive surface and live-stack journeys. |
 | `companion-app/` | Offline Android Guide + Academy companion (Capacitor/Vue), generated content bundle and signed APK build. |
 | `packages/ui/` | Shared 2026 Fintech Vapor design system (`@pg/ui`): tokens, primitives, table family, tests and the UI governance audit. |
@@ -63,7 +64,8 @@ core-rs
   -> pg-backup-daemon (:4090) over mTLS -> pg-native (default), WAL-G or Barman -> S3 and optional secondary vault
 
 Admin portal :5101, Merchant portal :5102, Checkout portal :5103, Fake Rails portal :5104
-Fake Rails backend :4104 (optional)
+Fake Rails backend :4104 (mandatory) + internal /control proxy :8445 when remote cores exist
+Sandbox core :4005 (mandatory) -> payment_gateway_sandbox (separate process/database)
 ```
 
 Default ports are schema defaults; every deployment can override them. `core-rs` is never published by a reverse proxy. Each internal namespace accepts exactly one client-certificate common name (`admin-back`, `merchant-back` or `checkout-back` preserved on the wire for compatibility).
@@ -86,7 +88,7 @@ The repository has no root package manifest. Install dependencies per workspace 
 
 ### 1. All-in-one local stack
 
-`scripts/deploy-localhost.sh` is the fastest supported path. By default it provisions databases, generates mTLS certificates (`pgctl pki dev`), applies migrations (`core-rs migrate deploy`), seeds reference data and Fake Rails, builds four portals, and launches the Rust backends under `pgctl local up`.
+`scripts/deploy-localhost.sh` is the fastest supported path. By default it provisions databases, generates mTLS certificates (`pgctl pki dev`), applies migrations (`core-rs migrate deploy`), seeds reference data, builds four portals, and launches the Rust backends under `pgctl local up`. The script creates/migrates the Live and Sandbox databases, runs `seed base` on both, and provisions emulated Sandbox providers with `seed sandbox-providers` against the Sandbox database only.
 
 ```bash
 ./scripts/deploy-localhost.sh
@@ -129,7 +131,9 @@ export DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monoli
 export KMS_MASTER_KEY="$(openssl rand -base64 32)"   # use a strong random value, at least 32 chars
 
 cargo run -p core-rs -- migrate deploy
-cargo run -p core-rs -- seed base
+cargo run -p core-rs -- seed base        # reference data only; no provider blueprints
+# Sandbox database (required for emulated providers):
+# DATABASE_URL=$SANDBOX_DATABASE_URL cargo run -p core-rs -- seed sandbox-providers
 cargo run -p core-rs -- serve
 ```
 
@@ -173,15 +177,19 @@ Core lifecycle commands (`cd backend-rs`):
 cargo run -p core-rs -- migrate deploy     # apply committed migrations
 cargo run -p core-rs -- migrate lint       # validate SQL migrations
 cargo run -p core-rs -- routes check       # verify mounted routes vs routes-policy.json
-cargo run -p core-rs -- seed base          # platform settings, GL accounts, blueprints, templates, guides
-cargo run -p core-rs -- seed fake-rails    # point seeded gateways at Fake Rails
-cargo run -p core-rs -- seed synthetic     # synthetic history
+cargo run -p core-rs -- seed base             # platform settings, GL accounts, templates, guides; NO blueprints
+# Against the SANDBOX database only (refuses Live):
+cargo run -p core-rs -- seed sandbox-providers # blueprints + point EMULATED gateways at Fake Rails (alias: seed fake-rails)
+cargo run -p core-rs -- seed synthetic      # synthetic history (testing-server only)
+
+# Provider contracts / generated manuals + OpenAPI 3.1 + AsyncAPI 3.0:
+bun scripts/provider-contracts/build.ts --check
 cargo run -p core-rs -- admin create --email admin@example.com --phone +218911234567
 cargo run -p core-rs -- admin dev-users
 cargo run -p pgctl -- pki dev --dir ../.local/certs
 ```
 
-`admin create` activates a seeded administrator (the baseline seed intentionally leaves passwords unset) using `ADMIN_PASSWORD` from the environment; `--password` on the command line is rejected. `admin dev-users` refuses production unless `--allow-production` or `DEV_USERS_ALLOW_PRODUCTION=true` is supplied. `seed synthetic` is the synthetic history seeder (it also refuses a non-empty database without its own key).
+`admin create` activates a seeded administrator (the baseline seed intentionally leaves passwords unset) using `ADMIN_PASSWORD` from the environment; `--password` on the command line is rejected. `admin dev-users` refuses production unless `--allow-production` or `DEV_USERS_ALLOW_PRODUCTION=true` is supplied. `seed synthetic` is the synthetic history seeder (testing-server only; it also refuses a non-empty database without its own key). `seed sandbox-providers`/`seed fake-rails` refuses any non-SANDBOX database and requires `FAKE_RAILS_SEEDER_TOKEN`.
 
 ## Testing and benchmarks
 
@@ -223,7 +231,7 @@ The exhaustive runner does not provision PostgreSQL, Redis, browsers or a live s
 
 ## Deploy summary
 
-Production and multi-host deployment use `pgctl` in `backend-rs/bins/pgctl/` (modeled cleanly via `pgctl.toml`):
+Production and multi-host deployment use `pgctl` in `backend-rs/bins/pgctl/` (modeled cleanly via `pgctl.toml`). Fake Rails and the Sandbox plane are mandatory (validation refuses `FAKE_RAILS_ENABLED=false`/`SANDBOX_ENABLED=false`); production Fake Rails is accepted with hardening (HTTPS/TLS, narrow tester allowlist, explicit strong secrets) and `FAKE_RAILS_ALLOW_IN_PRODUCTION` is deprecated/ignored. `TESTING_SERVER=true` + `ALLOW_OFFICIAL_SANDBOX_ON_LIVE` are non-production testing-server controls; production refuses both. The deploy Sandbox database stage runs `seed base` and `seed sandbox-providers` against the Sandbox database (emulated providers are never seeded into Live). **Runtime residuals:** Fake Rails still uses its embedded plane-namespaced SQLite store (`FAKE_RAILS_STORE=postgres` refused at startup), provider manifests are not loaded/generated by the Fake Rails runtime (the portal serves the generated `docs/providers` manuals), and the object vault/KEK and backup policy remain shared rather than plane-isolated.
 
 ```bash
 cp backend-rs/pgctl.dev.toml.example pgctl.toml
@@ -258,7 +266,9 @@ See [`docs/developer/rust-release.md`](docs/developer/rust-release.md), [`projec
 - `core-rs` is private and requires TLS 1.3 client certificates. Each internal namespace is bound to one edge certificate common name.
 - Ledger, outbox and audit writes for critical paths are atomic.
 - Secrets, ciphertext, AML-confidential data and master keys must never be logged.
-- Outbound gateway calls are HTTPS-only with a host allowlist, DNS/SSRF guard, redirect blocking and response caps. The Fake Rails exception is exact-host and requires three simultaneous conditions.
+- Provider integrations carry explicit immutable `provider_source`/`provider_environment` classification (`EMULATED_FAKE_RAILS`/`EMULATOR`, `OFFICIAL_PROVIDER`/`SANDBOX|PRODUCTION`), enforced by the shared `pg-provider-policy` matrix at config/DB/API/boot/flow/inbound.
+- Outbound gateway calls are HTTPS-only with a host allowlist, DNS/SSRF guard, redirect blocking and response caps. The Fake Rails exception is exact-host, requires three simultaneous conditions, and applies only to emulated providers; official provider sandbox APIs use the normal HTTPS allowlist and never target Fake Rails.
+- Deployment plane state is unconditional: `system_execution_plane` is owner-maintained and runtime roles are read-only; the old session/mTLS fence bypass and `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE` escape are gone.
 - Browser callbacks and return URLs are untrusted hints; webhooks are verified before money is posted.
 - Keep English and Arabic catalogues in sync for user-facing text.
 - All spreadsheet exports use the shared XLSX pipeline.
@@ -296,3 +306,7 @@ bun run ui:icons:check  # generated icon registry is current
 ```
 
 The human/agent policy is in [`AGENTS.md`](AGENTS.md#ui--design-system-governance-strict--zero-exceptions).
+
+## Provider documentation (`docs/providers`)
+
+Generated provider manuals, OpenAPI 3.1 and AsyncAPI 3.0 live under `docs/providers/` (20 providers) and are bundled into the rebuilt Fake Rails tester portal. Never hand-edit them: edit `provider-contracts/<provider>/v1/manifest.json` and run `bun scripts/provider-contracts/build.ts`; gate with `--check`.

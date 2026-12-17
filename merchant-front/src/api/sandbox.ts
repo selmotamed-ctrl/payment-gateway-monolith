@@ -68,7 +68,25 @@ export interface FakeRailsAccount {
     daily_spent_lyd: string;
     status: string;
     static_otp: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
 }
+
+export interface FakeRailsAccountSummaryResponse {
+    summary: {
+        total: number;
+        global: number;
+        merchant: number;
+        status: Record<string, number>;
+        available: string;
+        held: string;
+    };
+}
+
+/** Merchant-scoped server summary for the Fake Rails test accounts (single call, no client loop). */
+export const fakeRailsAccountsSummary = () =>
+    sandboxGet<FakeRailsAccountSummaryResponse>("/fake-rails/accounts/summary");
 
 
 export interface SandboxWalletDetail {
@@ -261,6 +279,10 @@ export interface SandboxPaymentRow {
     settlementTarget: string;
     currency: string;
     expiresAt: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
 }
 
 export interface SandboxTokenRow {

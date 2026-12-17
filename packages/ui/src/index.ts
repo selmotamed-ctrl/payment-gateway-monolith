@@ -236,6 +236,51 @@ export { PgMoneyText, MoneyDisplay, MoneyText } from "./data/PgMoneyText";
 export { PgMonoRef, MonoRef } from "./data/PgMonoRef";
 export { PgDescriptionList, DescriptionList, type PgDescriptionItem, type PgDescriptionItem as DescriptionItem } from "./data/PgDescriptionList";
 export { PgMetaPill, MetaPill } from "./data/PgMetaPill";
+export {
+    PgProviderBadge,
+    ProviderBadge,
+    PgExecutionPlaneBanner,
+    ExecutionPlaneBanner,
+    PgProviderSummaryCard,
+    ProviderSummaryCard,
+    useProviderIdentity,
+} from "./data/PgProviderIdentity";
+export {
+    PROVIDER_GLOSSARY,
+    PROVIDER_GLOSSARY_KEYS,
+    PROVIDER_SOURCE_OPTIONS,
+    PROVIDER_ENVIRONMENT_OPTIONS,
+    PROVIDER_CREDENTIAL_STATES,
+    parseProviderSource,
+    parseProviderEnvironment,
+    parseExecutionPlane,
+    parseProviderProvenance,
+    parseCredentialState,
+    normalizeProviderIdentity,
+    providerDisplayName,
+    providerLabels,
+    providerIdentitySummary,
+    providerSourceLabelKey,
+    providerEnvironmentLabelKey,
+    executionPlaneLabelKey,
+    provenanceLabelKey,
+    credentialStateLabelKey,
+    providerBadgeKey,
+    providerBadgeTone,
+    providerEnvironmentTone,
+    providerAllowsEmulatorControls,
+    providerClassOptions,
+    validateProviderClass,
+    type ProviderClassOption,
+    type ProviderSource,
+    type ProviderEnvironment,
+    type ExecutionPlane,
+    type ProviderCredentialState,
+    type ProviderProvenance,
+    type ProviderIdentity,
+    type ProviderIdentityInput,
+    type ProviderIdentityMeta,
+} from "./lib/providerIdentity";
 export { PgField, Field, type PgFieldItem, type PgFieldItem as FieldProps } from "./data/PgField";
 export { PgFieldsSection, PgSectionFields, FieldsSections, SectionFields, type PgFieldSection } from "./data/PgFieldsSection";
 export { PgFormChecklist, FormChecklist, type PgChecklistItem, type PgChecklistItem as ChecklistItem } from "./data/PgFormChecklist";

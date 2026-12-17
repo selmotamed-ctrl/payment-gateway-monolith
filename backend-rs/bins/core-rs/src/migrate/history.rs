@@ -452,8 +452,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            78,
-            "78 migrations imported (60 baseline + 8 Campaign 1 + 5 Campaign v2 R1/R2/R4 indexes + 1 approval integrity index + 1 access roles + 1 schema version 49 + 1 merchant RLS default privileges + 1 gateway suspension and health)"
+            80,
+            "80 migrations imported (60 baseline + 8 Campaign 1 + 5 Campaign v2 R1/R2/R4 indexes + 1 approval integrity index + 1 access roles + 1 schema version 49 + 1 merchant RLS default privileges + 1 gateway suspension and health + 1 provider identity and plane policy + 1 provider identity indexes)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -461,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261216090000_gateway_suspension_and_health")
+            Some("20261217091000_provider_identity_indexes")
         );
         let mut names = history.names();
         let sorted = {

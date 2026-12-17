@@ -1,38 +1,26 @@
-import { defineComponent } from "@/utils/dc";
-import { RouterLink } from "vue-router/experimental/vapor";
-import {PgAlert, StatusBadge} from "@pg/ui";
+import { dc } from "@/utils/dc";
+import { useRouter } from "vue-router";
+import { useLocale } from "@/utils/vael-compat";
+import { PgExecutionPlaneBanner } from "@pg/ui";
+
+const DEFAULT_SUBTITLE =
+    "This page reads and writes payment_gateway_sandbox only. No real money, no Live wallets, no Live reports.";
 
 /** The high-visibility Sandbox frame shown on every `/sandbox/*` page. */
-export const SandboxBanner = defineComponent({
-    name: "SandboxBanner",
-    props: {
-        subtitle: {
-            type: String,
-            default:
-                "This page reads and writes payment_gateway_sandbox only. No real money, no Live wallets, no Live reports.",
-        },
-    },
-    setup(props) {
+export const SandboxBanner = dc(
+    (props: { subtitle?: string }) => {
+        const { t } = useLocale();
+        const router = useRouter();
         return () => (
-            <PgAlert
-                tone="warning"
-                title="SANDBOX TESTING & EMPLOYEE TRAINING ENVIRONMENT"
-                v-slots={{
-                    actions: () => (
-                        <>
-                            <StatusBadge status="SANDBOX" toneOverride="warning" />
-                            <RouterLink
-                                to="/portal/dashboard?live=1"
-                                style={{ color: "inherit", fontSize: "12px", fontWeight: 700, textDecoration: "underline" }}
-                            >
-                                Exit sandbox
-                            </RouterLink>
-                        </>
-                    ),
-                }}
-            >
-                <span>{props.subtitle}</span>
-            </PgAlert>
+            <PgExecutionPlaneBanner
+                plane="SANDBOX"
+                subtitle={t(props.subtitle || DEFAULT_SUBTITLE)}
+                exitLabel={t("Exit sandbox")}
+                onExit={() => void router.push({ path: "/portal/dashboard", query: { live: "1" } })}
+            />
         );
     },
-});
+    {
+        props: { subtitle: { type: String, default: "" } },
+    },
+);

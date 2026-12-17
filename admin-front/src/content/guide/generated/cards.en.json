@@ -267,14 +267,14 @@
     "screen": "GatewayWizard",
     "risk": "CRITICAL",
     "irreversible": false,
-    "body": "**What this does**\nYou are asking a Security Admin to approve a configuration for live money.\n\n**Check first**\n- [ ] I read the compiled request preview and the amount pipeline results.\n- [ ] The 15-scenario suite and contract tests are green.\n- [ ] The money step cannot retry automatically.\n- [ ] Every weak channel must ask the partner.\n- [ ] I named a rollback version and a canary plan.\n- [ ] I did not use a real secret in any example.\n\n**Never**\n- Never submit with a failing gate.\n- Never skip reading the preview.\n\n**If you made a mistake**\nWithdraw the submission. If it went live badly, roll back to the named version and follow [[a:b10-02|RB-01 Gateway outage and the circuit breaker]].",
+    "body": "**What this does**\nYou are asking a Security Admin to approve a configuration for live money.\n\n**Check first**\n- [ ] I read the compiled request preview and the amount pipeline results.\n- [ ] The 15-scenario suite and contract tests are green.\n- [ ] The money step cannot retry automatically.\n- [ ] Every weak channel must ask the partner.\n- [ ] The provider class matches this execution plane and the two environment auth/credential sets are separate.\n- [ ] I named a rollback version and a canary plan, and used no real secret in any example.\n\n**Never**\n- Never submit with a failing gate.\n- Never skip reading the preview.\n\n**If you made a mistake**\nWithdraw the submission. If it went live badly, roll back to the named version and follow [[a:b10-02|RB-01 Gateway outage and the circuit breaker]].",
     "checklist": [
       "I read the compiled request preview and the amount pipeline results.",
       "The 15-scenario suite and contract tests are green.",
       "The money step cannot retry automatically.",
       "Every weak channel must ask the partner.",
-      "I named a rollback version and a canary plan.",
-      "I did not use a real secret in any example."
+      "The provider class matches this execution plane and the two environment auth/credential sets are separate.",
+      "I named a rollback version and a canary plan, and used no real secret in any example."
     ]
   },
   {

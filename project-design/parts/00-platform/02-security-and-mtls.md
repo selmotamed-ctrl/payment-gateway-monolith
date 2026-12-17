@@ -3,8 +3,8 @@ id: platform.security
 title: Security and mTLS
 status: implemented
 confidence: high
-last_verified: 2026-12-12
-verified_against: invitation-and-users-console-2026-12-09
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/**
   - backend-rs/bins/core-rs/src/auth.rs
@@ -23,6 +23,12 @@ code:
   - backend-rs/crates/pg-db/src/rls.rs
   - backend-rs/crates/pg-db/src/uow.rs
   - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/bins/core-rs/src/security/plane_fence.rs
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/db/migrations/20261217090000_provider_identity_and_plane_policy
+  - packages/ui/src/lib/providerIdentity.ts
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#12-fourteen-engineering-safeguards-inter-service-double-validation--stride-threat-model
@@ -43,6 +49,12 @@ tests:
   - backend-rs/bins/object-storage-daemon-rs/src/**
   - backend-rs/bins/backup-daemon-rs/tests/**
   - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/bins/core-rs/src/security/plane_fence.rs
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/db/migrations/20261217090000_provider_identity_and_plane_policy
+  - packages/ui/src/lib/providerIdentity.ts
 gaps:
   - Hardware HSM/cloud KMS adapters are a trait seam (`pg_crypto::key_provider`); only the local credential provider ships.
   - PII blind-index columns (`*_bidx`) and the `pg_crypto::pii` helpers exist, but the runtime write paths do not populate them yet.
@@ -50,6 +62,9 @@ gaps:
   - The object-storage daemon cannot enforce S3 Object Lock; WORM retention is an advisory sidecar plus a no-overwrite rule.
   - Raw-body PAN scanning (`security::pan::guard_bytes`) exists but no raw upload/inbound route calls it yet; card data is refused on the JSON path.
   - PostgreSQL/Redis client certificates are issued by `pgctl pki` but the runtime database connections use PgBouncer/`sslmode=no-verify`, not a verified client certificate.
+  - The provider policy/attestation enforcement is implemented in the shared crate, core boot/API/flow, DB triggers and deploy validation; official provider sandbox live E2E and forged-attestation matrix live runs are not recorded, and production multi-host PKI/attestation rotation evidence is absent.
+  - Fake Rails provider authentication is enforced only when `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true`, a credential exists, or in production (where it is mandatory); HTTP mutations carry persisted `Idempotency-Key` replay/conflict semantics. Its embedded store is still SQLite, the runtime does not consume provider-contract manifests, and the `/providers/{provider}/v1/*` alias surface shares `/rails/*` authentication.
+  - The shared object vault still has one KEK for Live and Sandbox; separate plane key namespaces are not implemented.
 ---
 
 # Security and mTLS
@@ -141,7 +156,7 @@ MFA is enforced after login by the central authoriser (`security::mfa`), not onl
 - **Merchant.** The catalogue is closed: 17 authorities (`merchant:read`, `merchant:write`, `link:write`, `payment:read`, `link:read`, `wallet:create`, `application:manage`, `pos:manage`, `onboarding:write`, `dispute:respond`, `cashout:read`, `cashout:request`, `user:manage`, `token:manage`, `credential:manage`, `report_engine:run`, `report_engine:author`). Unknown strings and `*` are rejected. Implication rules expand `merchant:write`/`merchant:read`/`link:write` to the documented sets.
 - **API token scopes.** v1 tokens carry the three-scope catalogue; v2 tokens carry the seven-scope catalogue (`link:write`, `link:read`, `payment:read`, `payment:write`, `event:read`, `webhook:manage`, `report:read`). The dispatcher enforces `ScopeRule::Required` on every external route; a missing scope is `403`.
 - **Application scope.** `withAppScope`/`assertApplicationInScope` narrow an app-scoped merchant user to its application; cross-application access is refused with `403 APP_SCOPE_VIOLATION`/`APP_SCOPE_RESTRICTED`.
-- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). Since R1 (P2), every merchant-channel write transaction is opened through `routes::merchant::tenant::begin_merchant_tx`, which in one round trip sets `SET LOCAL ROLE pgw_merchant_rt` and `set_config('app.tenant_id'|'app.current_merchant_id', <merchant>, true)`; `SET LOCAL` ends with the transaction so the pooled connection returns to the trusted cross-tenant login. `pg_db::rls::apply_merchant_tenant_context` is the shared helper and still binds both keys. `pgw_app_login` remains `BYPASSRLS` for core/checkout/admin work, and handler `merchant_id` filters stay as defence in depth. A live test requires two merchants: the scoped transaction sees only its own attempts (`current_user = pgw_merchant_rt`) and zero of the second merchant's, and the scope disappears on rollback. Migration `20261211140000_merchant_runtime_default_privileges` adds `ALTER DEFAULT PRIVILEGES` so tables created after schema 48 are granted to `pgw_merchant_rt` automatically (77 migrations).
+- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). Since R1 (P2), every merchant-channel write transaction is opened through `routes::merchant::tenant::begin_merchant_tx`, which in one round trip sets `SET LOCAL ROLE pgw_merchant_rt` and `set_config('app.tenant_id'|'app.current_merchant_id', <merchant>, true)`; `SET LOCAL` ends with the transaction so the pooled connection returns to the trusted cross-tenant login. `pg_db::rls::apply_merchant_tenant_context` is the shared helper and still binds both keys. `pgw_app_login` remains `BYPASSRLS` for core/checkout/admin work, and handler `merchant_id` filters stay as defence in depth. A live test requires two merchants: the scoped transaction sees only its own attempts (`current_user = pgw_merchant_rt`) and zero of the second merchant's, and the scope disappears on rollback. Migration `20261211140000_merchant_runtime_default_privileges` adds `ALTER DEFAULT PRIVILEGES` so tables created after schema 48 are granted to `pgw_merchant_rt` automatically (80 migrations).
 
 ### 3.5 Maker-checker enforcement
 
@@ -173,7 +188,7 @@ Outbound gateway and webhook calls run through `pg-egress`:
 - **No redirects:** a 3xx is `GATEWAY_REDIRECT_BLOCKED`.
 - **Pinned DNS:** the host is resolved once; every returned address must be public; the executor connects to the pinned address, so a second DNS answer cannot redirect the request.
 - **Blocked ranges:** the full IPv4/IPv6 private, loopback, link-local, CGNAT, documentation, multicast, reserved, mapped/Teredo/6to4/NAT64 sets are rejected.
-- **Fake Rails exception:** only when `ALLOW_FAKE_RAILS_HOSTS=true`, the host is in `FAKE_RAILS_ALLOWED_HOSTS`, and the same host is in the gateway version's `allowed_hosts`. It is exact-host, never a CIDR.
+- **Fake Rails exception:** only when `ALLOW_FAKE_RAILS_HOSTS=true`, the host is in `FAKE_RAILS_ALLOWED_HOSTS`, and the same host is in the gateway version's `allowed_hosts`, and only for integrations classified `EMULATED_FAKE_RAILS`/`EMULATOR` (the flow executor receives the attempt's provider snapshot). It is exact-host, never a CIDR. `OFFICIAL_PROVIDER`/`SANDBOX` integrations use the normal HTTPS/public-address allowlist and are rejected if they target Fake Rails (`PROVIDER_POLICY_VIOLATION`). Provider classification is validated by the shared `pg-provider-policy` matrix (`EMULATED_FAKE_RAILS`↔`EMULATOR`; `OFFICIAL_PROVIDER`↔`SANDBOX|PRODUCTION`); production never permits emulated or official-sandbox integrations on Live, and non-production Live permits them only with a valid signed non-production testing-server attestation (official sandbox additionally needs `ALLOW_OFFICIAL_SANDBOX_ON_LIVE=true`).
 - **Caps:** response byte cap, JSON depth cap, XML DTD/entity rejection, per-step timeout, and one attempt for any step that moves money. Timeouts, resets and 5xx on a money step become `UNKNOWN`, not retries.
 - **Credentials:** gateway secrets are host-pinned; a token refresh is single-flight with jitter and the rotated token is persisted before the refresh resolves. Mutual-TLS gateway credentials are supported per credential set.
 
@@ -204,7 +219,14 @@ The inbound flow:
 
 - **Object storage.** `object-storage-daemon-rs` terminates mTLS with the internal CA and authorizes the peer by CN or DNS SAN against `OBJECT_STORAGE_ALLOWED_CLIENT_CNS` (default `object-storage-client,backup-daemon,backup-client`). Objects are `pgos1` envelopes sealed with a DEK wrapped by the vault KEK; the daemon never sees the plaintext key. A production daemon refuses to start without all three TLS files.
 - **Backup.** `backup-daemon-rs` classifies the peer certificate into the control plane (`BACKUP_ALLOWED_CLIENT_CNS`, default `backup-client`) and the WAL plane (`BACKUP_WAL_CLIENT_CNS`, default `wal-archive-client`) before routing. The WAL endpoint accepts only `PUT /v1/wal/...`; policy changes require a second checker.
-- **Fake Rails.** Its control plane requires `x-fake-rails-control-token` when configured; the tester portal keeps its own JWT. Webhook targets are allow-listed at acceptance and send time and redirects are not followed.
+- **Fake Rails.** Its control plane requires `x-fake-rails-control-token` (mandatory in production); the tester portal keeps its own JWT. Provider `/rails/*` requests authenticate with plane-scoped provider credentials (hashed `fakeprovider_credentials`: `Authorization: Bearer <keyId>.<secret>` or `X-Api-Key`/`X-Api-Secret`; revoked/expired return 403; optional merchant binding must match `x-pg-merchant-id`). Production requires `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and a strong control token; weak/placeholder tester/JWT/seeder/control secrets are rejected. Webhook targets are allow-listed at acceptance and send time and redirects are not followed. Mutable rows carry an `execution_plane` namespace (`SANDBOX` default or `LIVE`) and unknown explicit plane headers/bodies are rejected.
+
+### 3.11 Execution plane and provider policy enforcement
+
+- `pg-provider-policy` is the pure authority for deployment environment × execution plane × provider source/environment, outbound destination class and the Ed25519 testing-server attestation. `pg-deploy-config`, core config/boot, API creation/update validation, the flow executor and inbound verification all evaluate it.
+- Schema 51 `20261217090000_provider_identity_and_plane_policy` makes gateway classification immutable (`provider_source`/`provider_environment`/`provider_family` cannot change; a new integration row is required), enforces the legal pair and plane matrix in triggers, snapshots classification on attempts/wire logs/routes, binds gateway env/auth/credential/confirmation-channel rows to the owner-maintained database plane, and removes the session-GUC strict escape. `system_execution_plane` is writable only by its owner; runtime roles receive SELECT.
+- A `TESTING_SERVER=true` deployment in production is refused (`TESTING_SERVER_PRODUCTION_FORBIDDEN`); the legacy `IS_TEST_SERVER` is a non-production-only alias. An accused testing server must present a deploy-signed Ed25519 attestation bound to deployment name/environment/config fingerprint/expiry, verified at boot against `TESTING_SERVER_ATTESTATION_PUBKEY`. The signing key lives only on the deploy control host (0600 in state and in the encrypted state backup) and is never generated in production.
+- Core boot always refuses a database plane mismatch, unauthorized `allow_fake_rails`/`allow_official_sandbox_on_live` flags without the matching attested policy, or any stored gateway classification forbidden by the matrix (`FATAL_PLANE_FENCE_VIOLATION`), regardless of mTLS posture.
 
 ## 4. Contracts and invariants
 
@@ -214,6 +236,7 @@ The inbound flow:
 4. **Authorities come from core's database.** The edge may decode a JWT to hide a screen but cannot grant access.
 5. **Maker-checker is never relaxed for automation.** System automation may draft but never check.
 6. **Money steps never auto-retry.** Enforced in `pg-flow-engine`/`pg-egress`.
+6b. **Provider classification is explicit and fail-closed.** Unknown/unclassified pairs or forbidden deployment×plane combinations are rejected at config, DB trigger, API, boot, flow and inbound; source is never inferred from names or URLs.
 7. **Secrets are write-only.** No route returns a credential value.
 8. **Payload validation is repeated in core.** Edges validate for UX; core re-parses and enforces business invariants.
 9. **Client-supplied amounts/currencies are rejected on checkout.** The edge forbids monetary fields; core reads the amount from the link.
@@ -304,6 +327,8 @@ A rotation must keep the old client certificate valid until every edge has switc
 ### Implemented
 
 - TLS 1.3 mTLS server and clients with CA verification, CRLs and hot reload.
+- Provider-identity classification/snapshots, owner-maintained `system_execution_plane`, unconditional plane fences, shared `pg-provider-policy` matrix, and Ed25519 testing-server attestation lifecycle/validation.
+- Fake Rails provider credential domain, plane namespace, production config hardening and field-aware body redaction; provider-identity UI normalisation with no name/URL inference.
 - Channel-bound CN authorization for the three internal namespaces plus the Sandbox channel.
 - Database-backed authority checks on admin and merchant routes, closed catalogues and API-token scopes.
 - Session JWTs (HS256/EdDSA), JWKS, refresh families, revocation and per-route MFA re-checks.
@@ -337,6 +362,7 @@ A rotation must keep the old client certificate valid until every edge has switc
 - **Code risk:** a mirrored Sandbox user is not re-checked against the Live user row.
 - **Operational risk:** rotating the master key without retaining the old key id makes existing ciphertext unreadable.
 - **Documentation gap:** historical claims that storage mTLS is enforced end to end and that every PII column is blind-indexed are wider than the code.
+- **Provider policy risk:** cross-plane isolation still shares one object vault (and one KEK) and one plane-namespaced Fake Rails SQLite file; production multi-host and official-sandbox E2E tests are not recorded, and provider contracts are not enforced by Fake Rails runtime generation yet.
 
 ## 8. Verification and tests
 
@@ -385,4 +411,5 @@ The finalization run executed the workspace suite against PostgreSQL 18 + Redis 
 - 2026-11-08: Lockout, staff invitation, upload guards, durable revocations.
 - 2026-11-16/25: Route-health hardening, sandbox control authorities, AML vocabulary, close-merchant revocation.
 - 2026-12-01: Evolution Security v2 (Ed25519 sessions, refresh families, Vault v2, API Tokens v2, PII helpers, WORM anchor, inbound fail-closed, sliding-window limiter, RLS).
+- 2026-12-17: Provider identity and plane policy enforcement (schema 51, owner-maintained plane metadata, unconditional fences, testing-server Ed25519 attestation, Fake Rails provider auth/credentials/plane namespace, scoped egress classification and production hardening).
 - 2026-12-02: Rewritten for the completed Rust/ntex implementation (rustls mTLS, CRL/hot reload, per-route MFA, 27 approval subjects, 653 routes).

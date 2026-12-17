@@ -655,6 +655,18 @@ pub async fn seed_blueprints(
 
     let capabilities = serde_json::to_string(&catalog.rail_capabilities)
         .map_err(|error| SeedError::Data(format!("rail capabilities: {error}")))?;
+    let plane: String = sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| SeedError::Config("system_execution_plane row is missing".to_owned()))?;
+    let sandbox = plane.eq_ignore_ascii_case("SANDBOX");
+    let provider_source = if sandbox {
+        "EMULATED_FAKE_RAILS"
+    } else {
+        "OFFICIAL_PROVIDER"
+    };
+    let provider_environment = if sandbox { "EMULATOR" } else { "PRODUCTION" };
+    let provenance = if sandbox { "EMULATOR_FIXTURE" } else { "SEED" };
     let mut counts = BlueprintCounts::default();
 
     for blueprint in &catalog.catalogue {
@@ -675,9 +687,11 @@ pub async fn seed_blueprints(
             sqlx::query(
                 r#"INSERT INTO gateways
                      (id, updated_at, code, name, operator, country, aliases, kind,
-                      verification_state, risk_class, metadata)
+                      verification_state, risk_class, metadata, provider_family,
+                      provider_source, provider_environment, provenance, contract_version)
                    VALUES ($1, now(), $2, $3, $4, $5, $6::jsonb, $7::"GatewayKind",
-                           $8::"GatewayVerificationState", $9::"GatewayRiskClass", $10::jsonb)
+                           $8::"GatewayVerificationState", $9::"GatewayRiskClass", $10::jsonb,
+                           $11, $12::"ProviderSource", $13::"ProviderEnvironment", $14, 'v1')
                    ON CONFLICT (code) DO UPDATE SET
                      name = EXCLUDED.name,
                      operator = EXCLUDED.operator,
@@ -702,6 +716,10 @@ pub async fn seed_blueprints(
             .bind(gateway.verification_state)
             .bind(blueprint.risk_class)
             .bind(metadata)
+            .bind(&gateway.code)
+            .bind(provider_source)
+            .bind(provider_environment)
+            .bind(provenance)
             .execute(pool)
             .await?;
             counts.gateways += 1;
@@ -710,13 +728,20 @@ pub async fn seed_blueprints(
         // 2. The rails, their customer-facing fields and their routes.
         for rail in &blueprint.rails {
             seed_rail(pool, blueprint, rail, &capabilities, &mut counts).await?;
-            seed_routes(pool, rail, &mut counts).await?;
+            seed_routes(
+                pool,
+                rail,
+                provider_source,
+                provider_environment,
+                &mut counts,
+            )
+            .await?;
         }
 
-        // 3. The live configuration version of every gateway.
+        // 3. The current execution-plane configuration version of every gateway.
         for gateway in &blueprint.gateways {
             let version_id =
-                seed_gateway_version(pool, blueprint, gateway, actor, &mut counts).await?;
+                seed_gateway_version(pool, blueprint, gateway, actor, &plane, &mut counts).await?;
             sqlx::query(
                 "UPDATE gateways SET active_version_id = $2, status = 'LIVE', updated_at = now() \
                  WHERE code = $1",
@@ -741,7 +766,7 @@ pub async fn seed_blueprints(
                     blueprint.key, gateway.code
                 ))
             })?;
-            seed_channels(pool, gateway, version_id).await?;
+            seed_channels(pool, gateway, version_id, &plane).await?;
             counts.channels += gateway.channels.len() as u64;
         }
     }
@@ -869,6 +894,8 @@ async fn seed_rail(
 async fn seed_routes(
     pool: &PgPool,
     rail: &BlueprintRail,
+    provider_source: &str,
+    provider_environment: &str,
     counts: &mut BlueprintCounts,
 ) -> Result<(), SeedError> {
     let rail_id = rail_row_id(pool, &rail.code)
@@ -898,10 +925,12 @@ async fn seed_routes(
             r#"INSERT INTO rail_routes
                  (id, updated_at, rail_id, gateway_id, credential_policy, priority,
                   routing_strategy, weight, cost_model, mismatch_policy, min_amount, max_amount,
-                  daily_cap_amount, status, health_state, maintenance_windows, scope)
+                  daily_cap_amount, status, health_state, maintenance_windows, scope,
+                  provider_source, provider_environment)
                VALUES ($1, now(), $2, $3, $4::"CredentialPolicy", $5,
                        $6::"RoutingStrategy", $7, $8::jsonb, $9::jsonb, $10, $11, $12,
-                       $13::"RouteStatus", $14::"HealthState", '[]'::jsonb, $15::jsonb)
+                       $13::"RouteStatus", $14::"HealthState", '[]'::jsonb, $15::jsonb,
+                       $16::"ProviderSource", $17::"ProviderEnvironment")
                ON CONFLICT (rail_id, gateway_id, credential_policy) DO UPDATE SET
                  priority = EXCLUDED.priority,
                  routing_strategy = EXCLUDED.routing_strategy,
@@ -934,6 +963,8 @@ async fn seed_routes(
         .bind(route.status)
         .bind(route.health_state)
         .bind(scope)
+        .bind(provider_source)
+        .bind(provider_environment)
         .fetch_one(pool)
         .await?;
         counts.routes += 1;
@@ -1040,6 +1071,7 @@ async fn seed_gateway_version(
     blueprint: &BlueprintCatalogEntry,
     gateway: &BlueprintGateway,
     actor: Uuid,
+    plane: &str,
     counts: &mut BlueprintCounts,
 ) -> Result<Uuid, SeedError> {
     let gateway_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM gateways WHERE code = $1")
@@ -1085,6 +1117,9 @@ async fn seed_gateway_version(
     counts.versions += 1;
 
     for environment in &gateway.environments {
+        if !environment.env.as_str().eq_ignore_ascii_case(plane) {
+            continue;
+        }
         sqlx::query(
             r#"INSERT INTO gateway_environments
                  (id, updated_at, gateway_version_id, env, base_urls, allowed_hosts,
@@ -1406,6 +1441,7 @@ async fn seed_channels(
     pool: &PgPool,
     gateway: &BlueprintGateway,
     version_id: Uuid,
+    plane: &str,
 ) -> Result<(), SeedError> {
     for channel in &gateway.channels {
         let route_id: Option<Uuid> = match rail_row_id(pool, &channel.rail_code).await? {
@@ -1442,10 +1478,11 @@ async fn seed_channels(
                  (id, updated_at, gateway_version_id, route_id, type, path_token,
                   crypto_profile_id, verify_method, signature_header, timestamp_selector,
                   timestamp_tolerance_sec, ip_allowlist, body_format, correlation_selector,
-                  dedupe_key_selector, event_map, must_inquire, ack_status, ack_body_template)
+                  dedupe_key_selector, event_map, must_inquire, ack_status, ack_body_template,
+                  execution_plane)
                VALUES ($1, now(), $2, $3, $4::"ConfirmationChannelType", $5, $6,
                        $7::"VerifyMethod", $8, $9, $10, $11::jsonb, $12::"BodyFormat", $13,
-                       $14, $15::jsonb, $16, $17, $18)
+                       $14, $15::jsonb, $16, $17, $18, $19::"GatewayEnvironmentType")
                ON CONFLICT (path_token) DO UPDATE SET
                  gateway_version_id = EXCLUDED.gateway_version_id,
                  route_id = EXCLUDED.route_id,
@@ -1483,6 +1520,7 @@ async fn seed_channels(
         .bind(channel.must_inquire)
         .bind(channel.ack_status)
         .bind(&channel.ack_body_template)
+        .bind(plane)
         .execute(pool)
         .await?;
     }
@@ -1497,12 +1535,17 @@ async fn seed_channels(
 /// # Errors
 /// Returns a [`SeedError`] on a database error.
 pub async fn seed_platform_credential_sets(pool: &PgPool) -> Result<u64, SeedError> {
+    let plane: String = sqlx::query_scalar("SELECT plane FROM system_execution_plane WHERE id = 1")
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| SeedError::Config("system_execution_plane row is missing".to_owned()))?;
     let rows = sqlx::query(
         "SELECT v.id AS version_id, v.gateway_id, e.env::text AS env \
          FROM gateway_versions v \
          JOIN gateway_environments e ON e.gateway_version_id = v.id \
-         WHERE v.state = 'LIVE'",
+         WHERE v.state = 'LIVE' AND e.env::text = $1",
     )
+    .bind(&plane)
     .fetch_all(pool)
     .await?;
     let mut seeded = 0_u64;

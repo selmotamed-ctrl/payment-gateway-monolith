@@ -2,13 +2,14 @@ import { dc } from "@/utils/dc";
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAlert, PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
+import {PgAlert, PgAutocomplete, PgButton, PgTextField, PgStack, PgProviderBadge} from "@pg/ui";
 import { areChecklistsVisible } from "@/constants/env";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {StateView} from "@pg/ui";
 import {StatusBadge, formatHumanStatus} from "@pg/ui";
+import { providerIdentityInputFrom } from "@/utils/providerIdentity";
 import {MonoRef} from "@pg/ui";
 import {SlideOverDrawer} from "@pg/ui";
 import {DescriptionList} from "@pg/ui";
@@ -65,6 +66,11 @@ type CredentialRow = {
     status: string;
     lastVerifiedAt: string | null;
     expiresAt: string | null;
+    providerSource?: string | null;
+    providerEnvironment?: string | null;
+    executionPlane?: string | null;
+    provenance?: string | null;
+    providerIdentity?: Record<string, unknown> | null;
 };
 
 type CredentialDetail = CredentialRow & {
@@ -83,6 +89,7 @@ const CREATE_ERROR_TEXT: Record<CreateError, string> = {
     GATEWAY_REQUIRED: "Choose the gateway",
     OWNER_MERCHANT_REQUIRED: "Choose the owning merchant",
     EXTERNAL_ID_LENGTH: "The external merchant ID must be 2 to 120 characters",
+    PROVIDER_CLASS_ILLEGAL_PAIR: "This provider source and environment combination is not allowed",
 };
 
 const ENV_ITEMS: string[] = [...ENV_VALUES];
@@ -416,6 +423,19 @@ const CredentialSetsPage = dc(() => {
         },
         { key: "env", label: "Environment", sortKey: "env", value: (row) => row.env, Value: ({ row }) => <StatusBadge status={row.env} label={formatHumanStatus(row.env)} showDot={false} toneOverride={row.env === "LIVE" ? "danger" : "info"} /> },
         {
+            key: "provider",
+            label: t("Provider identity"),
+            value: (row) => [row.providerSource, row.providerEnvironment, row.executionPlane].filter(Boolean).join(" · "),
+            Value: ({ row }) => {
+                const input = providerIdentityInputFrom(row as unknown as Record<string, unknown>);
+                return input ? (
+                    <PgProviderBadge provider={input} showEnvironment={true} showPlane={true} size="sm" />
+                ) : (
+                    <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
+                );
+            },
+        },
+        {
             key: "owner",
             label: "Owner",
             value: (row) => row.ownerType,
@@ -467,6 +487,17 @@ const CredentialSetsPage = dc(() => {
                         { label: t("ID"), value: <MonoRef value={data.id} truncate={22} /> },
                         { label: t("Gateway"), value: data.gatewayCode ?? "—" },
                         { label: t("Environment"), value: <StatusBadge status={data.env} label={formatHumanStatus(data.env)} showDot={false} toneOverride={data.env === "LIVE" ? "danger" : "info"} /> },
+                        {
+                            label: t("Provider identity"),
+                            value: providerIdentityInputFrom(data as unknown as Record<string, unknown>) ? (
+                                <PgProviderBadge
+                                    provider={providerIdentityInputFrom(data as unknown as Record<string, unknown>)}
+                                    showEnvironment={true}
+                                    showPlane={true}
+                                    size="sm"
+                                />
+                            ) : "—",
+                        },
                         { label: t("Status"), value: <StatusBadge status={data.status} label={formatHumanStatus(data.status)} toneOverride={credentialStatusTone(data.status)} /> },
                         { label: t("Owner"), value: formatHumanStatus(data.ownerType) },
                         { label: t("Owning merchant"), value: data.ownerMerchantId ? <MonoRef value={data.ownerMerchantId} truncate={22} /> : "—" },
@@ -527,6 +558,9 @@ const CredentialSetsPage = dc(() => {
             status: data.status,
             lastVerifiedAt: data.lastVerifiedAt,
             expiresAt: data.expiresAt,
+            providerSource: data.providerSource ?? null,
+            providerEnvironment: data.providerEnvironment ?? null,
+            executionPlane: data.executionPlane ?? null,
             entries: data.entries.map((entry) => ({ key: entry.key, type: entry.type, isSecret: entry.isSecret })),
             url: window.location.href,
         };
@@ -690,6 +724,29 @@ const CredentialSetsPage = dc(() => {
                             items={SETTLEMENT_ITEMS}
                             modelValue={createDraft.value.settlementTarget}
                             onUpdate:modelValue={(value: string | null) => void (createDraft.value.settlementTarget = value ?? "PLATFORM_CLEARING")}
+                        />
+                    </FormField>
+                    <FormField label={t("Provider source")} error={createDraftError("PROVIDER_CLASS_ILLEGAL_PAIR")}>
+                        <PgAutocomplete
+                            items={[
+                                { title: t("Emulated · Fake Rails"), value: "EMULATED_FAKE_RAILS" },
+                                { title: t("Official provider"), value: "OFFICIAL_PROVIDER" },
+                            ]}
+                            modelValue={createDraft.value.providerSource || null}
+                            onUpdate:modelValue={(value: string | null) => void (createDraft.value.providerSource = value ?? "")}
+                            clearable
+                        />
+                    </FormField>
+                    <FormField label={t("Provider environment")} error={createDraftError("PROVIDER_CLASS_ILLEGAL_PAIR")}>
+                        <PgAutocomplete
+                            items={[
+                                { title: t("Emulator"), value: "EMULATOR" },
+                                { title: t("Provider test API"), value: "SANDBOX" },
+                                { title: t("Provider live API"), value: "PRODUCTION" },
+                            ]}
+                            modelValue={createDraft.value.providerEnvironment || null}
+                            onUpdate:modelValue={(value: string | null) => void (createDraft.value.providerEnvironment = value ?? "")}
+                            clearable
                         />
                     </FormField>
                 </div>

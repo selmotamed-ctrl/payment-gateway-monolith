@@ -2590,7 +2590,7 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 16.3 — Final Behavioral-Notes Audit, Known Bugs & Go-Live Sign-Off",
         title: "Complete Behavioral-Notes Audit, Known Codebase Bugs Review & UAT Sign-Off Export",
         narrative:
-          "Conduct the formal go-live sign-off audit: review every one of the 9 accepted Rust behavioral notes in `backend-rs/DEVIATIONS.md` in plain English, confirm native approval execution across all subject families and the single intentional HTTP 501 `SERVER_PDF_NOT_CONFIGURED` boundary, cross-check all 10 entries in UAT Studio's Known Bugs register (`BUG-01` through `BUG-10`), and export the final UAT Studio Sign-Off Report.",
+          "Conduct the formal go-live sign-off audit: review every one of the 9 accepted Rust behavioral notes in `backend-rs/DEVIATIONS.md` in plain English, confirm native approval execution across all subject families and the single intentional HTTP 501 `SERVER_PDF_NOT_CONFIGURED` boundary, cross-check all 9 remaining entries in UAT Studio's Known Bugs register (after the retired Fake Rails alias/webhook item was removed), and export the final UAT Studio Sign-Off Report.",
         portal: "cli-backend",
         routePath: "backend-rs/DEVIATIONS.md",
         persona: "PRINCIPAL_ENGINEER + RELEASE_MANAGER",
@@ -2618,9 +2618,9 @@ export const ACTS_13_16: StoryAct[] = [
               "The Rust approval execution module that atomically applies approved maker-checker requests across commerce, finance, compliance, storage, gateway, and Evolution subjects, failing closed with HTTP 409 on unknown subjects.",
           },
           {
-            term: "Known Codebase Bug Register (`BUG-01..BUG-10`)",
+            term: "Known Codebase Bug Register (9 active/resolved entries)",
             meaning:
-              "Ten real UI/service quirks tracked in UAT Studio's Coverage Matrix (three already resolved—`BUG-01`, `BUG-06`, `BUG-07`—and seven remaining UI/alias quirks) so QA engineers do not misdiagnose known issues during sign-off.",
+              "Nine UI/service quirks tracked in UAT Studio's Coverage Matrix (three already resolved—`BUG-01`, `BUG-06`, `BUG-07`—and six remaining UI quirks). The former Fake Rails gateway alias/extra `/webhook/` entry was removed because provider manifests now document aliases and paths.",
           },
           {
             term: "UAT Sign-Off Dossier",
@@ -2637,7 +2637,7 @@ export const ACTS_13_16: StoryAct[] = [
             "All 9 accepted behavioral notes (`DEV-019`, `DEV-037`, `DEV-046`, `DEV-047`, `DEV-049`, `DEV-050`, `DEV-053`, `DEV-063`, `DEV-076`) are reviewed with plain-English risk confirmation.",
             "Every governance approval subject executes atomically inside `pg-gov-exec` with maker ≠ checker; unknown subjects fail closed with HTTP 409 `NO_EXECUTABLE_SUBJECT`.",
             "AI Spec Importer and Regulatory Studio authoring are fully native; only `SERVER_PDF` returns HTTP 501 `SERVER_PDF_NOT_CONFIGURED`.",
-            "The exported UAT Studio Sign-Off Report captures verdicts across all 17 Acts, 70 steps, 485 sub-checks, 33 workers/timers, 26 transcripts, 25 safeguard cards, 27 Data Lab actions, 9 Evolution features, and 10 known bugs.",
+            "The exported UAT Studio Sign-Off Report captures verdicts across all 17 Acts, 70 steps, 489 sub-checks, 33 workers/timers, 26 transcripts, 25 safeguard cards, 27 Data Lab actions, 9 Evolution features, and 9 known bugs.",
           ],
           guideRefs: [
             "backend-rs/DEVIATIONS.md",
@@ -2721,16 +2721,16 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act16-s03-c6",
             kind: "INVARIANT",
-            label: "Cross-check all 10 entries in the Known Bugs register (BUG-01..BUG-10)",
+            label: "Cross-check all 9 remaining entries in the Known Bugs register",
             detail:
               "Review UAT Studio's Known Bugs tab so every known UI or service quirk is accounted for rather than misreported as an unexplained failure.",
             howTo: [
               "In UAT Studio, open the **Coverage Matrix** tab and click **Known Bugs**.",
               "Confirm the three already-resolved entries (**BUG-01** merchant wallet options routing, **BUG-06** onboarding Step 4 bank details save, **BUG-07** `/portal/statements` route guard).",
-              "Review the seven remaining documented quirks (**BUG-02** sandbox cross-link missing `/portal` prefix, **BUG-03** merchant dashboard period query mismatch, **BUG-04** live payment link dialog field mismatch, **BUG-05** developer token IP-whitelist toggle & scope hint, **BUG-08** checkout 404 redirect & push cancel UX, **BUG-09** Fake Rails gateway code alias & extra `/webhook/` segment, **BUG-10** Admin Ctrl+K search dead click when `merchantId` is absent).",
+              "Review the six remaining documented quirks (**BUG-02** sandbox cross-link missing `/portal` prefix, **BUG-03** merchant dashboard period query mismatch, **BUG-04** live payment link dialog field mismatch, **BUG-05** developer token IP-whitelist toggle & scope hint, **BUG-08** checkout 404 redirect & push cancel UX, **BUG-10** Admin Ctrl+K search dead click when `merchantId` is absent). The retired Fake Rails alias/`/webhook/` item is no longer current; aliases are documented in provider manifests.",
             ],
             expectedOutcome:
-              "All 10 entries (`BUG-01`..`BUG-10`) are reviewed, accurately classified, and accounted for in the UAT session notes.",
+              "All 9 remaining entries are reviewed, accurately classified, and accounted for in the UAT session notes; no retired Fake Rails alias item is listed as current.",
           },
           {
             id: "act16-s03-c7",
@@ -2781,7 +2781,6 @@ export const ACTS_13_16: StoryAct[] = [
           "BUG-06",
           "BUG-07",
           "BUG-08",
-          "BUG-09",
           "BUG-10",
         ],
       },

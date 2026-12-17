@@ -8,7 +8,8 @@
         "build": "vue-tsc --build && vite build",
         "build:fast": "vite build --mode fast --minify false",
         "preview": "vite preview",
-        "type-check": "vue-tsc --build"
+        "type-check": "vue-tsc --build",
+        "test:unit": "bun test tests"
     },
     "dependencies": {
         "@mdi/js": "7.4.47",

@@ -1564,7 +1564,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 3.1 · Gateway Registry, Health Telemetry & Smart AI Spec Importer",
         title: "Gateway Registry, Health Telemetry, Rollback & AI Spec Importer",
         narrative:
-          "Youssef opens `/gateways` to inspect installed bank integrations, open live health telemetry, and verify safe version rollback. Then he opens `/gateways/ai-import` — the Smart AI Integration Importer — pulling the official AI prompt templates across all 8 rail kinds, testing the 4-layer spec verifier (including automatic repair prompts when a spec has mistakes), and importing a verified spec as a `DRAFT` version guarded by a confirmation card.",
+          "Youssef opens `/gateways` to inspect installed bank integrations with their explicit provider badges and filters (Emulated · Fake Rails, Official sandbox, Official provider live), open live health telemetry, and verify safe version rollback. He creates a test gateway with an explicit provider class allowed on the current execution plane. Then he opens `/gateways/ai-import` — the Smart AI Integration Importer — pulling the official AI prompt templates across all 8 rail kinds, testing the 4-layer spec verifier (including automatic repair prompts when a spec has mistakes), and importing a verified spec as a `DRAFT` version guarded by a confirmation card.",
         portal: "admin-front",
         routePath: "/gateways/ai-import",
         persona: "Youssef El-Kikly (Gateway Admin)",
@@ -1580,6 +1580,11 @@ export const ACTS_01_04: StoryAct[] = [
             term: "Four-Layer Payment Catalog",
             meaning:
               "The gateway separates (1) **Gateway** (how to talk to a bank's API), (2) **Credential Set** (encrypted API keys/certificates), (3) **Rail** (what payers see at checkout, logo + input fields), and (4) **Route** (rules deciding which Gateway + Credentials serve a Rail).",
+          },
+          {
+            term: "Provider Identity (Source + Environment)",
+            meaning:
+              "Every gateway integration has an explicit, immutable provider class: provider source (`EMULATED_FAKE_RAILS` or `OFFICIAL_PROVIDER`) and provider environment (`EMULATOR`, `SANDBOX` or `PRODUCTION`). Only three pairs are legal: Emulated · Fake Rails, Official sandbox, and Official provider live. The deployment and execution plane decide which are allowed; invalid or forbidden combinations fail with `PROVIDER_POLICY_VIOLATION`.",
           },
           {
             term: "Gateway Version & Rollback",
@@ -1603,7 +1608,8 @@ export const ACTS_01_04: StoryAct[] = [
           underTheHood:
             "`GET /v1/admin/gateways/ai-transcript?kind=...` serves canonical prompt transcripts for 8 rail kinds (`embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, `redirect`). `POST /v1/admin/gateways/spec-verify` checks JSON schema, safe built-in transform pipes (no arbitrary JavaScript/eval), flow/crypto/status completeness, and secret hygiene — returning a copyable repair prompt if anything fails. `POST /v1/admin/gateways/spec-import` creates a `DRAFT` version that must still complete the Wizard and four-eyes approval.",
           keyInvariants: [
-            "Every payment attempt pins its `gateway_version_id`; rolling back never disrupts in-flight payments.",
+            "Every payment attempt pins its `gateway_version_id` and snapshots its provider source/environment at start; rolling back never disrupts in-flight payments.",
+            "Provider identity is explicit in the wizard and immutable once created; agents never infer the class from a gateway code, name or URL.",
             "The AI Spec Importer only creates `DRAFT` versions — drafts cannot accept traffic until they pass the simulator suite and four-eyes approval.",
             "Specs may only use the closed allow-list of built-in data transforms; arbitrary scripts or `eval` are strictly rejected.",
             "The entire AI Spec Importer runs natively inside `core-rs`.",
@@ -1625,10 +1631,10 @@ export const ACTS_01_04: StoryAct[] = [
             howTo: [
               "Navigate to **Catalog -> Gateways** (`{{adminFront}}/gateways`).",
               "Review the list of seeded gateways, checking each row's active version badge, rail kind, and health status.",
-              "Click **New Gateway** (or **Create Gateway**), enter a test code like `uat_demo_bank`, bilingual names, and rail kind, then save.",
+              "Click **New Gateway** (or **Create Gateway**), enter a test code like `uat_demo_bank`, bilingual names, rail kind, and choose the **Provider class** offered for the current plane (Sandbox: Emulated Fake Rails or Official sandbox; ordinary Live: Official provider live). Save.",
             ],
             expectedOutcome:
-              "The registry lists seeded gateways clearly, and your new test gateway is created cleanly in draft state.",
+              "The registry lists seeded gateways with provider badges and **Provider source / Provider environment** filters; the create form requires a legal provider class for the current plane and creates your test gateway in draft state.",
           },
           {
             id: "act03-s01-c2",
@@ -1779,7 +1785,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Pushing a broken bank integration to live checkout can debit a payer's wallet without crediting the merchant, or accept forged webhooks. The 8-step wizard forces every integration through signature tests, browser-distrust verification, and a 15-scenario automated suite before a Checker can activate it.",
           underTheHood:
-            "Each wizard tab saves its section to `PUT /v1/admin/gateway-versions/:vid/*`. The Simulator runs `POST .../dry-run` to trace one full payment flow and `POST .../run-suite` against a real mock-gateway listener to score all 15 compliance scenarios. Once all 12 Go-Live Gates turn green, `POST .../submit-approval` (guarded by `sg-submit-gateway-version`) creates a `GATEWAY_VERSION` approval ticket.",
+            "Each wizard tab saves its section to `PUT /v1/admin/gateway-versions/:vid/*`. Step 1 saves the explicit provider class (validated against the plane, API and database triggers); Step 2 keeps separate auth forms per environment, refuses a secret reused across environments and requires an owning merchant for merchant credentials. The Simulator runs `POST .../dry-run` to trace one full payment flow and `POST .../run-suite` against a real mock-gateway listener to score all 15 compliance scenarios. Once all 12 Go-Live Gates turn green, `POST .../submit-approval` (guarded by `sg-submit-gateway-version`) creates a `GATEWAY_VERSION` approval ticket.",
           keyInvariants: [
             "Browser return URLs are untrusted hints — final status always requires server-to-server inquiry or a verified signed webhook (`Must Inquire`).",
             "Ambiguous HTTP 5xx or timeout responses map conservatively to `UNKNOWN` (for inquiry/reconciliation), never prematurely to `FAILED`.",
@@ -1807,11 +1813,11 @@ export const ACTS_01_04: StoryAct[] = [
               "Configure gateway identity and Sandbox/Live endpoints, then run the built-in Credential check.",
             howTo: [
               "Open `/gateways/wizard/:id` on your draft gateway version.",
-              "On **Step 1 (Identity)**, verify code, English/Arabic names, rail kind, and timeout budgets, then save.",
-              "On **Step 2 (Environments)**, verify the Sandbox/Live base URLs and bound credential set, then click **Credential check**.",
+              "On **Step 1 (Identity)**, verify code, English/Arabic names, rail kind, timeout budgets, and the explicit **Provider class** (source + environment) with its badge preview, then save.",
+              "On **Step 2 (Environments & Auth)**, verify the environment base URLs, allowed hosts/sender IPs and the separate **Auth Method · SANDBOX** and **Auth Method · LIVE** forms; check credential sets carry their environment/owner and that no secret is reused across environments. **Credential check** here only previews the compiled phases; the real verification is **Verify** on Credential Sets.",
             ],
             expectedOutcome:
-              "Both tabs save cleanly, and **Credential check** confirms the vault reference is valid without displaying any secret values.",
+              "Step 1 saves the legal provider class; Step 2 keeps the two environments' auth and credentials separate and rejects cross-environment secret reuse; the credential preview shows no secret values.",
           },
           {
             id: "act03-s02-c2",
@@ -1940,7 +1946,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 3.3 · Vault Credentials, Payment Rails & Brand Assets",
         title: "Write-Only Encrypted Credentials, Payment Rails & Brand Logo Assets",
         narrative:
-          "With a gateway blueprint verified, Youssef builds layers 2 and 3 of the payment catalog: creating AES-256-GCM write-only credential sets on `/credential-sets` (testing partial secret rotation, verification, revocation, and expiry alerts), configuring Payment Rails on `/rails` across all 9 payer collection modes and custom checkout fields, and uploading bank logos on `/assets`.",
+          "With a gateway blueprint verified, Youssef builds layers 2 and 3 of the payment catalog: creating AES-256-GCM write-only credential sets on `/credential-sets` with their provider source/environment, owner and settlement target (testing partial secret rotation, real provider-policy verification, revocation, and expiry alerts), configuring Payment Rails on `/rails` across all 9 payer collection modes and custom checkout fields, and uploading bank logos on `/assets`.",
         portal: "admin-front",
         routePath: "/credential-sets",
         persona: "Youssef El-Kikly (Gateway Admin)",
@@ -1980,6 +1986,7 @@ export const ACTS_01_04: StoryAct[] = [
             "Secret key/value entries are encrypted with AES-256-GCM in `core-rs` using `KMS_MASTER_KEY`. Listing or opening a credential set returns entry names and masks only. `POST /v1/admin/credential-sets/:id/verify` validates decryptability and connectivity (respecting `CREDENTIAL_REVERIFY_DRY_RUN` in test/staging environments). On `/rails`, each rail binds its collection mode, localized checkout input fields (`PUT /v1/admin/rails/:id/fields`), and uploaded logo asset (`POST /v1/admin/assets/upload`).",
           keyInvariants: [
             "Write-only vault law: once saved, secret values can never be retrieved in plaintext through the UI, API, or logs.",
+            "A credential secret cannot be reused across environments; a merchant-owned credential must name the owning merchant; the credential list shows provider identity badges and filters.",
             "Revoking a credential set immediately blocks future verification calls and outbound payment routing.",
             "Brand logo uploads validate allowed image MIME types and size limits before serving via `/assets/:id/content`.",
             "All 9 payer collection modes enforce matching localized customer input schemas on checkout.",
@@ -1999,7 +2006,7 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "Create a disposable credential set with secret entries, save it, reopen it, and confirm plaintext never comes back over the wire.",
             howTo: [
-              "On `{{adminFront}}/credential-sets`, click **New Credential Set**.",
+              "On `{{adminFront}}/credential-sets`, click **New Credential Set**. Pick a gateway, its environment, and the matching **Provider source** / **Provider environment** pair (for example Emulated · Fake Rails in the Sandbox plane; choose the owning merchant if the owner is `MERCHANT`).",
               "Give it a disposable name like `UAT Disposable Bank Creds`, add two secret entries (`api_key = uat-secret-1`, `hmac_secret = uat-secret-2`) plus an expiry date 20 days from today, and click **Save**.",
               "Close and reopen the credential set while watching browser DevTools -> **Network** for `GET /v1/admin/credential-sets`.",
             ],
@@ -2017,7 +2024,7 @@ export const ACTS_01_04: StoryAct[] = [
               "Click **Verify** on that credential set and inspect the response from `POST /v1/admin/credential-sets/:id/verify`.",
             ],
             expectedOutcome:
-              "Sibling entry `hmac_secret` remains preserved (not overwritten with blank or mask characters), and **Verify** returns healthy decryption/verification telemetry.",
+              "Sibling entry `hmac_secret` remains preserved (not overwritten with blank or mask characters), and **Verify** runs the version's CREDENTIAL_CHECK flow or authenticated probe through the real provider policy and egress for that credential's class/environment, returning healthy verification telemetry.",
           },
           {
             id: "act03-s03-c3",
@@ -2121,7 +2128,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 3.4 · Routing Rules & Outcome-Based Circuit Breaker",
         title: "Payment Routes, Live Probes & Asymmetric Circuit-Breaker Overrides",
         narrative:
-          "Completing layer 4 of the catalog on `/routes`, Youssef configures a payment route's provider cost model, scope filters, and scheduled maintenance windows behind a safeguard confirmation card. Then he opens the Route Health drawer to inspect 5-minute outcome buckets and canary percentages, triggers an on-demand health probe, and proves the asymmetric circuit-breaker rule: pulling the emergency brake (`DEGRADED` / `OPEN_BREAKER`) acts immediately, while reopening a tripped route (`HEALTHY`) requires four-eyes Checker approval.",
+          "Completing layer 4 of the catalog on `/routes`, Youssef creates a route with an explicit environment and provider class matching its gateway and credential set, configures its provider cost model, scope filters, and scheduled maintenance windows behind a safeguard confirmation card, and verifies provider badges/filters. Then he opens the Route Health drawer to inspect 5-minute outcome buckets and canary percentages, triggers an on-demand health probe, and proves the asymmetric circuit-breaker rule: pulling the emergency brake (`DEGRADED` / `OPEN_BREAKER`) acts immediately, while reopening a tripped route (`HEALTHY`) requires four-eyes Checker approval.",
         portal: "admin-front",
         routePath: "/routes",
         persona: "Youssef El-Kikly (Maker) & Salma Ben-Ali (Checker)",
@@ -2163,6 +2170,7 @@ export const ACTS_01_04: StoryAct[] = [
             "Visible Rails Formula: a rail only appears on Checkout if its Gateway Version is active, Credential Set is active, Route is enabled and in scope, and its circuit breaker is not open (outside canary probes).",
             "Asymmetry rule: forcing `DEGRADED` or `OPEN_BREAKER` applies immediately; forcing `HEALTHY` or clearing an override requires four-eyes `ROUTE_HEALTH_OVERRIDE` approval.",
             "Provider cost rates use exact Decimal math — never floating point.",
+            "A route's provider source/environment must match its gateway and credential set and the execution plane; mismatch is rejected server-side and the route rows show provider badges and filters.",
             "Editing a route requires completing the `sg-edit-route` safeguard confirmation card.",
           ],
           guideRefs: ["book-3-chapter-3.2", "book-2-chapter-2.3"],
@@ -2179,7 +2187,7 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "Configure fixed + percentage provider costs, amount/currency scope, and a maintenance window on a route and confirm via the Safeguard card.",
             howTo: [
-              "On `{{adminFront}}/routes`, click **Edit** on a test route (or create a new route).",
+              "On `{{adminFront}}/routes`, click **Edit** on a test route (or **Add Route**). When creating, choose the Rail, Gateway, **Environment** and the matching **Provider source / Provider environment** offered for the plane; confirm the table shows provider badges and filters.",
               "In the **Cost Model** section, set a clean decimal fixed fee (e.g. `0.2500`) and percentage rate (e.g. `1.25`).",
               "In the **Scope** section, verify currency (`LYD`) and min/max amount bounds; in **Maintenance Windows**, add a future maintenance window.",
               "Click **Save**, complete the `sg-edit-route` safeguard confirmation card, and verify the changes persist.",
@@ -2280,7 +2288,7 @@ export const ACTS_01_04: StoryAct[] = [
               "Confirm `/v1/admin/routes` and `/v1/admin/routes/:id/health` return consistent deterministic ordering and health metadata.",
             howTo: [
               "In browser DevTools -> **Network** on `{{adminFront}}/routes`, inspect the JSON response of `GET /v1/admin/routes` and `GET /v1/admin/routes/:id/health`.",
-              "Verify each route includes its weight/priority strategy, health state, override status, and deterministic ordering.",
+              "Verify each route includes its environment, providerSource/providerEnvironment, weight/priority strategy, health state, override status, and deterministic ordering.",
             ],
             expectedOutcome:
               "Route listing, health metrics, probe responses, and four-eyes override tickets all match the documented API contract in `core-rs`.",
@@ -2316,12 +2324,12 @@ export const ACTS_01_04: StoryAct[] = [
     number: 4,
     title: "Entering the Parallel Sandbox Plane & Fake Payment Rails Lab",
     subtitle:
-      "Physically isolated Sandbox plane, Admin Sandbox Control, embedded Fake Rails Control Center, standalone 20-protocol Tester Portal, and the 34-route Admin Sandbox Mirror",
+      "Physically isolated Sandbox plane with two provider sources (Emulated Fake Rails and Official sandbox), Admin Sandbox Control, embedded Fake Rails Control Center, standalone 20-protocol Tester Portal, and the 35-route Admin Sandbox Mirror",
     chapterTag: "Act 4 · Parallel Sandbox & Bank Emulation Lab",
     storyPrologue:
-      "Before letting Al-Noor Tech touch real Libyan Dinars, Tariq and Youssef test the gateway's safest engineering superpower: the physically isolated Sandbox Execution Plane (`{{coreSandbox}}`) paired with the 20-protocol Fake Payment Rails simulator (`{{fakeRailsFront}}` / API `{{fakeRailsApi}}`). They seed and reset sandbox merchant data without touching Live Postgres, control simulated bank wallets, clearing pools, chaos faults, and webhooks, and step inside the amber-bannered 34-route Admin Sandbox Mirror.",
+      "Before letting Al-Noor Tech touch real Libyan Dinars, Tariq and Youssef test the gateway's safest engineering superpower: the physically isolated Sandbox Execution Plane (`{{coreSandbox}}`) with its two explicit provider sources — Emulated Fake Rails (`{{fakeRailsFront}}` / API `{{fakeRailsApi}}`) and Official sandbox provider test APIs — and the provider-policy matrix that keeps production Live on official production providers only. They seed and reset sandbox merchant data without touching Live Postgres, control simulated bank wallets, clearing pools, chaos faults, and webhooks, and step inside the amber-bannered 35-route Admin Sandbox Mirror.",
     storyEpilogue:
-      "The parallel Sandbox universe is proven airtight: Sandbox resets never touch Live PostgreSQL, Admin Edge fails closed with `503 SANDBOX_NODE_UNAVAILABLE` if Sandbox goes offline, all 20 emulated Libyan and card protocols behave realistically across 5 payer personas and chaos presets, and all 34 mirrored admin routes operate inside Sandbox with a one-click return to Live. Al-Noor Tech is ready to apply for merchant onboarding in Act 5.",
+      "The parallel Sandbox universe is proven airtight: Sandbox resets never touch Live PostgreSQL, Admin Edge fails closed with `503 SANDBOX_NODE_UNAVAILABLE` if Sandbox goes offline, both provider sources are distinguishable, all 20 emulated provider contracts are documented and behave realistically across 5 payer personas and chaos presets, and all 35 mirrored admin routes reuse normal route validation inside Sandbox with a one-click return to Live. Al-Noor Tech is ready to apply for merchant onboarding in Act 5.",
     personas: [
       "Tariq Al-Mansouri (Gateway Admin — Sandbox Controller)",
       "Youssef El-Kikly (Gateway Admin — Rails & Chaos Engineer)",
@@ -2335,7 +2343,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 4.1 · Parallel Sandbox Execution Plane & Control Center",
         title: "Admin Sandbox Control, Demo Seeding, Reset Guards & Fail-Closed Isolation",
         narrative:
-          "Tariq opens `/sandbox/overview` and `/sandbox/merchants` to prove Sandbox is not a simple `is_test` flag — it is a completely separate Core process (`{{coreSandbox}}`) connected to a separate PostgreSQL 18 database. He seeds demo fixtures and transaction history for a sandbox merchant, verifies strict typed confirmation phrases on single-merchant reset (`RESET`) and global reset (`RESET SANDBOX`), and confirms that Live data remains 100% untouched.",
+          "Tariq opens `/sandbox/overview` and `/sandbox/merchants` to prove Sandbox is not a simple `is_test` flag — it is a completely separate Core process (`{{coreSandbox}}`) connected to a separate PostgreSQL 18 database, supporting both Emulated Fake Rails and Official sandbox provider integrations. He checks provider readiness badges, seeds demo fixtures and transaction history (labelled synthetic), verifies strict typed confirmation phrases on single-merchant reset (`RESET`) and global reset (`RESET SANDBOX`), checks the testing-server attestation policy, and confirms that Live data remains 100% untouched.",
         portal: "admin-front",
         routePath: "/sandbox/overview",
         persona: "Tariq Al-Mansouri (Gateway Admin)",
@@ -2358,6 +2366,11 @@ export const ACTS_01_04: StoryAct[] = [
               "If the Sandbox server goes offline, Admin Edge returns HTTP 503 `SANDBOX_NODE_UNAVAILABLE` — it NEVER silently falls back to the Live server.",
           },
           {
+            term: "Two Sandbox Provider Sources",
+            meaning:
+              "The Sandbox plane supports Emulated · Fake Rails (`EMULATED_FAKE_RAILS`/`EMULATOR`) and Official sandbox (`OFFICIAL_PROVIDER`/`SANDBOX`). Production Live allows only `OFFICIAL_PROVIDER`/`PRODUCTION`; an attested non-production testing server (`TESTING_SERVER=true` plus a signed Ed25519 attestation) is the only exception that can integrate the emulator on Live.",
+          },
+          {
             term: "Confirmation Phrase Guard",
             meaning:
               "Destructive resets require typing an exact uppercase phrase (`RESET` for one merchant, `RESET SANDBOX` for the whole sandbox) to prevent accidental clicks.",
@@ -2367,12 +2380,13 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Storing test payments inside the same database as live customer money risks corrupted accounting ledgers, polluted AML screening logs, and accidental test payouts. A physically isolated Sandbox database lets engineers seed and wipe test data freely while Live stays mathematically untouched.",
           underTheHood:
-            "Admin Edge (`{{adminApi}}`) proxies `/v1/admin/sandbox/*` exclusively to Core Sandbox (`{{coreSandbox}}`) over mutual TLS. PostgreSQL plane-guard triggers ensure every table rejects mismatched execution-plane writes. Single-merchant reset requires exact phrase `RESET`, and global reset requires exact phrase `RESET SANDBOX`.",
+            "Admin Edge (`{{adminApi}}`) proxies `/v1/admin/sandbox/*` exclusively to Core Sandbox (`{{coreSandbox}}`) over mutual TLS. PostgreSQL plane-guard and provider-policy triggers (schema version 51) ensure every table rejects mismatched execution-plane writes and illegal provider classes; routes, attempts and wire logs snapshot the provider source/environment. Single-merchant reset requires exact phrase `RESET`, and global reset requires exact phrase `RESET SANDBOX`. Logical backups exclude Sandbox/Fake Rails targets; a shared physical cluster backup may include Sandbox, so treat Sandbox and Fake Rails as rebuildable data.",
           keyInvariants: [
             "Seeding or wiping Sandbox never alters a single row in Live PostgreSQL.",
             "If Core Sandbox (`{{coreSandbox}}`) is unreachable, Admin Edge fails closed with HTTP `503 SANDBOX_NODE_UNAVAILABLE` and never falls back to Live (`{{coreLive}}`).",
             "Merchant reset strictly requires `RESET`; global reset strictly requires `RESET SANDBOX`.",
-            "Database plane triggers enforce `EXECUTION_PLANE=SANDBOX` at the SQL layer.",
+            "Database plane triggers enforce `EXECUTION_PLANE=SANDBOX` at the SQL layer and reject provider classes forbidden in the Sandbox plane.",
+            "Seeded history is synthetic and labelled; it is not proof of a provider test payment. Resets delete Sandbox rows only; logical backup targets do not include Sandbox or Fake Rails.",
           ],
           guideRefs: ["book-1-chapter-1.2", "book-3-chapter-3.1"],
           academyRefs: ["GATEWAY_ADMIN", "OPERATOR"],
@@ -2389,10 +2403,10 @@ export const ACTS_01_04: StoryAct[] = [
               "Verify `/sandbox/overview` loads Sandbox node health, merchant counts, wallet balances, and navigation shortcuts.",
             howTo: [
               "Open `{{adminFront}}/sandbox/overview`.",
-              "Inspect the Sandbox status cards and confirm in DevTools -> **Network** that `GET /v1/admin/sandbox/overview` returns HTTP 200 with `SANDBOX` plane telemetry.",
+              "Inspect the Sandbox status cards and **Provider readiness** badges (Emulated · Fake Rails and Official sandbox) and confirm in DevTools -> **Network** that `GET /v1/admin/sandbox/overview` returns HTTP 200 with `SANDBOX` plane telemetry.",
             ],
             expectedOutcome:
-              "Sandbox Overview renders healthy `SANDBOX` plane metrics and working shortcuts to Sandbox Merchants, Fake Rails, and Sandbox Mirror.",
+              "Sandbox Overview renders healthy `SANDBOX` plane metrics, both provider-source badges, synthetic-history labelling, and working shortcuts to Sandbox Merchants, Fake Rails, and Sandbox Mirror.",
           },
           {
             id: "act04-s01-c2",
@@ -2479,6 +2493,22 @@ export const ACTS_01_04: StoryAct[] = [
             expectedOutcome:
               "All Sandbox Control endpoints return documented HTTP 200 JSON responses served by Core Sandbox (`{{coreSandbox}}`).",
           },
+          {
+            id: "act04-s01-c8",
+            kind: "INVARIANT",
+            label: "Verify provider policy matrix, two provider sources & testing-server attestation boundary",
+            detail:
+              "Prove Sandbox offers both Emulated Fake Rails and Official sandbox classes while production Live refuses forbidden classes and production refuses the testing-server designation.",
+            howTo: [
+              "In browser DevTools -> **Network** call `GET /v1/admin/gateways?providerSource=EMULATED_FAKE_RAILS&providerEnvironment=EMULATOR` and `GET /v1/admin/gateways?providerSource=OFFICIAL_PROVIDER&providerEnvironment=SANDBOX`; confirm provider badges and filters work and classification is explicit (never inferred from a URL or code).",
+              "As Maker on Live, try creating a gateway with `providerSource: EMULATED_FAKE_RAILS` and `providerEnvironment: EMULATOR` (or an illegal pair such as OFFICIAL_PROVIDER/EMULATOR): the API must reject it with `PROVIDER_POLICY_VIOLATION` (or the matching validation error) and write no row.",
+              "Via SSH on `{{serverHost}}`, inspect the core and Fake Rails systemd environments: Sandbox core receives scoped Fake Rails settings while production Live core does not; confirm `DEPLOYMENT_ENV`/`TESTING_SERVER` and, on a testing server in development/test only, that `TESTING_SERVER_ATTESTATION` and `TESTING_SERVER_ATTESTATION_PUBKEY` are present. Production must have `TESTING_SERVER=false` (`TESTING_SERVER_PRODUCTION_FORBIDDEN` otherwise).",
+            ],
+            command:
+              "for prefix in pg-core-back pg-core-sandbox; do\n  UNIT=$(systemctl list-units --type=service --state=running \"${prefix}*\" --no-legend | awk '{print $1; exit}')\n  ENV_FILE=$(systemctl cat \"$UNIT\" | sed -n 's/^EnvironmentFile=-\\?\\(.*config\\.env\\)$/\\1/p' | head -n1)\n  echo \"=== $UNIT ===\" && sudo grep -E '^(DEPLOYMENT_ENV|TESTING_SERVER|EXECUTION_PLANE|FAKE_RAILS_ENABLED)=' \"$ENV_FILE\" || true\ndone",
+            expectedOutcome:
+              "Both provider sources are visible in Sandbox, illegal or plane-forbidden classes are refused server-side with `PROVIDER_POLICY_VIOLATION`, and the testing-server designation/attestation is confined to non-production deployments; production Live never receives Fake Rails credentials.",
+          },
         ],
         apis: [
           "GET /v1/admin/sandbox/overview",
@@ -2510,7 +2540,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 4.2 · Admin Fake Rails Control Center (5 Tabs)",
         title: "Control Fake Bank Wallets, Clearing Pools, Chaos Faults, Txns & Webhooks",
         narrative:
-          "Still inside the Admin Portal, Youssef opens `/sandbox/fake-rails` — the embedded control deck for Libya's 20 simulated bank and mobile-wallet rails. Across all 5 tabs, he tops up and drains test payer accounts, generates bank statements and settles clearing pools, injects latency and failure chaos rules (then resets them cleanly), manually approves/rejects pending bank transactions, and fires or replays signed webhooks.",
+          "Still inside the Admin Portal, Youssef opens `/sandbox/fake-rails` — the embedded control deck for the Emulated · Fake Rails provider source (20 simulated bank and mobile-wallet rails; an Official sandbox integration is configured as a normal provider and is not controlled here). Across all 5 tabs, he tops up and drains test payer accounts, generates synthetic bank statements and settles clearing pools, injects latency and failure chaos rules (then resets them cleanly), manually approves/rejects pending bank transactions, and fires or replays signed webhooks.",
         portal: "admin-front",
         routePath: "/sandbox/fake-rails",
         persona: "Youssef El-Kikly (Gateway Admin)",
@@ -2542,7 +2572,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Waiting for real Libyan banks to trigger edge cases like insufficient funds, 8-second timeouts, or duplicate webhooks would make reliable QA impossible. Embedding the Fake Rails Control Center directly inside the Admin Portal lets engineers reproduce any bank behavior on demand.",
           underTheHood:
-            "Admin Edge proxies `/v1/admin/sandbox/fake-rails/*` to `fake-rails-rs` (`{{fakeRailsApi}}`). Each emulated rail maintains decimal payer balances, per-rail clearing pools, programmable chaos rules, transaction state machines, and a webhook delivery log.",
+            "Admin Edge proxies `/v1/admin/sandbox/fake-rails/*` to `fake-rails-rs` (`{{fakeRailsApi}}`). Each emulated rail maintains decimal payer balances, per-rail clearing pools, programmable chaos rules, transaction state machines, and a webhook delivery log, namespaced by execution plane and merchant. Provider contracts and generated manuals live under `provider-contracts/<provider>/v1/` and `docs/providers/<provider>/v1/`; the standalone service enforces provider-auth and control credentials in production while full legacy-route provider auth/idempotency hardening continues.",
           keyInvariants: [
             "All simulated payer balances and clearing totals use exact Decimal math.",
             "Chaos settings apply per rail so faulting `sadad` never breaks unrelated `moamalat` tests unless a global preset is selected.",
@@ -2643,6 +2673,21 @@ export const ACTS_01_04: StoryAct[] = [
             expectedOutcome:
               "`fake-rails-rs` responds with HTTP 200 at `{{fakeRailsApi}}/health`, and all 5 Admin Fake Rails tabs work cleanly without errors.",
           },
+          {
+            id: "act04-s02-c7",
+            kind: "PARITY",
+            label: "Verify generated provider contracts, manuals and plane-isolated Fake Rails state",
+            detail:
+              "Confirm the manifest-first provider documentation exists for every emulated provider and that Fake Rails state is namespaced by execution plane and merchant.",
+            howTo: [
+              "From a repository checkout (operator workstation), run the check command below: it validates all 20 provider manifests, coverage against Fake Rails descriptors/core blueprints, and drift of `docs/providers/**` (README, authentication, endpoints, lifecycle, webhooks, errors, testing, reconciliation, examples, changelog, `openapi.json`, `asyncapi.json`).",
+              "Open `docs/providers/INDEX.md` and one provider such as `docs/providers/edfali/v1/testing.md` and `openapi.json`; confirm they are generated files (never edit them by hand).",
+              "Inspect Fake Rails state for a test payment: confirm the transaction/account rows carry the `SANDBOX` plane namespace and resetting one merchant's sandbox accounts cannot touch another plane's namespace. Note that the embedded build currently uses SQLite and refuses `FAKE_RAILS_STORE=postgres` until the PostgreSQL repository is compiled in.",
+            ],
+            command: "bun scripts/provider-contracts/build.ts --check",
+            expectedOutcome:
+              "Provider contract validation passes for all 20 families with no generated doc drift; Fake Rails state is plane- and merchant-scoped, and provider docs/OpenAPI/AsyncAPI are available under `docs/providers/`.",
+          },
         ],
         apis: [
           "GET /v1/admin/sandbox/fake-rails/accounts",
@@ -2685,7 +2730,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 4.3 · Standalone Fake Rails Tester Portal, 20 Protocols & Personas",
         title: "Tour the Standalone Fake Rails Tester Portal, 20 Rails & 5 Payer Personas",
         narrative:
-          "Youssef now opens the standalone Fake Rails Tester Portal at `{{fakeRailsFront}}` — a completely separate bank-side simulator web app. He signs in with his environment's Fake Rails admin login, tours the Dashboard, Transactions, Chaos Matrix, Statements, and hosted bank redirect/widget screens, audits all 20 emulated rails and their 5 built-in payer personas, checks the 3 background loops, and documents the known aliasing/webhook-path quirk (`BUG-09`).",
+          "Youssef now opens the standalone Fake Rails Tester Portal at `{{fakeRailsFront}}` — a completely separate bank-side simulator web app that calls the `/portal-api/*` surface. He signs in with his environment's Fake Rails admin login, tours the Dashboard, Transactions, Chaos Matrix, Statements, and hosted bank redirect/widget screens, audits all 20 emulated provider families and their 5 built-in payer personas, checks the 3 background loops (stdout/logs keep historical names), and verifies the generated provider contracts and portal API surface. The emulator is provider source `EMULATED_FAKE_RAILS` only; an official sandbox integration uses the provider's own API.",
         portal: "fake-rails-front",
         routePath: "/dashboard",
         persona: "Youssef El-Kikly (Gateway Admin / Rails Engineer)",
@@ -2726,7 +2771,8 @@ export const ACTS_01_04: StoryAct[] = [
           guideRefs: ["book-4-chapter-4.1", "book-5-chapter-5.1"],
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
-            "Known quirk (`BUG-09`): watch for gateway code alias differences (`ly_pay` vs `cbl_lypay`, `evopay` vs `evo_pay`) and notice that the simulator's default webhook URL generator can include an extra `/webhook/` path segment compared to Checkout's `/api/v1/inbound/:gateway/:env/:pathToken` route — set the explicit target URL when firing manual webhooks.",
+            "Framework freeze: the Fake Rails portal talks to `/portal-api/*` (login, transactions summary/stream-ticket, scenarios, statements, hosted session/action) while the privileged service-to-service control plane lives under `/control/*`. Always use these current `/portal-api/*` prefixes for portal calls.",
+            "Provider contracts are manifest-first: `provider-contracts/<provider>/v1/manifest.json` generates `docs/providers/<provider>/v1/` (`openapi.json` + `asyncapi.json` + manuals). Fake Rails runs in every deployment but is isolated to the Sandbox plane; provider-auth/credential/idempotency work continues on legacy `/rails/*` routes.",
             "Make sure `openssl` is installed if testing RSA-SHA256 webhook signing in check 7.",
           ],
         },
@@ -2804,17 +2850,17 @@ export const ACTS_01_04: StoryAct[] = [
           },
           {
             id: "act04-s03-c6",
-            kind: "INVARIANT",
-            label: "Audit known aliasing & default webhook path quirk (`BUG-09`)",
+            kind: "ROUTE",
+            label: "Verify Fake Rails portal API paths (`/portal-api/*`) and provider contract docs",
             detail:
-              "Check rail code aliases (`ly_pay`/`cbl_lypay`, `evopay`/`evo_pay`) and inspect the default webhook destination URL format.",
+              "Confirm the Fake Rails portal uses the current `/portal-api/*` routes, the aliases are covered by manifests instead of a known-bug entry, and generated provider manuals/OpenAPI/AsyncAPI exist.",
             howTo: [
-              "In `/transactions` and `/statements` on `{{fakeRailsFront}}`, look up rails `ly_pay`/`cbl_lypay` and `evopay`/`evo_pay` to check whether aliased lookups resolve cleanly.",
-              "Open the Webhook firing form and inspect the pre-filled default webhook URL — compare it against Checkout Edge's (`{{checkoutApi}}`) inbound route `/api/v1/inbound/:gateway/:env/:pathToken`.",
-              "Record whether the pre-filled URL contains an extra `/webhook/` segment (`BUG-09`) that requires overriding manually.",
+              "Open browser DevTools -> **Network** while signing in and browsing the Fake Rails portal: confirm the requests are `POST /portal-api/auth/login`, `GET /portal-api/transactions/summary`, `GET /portal-api/transactions`, `GET /portal-api/scenarios`, `GET /portal-api/statements` and `GET /portal-api/hosted/session/:reference` — and never an unprefixed `/portal/*` API route.",
+              "Confirm the provider aliases (for example `ly_pay`/`cbl_lypay`, `evopay`/`evo_pay`) are recorded in `provider-contracts/<provider>/v1/manifest.json` (`provider.gatewayCodes`, `aliases`, `legacyPaths`) and documented under `docs/providers/INDEX.md`; the retired alias/webhook variance entry is no longer part of UAT's Known Bugs register.",
+              "For the provider contract docs, run `bun scripts/provider-contracts/build.ts --check` from a repo checkout (or open `docs/providers/<provider>/v1/openapi.json` and `asyncapi.json`).",
             ],
             expectedOutcome:
-              "Aliased rails are audited and any extra `/webhook/` path segment in the default webhook URL is clearly noted per `BUG-09`.",
+              "The Fake Rails portal calls only current `/portal-api/*` paths; aliases are documented in versioned manifests and generated provider docs; the retired alias/webhook variance claim is gone.",
           },
           {
             id: "act04-s03-c7",
@@ -2832,11 +2878,12 @@ export const ACTS_01_04: StoryAct[] = [
           },
         ],
         apis: [
-          "POST /portal/auth/login (Fake Rails)",
-          "GET /portal/dashboard (Fake Rails)",
-          "GET /portal/transactions (Fake Rails)",
-          "GET /portal/chaos (Fake Rails)",
-          "GET /portal/statements (Fake Rails)",
+          "POST /portal-api/auth/login (Fake Rails)",
+          "GET /portal-api/transactions/summary (Fake Rails)",
+          "GET /portal-api/transactions (Fake Rails)",
+          "GET /portal-api/scenarios (Fake Rails)",
+          "GET /portal-api/statements (Fake Rails)",
+          "GET /portal-api/hosted/session/:reference (Fake Rails)",
           "GET /hosted/redirect/:sessionId (Fake Rails)",
           "GET /hosted/widget-frame (Fake Rails)",
         ],
@@ -2853,15 +2900,14 @@ export const ACTS_01_04: StoryAct[] = [
           status: "EXACT",
           note: "`fake-rails-rs` implements all 20 emulated protocols, 5 customer personas per rail, real TCP socket reset chaos, RSA-SHA256 webhook signing, and numeric Excel statement cells.",
         },
-        knownBugIds: ["BUG-09"],
       },
       {
         id: "act04-s04",
         actId: "act-04",
-        sceneTitle: "Scene 4.4 · Admin Sandbox Live Mirror (34 Mirrored Routes)",
+        sceneTitle: "Scene 4.4 · Admin Sandbox Live Mirror (35 Mirrored Routes)",
         title: "Navigate the Amber-Bannered Admin Sandbox Mirror & Return Cleanly to Live",
         narrative:
-          "To wrap up Act 4, Nadia steps inside the Admin Sandbox Live Mirror (`/sandbox/mirror/dashboard` and its 33 sibling screens). Instead of maintaining a second admin app, every operational screen is mirrored safely against Sandbox Core (`{{coreSandbox}}`) beneath an unmistakable amber warning banner at the top of the viewport. She confirms that every API call automatically routes through `/v1/admin/sandbox/mirror/*`, proves writes stay isolated to Sandbox, and clicks **Exit sandbox** to return cleanly to Live.",
+          "To wrap up Act 4, Nadia steps inside the Admin Sandbox Live Mirror (`/sandbox/mirror/dashboard` and its 34 sibling screens: 35 mirrored routes including dashboard, detail and wizard screens). Instead of maintaining a second admin app, every operational screen is mirrored safely against Sandbox Core (`{{coreSandbox}}`) beneath an unmistakable amber warning banner at the top of the viewport. She confirms that every API call automatically routes through `/v1/admin/sandbox/mirror/*`, proves writes stay isolated to Sandbox, and clicks **Exit sandbox** to return cleanly to Live.",
         portal: "admin-front",
         routePath: "/sandbox/mirror/dashboard",
         persona: "Nadia Al-Werfalli (Operations Lead) & Tariq Al-Mansouri (Gateway Admin)",
@@ -2874,9 +2920,9 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         glossary: [
           {
-            term: "Admin Sandbox Mirror (34 Routes)",
+            term: "Admin Sandbox Mirror (35 Routes)",
             meaning:
-              "A full mirrored version of 34 Admin Portal screens under `/sandbox/mirror/*` that lets operators inspect sandbox merchants, wallets, transactions, approvals, ledgers, gateways, and reports using the exact same UI.",
+              "A full mirrored version of 35 Admin Portal screens under `/sandbox/mirror/*` that lets operators inspect sandbox merchants, wallets, transactions, approvals, ledgers, gateways, and reports using the exact same UI.",
           },
           {
             term: "Amber Sandbox Banner",
@@ -2891,14 +2937,16 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         learning: {
           whyItExists:
-            "Operators should never have to learn a separate second admin tool just to debug sandbox wallets, sandbox ledger entries, or sandbox operator cases. Mirroring the same 34 Admin screens beneath an unmistakable amber banner with automatic API prefixing makes Sandbox inspection effortless and safe.",
+            "Operators should never have to learn a separate second admin tool just to debug sandbox wallets, sandbox ledger entries, or sandbox operator cases. Mirroring the same 35 Admin screens beneath an unmistakable amber banner with automatic API prefixing makes Sandbox inspection effortless and safe.",
           underTheHood:
-            "The Admin Portal mounts 34 `/sandbox/mirror/*` routes spanning core ops (dashboard, merchants, wallets, applications, transactions, approvals, audit logs, operator cases, disputes, adjustments, cashouts, reconciliation), finance, catalog (gateways, wizard, credentials, rails, routes), reports, and system ops. An HTTP interceptor automatically rewrites `v1/admin/*` requests to `v1/admin/sandbox/mirror/*` while inside mirror mode. Clicking **Exit sandbox** clears mirror mode and routes to `/dashboard?live=1`.",
+            "The Admin Portal mounts 35 `/sandbox/mirror/*` routes spanning core ops (dashboard, merchants and merchant detail, wallets and wallet detail, applications, transactions, approvals, audit logs, operator cases and detail, disputes, adjustments, cashouts, reconciliation), finance (pricing, profitability, liquidity, journal entries, invariant), catalog (credential sets, gateways and detail, wizard, rails, routes), reports (catalog, studio, chrome, migration, merchant reports), and system ops (platform settings, jobs-outbox, object storage). An HTTP interceptor rewrites `v1/admin/*` requests to `v1/admin/sandbox/mirror/*`; admin-edge resolves each mirrored request through the normal admin route table (schemas, mappers, authorities) and sends the validated call to the Sandbox pool — there is no raw `/internal/*` passthrough. Clicking **Exit sandbox** clears mirror mode and routes to `/dashboard?live=1`.",
           keyInvariants: [
             "Every `/sandbox/mirror/*` screen displays the persistent amber Sandbox banner so operators never confuse Sandbox with Live.",
             "Every domain API call inside Mirror mode carries the `/v1/admin/sandbox/mirror/` prefix — zero unprefixed Live domain calls leak out.",
             "Clicking **Exit sandbox** navigates to `/dashboard?live=1` and immediately restores plain `/v1/admin/*` Live routing without needing a hard browser refresh.",
-            "All 34 mirrored routes mount cleanly without broken links or cross-plane cache bleed.",
+            "All 35 mirrored routes mount cleanly without broken links or cross-plane cache bleed.",
+            "Mirrored writes use the same edge schema/mapper/authority validation as Live requests and execute only against Core Sandbox.",
+            "Sandbox resets/recomputations touch only Sandbox; logical backup targets exclude Sandbox and Fake Rails, while a shared physical cluster backup may include Sandbox — Sandbox and Fake Rails are rebuildable and never restored over Live.",
           ],
           guideRefs: ["book-1-chapter-1.2"],
           academyRefs: ["OPERATOR", "GATEWAY_ADMIN"],
@@ -2951,7 +2999,7 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act04-s04-c4",
             kind: "ROUTE",
-            label: "Finance, Catalog, Reports & System mirror routes (34-route coverage)",
+            label: "Finance, Catalog, Reports & System mirror routes (35-route coverage)",
             detail:
               "Spot-check representative routes across Finance, Catalog, Reports, and System inside Mirror mode.",
             howTo: [
@@ -2960,7 +3008,7 @@ export const ACTS_01_04: StoryAct[] = [
               "Visit Reports and System mirror routes: `/sandbox/mirror/reports/catalog`, `/sandbox/mirror/settings/platform`, `/sandbox/mirror/system/jobs-outbox`, and `/sandbox/mirror/system/object-storage`.",
             ],
             expectedOutcome:
-              "Every sampled route group out of the 34 registered mirror routes renders Sandbox-scoped state cleanly with zero 404 errors.",
+              "Every sampled route group out of the 35 registered mirror routes renders Sandbox-scoped state cleanly with zero 404 errors.",
           },
           {
             id: "act04-s04-c5",
@@ -3002,6 +3050,20 @@ export const ACTS_01_04: StoryAct[] = [
             expectedOutcome:
               "Mirrored routes return the exact same schema as their Live counterparts while staying strictly backed by Core Sandbox (`{{coreSandbox}}`).",
           },
+          {
+            id: "act04-s04-c8",
+            kind: "INVARIANT",
+            label: "Verify 35 mirror routes, normal route validation reuse, and reset/backup truth",
+            detail:
+              "Confirm the mirror route count, that mirror requests are validated by the normal edge route table rather than a raw passthrough, and that reset/backup statements reflect real scope.",
+            howTo: [
+              "Use the Admin sidebar or the router: confirm 35 `/sandbox/mirror/*` routes exist including Dashboard, Merchant detail, Wallet detail, Operator case detail, Gateway detail, Gateway wizard, Credential sets, Rails, Routes, Report Studio/Chrome/Migration/Merchant reports, Platform settings, Jobs & Outbox and Object Storage.",
+              "Inside Mirror mode, submit one invalid or missing-field payload to a mirrored write (for example an invalid platform setting or malformed merchant patch): confirm the edge returns a normal `400 VALIDATION_FAILED` envelope from the same route schema/mapper used on Live (proving no raw `/internal/*` proxy bypass).",
+              "Open `/v1/admin/system/backups/overview` and confirm logical backup targets cover the Live core/audit/optional Redis, not Sandbox or Fake Rails; remember that a physical base backup of a shared PostgreSQL cluster can still include the Sandbox database. Confirm the Sandbox reset in 4.1 changed only Sandbox rows and that seeded history is synthetic.",
+            ],
+            expectedOutcome:
+              "All 35 mirror routes respond through normal route validation and Core Sandbox; invalid payloads are rejected at the edge; backup/reset scope is understood as Live-authoritative with Sandbox/Fake Rails rebuildable.",
+          },
         ],
         apis: [
           "GET /v1/admin/sandbox/mirror/stats/overview",
@@ -3019,7 +3081,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "sbx-seed-history"],
         rustParity: {
           status: "EXACT",
-          note: "All 34 mirrored Admin routes proxy cleanly through `admin-edge` to Core Sandbox (`core-rs` at `{{coreSandbox}}`).",
+          note: "All 35 mirrored Admin routes proxy cleanly through `admin-edge` to Core Sandbox (`core-rs` at `{{coreSandbox}}`).",
         },
       },
     ],

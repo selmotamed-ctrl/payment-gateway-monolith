@@ -24,7 +24,7 @@ describe("merchant operations guide content completeness", () => {
             expect(["MERCHANT_ADMIN", "MERCHANT_STAFF", "MERCHANT_CASHIER", "DEVELOPER", "ALL"]).toContain(chapter.role);
         }
         const allText = MERCHANT_OPERATIONS_CHAPTERS.map((chapter) => chapter.bodyEn).join("\n");
-        for (const phrase of ["MERCHANT_ABSORBS", "PAYER_SURCHARGE", "SPLIT", "negative_balance_ceiling", "evidence_due_at", "MERCHANT_DIRECT"]) {
+        for (const phrase of ["MERCHANT_ABSORBS", "PAYER_SURCHARGE", "SPLIT", "negative_balance_ceiling", "evidence_due_at", "MERCHANT_DIRECT", "Sandbox Studio", "Emulated Fake Rails", "Official sandbox", "pg_test_", "sbx_", "test-mode", "never restore", "docs/providers"]) {
             expect(allText, phrase).toContain(phrase);
         }
     });
@@ -45,7 +45,7 @@ describe("merchant developer guide content completeness", () => {
             expect((d05?.codeTemplates?.[language] ?? "").length, `${language} length`).toBeGreaterThan(150);
         }
         const allText = MERCHANT_DEVELOPER_CHAPTERS.map((chapter) => chapter.bodyEn).join("\n");
-        for (const phrase of ["pg_live_", "maxUses", "ACCESS_TOKEN_IP_NOT_ALLOWED", "/api/v1/external/links", "point of no return"]) {
+        for (const phrase of ["pg_live_", "maxUses", "ACCESS_TOKEN_IP_NOT_ALLOWED", "/api/v1/external/links", "point of no return", "pg_test_", "OFFICIAL_PROVIDER", "docs/providers", "runtime-config.js", "Sandbox events", "whsec_"]) {
             expect(allText.toLowerCase(), phrase).toContain(phrase.toLowerCase());
         }
     });

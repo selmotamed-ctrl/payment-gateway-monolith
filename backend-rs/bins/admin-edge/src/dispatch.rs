@@ -1478,6 +1478,36 @@ async fn forward(
     req: &HttpRequest,
     capture: bool,
 ) -> HttpResponse {
+    forward_on_plane(
+        state,
+        request_id,
+        route,
+        params,
+        query,
+        body,
+        client_ip,
+        authorization,
+        req,
+        capture,
+        Plane::Live,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_on_plane(
+    state: &AppState,
+    request_id: &str,
+    route: &Route,
+    params: &Map<String, Value>,
+    query: &Value,
+    body: &Value,
+    client_ip: &str,
+    authorization: Option<&str>,
+    req: &HttpRequest,
+    capture: bool,
+    plane: Plane,
+) -> HttpResponse {
     let Some(method) = CoreMethod::parse(route.method) else {
         return error_response(&ApiError::new(
             501,
@@ -1512,7 +1542,7 @@ async fn forward(
             &[],
             None,
             state.config.request_timeout_ms,
-            Plane::Live,
+            plane,
         )
         .await
     {
@@ -2371,6 +2401,107 @@ fn upload_headers(
     (headers, ())
 }
 
+/// Sandbox Live Mirror forwarding: resolve the mirrored path through the normal admin route table
+/// (schemas, params, guards, contract mappers) and send the validated request to the Sandbox core
+/// pool. No arbitrary `/internal/admin/*` passthrough exists.
+#[allow(clippy::too_many_arguments)]
+async fn sandbox_mirror_forward(
+    state: &AppState,
+    request_id: &str,
+    method: &str,
+    path: &str,
+    body: &Value,
+    client_ip: &str,
+    authorization: Option<&str>,
+    req: &HttpRequest,
+) -> HttpResponse {
+    let suffix = path.strip_prefix("/mirror").unwrap_or("");
+    let mirror_path = if suffix.is_empty() {
+        "/".to_owned()
+    } else {
+        suffix.to_owned()
+    };
+    let lookup_method = if method == "HEAD" { "GET" } else { method };
+    let Some((route, params)) = state.match_route(lookup_method, &mirror_path) else {
+        return error_response(&not_found(method, &format!("/sandbox{path}")));
+    };
+    if !matches!(route.kind, Kind::Forward) {
+        return error_response(&not_found(method, &format!("/sandbox{path}")));
+    }
+    if let Guard::Authorities {
+        read,
+        write,
+        read_paths,
+    } = route.guard
+    {
+        let required = if is_read_method(method, &mirror_path, read_paths) {
+            read
+        } else {
+            write
+        };
+        if let Err(error) =
+            require_authorities(required, authorization, &state.config.authority_hints)
+        {
+            return error_response(&error);
+        }
+    }
+    let params = match route
+        .params
+        .as_ref()
+        .map(|schema| parse_or_throw(schema, &Value::Object(params.clone())))
+        .transpose()
+    {
+        Ok(Some(params)) => params.as_object().cloned().unwrap_or_default(),
+        Ok(None) => params,
+        Err(error) => return error_response(&error),
+    };
+    let query = match parse_query(req.query_string()) {
+        Ok(query) => query,
+        Err(error) => return error_response(&error),
+    };
+    let query = match route
+        .query
+        .as_ref()
+        .map(|schema| parse_or_throw(schema, &Value::Object(query)))
+        .transpose()
+    {
+        Ok(Some(query)) => query,
+        Ok(None) => Value::Object(Map::new()),
+        Err(error) => return error_response(&error),
+    };
+    let mut message = if matches!(method, "GET" | "HEAD") {
+        Value::Object(Map::new())
+    } else {
+        body.clone()
+    };
+    if let Some(schema) = &route.body {
+        match parse_or_throw(schema, &message) {
+            Ok(parsed) => message = parsed,
+            Err(error) => return error_response(&error),
+        }
+    }
+    if let Some(map) = route.map {
+        match map(&message) {
+            Ok(mapped) => message = mapped,
+            Err(error) => return error_response(&error),
+        }
+    }
+    forward_on_plane(
+        state,
+        request_id,
+        route,
+        &params,
+        &query,
+        &message,
+        client_ip,
+        authorization,
+        req,
+        route.capture_session,
+        Plane::Sandbox,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn sandbox_proxy(
     state: &AppState,
@@ -2398,6 +2529,20 @@ async fn sandbox_proxy(
             Err(error) => return error_response(&error),
         }
     };
+    let is_mirror = path == "/mirror" || path.starts_with("/mirror/");
+    if is_mirror {
+        return sandbox_mirror_forward(
+            state,
+            request_id,
+            method,
+            path,
+            &body,
+            client_ip,
+            Some(authorization),
+            &req,
+        )
+        .await;
+    }
     let target = match sandbox::target_path(path, Some(&body)) {
         Ok(target) => target,
         Err(error) => return error_response(&error),
@@ -2410,9 +2555,8 @@ async fn sandbox_proxy(
     if let Ok(original) = parse_query(req.query_string()) {
         query.extend(scalar_query(&Value::Object(original)));
     }
-    let is_mirror = path == "/mirror" || path.starts_with("/mirror/");
     let mut forward_body = body.clone();
-    if !is_mirror && path == "/reset" && method == "POST" {
+    if path == "/reset" && method == "POST" {
         forward_body = sandbox::reset_body(&body);
     }
     let mut extra_headers = vec![
@@ -2424,25 +2568,23 @@ async fn sandbox_proxy(
     // `x-sandbox-merchant-id` wins, then the query string, then the body selector. The mirror
     // branch of the TS router sends only the two plane headers, so no merchant header is added
     // there.
-    if !is_mirror {
-        let merchant_from_body = body.get("merchantId").and_then(Value::as_str);
-        let merchant_from_query = parse_query(req.query_string()).ok().and_then(|query| {
-            query
-                .get("merchantId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        let merchant_from_header = req
-            .headers()
-            .get("x-sandbox-merchant-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        if let Some(merchant) = merchant_from_header
-            .or(merchant_from_query)
-            .or_else(|| merchant_from_body.map(str::to_owned))
-        {
-            extra_headers.push(("x-sandbox-merchant-id".to_owned(), merchant));
-        }
+    let merchant_from_body = body.get("merchantId").and_then(Value::as_str);
+    let merchant_from_query = parse_query(req.query_string()).ok().and_then(|query| {
+        query
+            .get("merchantId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let merchant_from_header = req
+        .headers()
+        .get("x-sandbox-merchant-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    if let Some(merchant) = merchant_from_header
+        .or(merchant_from_query)
+        .or_else(|| merchant_from_body.map(str::to_owned))
+    {
+        extra_headers.push(("x-sandbox-merchant-id".to_owned(), merchant));
     }
     let payload_bytes = if matches!(method, "GET" | "HEAD") {
         None
@@ -2481,20 +2623,6 @@ async fn sandbox_proxy(
         Ok(response) => response,
         Err(error) => return error_response(&error),
     };
-    if is_mirror {
-        let content_type = response
-            .header("content-type")
-            .unwrap_or("application/json; charset=utf-8")
-            .to_owned();
-        let mut out = body_response(response.status, &content_type, response.body.clone());
-        relay_response_headers(
-            &response,
-            &mut out,
-            &["content-type", "content-disposition"],
-        );
-        crate::access_log::relay_rate_limit_headers(&response, &mut out);
-        return out;
-    }
     if response.status >= 400 {
         let mut out = error_response(&map_core_http_error(response.status, &response.json()));
         crate::access_log::relay_rate_limit_headers(&response, &mut out);

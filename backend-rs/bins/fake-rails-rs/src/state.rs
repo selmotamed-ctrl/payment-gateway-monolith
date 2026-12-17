@@ -30,6 +30,13 @@ pub struct AppState {
     pub allowlist: CidrAllowlist,
     /// Single-use SSE tickets: `jti -> exp (epoch seconds)`.
     pub used_tickets: Arc<Mutex<HashMap<String, i64>>>,
+    /// Single-use hosted-action tokens: `jti -> exp (epoch seconds)`.
+    pub used_hosted_actions: Arc<Mutex<HashMap<String, i64>>>,
+    /// Background loop observability for `/ready`.
+    pub auto_approval_ticks: Arc<AtomicU64>,
+    pub hold_sweep_ticks: Arc<AtomicU64>,
+    pub last_auto_approval_at_ms: Arc<AtomicU64>,
+    pub last_hold_sweep_at_ms: Arc<AtomicU64>,
     /// Login failures per bucket (`ip:<addr>` and `acct:<username>`): epoch milliseconds.
     pub login_attempts: Arc<Mutex<HashMap<String, Vec<i64>>>>,
     pub started_at: chrono::DateTime<chrono::Utc>,
@@ -52,6 +59,11 @@ impl Clone for AppState {
             trust_proxy: self.trust_proxy.clone(),
             allowlist: self.allowlist.clone(),
             used_tickets: self.used_tickets.clone(),
+            used_hosted_actions: self.used_hosted_actions.clone(),
+            auto_approval_ticks: self.auto_approval_ticks.clone(),
+            hold_sweep_ticks: self.hold_sweep_ticks.clone(),
+            last_auto_approval_at_ms: self.last_auto_approval_at_ms.clone(),
+            last_hold_sweep_at_ms: self.last_hold_sweep_at_ms.clone(),
             login_attempts: self.login_attempts.clone(),
             started_at: self.started_at,
             metrics: self.metrics.clone(),
@@ -72,6 +84,9 @@ impl std::fmt::Debug for AppState {
 
 impl AppState {
     pub fn new(config: Config) -> ApiResult<Self> {
+        // Validate configured invariants at startup as well as when loaded from the environment,
+        // so a directly constructed Config cannot bypass production hardening or plane checks.
+        config.validate()?;
         let business_zone = BusinessZone::parse(&config.timezone).ok_or_else(|| {
             ApiError::new(
                 500,
@@ -90,9 +105,24 @@ impl AppState {
             )
         })?;
         let allowlist = CidrAllowlist::parse(&config.allowed_cidrs);
-        let db = Db::open_with_zone(&config.db_path, business_zone)?;
-        crate::chaos::ensure_default_scenarios(&db)?;
-        crate::accounts::ensure_default_accounts(&db)?;
+        if config.store_mode == "postgres" {
+            return Err(ApiError::new(
+                500,
+                "FAKE_RAILS_STORE_UNAVAILABLE",
+                "FAKE_RAILS_STORE=postgres is not supported by this embedded SQLite build; use sqlite (the committed PostgreSQL schema is migrations/postgres/0001_init.sql)",
+            ));
+        }
+        let plane = crate::plane::normalize_plane(&config.execution_plane).ok_or_else(|| {
+            ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "execution plane must be SANDBOX or LIVE",
+            )
+        })?;
+        let db = Db::open_with_zone_and_plane(&config.db_path, business_zone, plane)?;
+        crate::chaos::ensure_default_scenarios_in_plane(&db, plane)?;
+        crate::accounts::ensure_default_accounts_in_plane(&db, plane)?;
+        crate::provider_auth::ensure_bootstrap_credential(&db, &config)?;
         let tx_store = if config.in_memory_tx {
             let accounts = crate::accounts::list_all_accounts(&db)?;
             Some(Arc::new(ShardedTxStore::new(accounts)))
@@ -120,6 +150,11 @@ impl AppState {
             trust_proxy,
             allowlist,
             used_tickets: Arc::new(Mutex::new(HashMap::new())),
+            used_hosted_actions: Arc::new(Mutex::new(HashMap::new())),
+            auto_approval_ticks: Arc::new(AtomicU64::new(0)),
+            hold_sweep_ticks: Arc::new(AtomicU64::new(0)),
+            last_auto_approval_at_ms: Arc::new(AtomicU64::new(0)),
+            last_hold_sweep_at_ms: Arc::new(AtomicU64::new(0)),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             started_at: chrono::Utc::now(),
             metrics,

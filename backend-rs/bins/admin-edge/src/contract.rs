@@ -251,7 +251,37 @@ pub fn to_core_gateway_create(body: &Value) -> EdgeResult<Value> {
     if let Some(risk) = pick_enum(body.get("riskClass"), RISK_CLASSES) {
         put(&mut result, "riskClass", value_string(risk.to_owned()));
     }
+    copy_provider_classification(body, &mut result);
+    for key in [
+        "providerFamily",
+        "contractVersion",
+        "contractHash",
+        "provenance",
+    ] {
+        if let Some(value) = s(body, key).filter(|value| !value.is_empty()) {
+            put(&mut result, key, value_string(value));
+        }
+    }
     Ok(Value::Object(result))
+}
+
+fn copy_provider_classification(body: &Value, result: &mut Rec) {
+    if let Some(source) = pick_enum(
+        body.get("providerSource"),
+        &["EMULATED_FAKE_RAILS", "OFFICIAL_PROVIDER"],
+    ) {
+        put(result, "providerSource", value_string(source.to_owned()));
+    }
+    if let Some(environment) = pick_enum(
+        body.get("providerEnvironment"),
+        &["EMULATOR", "SANDBOX", "PRODUCTION"],
+    ) {
+        put(
+            result,
+            "providerEnvironment",
+            value_string(environment.to_owned()),
+        );
+    }
 }
 
 pub fn to_core_gateway_update(body: &Value) -> EdgeResult<Value> {
@@ -298,6 +328,17 @@ pub fn to_core_gateway_update(body: &Value) -> EdgeResult<Value> {
     }
     if let Some(risk) = pick_enum(body.get("riskClass"), RISK_CLASSES) {
         put(&mut result, "riskClass", value_string(risk.to_owned()));
+    }
+    copy_provider_classification(body, &mut result);
+    for key in [
+        "providerFamily",
+        "contractVersion",
+        "contractHash",
+        "provenance",
+    ] {
+        if let Some(value) = s(body, key).filter(|value| !value.is_empty()) {
+            put(&mut result, key, value_string(value));
+        }
     }
     if let Some(reason) = s(body, "reason").filter(|value| !value.is_empty()) {
         put(&mut result, "reason", value_string(clamp(&reason, 500)));
@@ -2524,6 +2565,7 @@ pub fn to_core_route_create(body: &Value) -> EdgeResult<Value> {
             value_string(currency.to_uppercase()),
         );
     }
+    copy_provider_classification(body, &mut result);
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }
@@ -2564,6 +2606,16 @@ pub fn to_core_route_update(body: &Value) -> EdgeResult<Value> {
     if let Some(limit) = s(body, "limitAmount").filter(|value| is_decimal(value)) {
         put(&mut result, "maxAmount", value_string(limit));
     }
+    if let Some(environment) =
+        pick_enum(body.get("environment"), &["sandbox", "test", "uat", "live"])
+    {
+        put(
+            &mut result,
+            "environment",
+            value_string(environment.to_owned()),
+        );
+    }
+    copy_provider_classification(body, &mut result);
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }

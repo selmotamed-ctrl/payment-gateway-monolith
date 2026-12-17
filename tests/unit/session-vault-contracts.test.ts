@@ -127,7 +127,7 @@ describe("Security v2: Ed25519 sessions, Vault v2, RLS and blind indexes", () =>
     test("RLS tenant enforcement is a real transaction helper plus the documented PG_RLS_ENABLED switch", () => {
         const rls = read("backend-rs/crates/pg-db/src/rls.rs");
         expect(rls).toContain("pub async fn apply_merchant_tenant_context");
-        expect(rls).toContain("SET LOCAL ROLE pgw_merchant_rt");
+        expect(rls).toContain("set_config('role', 'pgw_merchant_rt', true)");
         expect(rls).toContain("TENANT_SETTING_KEY");
         expect(rls).toContain("set_config");
         expect(rls).toContain("pub const TENANT_RLS_TABLES");

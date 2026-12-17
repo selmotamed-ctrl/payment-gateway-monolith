@@ -2238,3 +2238,1478 @@ async fn stored_step_events_redact_authorization_cookie_and_api_key_headers() {
     // A non-sensitive gateway header keeps its value as request evidence.
     assert!(raw.contains("edfali-test"), "{raw}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Standalone engine redesign: readiness, provider auth, idempotency, lifecycle, plane isolation
+// ---------------------------------------------------------------------------------------------
+
+#[ntex::test]
+async fn ready_and_health_report_store_schema_plane_and_queue_metrics() {
+    let app = service(state()).await;
+    let health = request(&app, Method::GET, "/health", None, &[]).await;
+    assert_eq!(health.status, 200);
+    let health_body = health.json();
+    assert_eq!(health_body["status"], "ok");
+    assert_eq!(health_body["storeMode"], "sqlite");
+    assert_eq!(health_body["schemaVersion"], 6);
+    assert_eq!(health_body["executionPlane"], "SANDBOX");
+    let ready = request(&app, Method::GET, "/ready", None, &[]).await;
+    assert_eq!(ready.status, 200);
+    let body = ready.json();
+    assert_eq!(body["ready"], true);
+    assert_eq!(body["status"], "ready");
+    assert_eq!(body["store"]["mode"], "sqlite");
+    assert_eq!(body["store"]["schemaVersion"], 6);
+    assert_eq!(body["store"]["latestSchemaVersion"], 6);
+    assert_eq!(body["store"]["supported"], true);
+    assert_eq!(body["catalog"]["postgresSchemaCommitted"], true);
+    assert!(body["catalog"]["postgresSchemaBytes"].as_u64().unwrap_or(0) > 1000);
+    assert_eq!(body["schemaVersion"], 6);
+    assert_eq!(body["executionPlane"], "SANDBOX");
+    assert_eq!(body["loops"]["autoApproval"]["enabled"], true);
+    assert_eq!(body["loops"]["holdSweep"]["enabled"], true);
+    assert!(body["queues"]["webhooksQueued"].is_i64());
+    assert!(body["queues"]["idempotencyInProgress"].is_i64());
+    assert!(body["queues"]["pendingTransactions"].is_i64());
+    assert_eq!(body["metrics"]["sseClients"], 0);
+
+    // Postgres store mode is validated and fails closed at startup with an explicit error.
+    let mut pg = config();
+    pg.store_mode = "postgres".to_owned();
+    pg.database_url = Some("postgresql://localhost/fake_rails".to_owned());
+    match fake_rails_rs::state::AppState::new(pg) {
+        Ok(_) => panic!("postgres store must fail closed in the embedded build"),
+        Err(error) => assert_eq!(error.code, "FAKE_RAILS_STORE_UNAVAILABLE"),
+    }
+    let mut bad_plane = config();
+    bad_plane.execution_plane = "MARS".to_owned();
+    match fake_rails_rs::state::AppState::new(bad_plane) {
+        Ok(_) => panic!("invalid plane must fail validation"),
+        Err(error) => assert_eq!(error.code, "CONFIG_ERROR"),
+    }
+}
+
+#[ntex::test]
+async fn control_credentials_provider_auth_rotation_revocation_and_provider_paths() {
+    let app = service(state()).await;
+    let listed_providers = request(&app, Method::GET, "/control/providers", None, &[]).await;
+    assert_eq!(listed_providers.status, 200);
+    assert_eq!(
+        listed_providers.json()["providers"]
+            .as_array()
+            .map(Vec::len),
+        Some(20)
+    );
+    let detail = request(&app, Method::GET, "/control/providers/edfali", None, &[]).await;
+    assert_eq!(detail.status, 200);
+    assert!(detail.json()["provider"]["endpoints"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
+    assert_eq!(
+        request(&app, Method::GET, "/control/providers/nope", None, &[])
+            .await
+            .status,
+        404
+    );
+
+    // Issue a provider credential through the control API.
+    let issued = request(
+        &app,
+        Method::POST,
+        "/control/credentials",
+        Some(json!({"provider": "edfali", "label": "integration-test"})),
+        &[],
+    )
+    .await;
+    assert_eq!(issued.status, 201, "{}", issued.text());
+    let issued_body = issued.json();
+    let credential_id = issued_body["credential"]["id"]
+        .as_str()
+        .expect("credential id")
+        .to_owned();
+    let key_id = issued_body["apiKey"].as_str().expect("apiKey").to_owned();
+    let secret = issued_body["apiSecret"]
+        .as_str()
+        .expect("apiSecret")
+        .to_owned();
+    let token = issued_body["token"].as_str().expect("token").to_owned();
+    assert_eq!(issued_body["credential"]["status"], "ACTIVE");
+    assert_eq!(issued_body["credential"]["executionPlane"], "SANDBOX");
+    assert!(!issued.text().contains("secret_hash"));
+    assert!(!issued.text().contains("provider-credential:v1"));
+
+    // The credential metadata listing never returns the secret hash.
+    let list = request(
+        &app,
+        Method::GET,
+        "/control/credentials?provider=edfali",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(list.status, 200);
+    assert_eq!(list.json()["credentials"].as_array().map(Vec::len), Some(1));
+    assert!(!list.text().contains("secret_hash"));
+    assert!(!list.text().contains(&secret));
+
+    // Credentials exist for edfali, so provider auth is required for /rails and /providers APIs.
+    let verify_body = json!({"reference": "AUTH-1", "amount": "10.00", "phone": "0910000001"});
+    let unauth = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(verify_body.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(unauth.status, 401);
+    assert_eq!(unauth.json()["code"], "PROVIDER_AUTH_REQUIRED");
+    let provider_path_unauth = request(
+        &app,
+        Method::POST,
+        "/providers/edfali/v1/verify",
+        Some(verify_body.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(provider_path_unauth.status, 401);
+    assert_eq!(
+        provider_path_unauth.json()["code"],
+        "PROVIDER_AUTH_REQUIRED"
+    );
+    let wrong = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(verify_body.clone()),
+        &[(
+            "authorization",
+            &format!("Bearer {key_id}.wrong-secret-value"),
+        )],
+    )
+    .await;
+    assert_eq!(wrong.status, 401);
+    assert_eq!(wrong.json()["code"], "PROVIDER_AUTH_INVALID");
+    // No transaction was created by any rejected request.
+    let count = request(
+        &app,
+        Method::GET,
+        "/control/transactions?reference=AUTH-1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(count.json()["total"], 0);
+
+    // Bearer <keyId>.<secret> authenticates and settles the payment.
+    let bearer_header = format!("Bearer {token}");
+    let verify = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(verify_body.clone()),
+        &[("authorization", &bearer_header)],
+    )
+    .await;
+    assert_eq!(verify.status, 200, "{}", verify.text());
+    let otp = verify.json()["otp"].as_str().expect("otp").to_owned();
+    let confirm = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(json!({"reference": "AUTH-1", "otp": otp})),
+        &[("x-api-key", &key_id), ("x-api-secret", &secret)],
+    )
+    .await;
+    assert_eq!(confirm.status, 200);
+    assert_eq!(confirm.json()["status"], "PAID");
+
+    // The same provider credential authenticates /providers/{provider}/v1/* paths.
+    let provider_verify = request(
+        &app,
+        Method::POST,
+        "/providers/edfali/v1/verify",
+        Some(json!({"reference": "AUTH-PROVIDER-1", "amount": "7.00", "phone": "0910000001"})),
+        &[("authorization", &bearer_header)],
+    )
+    .await;
+    assert_eq!(provider_verify.status, 200, "{}", provider_verify.text());
+
+    // Rotate: old token is revoked (403), new token works.
+    let rotated = request(
+        &app,
+        Method::POST,
+        &format!("/control/credentials/{credential_id}/rotate"),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(rotated.status, 200, "{}", rotated.text());
+    let new_token = rotated.json()["token"]
+        .as_str()
+        .expect("new token")
+        .to_owned();
+    let old_used = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "AUTH-OLD-1", "amount": "1.00", "phone": "0910000001"})),
+        &[("authorization", &bearer_header)],
+    )
+    .await;
+    assert_eq!(old_used.status, 403);
+    assert_eq!(old_used.json()["code"], "PROVIDER_CREDENTIAL_REVOKED");
+    let new_bearer = format!("Bearer {new_token}");
+    let after_rotate = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "AUTH-NEW-1", "amount": "1.00", "phone": "0910000001"})),
+        &[("authorization", &new_bearer)],
+    )
+    .await;
+    assert_eq!(after_rotate.status, 200, "{}", after_rotate.text());
+
+    // Revoke the rotated credential: new token is refused with 403.
+    let new_id = rotated.json()["credential"]["id"]
+        .as_str()
+        .expect("new id")
+        .to_owned();
+    let revoked = request(
+        &app,
+        Method::POST,
+        &format!("/control/credentials/{new_id}/revoke"),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(revoked.status, 200);
+    assert_eq!(revoked.json()["credential"]["status"], "REVOKED");
+    let after_revoke = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "AUTH-REVOKED-1", "amount": "1.00", "phone": "0910000001"})),
+        &[("authorization", &new_bearer)],
+    )
+    .await;
+    assert_eq!(after_revoke.status, 403);
+    assert_eq!(after_revoke.json()["code"], "PROVIDER_CREDENTIAL_REVOKED");
+
+    // Credentials on another plane do not satisfy SANDBOX and are plane-scoped.
+    let live_issued = request(
+        &app,
+        Method::POST,
+        "/control/credentials?plane=LIVE",
+        Some(json!({"provider": "sadad", "label": "live-test"})),
+        &[],
+    )
+    .await;
+    assert_eq!(live_issued.status, 201, "{}", live_issued.text());
+    assert_eq!(live_issued.json()["credential"]["executionPlane"], "LIVE");
+    let live_list_sandbox = request(
+        &app,
+        Method::GET,
+        "/control/credentials?plane=SANDBOX&provider=sadad",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        live_list_sandbox.json()["credentials"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    let live_list_live = request(
+        &app,
+        Method::GET,
+        "/control/credentials?plane=LIVE&provider=sadad",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        live_list_live.json()["credentials"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+#[ntex::test]
+async fn bootstrap_env_provider_credentials_authenticate_requests() {
+    let state = state_with(Config {
+        provider_api_key: Some("frk_bootstrap_test".to_owned()),
+        provider_api_secret: Some("Pq7Lm4Tz8Rv3Nx6Kd2Ws".to_owned()),
+        ..config()
+    });
+    let app = service(state).await;
+    let unauth = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "BOOT-1", "amount": "2.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    assert_eq!(unauth.status, 401);
+    let auth = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "BOOT-1", "amount": "2.00", "phone": "0910000001"})),
+        &[(
+            "authorization",
+            "Bearer frk_bootstrap_test.Pq7Lm4Tz8Rv3Nx6Kd2Ws",
+        )],
+    )
+    .await;
+    assert_eq!(auth.status, 200, "{}", auth.text());
+    let provider_auth = request(
+        &app,
+        Method::POST,
+        "/providers/sadad/v1/verify",
+        Some(json!({"reference": "BOOT-2", "amount": "3.00", "phone": "0910000001"})),
+        &[
+            ("x-api-key", "frk_bootstrap_test"),
+            ("x-api-secret", "Pq7Lm4Tz8Rv3Nx6Kd2Ws"),
+        ],
+    )
+    .await;
+    assert_eq!(provider_auth.status, 200, "{}", provider_auth.text());
+}
+
+#[ntex::test]
+async fn idempotency_replays_provider_and_control_requests_and_blocks_conflicts() {
+    let state = state();
+    let db = state.db.clone();
+    let app = service(state.clone()).await;
+    let token = login(&app).await;
+    let body = json!({"reference": "IDEM-1", "amount": "10.00", "phone": "0910000001"});
+    let first = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(body.clone()),
+        &[("idempotency-key", "verify-key-1")],
+    )
+    .await;
+    assert_eq!(first.status, 200, "{}", first.text());
+    let first_json = first.json();
+    let second = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(body.clone()),
+        &[("idempotency-key", "verify-key-1")],
+    )
+    .await;
+    assert_eq!(second.status, 200);
+    assert_eq!(second.json(), first_json);
+    // Only one transaction was created and no second side effect happened.
+    let listed = request(
+        &app,
+        Method::GET,
+        "/control/transactions?reference=IDEM-1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(listed.json()["total"], 1);
+    // Same key + different body is a 409 conflict and creates nothing.
+    let conflict = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "IDEM-1B", "amount": "11.00", "phone": "0910000001"})),
+        &[("idempotency-key", "verify-key-1")],
+    )
+    .await;
+    assert_eq!(conflict.status, 409);
+    assert_eq!(conflict.json()["code"], "IDEMPOTENCY_KEY_CONFLICT");
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/transactions?reference=IDEM-1B",
+            None,
+            &[]
+        )
+        .await
+        .json()["total"],
+        0
+    );
+
+    // Confirm replay returns the original response and does not add events/deliveries.
+    let otp = first.json()["otp"].as_str().expect("otp").to_owned();
+    let tx_ref = first.json()["transaction_id"]
+        .as_str()
+        .expect("transaction id")
+        .to_owned();
+    let confirm_body = json!({"reference": "IDEM-1", "otp": otp});
+    let auth_header = bearer(&token);
+    let confirm_first = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(confirm_body.clone()),
+        &[
+            ("authorization", &auth_header),
+            ("idempotency-key", "confirm-key-1"),
+        ],
+    )
+    .await;
+    assert_eq!(confirm_first.status, 200, "{}", confirm_first.text());
+    assert_eq!(confirm_first.json()["status"], "PAID");
+    let detail_before = authed(
+        &app,
+        Method::GET,
+        &format!("/portal-api/transactions/{tx_ref}"),
+        None,
+        &token,
+    )
+    .await;
+    let events_before = detail_before.json()["events"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or(0);
+    let confirm_second = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(confirm_body.clone()),
+        &[
+            ("authorization", &auth_header),
+            ("idempotency-key", "confirm-key-1"),
+        ],
+    )
+    .await;
+    assert_eq!(confirm_second.status, 200);
+    assert_eq!(confirm_second.json(), confirm_first.json());
+    let detail_after = authed(
+        &app,
+        Method::GET,
+        &format!("/portal-api/transactions/{tx_ref}"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(
+        detail_after.json()["events"].as_array().map(Vec::len),
+        Some(events_before)
+    );
+
+    // An in-flight key returns 409 IDEMPOTENCY_IN_PROGRESS.
+    let inflight_body =
+        json!({"reference": "IDEM-INFLIGHT", "amount": "5.00", "phone": "0910000001"});
+    let fingerprint = fake_rails_rs::idempotency::request_fingerprint(
+        "POST",
+        "/rails/edfali/verify",
+        &BTreeMap::new(),
+        inflight_body.to_string().as_bytes(),
+    );
+    db.execute(
+        "INSERT INTO fake_idempotency_keys
+           (id, scope, endpoint, gateway_code, execution_plane, idempotency_key, request_hash,
+            state, created_at, updated_at, expires_at)
+         VALUES ('inflight-1', 'provider:edfali', 'POST /rails/edfali/verify', NULL, 'SANDBOX',
+                 'inflight-key', ?, 'IN_PROGRESS', '2026-01-01T00:00:00.000Z',
+                 '2026-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')",
+        vec![fake_rails_rs::db::text(fingerprint)],
+    )
+    .expect("insert in-flight claim");
+    let inflight = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(inflight_body.clone()),
+        &[("idempotency-key", "inflight-key")],
+    )
+    .await;
+    assert_eq!(inflight.status, 409);
+    assert_eq!(inflight.json()["code"], "IDEMPOTENCY_IN_PROGRESS");
+
+    // Expired record is ignored/replaced and the new body is accepted even with the same key.
+    db.execute(
+        "UPDATE fake_idempotency_keys SET expires_at = '2000-01-01T00:00:00.000Z'
+         WHERE idempotency_key = 'verify-key-1'",
+        vec![],
+    )
+    .expect("expire");
+    let expired_retry = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "IDEM-EXPIRED-1", "amount": "12.00", "phone": "0910000001"})),
+        &[("idempotency-key", "verify-key-1")],
+    )
+    .await;
+    assert_eq!(expired_retry.status, 200);
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/transactions?reference=IDEM-EXPIRED-1",
+            None,
+            &[]
+        )
+        .await
+        .json()["total"],
+        1
+    );
+
+    // Control-plane mutation idempotency replays the stored 201 response.
+    let account_body = json!({
+        "railCode": "sadad",
+        "gatewayCode": "sadad",
+        "identifier": "0917000001",
+        "holderName": "Idempotent Account",
+        "availableBalanceLyd": "123.0000"
+    });
+    let create_first = request(
+        &app,
+        Method::POST,
+        "/control/accounts",
+        Some(account_body.clone()),
+        &[("idempotency-key", "account-key-1")],
+    )
+    .await;
+    assert_eq!(create_first.status, 201);
+    let create_second = request(
+        &app,
+        Method::POST,
+        "/control/accounts",
+        Some(account_body.clone()),
+        &[("idempotency-key", "account-key-1")],
+    )
+    .await;
+    assert_eq!(create_second.status, 201);
+    assert_eq!(create_second.json(), create_first.json());
+    let search = request(
+        &app,
+        Method::GET,
+        "/control/accounts?search=0917000001",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(search.json()["accounts"].as_array().map(Vec::len), Some(1));
+}
+
+#[ntex::test]
+async fn lifecycle_guards_unknown_refs_otp_capture_void_and_partial_refunds() {
+    let app = service(state()).await;
+    // Unknown references never create rows.
+    for (method, uri, body) in [
+        (
+            Method::POST,
+            "/rails/edfali/confirm",
+            json!({"reference": "UNKNOWN-CONFIRM", "otp": "1234"}),
+        ),
+        (
+            Method::POST,
+            "/rails/edfali/refund",
+            json!({"reference": "UNKNOWN-REFUND"}),
+        ),
+        (
+            Method::POST,
+            "/rails/hawelli/cancel",
+            json!({"reference": "UNKNOWN-CANCEL"}),
+        ),
+    ] {
+        let reply = request(&app, method, uri, Some(body), &[]).await;
+        assert_eq!(reply.status, 404, "{uri}");
+        assert_eq!(reply.json()["code"], "NOT_FOUND");
+    }
+    let unknown_status = request(
+        &app,
+        Method::GET,
+        "/rails/edfali/status/UNKNOWN-STATUS",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(unknown_status.status, 404);
+    let total = request(&app, Method::GET, "/control/transactions", None, &[]).await;
+    assert_eq!(total.json()["total"], 0);
+
+    // Missing OTP is rejected without changing state; valid OTP settles once.
+    let verify = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "LIFE-1", "amount": "100.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    assert_eq!(verify.status, 200);
+    let otp = verify.json()["otp"].as_str().expect("otp").to_owned();
+    let missing_otp = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(json!({"reference": "LIFE-1"})),
+        &[],
+    )
+    .await;
+    assert_eq!(missing_otp.status, 400);
+    assert_eq!(missing_otp.json()["code"], "OTP_REQUIRED");
+    assert_eq!(
+        request(&app, Method::GET, "/rails/edfali/status/LIFE-1", None, &[])
+            .await
+            .json()["status"],
+        "PENDING"
+    );
+    let confirmed = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(json!({"reference": "LIFE-1", "otp": otp})),
+        &[],
+    )
+    .await;
+    assert_eq!(confirmed.json()["status"], "PAID");
+    let double_confirm = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(json!({"reference": "LIFE-1", "otp": otp})),
+        &[],
+    )
+    .await;
+    assert_eq!(double_confirm.status, 409);
+    assert_eq!(double_confirm.json()["code"], "INVALID_STATE");
+    let cancel_paid = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/cancel",
+        Some(json!({"reference": "LIFE-1"})),
+        &[],
+    )
+    .await;
+    assert_eq!(cancel_paid.status, 409);
+    assert_eq!(cancel_paid.json()["code"], "INVALID_STATE");
+
+    // Partial refunds respect cumulative captured amount and terminal transitions.
+    let partial_one = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({"reference": "LIFE-1", "amount": "40.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(partial_one.status, 200, "{}", partial_one.text());
+    assert_eq!(partial_one.json()["status"], "PARTIALLY_REFUNDED");
+    assert_eq!(partial_one.json()["remaining_amount"], "60.0000");
+    assert_eq!(partial_one.json()["partial"], true);
+    let partial_two = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({"reference": "LIFE-1", "amount": "30.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(partial_two.json()["remaining_amount"], "30.0000");
+    let over_refund = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({"reference": "LIFE-1", "amount": "31.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(over_refund.status, 409);
+    assert_eq!(over_refund.json()["code"], "REFUND_EXCEEDS_CAPTURED_AMOUNT");
+    let final_refund = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({"reference": "LIFE-1", "amount": "30.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(final_refund.status, 200);
+    assert_eq!(final_refund.json()["status"], "REFUNDED");
+    assert_eq!(final_refund.json()["remaining_amount"], "0.0000");
+    let refund_after_full = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({"reference": "LIFE-1"})),
+        &[],
+    )
+    .await;
+    assert_eq!(refund_after_full.status, 409);
+    assert_eq!(refund_after_full.json()["code"], "INVALID_STATE");
+
+    // Cancel and refund-after-release guards.
+    request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "LIFE-CANCEL", "amount": "5.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    let cancelled = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/cancel",
+        Some(json!({"reference": "LIFE-CANCEL"})),
+        &[],
+    )
+    .await;
+    assert_eq!(cancelled.json()["status"], "CANCELLED");
+    let refund_after_cancel = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/refund",
+        Some(json!({"reference": "LIFE-CANCEL"})),
+        &[],
+    )
+    .await;
+    assert_eq!(refund_after_cancel.status, 409);
+    assert_eq!(refund_after_cancel.json()["code"], "INVALID_STATE");
+
+    // Generic void and capture endpoints.
+    request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/request",
+        Some(json!({"reference": "LIFE-VOID", "amount": "20.00"})),
+        &[],
+    )
+    .await;
+    let voided = request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/void",
+        Some(json!({"reference": "LIFE-VOID"})),
+        &[],
+    )
+    .await;
+    assert_eq!(voided.json()["status"], "VOIDED");
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/rails/hawelli/cancel",
+            Some(json!({"reference": "LIFE-VOID"})),
+            &[]
+        )
+        .await
+        .status,
+        409
+    );
+    request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/request",
+        Some(json!({"reference": "LIFE-CAPTURE", "amount": "20.00"})),
+        &[],
+    )
+    .await;
+    let captured = request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/capture",
+        Some(json!({"reference": "LIFE-CAPTURE"})),
+        &[],
+    )
+    .await;
+    assert_eq!(captured.json()["status"], "PAID");
+    let captured_again = request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/capture",
+        Some(json!({"reference": "LIFE-CAPTURE"})),
+        &[],
+    )
+    .await;
+    assert_eq!(captured_again.status, 409);
+}
+
+#[ntex::test]
+async fn capture_of_a_released_hold_fails_atomically_and_keeps_the_transaction_pending() {
+    let state = state();
+    let db = state.db.clone();
+    let app = service(state).await;
+    let request_push = request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/request",
+        Some(json!({"reference": "REL-HOLD-1", "amount": "20.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(request_push.status, 200);
+    let released = db
+        .execute(
+            "UPDATE fake_account_holds SET state = 'RELEASED'
+             WHERE transaction_id = (SELECT id FROM fake_transactions WHERE our_reference = 'REL-HOLD-1')",
+            vec![],
+        )
+        .expect("release hold row");
+    assert_eq!(released, 1);
+    let confirm = request(
+        &app,
+        Method::POST,
+        "/rails/hawelli/confirm",
+        Some(json!({"reference": "REL-HOLD-1"})),
+        &[],
+    )
+    .await;
+    assert_eq!(confirm.status, 409);
+    assert_eq!(confirm.json()["code"], "HOLD_NOT_CAPTURABLE");
+    let listed = request(
+        &app,
+        Method::GET,
+        "/control/transactions?reference=REL-HOLD-1",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(listed.json()["rows"][0]["status"], "AWAITING_ACTION");
+}
+
+#[ntex::test]
+async fn hosted_action_tokens_are_single_use_and_respect_the_state_machine() {
+    let app = service(state()).await;
+    let create = request(
+        &app,
+        Method::POST,
+        "/rails/tlync/payment/create",
+        Some(json!({"reference": "HOSTED-REUSE-1", "amount": "10.00", "return_url": "https://m.test/return"})),
+        &[],
+    )
+    .await;
+    let id = create.json()["transaction_id"]
+        .as_str()
+        .expect("transaction id")
+        .to_owned();
+    let session = request(
+        &app,
+        Method::GET,
+        &format!("/portal-api/hosted/session/{id}"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(session.status, 200);
+    let action_token = session.json()["action_token"]
+        .as_str()
+        .expect("action token")
+        .to_owned();
+    let path = format!("/portal-api/hosted/session/{id}/action");
+    let approved = request(
+        &app,
+        Method::POST,
+        &path,
+        Some(json!({"action": "APPROVE"})),
+        &[("x-hosted-action-token", &action_token)],
+    )
+    .await;
+    assert_eq!(approved.status, 200);
+    assert_eq!(approved.json()["transaction"]["status"], "PAID");
+    let reused = request(
+        &app,
+        Method::POST,
+        &path,
+        Some(json!({"action": "CANCEL"})),
+        &[("x-hosted-action-token", &action_token)],
+    )
+    .await;
+    assert_eq!(reused.status, 401);
+    assert_eq!(reused.json()["code"], "HOSTED_ACTION_TOKEN_REQUIRED");
+    // A fresh session token still cannot cancel an already paid transaction.
+    let session2 = request(
+        &app,
+        Method::GET,
+        &format!("/portal-api/hosted/session/{id}"),
+        None,
+        &[],
+    )
+    .await;
+    let token2 = session2.json()["action_token"]
+        .as_str()
+        .expect("token2")
+        .to_owned();
+    let cancel_paid = request(
+        &app,
+        Method::POST,
+        &path,
+        Some(json!({"action": "CANCEL"})),
+        &[("x-hosted-action-token", &token2)],
+    )
+    .await;
+    assert_eq!(cancel_paid.status, 409);
+    assert_eq!(cancel_paid.json()["code"], "INVALID_STATE");
+}
+
+#[ntex::test]
+async fn execution_plane_namespace_isolates_accounts_scenarios_transactions_and_resets() {
+    let app = service(state()).await;
+    // Custom accounts in both planes.
+    let sandbox_account = request(
+        &app,
+        Method::POST,
+        "/control/accounts",
+        Some(json!({
+            "railCode": "sadad",
+            "gatewayCode": "sadad",
+            "identifier": "0919000001",
+            "holderName": "Sandbox Custom",
+            "availableBalanceLyd": "111.0000"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(sandbox_account.status, 201);
+    assert_eq!(
+        sandbox_account.json()["account"]["execution_plane"],
+        "SANDBOX"
+    );
+    let live_account = request(
+        &app,
+        Method::POST,
+        "/control/accounts?plane=LIVE",
+        Some(json!({
+            "railCode": "sadad",
+            "gatewayCode": "sadad",
+            "identifier": "0919000002",
+            "holderName": "Live Custom",
+            "availableBalanceLyd": "222.0000"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(live_account.status, 201, "{}", live_account.text());
+    assert_eq!(live_account.json()["account"]["execution_plane"], "LIVE");
+    let live_id = live_account.json()["account"]["id"]
+        .as_str()
+        .expect("live id")
+        .to_owned();
+    // Plane-scoped reads and an explicit invalid plane.
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/accounts?search=0919000002",
+            None,
+            &[]
+        )
+        .await
+        .json()["accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/accounts?plane=LIVE&search=0919000002",
+            None,
+            &[]
+        )
+        .await
+        .json()["accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let bad_plane = request(&app, Method::GET, "/control/accounts?plane=MARS", None, &[]).await;
+    assert_eq!(bad_plane.status, 400);
+    assert_eq!(bad_plane.json()["code"], "INVALID_EXECUTION_PLANE");
+
+    // Scenario updates are per-plane and SANDBOX reset never touches LIVE.
+    let scenario_body = json!({"overallFailureChancePercent": 77});
+    let put_live = request(
+        &app,
+        Method::PUT,
+        "/control/scenarios/edfali?plane=LIVE",
+        Some(scenario_body.clone()),
+        &[],
+    )
+    .await;
+    assert_eq!(put_live.status, 200);
+    assert_eq!(
+        put_live.json()["scenario"]["overallFailureChancePercent"],
+        77.0
+    );
+    assert_eq!(
+        request(&app, Method::GET, "/control/scenarios/edfali", None, &[])
+            .await
+            .json()["scenario"]["overallFailureChancePercent"],
+        0.0
+    );
+    let sandbox_reset_scenarios =
+        request(&app, Method::POST, "/control/scenarios/reset", None, &[]).await;
+    assert_eq!(sandbox_reset_scenarios.status, 200);
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/scenarios/edfali?plane=LIVE",
+            None,
+            &[]
+        )
+        .await
+        .json()["scenario"]["overallFailureChancePercent"],
+        77.0
+    );
+
+    // Provider transaction namespaces.
+    request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "PLANE-TX-SBX", "amount": "3.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "PLANE-TX-LIVE", "amount": "3.00", "phone": "0910000001"})),
+        &[("x-pg-environment", "LIVE")],
+    )
+    .await;
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/transactions?reference=PLANE-TX-LIVE",
+            None,
+            &[]
+        )
+        .await
+        .json()["total"],
+        0
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/transactions?reference=PLANE-TX-LIVE&plane=LIVE",
+            None,
+            &[]
+        )
+        .await
+        .json()["total"],
+        1
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/transactions?reference=PLANE-TX-SBX",
+            None,
+            &[]
+        )
+        .await
+        .json()["total"],
+        1
+    );
+
+    // SANDBOX account reset removes SANDBOX accounts only; LIVE rows survive.
+    let reset = request(
+        &app,
+        Method::POST,
+        "/control/accounts/reset",
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(reset.status, 200, "{}", reset.text());
+    assert_eq!(reset.json()["plane"], "SANDBOX");
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/accounts?search=0919000001",
+            None,
+            &[]
+        )
+        .await
+        .json()["accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/accounts?plane=LIVE&search=0919000002",
+            None,
+            &[]
+        )
+        .await
+        .json()["accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let live_get = request(
+        &app,
+        Method::GET,
+        &format!("/control/accounts/{live_id}?plane=LIVE"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(live_get.status, 200);
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            &format!("/control/accounts/{live_id}"),
+            None,
+            &[]
+        )
+        .await
+        .status,
+        404
+    );
+    // Explicit body plane resets the LIVE namespace without touching SANDBOX presets.
+    let live_reset = request(
+        &app,
+        Method::POST,
+        "/control/accounts/reset?plane=LIVE",
+        Some(json!({"plane": "LIVE"})),
+        &[],
+    )
+    .await;
+    assert_eq!(live_reset.status, 200);
+    assert_eq!(live_reset.json()["plane"], "LIVE");
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/control/accounts?plane=LIVE&search=0919000002",
+            None,
+            &[]
+        )
+        .await
+        .json()["accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(
+        request(&app, Method::GET, "/control/accounts", None, &[])
+            .await
+            .json()["accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(100)
+    );
+}
+
+#[ntex::test]
+async fn step_event_bodies_are_redacted_and_statements_escape_formula_references() {
+    let app = service(state()).await;
+    let token = login(&app).await;
+    let verify = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({
+            "reference": "=CMD|ref",
+            "amount": "10.00",
+            "mobile_number": "0910000001",
+            "otp": "999999",
+            "pan": "6280000100000017",
+            "pin": "1234",
+            "card_number": "5123450000000008",
+            "access_token": "tok-very-secret"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(verify.status, 200);
+    let otp = verify.json()["otp"].as_str().expect("otp").to_owned();
+    let tx_ref = verify.json()["our_reference"]
+        .as_str()
+        .expect("our_reference")
+        .to_owned();
+    let detail = authed(
+        &app,
+        Method::GET,
+        &format!("/portal-api/transactions/{}", tx_ref.replace('|', "%7C")),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(detail.status, 200, "{}", detail.text());
+    let events = detail.json()["events"].clone();
+    let raw_events = events.to_string();
+    assert!(raw_events.contains("[REDACTED]"), "{raw_events}");
+    for secret in [
+        "6280000100000017",
+        "5123450000000008",
+        "tok-very-secret",
+        "\\\"pin\\\":\\\"1234\\\"",
+        &format!("\\\"otp\\\":\\\"{otp}\\\""),
+        &format!("\\\"expected_otp\\\":\\\"{otp}\\\""),
+    ] {
+        assert!(
+            !raw_events.contains(secret),
+            "event leaked {secret}: {raw_events}"
+        );
+    }
+    // Settle the attempt so it appears in the formatted statement.
+    let confirm = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/confirm",
+        Some(json!({"reference": "=CMD|ref", "otp": otp})),
+        &[],
+    )
+    .await;
+    assert_eq!(confirm.status, 200);
+    assert_eq!(confirm.json()["status"], "PAID");
+    // Formatted statement escapes the formula-like reference with a leading apostrophe quote.
+    let statement = authed(
+        &app,
+        Method::POST,
+        "/portal-api/statements/generate",
+        Some(json!({
+            "gatewayCode": "edfali",
+            "format": "json",
+            "from": "2020-01-01T00:00:00.000Z",
+            "to": "2030-01-01T00:00:00.000Z"
+        })),
+        &token,
+    )
+    .await;
+    assert_eq!(statement.status, 200);
+    let _ = statement;
+    let csv = authed(
+        &app,
+        Method::POST,
+        "/portal-api/statements/generate",
+        Some(json!({
+            "gatewayCode": "edfali",
+            "format": "csv",
+            "from": "2020-01-01T00:00:00.000Z",
+            "to": "2030-01-01T00:00:00.000Z"
+        })),
+        &token,
+    )
+    .await;
+    assert_eq!(csv.status, 200);
+    assert!(
+        csv.text().contains("'=CMD|ref") || csv.text().contains("\\\"'=CMD|ref\\\""),
+        "{}",
+        csv.text()
+    );
+}
+
+#[ntex::test]
+async fn provider_docs_openapi_asyncapi_and_nested_credentials_endpoints() {
+    let app = service(state()).await;
+    let openapi = request(
+        &app,
+        Method::GET,
+        "/portal-api/providers/edfali/openapi.json",
+        None,
+        &[],
+    )
+    .await;
+    // Portal provider docs require a tester session, like the rest of the portal API.
+    assert_eq!(openapi.status, 401);
+    let token = login(&app).await;
+    let openapi = authed(
+        &app,
+        Method::GET,
+        "/portal-api/providers/edfali/openapi.json",
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(openapi.status, 200, "{}", openapi.text());
+    assert_eq!(openapi.json()["openapi"], "3.1.0");
+    assert!(openapi.json()["paths"]
+        .get("/providers/edfali/v1/verify")
+        .is_some());
+    assert!(openapi.json()["paths"]
+        .get("/providers/edfali/v1/confirm")
+        .and_then(|path| path.get("post"))
+        .is_some());
+    let asyncapi = authed(
+        &app,
+        Method::GET,
+        "/portal-api/providers/edfali/asyncapi.json",
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(asyncapi.status, 200);
+    assert_eq!(asyncapi.json()["asyncapi"], "2.6.0");
+    assert!(asyncapi.json()["channels"].get("payment.paid").is_some());
+    let docs = authed(
+        &app,
+        Method::GET,
+        "/portal-api/providers/edfali/docs",
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(docs.status, 200);
+    assert!(docs.text().contains("/providers/edfali/v1/verify"));
+    // Control-plane nested credential route and DELETE alias.
+    let issued = request(
+        &app,
+        Method::POST,
+        "/control/v1/providers/edfali/credentials",
+        Some(json!({"label": "nested"})),
+        &[],
+    )
+    .await;
+    assert_eq!(issued.status, 201, "{}", issued.text());
+    let credential_id = issued.json()["credential"]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let listed = request(
+        &app,
+        Method::GET,
+        "/control/providers/edfali/credentials",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(listed.status, 200);
+    assert_eq!(
+        listed.json()["credentials"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let deleted = request(
+        &app,
+        Method::DELETE,
+        &format!("/control/credentials/{credential_id}"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(deleted.status, 200);
+    assert_eq!(deleted.json()["credential"]["status"], "REVOKED");
+}
+
+#[ntex::test]
+async fn control_transaction_actions_support_void_capture_and_partial_refund() {
+    let app = service(state()).await;
+    let verify = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "CTL-ACT-1", "amount": "10.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    assert_eq!(verify.status, 200);
+    let listed = request(
+        &app,
+        Method::GET,
+        "/control/transactions?reference=CTL-ACT-1",
+        None,
+        &[],
+    )
+    .await;
+    let id = listed.json()["rows"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let voided = request(
+        &app,
+        Method::POST,
+        &format!("/control/transactions/{id}/action"),
+        Some(json!({"action": "VOID"})),
+        &[],
+    )
+    .await;
+    assert_eq!(voided.status, 200, "{}", voided.text());
+    assert_eq!(voided.json()["transaction"]["status"], "VOIDED");
+    let refund_void = request(
+        &app,
+        Method::POST,
+        &format!("/control/transactions/{id}/action"),
+        Some(json!({"action": "REFUND"})),
+        &[],
+    )
+    .await;
+    assert_eq!(refund_void.status, 409);
+
+    request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "CTL-ACT-2", "amount": "10.00", "phone": "0910000001"})),
+        &[],
+    )
+    .await;
+    let listed = request(
+        &app,
+        Method::GET,
+        "/control/transactions?reference=CTL-ACT-2",
+        None,
+        &[],
+    )
+    .await;
+    let id = listed.json()["rows"][0]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let captured = request(
+        &app,
+        Method::POST,
+        &format!("/control/transactions/{id}/action"),
+        Some(json!({"action": "CAPTURE"})),
+        &[],
+    )
+    .await;
+    assert_eq!(captured.status, 200, "{}", captured.text());
+    assert_eq!(captured.json()["transaction"]["status"], "PAID");
+    let partial = request(
+        &app,
+        Method::POST,
+        &format!("/control/transactions/{id}/action"),
+        Some(json!({"action": "REFUND", "amount": "4.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(partial.status, 200, "{}", partial.text());
+    assert_eq!(
+        partial.json()["transaction"]["status"],
+        "PARTIALLY_REFUNDED"
+    );
+    assert_eq!(
+        partial.json()["transaction"]["settled_amount_lyd"],
+        "6.0000"
+    );
+    let over = request(
+        &app,
+        Method::POST,
+        &format!("/control/transactions/{id}/action"),
+        Some(json!({"action": "REFUND", "amount": "7.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(over.status, 409);
+    let final_refund = request(
+        &app,
+        Method::POST,
+        &format!("/control/transactions/{id}/action"),
+        Some(json!({"action": "REFUND", "amount": "6.00"})),
+        &[],
+    )
+    .await;
+    assert_eq!(final_refund.status, 200, "{}", final_refund.text());
+    assert_eq!(final_refund.json()["transaction"]["status"], "REFUNDED");
+}

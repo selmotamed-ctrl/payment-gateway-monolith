@@ -3,8 +3,8 @@ id: companion.offline
 title: Offline Android Companion
 status: partial
 confidence: high
-last_verified: 2026-12-08
-verified_against: users-console-guide-2026-12-08
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - companion-app
   - design/06-ui/pg_companion_offline_android_app.md
@@ -50,19 +50,19 @@ The app mirrors the canonical content at build time:
 3. The exam bank and server catalog stay in `.cache` and are never copied into the app.
 4. `scripts/check-content.ts` re-runs the extractors and fails if the committed snapshot is stale or if `admin-front` generated content has drifted.
 
-The current snapshot (2026-12-02):
+The current snapshot (2026-12-17):
 
 | Guide | Count | Academy | Count |
 | :--- | ---: | :--- | ---: |
 | Books | 15 | Tracks | 8 |
-| Articles | 147 | Modules | 12 |
-| Arabic article overlays | 147 | Lessons | 58 |
-| Glossary terms | 166 | Lesson checks | 116 |
+| Articles | 148 | Modules | 12 |
+| Arabic article overlays | 148 | Lessons | 58 |
+| Glossary terms | 173 | Lesson checks | 116 |
 | Safeguard cards | 27 | Exam-pool questions | 242 (49 critical) |
 | Safeguard checklist items | 123 | Labs / tasks | 18 / 104 |
 | Situations | 36 | Exams | 8 |
 | Reading paths | 8 | Drills | 13 |
-| Quick answers | 73 | Learner pages | 7 |
+| Quick answers | 75 | Learner pages | 7 |
 | Context screens | 33 | | |
 | Error codes / edge cases | 19 / 140 | | |
 
@@ -112,13 +112,13 @@ APK releases use a separate long-lived release keystore generated on first local
 
 `companion-app/build-apk.sh` (also `bun run apk`) performs content sync, content check, typecheck, tests, web build, Capacitor sync, Gradle APK build, signing, `apksigner` verification, copy to `release/` and SHA-256/build-info generation. It detects a JDK 21 installation (including `$HOME/.jdks/temurin-21`), Android SDK platform 36 and build-tools. `--offline-snapshot`, `--debug`, `--install` and `--skip-tests` are available.
 
-The last recorded signed build (2026-11-06) was a 3.8 MiB APK with SHA-256 `75960424c47ca254a009a4c91156584a8c03a5eaaf15cf7ead245b66d4e1f013`. The content snapshot was regenerated on 2026-12-02 and is covered by `content:check`.
+The last recorded signed build (2026-11-06) was a 3.8 MiB APK with SHA-256 `75960424c47ca254a009a4c91156584a8c03a5eaaf15cf7ead245b66d4e1f013`. The content snapshot was regenerated on 2026-12-17 and is covered by `content:check`.
 
 ## 7. Verification
 
 - `bun run content:check` passes against the canonical extractors.
 - `bun run typecheck` passes.
-- `bun test` passes **72 tests in 8 files**: content integrity (15 books/147 articles/166 terms/27 cards/36 situations/18 labs/116 checks), markdown rendering (callouts, links, tables, reference extraction), offline search, all 18 lab-scoring vectors, signed updates, transform parity (39 operations), crypto parity and Evolution policy evaluation.
+- `bun test` passes **72 tests in 8 files**: content integrity (15 books/148 articles/173 terms/75 quick answers/27 cards/36 situations/18 labs/116 checks), markdown rendering (callouts, links, tables, reference extraction), offline search, all 18 lab-scoring vectors, signed updates, transform parity (39 operations), crypto parity and Evolution policy evaluation.
 - Web Playwright smoke covers 24 routes at 360/390/768 px, light/dark/sepia, English/Arabic chrome, with no horizontal overflow or console errors.
 - The signed APK passes `apksigner verify`; the content manifest signature and bundle SHA-256 were independently verified.
 - Not run: installation on a physical device or emulator, airplane-mode smoke, notification delivery after reboot, and real-device performance measurements.
@@ -135,4 +135,5 @@ The last recorded signed build (2026-11-06) was a 3.8 MiB APK with SHA-256 `7596
 
 - 2026-11-06: initial Companion implementation and signed APK.
 - 2026-11-07: clarity renderer and content pass.
-- 2026-12-02: counts refreshed (15/147/147 Arabic/166/27/36/73/33; 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/13 drills); six simulators; 72 tests; transform/crypto/Evolution parity suites.
+- 2026-12-02: Historical counts (15/147/147 Arabic/166/27/36/73/33; 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/13 drills); six simulators; 72 tests; transform/crypto/Evolution parity suites.
+- 2026-12-17: Content refreshed for the provider redesign (15 books/148 articles with 148 Arabic overlays/173 terms/75 quick answers/33 screens; Academy 12 modules/58 lessons/116 checks/242 questions/18 labs/104 tasks/8 exams/13 drills/7 pages); `content:check` and 72 tests pass.

@@ -3,8 +3,8 @@ id: testing.fixtures
 title: Fixtures, Mock API and Live Stack
 status: partial
 confidence: high
-last_verified: 2026-12-02
-verified_against: f1-f5-finalization
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - tests/e2e/fixtures.ts
   - tests/playwright.config.ts
@@ -30,6 +30,7 @@ tests:
   - backend-rs/tools/live
   - backend-rs/crates/pg-db/tests
 gaps:
+  - The launchers now seed the Sandbox database with `seed sandbox-providers`; live fixtures still lack official-provider sandbox and attested-testing-server Live scenarios.
   - `tests/e2e-live/live.spec.ts` still contains committed default hosts, internal e-mail addresses and a password; treat them as compromised test credentials and always override them.
   - The live stack has no automated provisioning for that external host and creates records (gateway) without cleanup.
   - The cross-service journey suite is health/link probes; it is not a merchant-onboarding-to-cash-out browser journey.
@@ -126,7 +127,7 @@ All configs run headless, one worker, `ignoreHTTPSErrors: true`, `--no-sandbox`,
 1. Reads `.local/secrets.env` (created 0600) or generates random `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, `DEV_PASSWORD`, Fake Rails JWT/seeder/control tokens.
 2. Builds the release binaries (`core-rs`, three edges, `fake-rails-rs`, `object-storage-daemon-rs`, `pgctl`).
 3. Generates dev mTLS certificates with `pgctl pki dev --dir .local/certs`.
-4. Runs `core-rs migrate deploy`, `seed base`, `admin dev-users`, `seed fake-rails`.
+4. Creates/migrates the Live and Sandbox databases, runs `core-rs seed base` on both, `core-rs admin dev-users`, and `seed sandbox-providers` against the Sandbox database.
 5. Builds the four portals (installing `node_modules` if absent) and starts four `vite preview` servers on `5101`-`5104`.
 6. Creates `.local/pgctl.localhost.toml` from `backend-rs/pgctl.dev.toml.example` and starts the Rust backends with `pgctl local up --profile full`.
 
@@ -320,3 +321,5 @@ No test in this part verifies the fixture itself; the fixture is exercised indir
 
 - 2026-11-03: initial canonical part.
 - 2026-12-02: rewritten for the Rust stack; removed the retired backend test variables and deploy-era paths; documented `pgctl local`, the Codespaces launcher, live-shadow and the current Playwright fixtures.
+
+- 2026-12-17 — Provider redesign documentation audit; local fixtures/launcher seed steps remain to be updated and live provider-source scenarios are unrecorded.

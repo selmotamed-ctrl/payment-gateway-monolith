@@ -3,8 +3,8 @@ id: platform.rust-ntex-port
 title: Backend Architecture on Rust and ntex (Implemented)
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-2026-12-02
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/Cargo.toml
   - backend-rs/crates/pg-config/src/**
@@ -37,6 +37,11 @@ code:
   - backend-rs/crates/pg-search/src/**
   - backend-rs/crates/pg-deploy-config/src/**
   - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/db/migrations/20261217090000_provider_identity_and_plane_policy
+  - provider-contracts/**
+  - scripts/provider-contracts/build.ts
+  - backend-rs/bins/pgctl/src/attestation.rs
   - backend-rs/bins/core-rs/src/**
   - backend-rs/bins/core-rs/routes-policy.json
   - backend-rs/bins/admin-edge/src/**
@@ -81,12 +86,18 @@ tests:
   - backend-rs/bins/object-storage-daemon-rs/src/**
   - backend-rs/bins/pgctl/src/**
   - backend-rs/tests/golden-vectors/MANIFEST.sha256
+  - backend-rs/crates/pg-provider-policy/src/lib.rs
+  - backend-rs/crates/pg-deploy-config/src/policy.rs
+  - backend-rs/bins/pgctl/src/attestation.rs
+  - tests/unit/provider-contracts.test.ts
 gaps:
   - A production-shaped multi-host deploy, rolling handoff across hosts and a two-host backup/object-storage drill are not recorded; single-host live deployments are.
   - `SERVER_PDF` remains the retained TypeScript-parity `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js.
   - WAL-G and Barman are compiled backup engines but have never run in a live lab; `pg-native` is the default.
   - Hardware HSM/cloud KMS adapters are a trait seam (`pg_crypto::key_provider`); only the local credential provider ships.
   - `pgctl ops vault-rewrap` is an explicit dry-run stub; v1 ciphertext remains readable until a database rewrap loop is compiled.
+  - Fake Rails still uses its embedded plane-namespaced SQLite store; the PostgreSQL schema artifact exists but `FAKE_RAILS_STORE=postgres` is refused at startup. Provider-contract manifests are not yet consumed by the emulator runtime.
+  - Deploy seeding of emulated Sandbox providers (`seed sandbox-providers`) is wired into the Sandbox database stage and both local launchers (no live fresh-deploy run recorded yet). The Fake Rails runtime has HTTP idempotency, provider credentials, `/providers` aliases and docs endpoints, and the tester portal was rebuilt with 11 unit tests and mocked-API Playwright specs; manifest-driven runtime generation and a live-stack portal journey remain open.
 ---
 
 # Backend Architecture on Rust and ntex (Implemented)
@@ -97,10 +108,10 @@ The backend is implemented in Rust on `ntex` 4 + Tokio with `sqlx` against Postg
 
 Current facts:
 
-- **30 library crates and 9 binaries.**
+- **31 library crates and 9 binaries.**
 - **653 mounted core routes** from one policy table: admin 437, merchant 126, sandbox 67, checkout 21, internal 2.
-- **Schema version 48 with 73 core migrations** under `backend-rs/db/migrations`, applied by `core-rs migrate`.
-- The finalization gate ran `cargo nextest run --workspace --no-fail-fast` against a fresh PostgreSQL 18 + Redis: **5,301 passed / 3 skipped / 0 failed**, plus doc tests, `cargo fmt`, `cargo clippy -D warnings`, `core-rs migrate lint` (59), `core-rs routes check` (653), the schema/sql-only gates, the golden-vector manifest and `git diff --check`.
+- **Schema version 51 with 80 core migrations**, 158 models and 133 enums under `backend-rs/db/migrations`, applied by `core-rs migrate`.
+- The 2026-12-02 finalization gate recorded **5,301 passed / 3 skipped / 0 failed**; the 2026-12-17 provider redesign did not run a full workspace/DB suite in this documentation pass (see `TRACKER.md` for implemented code verification claims).
 
 This part describes the Rust architecture: the crate map, the HTTP dispatcher and policy registry, the data/money model, the domain engines, the workers, the deploy tooling and the verification strategy. Detailed API contracts live in the Core Back parts; the topology, security, runtime and observability are in the sibling `00-platform` parts.
 
@@ -116,7 +127,8 @@ This part describes the Rust architecture: the crate map, the HTTP dispatcher an
 | Egress | `pg-egress` | API consumer, pinged-DNS SSRF guard, token cache, multipart and merchant webhook transport |
 | Workers | `pg-workers` | Worker runtime/leadership/health, outbox/inbox, ledger checkpoints/scaler, monitor checks, compliance, lifecycle, retention and webhooks |
 | Product | `pg-report-engine`, `pg-spec-importer`, `pg-compliance`, `pg-office`, `pg-search` | Read-only report executor/compiler/transforms/verifier/transcripts/assets, Gateway AI spec import, XSD/XML and XLSX/DOCX authoring, 21 search providers |
-| Deploy | `pg-deploy-config`, `pg-deploy-plan` | Typed `pgctl.toml`, env import, validation, host plans, storage/backup/object-storage/systemd/Nginx/nftables plans |
+| Provider policy | `pg-provider-policy` | Deployment × plane × provider-source/environment policy matrix, outbound destination classes and Ed25519 testing-server attestation helpers |
+| Deploy | `pg-deploy-config`, `pg-deploy-plan` | Typed `pgctl.toml` including `testing_server`/`allow_official_sandbox_on_live`, env import, validation, mandatory Fake Rails/Sandbox plans, storage/backup/object-storage/systemd/Nginx/nftables plans |
 
 | Binary | Role |
 | :--- | :--- |
@@ -124,10 +136,10 @@ This part describes the Rust architecture: the crate map, the HTTP dispatcher an
 | `admin-edge` | LAN-only admin BFF (`:4101`), contract validation, mTLS pool, sandbox proxy |
 | `merchant-edge` | Merchant portal and external API (`:4102`), mTLS pools, uploads, sandbox mirror, POS SSE |
 | `checkout-edge` | Public checkout (`:4103`), raw inbound, SSE, sandbox inspector |
-| `fake-rails-rs` | Stateful Fake Rails emulator (`:4104`) with SQLite |
+| `fake-rails-rs` | Mandatory stateful Fake Rails emulator (`:4104`) with plane-namespaced SQLite, provider auth/credentials, persisted HTTP idempotency, `/providers` aliases/docs endpoints, lifecycle FSM and migrations |
 | `backup-daemon-rs` | Backup control/WAL plane (`:4090`), `pg-native` engine, drills |
 | `object-storage-daemon-rs` | `pgos1` shared object vault (`:4095`) |
-| `pgctl` | Declarative deploy engine: config, plan, provision, release, PKI, firewall, secrets, local/lab/stress, `sandbox sync` |
+| `pgctl` | Declarative deploy engine: config, plan, provision, release, PKI, firewall, secrets, testing-server attestation, local/lab/stress, `sandbox sync` |
 | `wal-fetch` | PostgreSQL `restore_command` helper for plaintext/`s3://` WAL |
 
 The workspace pins the Rust 1.100.1 toolchain (`rust-toolchain.toml`) with a 1.97 MSRV, `ntex` 4.11, Tokio 1.54, `sqlx` 0.9, `rust_decimal`, `rustls`/`aws-lc-rs`, `chrono`, `serde`, `clap` and `mimalloc`. `deny.toml` is a CI gate.
@@ -175,7 +187,7 @@ Core `/health` reports queue, leader, worker health, release and commit. The opt
 
 - `pg-db` parses the URL, opens bounded `sqlx` pools, opens read replicas with lag-aware routing, validates the schema gate `[N-1, N]`, checks the execution plane and provides the leader-election connection.
 - Migrations are `backend-rs/db/migrations/*/migration.sql`, checksummed in `migrations.sha256` and applied by the checksummed migration runner in `bins/core-rs/src/migrate` (compatible with the historical migration layout). `migrate status|rehearse|lint|deploy|resolve|reset` are the operator commands. The audit and log histories are separate.
-- Schema 48 has 74 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current.
+- Schema 51 has 80 migrations. `core-rs schema check-sql-objects --strict` fingerprints the SQL-only objects (triggers, filtered indexes, constraints) against the reviewed allow-list; `schema snapshot` and `schema codegen` keep the snapshot and Rust types current.
 - `README.md`/`schema-snapshot.sql` are the introspection source for the generated schema catalogue used by the report engine.
 
 ### 4.2 Money
@@ -205,8 +217,8 @@ Money is `rust_decimal::Decimal` and PostgreSQL `NUMERIC(18,4)`. The `pg-types` 
 - **Reporting:** the dynamic report engine (spec validation, query safety/EXPLAIN layers, read-only executor, transforms, PII masking, chrome, transcripts, assets, admin/merchant Studio, signed asset URLs) and merchant report policies.
 - **Communication:** the email-primary/SMS-critical channel policy, SMTP and signed SMS webhook transport, notification templates, outbox notification worker, operator template overrides and tipping-off validation.
 - **Search and cases:** 21 global-search providers, type-aware operator cases with append-only events/links and source-clear resolution, route health/circuit breaker and the platform monitor.
-- **Sandbox:** a second core process/database with the database fence, `sbx_`/`pg_test_` plane binding, 67 sandbox routes, Studio UI and Evolution reference sync. See `05-sandbox-execution-plane.md`.
-- **Fake Rails and backups:** the stateful Fake Rails emulator (SQLite/WAL, 20 rails, chaos, accounts/clearing/statements, SDK/hosted pages, control plane) and the backup daemon (`pg-native` full/delta/WAL, S3/SSH/rclone repositories, `pg_receivewal`, object-storage/KEK escrow, restore drills and a live PostgreSQL 18 PITR lab).
+- **Sandbox and providers:** a mandatory second core process/database with the database fence, `sbx_`/`pg_test_` plane binding, 67 sandbox routes, Studio UI, Evolution reference sync, explicit provider classification (`provider_source`/`provider_environment`) and policy triggers/snapshots, provider-aware flow/egress and provider-contract manifests for 20 emulator families. See `05-sandbox-execution-plane.md`.
+- **Fake Rails and backups:** the mandatory stateful Fake Rails emulator (plane-namespaced SQLite/WAL, 20 rails, provider credential auth, lifecycle FSM, chaos, accounts/clearing/statements, SDK/hosted pages, control plane, field-aware body redaction) and the backup daemon (`pg-native` full/delta/WAL, S3/SSH/rclone repositories, `pg_receivewal`, object-storage/KEK escrow, restore drills and a live PostgreSQL 18 PITR lab).
 
 ## 6. Workers and automation
 
@@ -234,7 +246,8 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --release --workspace`.
 - `cargo nextest run --workspace --no-fail-fast` with `DATABASE_URL`/`AUDIT_DATABASE_URL`/`LOG_DATABASE_URL`/`STORAGE_TEST_REDIS_URL`; `REQUIRE_DB_TESTS=1` fails instead of skipping when the services are missing. Finalization: 5,301 passed / 3 skipped / 0 failed across 133 binaries, plus 18 doc tests.
-- `core-rs migrate lint` (59), `core-rs routes check` (653), `core-rs schema check-sql-objects --strict`, `schema snapshot --check`, `schema codegen --check`.
+- `core-rs migrate lint` (80 migrations), `core-rs routes check` (653), `core-rs schema check-sql-objects --strict`, `schema snapshot --check`, `schema codegen --check`.
+- `bun scripts/provider-contracts/build.ts --check` validates the 20 provider manifests, runtime descriptor/blueprint coverage and generated `docs/providers/**` (manuals, OpenAPI 3.1, AsyncAPI 3.0).
 - `sha256sum -c backend-rs/tests/golden-vectors/MANIFEST.sha256` (55 files) pins FNV, Vault, Vault v2, webhooks, canonicalisation, Money4, JS key order/dates, `pgos1`, PGBKv2, sessions, API tokens, MFA, audit hashes, cursors, transforms, screening, templates, Redis messages, flow transitions, outbox payloads and the report/chrome transcript snapshots with their migration prompts.
 - The live-shadow parity run in `backend-rs/tools/live` exercises release binaries against a scratch PostgreSQL 18 + Redis; the historical page-level parity report is in `backend-rs/PARITY.md`.
 - `bun scripts/project-design/build.ts --check`, `git diff --check`.
@@ -242,7 +255,8 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 ## 9. Documented deviations and operational follow-ups
 
 - **Server-side PDF.** `SERVER_PDF` remains an explicit `501 SERVER_PDF_NOT_CONFIGURED` request mode; reports render client-side with Paged.js. The report executor/Studio routes are implemented.
-- **Sandbox session continuity.** The Live user mirror into the Sandbox database is not ported; Sandbox Studio needs a Sandbox-native user row until it lands.
+- **Sandbox session continuity.** The Live→Sandbox session mirror is implemented (fail-closed MFA requirement from the token, preserves the maker flag); a mirrored user is still not re-checked against the Live row after creation/refresh.
+- **Provider redesign residuals.** Fake Rails PostgreSQL persistence and separate per-plane object-vault keys remain incomplete (Sandbox provider seeding is wired; live fresh-deploy evidence pending); the rebuilt Fake Rails tester portal (unit and mocked-API Playwright tests) and the updated Guide/Academy/Companion/UAT/merchant guide content are in the tree, while a live-stack portal journey is outstanding and provider contracts are generated/checked but not yet enforced by runtime generation.
 - **Multi-host evidence.** Host plans, PKI, firewalls, provisioners, releases, readiness handoff, `pgctl lab` and `pgctl stress` are implemented and unit-tested; a production-shaped multi-host run, rolling failover and the two-host object-storage/restore drill are not recorded.
 - **Backup engines.** `pg-native` has run full/delta/drill cycles in a live lab; WAL-G and Barman are compiled, typed options that have never run live.
 - **Hardware keys.** The `KeyProvider` trait is ready for PKCS#11/cloud KMS, but only the local credential provider ships. `pgctl ops vault-rewrap` is a dry-run stub; v1 ciphertext remains readable, and Vault v2 writes are opt-in.
@@ -261,4 +275,5 @@ Non-singletons claim rows with `SKIP LOCKED` and leases. Singletons hold a Postg
 - 2026-11-29: edges, complete route surface, money path, workers, report executor, seeds and migrator.
 - 2026-11-30: monitor/credential/refund ports, CRL/reload, age secrets and the live-shadow harness.
 - 2026-12-01: TypeScript backend retirement (R0-R8), schema 46→48 Evolution, 5,107-test re-baseline.
+- 2026-12-17: Provider identity and plane policy (schema 51, `pg-provider-policy`, testing-server Ed25519 attestation, mandatory Fake Rails/Sandbox deploy validation/planning, provider-aware flow/API/edge/UI, 20 provider contract manifests and generated docs), Fake Rails provider auth/credentials/lifecycle/plane namespace.
 - 2026-12-02: F1-F5 system finalization, 653 routes, 59 migrations, Evolution HTTP/BFF/UI wiring and the final 5,301-test gate.

@@ -1,8 +1,12 @@
 # fake-rails-rs — Fake Payment Rails daemon (P9-T01)
 
-Rust/ntex port of `fake-rails-back/` (the standalone Fake Payment Rails emulator). It is a
-single-box, zero-install service with its own embedded SQLite store (WAL) and no dependency on the
-gateway database.
+Standalone, mandatory Fake Payment Rails emulator (Rust/ntex). It runs in every deployment
+environment (including production with hardening), uses an embedded plane-namespaced SQLite store
+(WAL) with versioned migrations, and has no dependency on the gateway database. Provider auth,
+credentials, lifecycle guards, plane namespaces and body redaction were added in the 2026-12-17
+provider redesign; `FAKE_RAILS_STORE=postgres` is validated and ships a PostgreSQL schema
+artifact (`migrations/postgres/0001_init.sql`) but fails at startup with
+`FAKE_RAILS_STORE_UNAVAILABLE` in the embedded build.
 
 - Entrypoint: `backend-rs/bins/fake-rails-rs` (`fake-rails-rs serve`).
 - Contract: `design/14-rust-port/02_contracts_reference.md` §30 and the TypeScript service.
@@ -21,12 +25,17 @@ Environment (validated before the listener starts; the process exits non-zero on
 
 | Key | Default | Notes |
 | :--- | :--- | :--- |
-| `NODE_ENV` | `development` | `production` requires the opt-in below |
+| `NODE_ENV` | `development` | `production` requires provider auth + control token, not an allow-in-production opt-in |
 | `HOST` / `PORT` | `127.0.0.1` / `4104` | TS default; deployments set `PORT` explicitly |
 | `LOG_LEVEL` | `info` | tracing filter |
 | `FAKE_RAILS_ENABLED` | `true` | `false` refuses to start |
-| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | `false` | required when `NODE_ENV=production` |
+| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | `false` | deprecated/ignored; Fake Rails is mandatory in every environment |
 | `FAKE_RAILS_PUBLIC_BASE_URL` | `http://127.0.0.1:8444` | hosted links + SDK base |
+| `FAKE_RAILS_EXECUTION_PLANE` / `FAKE_RAILS_PLANE_NAMESPACE` | `SANDBOX` | mutable-state namespace (`SANDBOX` or `LIVE`; unknown explicit requests rejected) |
+| `FAKE_RAILS_STORE` / `FAKE_RAILS_DATABASE_URL` | `sqlite` | `postgres` is validated but refused at startup in the embedded build (`FAKE_RAILS_STORE_UNAVAILABLE`) |
+| `FAKE_RAILS_REQUIRE_PROVIDER_AUTH` | `true` in production | require provider credentials on `/rails/*` (also auto-required when a credential exists for the gateway/plane) |
+| `FAKE_RAILS_PROVIDER_API_KEY` / `_SECRET` | unset | optional bootstrap provider credential (validated pair; secret 16-512 chars, non-placeholder) |
+| `FAKE_RAILS_IDEMPOTENCY_TTL_SECONDS` | `86400` | TTL for persisted request-idempotency records (`Idempotency-Key` on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` mutations: replay/conflict/in-progress semantics in `src/idempotency.rs`) |
 | `FAKE_RAILS_DATA_DIR` | `shared/data` | used when `FAKE_RAILS_DB_PATH` is absent |
 | `FAKE_RAILS_DB_PATH` | `<DATA_DIR>/fake-rails.sqlite` | `:memory:` is supported for tests |
 | `CORE_INBOUND_BASE_URL` | `http://127.0.0.1:4103/api/v1/inbound` | default webhook target host |
@@ -51,11 +60,21 @@ Environment (validated before the listener starts; the process exits non-zero on
 
 Weak/placeholder secrets are rejected (same word/pattern/entropy rules as the TS service),
 `JWT_SECRET == SEEDER_TOKEN` is refused and the tester username must differ from the password.
+Production requires `FAKE_RAILS_REQUIRE_PROVIDER_AUTH=true` and a strong `FAKE_RAILS_CONTROL_TOKEN`;
+provider credentials are stored hashed (HMAC-SHA256 keyed by the seeder token) and issued/rotated/
+revoked through the control/portal credential endpoints.
+
+## Provider contracts and documentation
+
+20 provider contract manifests live at `provider-contracts/<provider>/v1/manifest.json`; generated
+manuals, OpenAPI 3.1 and AsyncAPI 3.0 live under `docs/providers/**` (`bun scripts/provider-contracts/build.ts --check`). The runtime route table (`rails.rs`/`chaos.rs`) is still hand-maintained and not loaded from the manifests. `/providers/{provider}/v1/*` is mounted as a provider-shaped alias of the `/rails/{gateway}` handlers (same provider auth and plane resolution), and `/control/providers`, `/control/providers/:code`, `/control/providers/:code/openapi.json|asyncapi.json|docs` expose descriptor-derived provider views (OpenAPI 3.1 and an AsyncAPI 2.6 skeleton; not the generated files).
 
 ## Routes
 
 ### Health and SDK
 
+- `GET /health` returns status/release/commit plus store mode/schema version/execution plane and queue counters; `GET /ready` returns `200 ready` or `503 not_ready` with store schema compatibility and latencies.
+- `GET /providers/{provider}/v1/*` aliases the gateway rail handlers with the same provider auth/plane rules; `GET /control/providers` and `/control/providers/:code[/openapi.json|asyncapi.json|docs]` serve descriptor-derived provider views (control token required), and the authenticated `/portal-api/providers` API exposes the same descriptor-based provider docs and credentials for the tester portal.
 - `GET /health` → `{"status":"ok","service":"fake-rails-back","release":…,"commit":…}`
 - `GET /hosted/health` → `{"ok":true,"service":"fake-rails-hosted"}`
 - `GET /metrics` on `METRICS_BIND` (loopback-only Prometheus 0.0.4; `pg_fake_rails_http_*`, rail and
@@ -272,3 +291,9 @@ Not implemented / deviations from the TS service:
 | `http.rs` / `main.rs` | `api/index.ts`, `index.ts`, `lib/security/index.ts` |
 | `tls.rs` | S-SEC-10 listener material (rustls, optional mTLS) |
 | `redact.rs` | S-SEC-10 header redaction for stored step events |
+
+## Provider redesign residuals (2026-12-17)
+
+- Embedded SQLite only; plane namespaces share one file; PostgreSQL persistence/ref-counted multi-instance operation not implemented.
+- Persisted HTTP idempotency is implemented and tested for mutations on `/rails/*`, `/providers/*`, `/portal-api/*` and `/control/*` (24 h default TTL; non-HTTP Rust callers are not wrapped); provider contracts are not enforced by runtime generation; no all-provider manifest HTTP conformance suite.
+- `fake-rails-front` has been rebuilt (provider docs/credentials/accounts/scenarios/webhooks/diagnostics/help, EN/AR, theme) with 11 unit tests (`fake-rails-front/tests/*.test.ts`) and mocked-API Playwright specs (`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts`); no live-stack portal journey yet; SSE has no replay cursor; LYD-centric statements/currencies; some portal/hosted paths ignore hold-capture errors.

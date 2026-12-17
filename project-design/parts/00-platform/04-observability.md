@@ -3,8 +3,8 @@ id: platform.observability
 title: Observability
 status: implemented
 confidence: high
-last_verified: 2026-12-02
-verified_against: system-finalization-2026-12-02
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/core-rs/src/health.rs
   - backend-rs/bins/core-rs/src/logging.rs

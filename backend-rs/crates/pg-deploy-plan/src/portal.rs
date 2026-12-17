@@ -95,12 +95,12 @@ pub fn render_runtime_config_js(config: &PgctlConfig, portal: PortalKind) -> Str
         api_base,
         base_currency: config.services.core.base_currency.clone(),
         gateway_timezone: config.services.core.gateway_timezone.clone(),
-        is_test_server: config.services.core.is_test_server,
-        sandbox_enabled: config.sandbox.enabled,
+        is_test_server: config.is_testing_server(),
+        sandbox_enabled: true,
         show_checklists: checklists,
         show_snapshot_export_checklist: edges.admin.show_snapshot_export_checklist,
         show_help_panels: edges.admin.show_help_panels,
-        fake_rails_enabled: config.services.fake_rails.enabled && !config.is_production(),
+        fake_rails_enabled: true,
         uat_studio_enabled: config.uat_studio.enabled && !config.is_production(),
         academy_certificate_verify_url,
     };
@@ -117,20 +117,23 @@ mod tests {
     #[test]
     fn renders_admin_runtime_flags_respecting_production_guard() {
         let mut cfg = PgctlConfig::new(Environment::Production);
-        cfg.services.fake_rails.enabled = true;
         cfg.uat_studio.enabled = true;
         let js = render_runtime_config_js(&cfg, PortalKind::Admin);
         assert!(js.contains("window.__PG_RUNTIME_CONFIG__"));
         assert!(js.contains("\"showChecklists\": false"));
-        assert!(js.contains("\"fakeRailsEnabled\": false"));
+        // Fake Rails and Sandbox are mandatory in every environment.
+        assert!(js.contains("\"fakeRailsEnabled\": true"));
+        assert!(js.contains("\"sandboxEnabled\": true"));
+        assert!(js.contains("\"isTestServer\": false"));
         assert!(js.contains("\"uatStudioEnabled\": false"));
 
         let mut dev = PgctlConfig::new(Environment::Development);
-        dev.services.fake_rails.enabled = true;
+        dev.deployment.testing_server = true;
         dev.uat_studio.enabled = true;
         let dev_js = render_runtime_config_js(&dev, PortalKind::Admin);
         assert!(dev_js.contains("\"showChecklists\": true"));
         assert!(dev_js.contains("\"fakeRailsEnabled\": true"));
+        assert!(dev_js.contains("\"isTestServer\": true"));
         assert!(dev_js.contains("\"uatStudioEnabled\": true"));
     }
 

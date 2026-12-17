@@ -3,8 +3,8 @@ id: deploy.pki
 title: Internal PKI and mTLS Certificates
 status: implemented
 confidence: high
-last_verified: 2026-12-06
-verified_against: rust-deploy-engine-pgctl+working-tree
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/bins/pgctl/src/pki/mod.rs
   - backend-rs/bins/pgctl/src/pki/catalog.rs
@@ -27,6 +27,8 @@ tests:
   - backend-rs/crates/pg-mtls/src/lib.rs
   - backend-rs/crates/pg-deploy-plan/src/**
 gaps:
+  - `pgctl` now owns the testing-server Ed25519 attestation key (0600 under state, included in the state backup bundle) and delivers the signed attestation/public key via `LoadCredential`; no live attested testing-server PKI/attestation deploy run is recorded.
+  - Fake Rails and Sandbox are mandatory; Fake Rails control client leaf is delivered only to the Sandbox core (remote Fake Rails topology), never the Live core.
   - "Nothing renews on a schedule inside the engine: `pgctl pki renew` (or `pgctl provision apply` with a fresh PKI) must be run by a timer or an operator; `pgctl pki verify` is the alert hook."
   - "A CA rotation re-issues every leaf and invalidates sessions and pinned trust until every service has reloaded; there is no staged rollover."
   - "`pgctl provision apply` uploads the leaves it needs, but a dedicated storage leaf placed by hand outside `pki issue` is not verified by the provisioner."
@@ -112,7 +114,9 @@ Server leaves require at least one DNS or IP SAN (`CertificateSpec::normalize`);
 | :--- | :--- |
 | core (`pg-core*`) | `tls-ca`, `tls-server-cert` (`core-back.crt`), `tls-server-key`, `tls-crl`, `KMS_MASTER_KEY`, plus `KMS_KEYS_JSON`/session seed when configured |
 | admin/merchant/checkout edge | `tls-ca`, its own `*-client` cert/key, `tls-crl` |
-| Fake Rails | `tls-ca`, `FAKE_RAILS_JWT_SECRET`, `FAKE_RAILS_SEEDER_TOKEN` |
+| Fake Rails | `tls-ca`, `FAKE_RAILS_JWT_SECRET`, `FAKE_RAILS_SEEDER_TOKEN`, required server credentials (tester admin password/JWT/seeder/control secrets); production requires strong values |
+| core (`pg-core-sandbox`, remote Fake Rails only) | `fake-rails-client-cert`, `fake-rails-client-key`, `FAKE_RAILS_CONTROL_TOKEN`, `FAKE_RAILS_SEEDER_TOKEN` |
+| core (attested non-production testing server) | `TESTING_SERVER_ATTESTATION`, `TESTING_SERVER_ATTESTATION_PUBKEY` through `LoadCredential` |
 | backup daemon | `tls-ca`, server cert/key, `tls-crl`, `backup-key`, S3 access/secret when configured |
 | object-storage daemon | `tls-ca`, server cert/key, `tls-crl`, `kek` |
 
@@ -301,3 +305,5 @@ Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window,
 - 2026-12-06 (DC-13, Patroni/etcd TLS): `topology_specs` adds `patroni-<host>` and `etcd-<host>` server-client leaves per database node when `[storage.postgres] ha = "patroni"`; the storage TLS plan exposes both directories and `--target postgres` uploads each leaf as `server.crt/key` plus `ca.crt/crl.pem` under `/etc/patroni/tls` and `/etc/etcd/tls`. etcd peer/client authentication uses the same leaf, so no separate client identity is needed.
 - 2026-12-06 (DC-07, remote Fake Rails control): the `fake-rails` server leaf and `fake-rails-client` client leaf (both already in the topology catalogue) are uploaded by `pgctl provision --target nginx` to `/etc/pg/fake-rails-control/{server.crt,server.key,ca.crt,client.crt,client.key}` only when a core runs on another host. Nginx requires a client certificate on the `/control` vhost (source-restricted to the core IPs); the core verifies the server against `internal-ca.crt` and presents `fake-rails-client`. A missing leaf fails before SSH. The leaf `.crt` files carry the intermediate, so root-only trust stores verify them.
 - 2026-12-06 (DC-06, Redis Sentinel TLS): the storage TLS plan gains a `sentinels` section (`storage.redis.ha = "sentinel"`) with one endpoint per selected Sentinel host; `redis_install()` lists `client_cert`/`client_key` under `/etc/pg-redis/tls`; `pgctl provision apply --target redis` uploads the CA, CRL, server leaf and `redis-client` leaf to every Sentinel host (0600 key) and fails closed on a missing leaf before SSH; Sentinel apply/monitor probes and the `tls-client-cert-file`/`tls-client-key-file` directives present the client certificate. The Sentinel listener now uses its own per-Sentinel server leaf; a live multi-host handshake is not exercised in CI.
+
+- 2026-12-17 — Mandatory Sandbox/Fake Rails hosts in SAN/catalogue; Sandbox-only Fake Rails client/control credentials; testing-server Ed25519 attestation key in state backup and token/public key delivered to cores through LoadCredential.

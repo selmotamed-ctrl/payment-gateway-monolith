@@ -25,32 +25,44 @@ pub fn control_port(config: &PgctlConfig) -> u16 {
         .saturating_add(CONTROL_PORT_OFFSET)
 }
 
+/// Host names that carry a Fake Rails replica. Mirrors the planner fallback: a document with no
+/// explicit `fake-rails` role places the mandatory service on the first core host (or first host).
+fn fake_rails_host_names(config: &PgctlConfig) -> Vec<String> {
+    let mut names: Vec<String> = config
+        .hosts
+        .iter()
+        .filter(|host| host.has_role(Role::FakeRails))
+        .map(|host| host.name.clone())
+        .collect();
+    if names.is_empty() {
+        if let Some(fallback) = config.first_core_host().or_else(|| config.hosts.first()) {
+            names.push(fallback.name.clone());
+        }
+    }
+    names
+}
+
 /// True when at least one Fake Rails host is not also a core host.
 ///
 /// This is the "remote topology" test used for certificate delivery. A co-located-only deployment
 /// keeps the loopback plain-HTTP path and receives no extra client leaf.
 #[must_use]
 pub fn remote_topology(config: &PgctlConfig) -> bool {
-    if !config.services.fake_rails.enabled {
-        return false;
-    }
-    config.hosts.iter().any(|rails| {
-        rails.has_role(Role::FakeRails)
-            && config
-                .hosts
-                .iter()
-                .any(|core| core.has_role(Role::Core) && core.name != rails.name)
-    })
+    let core_plane = config.core_plane_host_names();
+    fake_rails_host_names(config)
+        .iter()
+        .any(|rails| core_plane.iter().any(|core| core != rails))
 }
 
 /// True when a core planned on `core_host` must use the internal-TLS control proxy.
+///
+/// The Sandbox core may live on a dedicated host without the `core` role; `core_host` is the
+/// planned service host name, so the check is symmetric and does not rely on roles.
 #[must_use]
 pub fn remote_control_for_host(config: &PgctlConfig, core_host: &str) -> bool {
-    config.services.fake_rails.enabled
-        && config
-            .hosts
-            .iter()
-            .any(|rails| rails.has_role(Role::FakeRails) && rails.name != core_host)
+    fake_rails_host_names(config)
+        .iter()
+        .any(|rails| rails != core_host)
 }
 
 #[cfg(test)]
@@ -95,5 +107,42 @@ mod tests {
         config.hosts.push(host("rails-1", Role::FakeRails));
         assert!(remote_topology(&config));
         assert!(remote_control_for_host(&config, "app-1"));
+    }
+
+    #[test]
+    fn a_roleless_fallback_fake_rails_on_the_live_host_is_remote_for_the_dedicated_sandbox() {
+        let mut config = PgctlConfig::default();
+        config.hosts.push(host("core-1", Role::Core));
+        config.hosts.push(Host {
+            name: "sbx-1".to_owned(),
+            address: "10.0.0.70".to_owned(),
+            private_ip: "10.0.0.70".to_owned(),
+            roles: Vec::new(),
+            ..Host::default()
+        });
+        config.sandbox.host = Some("sbx-1".to_owned());
+        // No `fake-rails` role: planner fallback puts it on the first core host.
+        assert!(remote_topology(&config));
+        assert!(remote_control_for_host(&config, "sbx-1"));
+        assert!(!remote_control_for_host(&config, "core-1"));
+    }
+
+    #[test]
+    fn a_dedicated_sandbox_host_without_the_core_role_is_a_core_plane_host() {
+        let mut config = PgctlConfig::default();
+        config.services.fake_rails.enabled = true;
+        config.hosts.push(host("app-1", Role::Core));
+        config.hosts.push(Host {
+            name: "sbx-1".to_owned(),
+            address: "10.0.0.70".to_owned(),
+            private_ip: "10.0.0.70".to_owned(),
+            roles: vec![Role::Admin], // no `core` role: dedicated sandbox host
+            ..Host::default()
+        });
+        config.sandbox.host = Some("sbx-1".to_owned());
+        config.hosts.push(host("rails-1", Role::FakeRails));
+        assert!(remote_control_for_host(&config, "sbx-1"));
+        assert!(remote_topology(&config));
+        assert!(config.core_plane_host_names().contains(&"sbx-1".to_owned()));
     }
 }

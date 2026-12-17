@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::accounts::{capture_hold, release_expired_holds};
-use crate::chaos::{canonical_rail_code, scenario_map};
+use crate::chaos::{canonical_rail_code, scenario_map_in_plane};
 use crate::db::{now_iso, text, Transaction};
 use crate::state::AppState;
 use crate::webhook::{DispatchInput, WebhookBehavior};
@@ -22,106 +22,113 @@ use crate::webhook::{DispatchInput, WebhookBehavior};
 /// live transactions. Synthetic historical rows are never auto-approved: they mirror the seeded
 /// core history, have no account holds, and would otherwise starve live tester traffic.
 pub fn run_auto_approval_tick(state: &AppState, now_ms: i64) -> crate::error::ApiResult<usize> {
-    let scenarios = scenario_map(&state.db)?;
-    let auto_approval_configured = scenarios.values().any(|scenario| {
-        scenario
-            .auto_approve_async_after_sec
-            .is_some_and(|delay| delay > 0.0)
-    });
-    if !auto_approval_configured {
-        // No rail is configured for auto-approval. Do not scan `fake_transactions` at all:
-        // an idle emulator must stay idle even when the seed leaves pending history behind.
-        return Ok(0);
-    }
-    let rows = state.db.query_json(
-        "SELECT * FROM fake_transactions
-          WHERE status IN ('AWAITING_ACTION','INITIATED') AND is_seeded_historical = 0
-          ORDER BY created_at ASC LIMIT 200",
-        vec![],
-    )?;
     let mut approved = 0usize;
-    for row in rows {
-        let Some(rail_code) = row.get("rail_code").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let canonical = canonical_rail_code(rail_code);
-        let Some(scenario) = scenarios.get(&canonical) else {
-            continue;
-        };
-        let Some(delay_seconds) = scenario
-            .auto_approve_async_after_sec
-            .filter(|delay| *delay > 0.0)
-        else {
-            continue;
-        };
-        let Some(created_at) = row.get("created_at").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Ok(created) = chrono::DateTime::parse_from_rfc3339(created_at) else {
-            continue;
-        };
-        if now_ms < created.timestamp_millis() + (delay_seconds * 1000.0) as i64 {
+    for plane in ["SANDBOX", "LIVE"] {
+        let scenarios = scenario_map_in_plane(&state.db, plane)?;
+        let auto_approval_configured = scenarios.values().any(|scenario| {
+            scenario
+                .auto_approve_async_after_sec
+                .is_some_and(|delay| delay > 0.0)
+        });
+        if !auto_approval_configured {
+            // No rail in this plane is configured for auto-approval: do not scan transactions.
             continue;
         }
-        let Some(transaction) = transaction_from_row(&row) else {
-            continue;
-        };
-        if let Err(error) = capture_hold(
-            &state.db,
-            &transaction.id,
-            Some(&transaction.normalized_amount_lyd),
-        ) {
-            // A failed capture must not turn a pending transaction into PAID. Keep it pending
-            // and retry on the next tick; the account ledger remains the source of truth.
-            tracing::warn!(
-                transaction_id = %transaction.id,
-                %error,
-                "auto-approval hold capture failed; leaving the transaction pending"
-            );
-            continue;
-        }
-        let settled = transaction.normalized_amount_lyd.clone();
-        let changed = state.db.execute(
-            "UPDATE fake_transactions
-                SET status = 'PAID', settled_amount_lyd = ?, updated_at = ?
-              WHERE id = ? AND status IN ('AWAITING_ACTION','INITIATED')",
-            vec![
-                text(settled.clone()),
-                text(now_iso()),
-                text(transaction.id.clone()),
-            ],
+        let rows = state.db.query_json(
+            "SELECT * FROM fake_transactions
+              WHERE execution_plane = ? AND status IN ('AWAITING_ACTION','INITIATED')
+                AND is_seeded_historical = 0
+              ORDER BY created_at ASC LIMIT 200",
+            vec![text(plane)],
         )?;
-        if changed == 0 {
-            // A portal action settled the transaction between the select and the update.
-            continue;
+        for row in rows {
+            let Some(rail_code) = row.get("rail_code").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let canonical = canonical_rail_code(rail_code);
+            let Some(scenario) = scenarios.get(&canonical) else {
+                continue;
+            };
+            let Some(delay_seconds) = scenario
+                .auto_approve_async_after_sec
+                .filter(|delay| *delay > 0.0)
+            else {
+                continue;
+            };
+            let Some(created_at) = row.get("created_at").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Ok(created) = chrono::DateTime::parse_from_rfc3339(created_at) else {
+                continue;
+            };
+            if now_ms < created.timestamp_millis() + (delay_seconds * 1000.0) as i64 {
+                continue;
+            }
+            let Some(transaction) = transaction_from_row(&row) else {
+                continue;
+            };
+            if let Err(error) = capture_hold(
+                &state.db,
+                &transaction.id,
+                Some(&transaction.normalized_amount_lyd),
+            ) {
+                tracing::warn!(
+                    transaction_id = %transaction.id,
+                    %error,
+                    "auto-approval hold capture failed; leaving the transaction pending"
+                );
+                continue;
+            }
+            let settled = transaction.normalized_amount_lyd.clone();
+            let changed = state.db.execute(
+                "UPDATE fake_transactions
+                    SET status = 'PAID', settled_amount_lyd = ?, updated_at = ?
+                  WHERE id = ? AND execution_plane = ? AND status IN ('AWAITING_ACTION','INITIATED')",
+                vec![
+                    text(settled.clone()),
+                    text(now_iso()),
+                    text(transaction.id.clone()),
+                    text(plane),
+                ],
+            )?;
+            if changed == 0 {
+                continue;
+            }
+            let updated = Transaction {
+                status: "PAID".to_owned(),
+                settled_amount_lyd: Some(settled),
+                updated_at: now_iso(),
+                ..transaction
+            };
+            state.webhooks.dispatch(&DispatchInput {
+                transaction: &updated,
+                event: "payment.paid",
+                payload: json!({
+                    "reference": updated.our_reference,
+                    "our_reference": updated.our_reference,
+                    "provider_reference": updated.provider_reference,
+                    "transaction_id": updated.provider_reference,
+                    "amount": updated.settled_amount_lyd.clone().unwrap_or_else(|| updated.normalized_amount_lyd.clone()),
+                    "currency": updated.currency,
+                    "status": "PAID",
+                    "execution_plane": updated.execution_plane,
+                }),
+                url: None,
+                behavior: WebhookBehavior {
+                    delay_seconds: scenario.webhook_behavior.delay_seconds,
+                    ..WebhookBehavior::default()
+                },
+                headers: std::collections::BTreeMap::new(),
+            })?;
+            approved += 1;
         }
-        let updated = Transaction {
-            status: "PAID".to_owned(),
-            settled_amount_lyd: Some(settled),
-            updated_at: now_iso(),
-            ..transaction
-        };
-        state.webhooks.dispatch(&DispatchInput {
-            transaction: &updated,
-            event: "payment.paid",
-            payload: json!({
-                "reference": updated.our_reference,
-                "our_reference": updated.our_reference,
-                "provider_reference": updated.provider_reference,
-                "transaction_id": updated.provider_reference,
-                "amount": updated.settled_amount_lyd.clone().unwrap_or_else(|| updated.normalized_amount_lyd.clone()),
-                "currency": updated.currency,
-                "status": "PAID",
-            }),
-            url: None,
-            behavior: WebhookBehavior {
-                delay_seconds: scenario.webhook_behavior.delay_seconds,
-                ..WebhookBehavior::default()
-            },
-            headers: std::collections::BTreeMap::new(),
-        })?;
-        approved += 1;
     }
+    state
+        .auto_approval_ticks
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    state
+        .last_auto_approval_at_ms
+        .store(now_ms.max(0) as u64, std::sync::atomic::Ordering::Relaxed);
     Ok(approved)
 }
 
@@ -131,6 +138,7 @@ fn transaction_from_row(row: &serde_json::Value) -> Option<Transaction> {
         id: text("id")?.to_owned(),
         gateway_code: text("gateway_code")?.to_owned(),
         rail_code: text("rail_code")?.to_owned(),
+        execution_plane: text("execution_plane").unwrap_or("SANDBOX").to_owned(),
         env: text("env").unwrap_or("SANDBOX").to_owned(),
         our_reference: text("our_reference")?.to_owned(),
         provider_reference: text("provider_reference")?.to_owned(),
@@ -178,7 +186,8 @@ pub fn spawn_background(state: Arc<AppState>) {
             .max(250);
         loop {
             tokio::time::sleep(Duration::from_millis(interval_ms)).await;
-            let _ = run_auto_approval_tick(&approval_state, chrono::Utc::now().timestamp_millis());
+            let now = chrono::Utc::now().timestamp_millis();
+            let _ = run_auto_approval_tick(&approval_state, now);
         }
     });
     let hold_state = state;
@@ -187,6 +196,14 @@ pub fn spawn_background(state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_secs(60)).await;
             let now = now_iso();
             let _ = release_expired_holds(&hold_state.db, &now);
+            let _ = crate::idempotency::purge_expired(&hold_state.db);
+            hold_state
+                .hold_sweep_ticks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            hold_state.last_hold_sweep_at_ms.store(
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
     });
 }
@@ -214,6 +231,7 @@ mod tests {
             id: crate::db::uuid_v7(),
             gateway_code: "mobicash".to_owned(),
             rail_code: "mobicash".to_owned(),
+            execution_plane: "SANDBOX".to_owned(),
             env: "SANDBOX".to_owned(),
             our_reference: reference.to_owned(),
             provider_reference: format!("FK-{reference}"),

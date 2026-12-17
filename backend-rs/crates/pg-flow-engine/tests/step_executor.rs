@@ -377,6 +377,72 @@ async fn the_sandbox_plane_refuses_non_fake_rails_targets() {
 }
 
 #[tokio::test]
+async fn official_provider_sandbox_targets_are_allowed_inside_the_sandbox_plane() {
+    let egress = Arc::new(FakeEgress::new());
+    egress.enqueue_json("/api", 200, json!({"ok": true}));
+    let step = FlowStep::json(
+        "verify",
+        HttpMethod::Post,
+        format!("https://{API_HOST}/api"),
+    );
+    let options = StepExecutorOptions {
+        allowed_hosts: Some(vec![API_HOST.to_owned()]),
+        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
+        sandbox_plane_pinned: true,
+        provider_source: Some("OFFICIAL_PROVIDER".to_owned()),
+        provider_environment: Some("SANDBOX".to_owned()),
+        ..StepExecutorOptions::default()
+    };
+    let executor = StepExecutor::new(
+        egress.clone(),
+        Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
+        Arc::new(pg_flow_engine::CounterRng::new(1)),
+    )
+    .with_options(options);
+    let mut official_context = context();
+    official_context
+        .attempt
+        .insert("merchantId".to_owned(), json!(MERCHANT_ID));
+    executor
+        .execute(&step, &mut official_context)
+        .await
+        .expect("official sandbox step");
+    let request = &egress.requests()[0];
+    assert_eq!(request.url, format!("https://{API_HOST}/api"));
+    assert!(
+        !request.headers.contains_key("x-pg-environment"),
+        "official provider calls must not receive emulator-only headers"
+    );
+
+    // An official sandbox integration must never be pointed at the emulated Fake Rails host.
+    let wrong = StepExecutorOptions {
+        allowed_hosts: Some(vec!["fake-rails.local".to_owned()]),
+        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
+        allow_insecure_http: true,
+        sandbox_plane_pinned: true,
+        provider_source: Some("OFFICIAL_PROVIDER".to_owned()),
+        provider_environment: Some("SANDBOX".to_owned()),
+        ..StepExecutorOptions::default()
+    };
+    let executor = StepExecutor::new(
+        Arc::new(FakeEgress::new()),
+        Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
+        Arc::new(pg_flow_engine::CounterRng::new(1)),
+    )
+    .with_options(wrong);
+    let step = FlowStep::json(
+        "verify",
+        HttpMethod::Post,
+        "http://fake-rails.local:4003/api".to_owned(),
+    );
+    let error = executor
+        .execute(&step, &mut context())
+        .await
+        .expect_err("official provider cannot target Fake Rails");
+    assert_eq!(error.code, "PROVIDER_POLICY_VIOLATION");
+}
+
+#[tokio::test]
 async fn the_scoped_fake_rails_headers_are_injected() {
     let egress = Arc::new(FakeEgress::new());
     egress.enqueue_json("/api", 200, json!({"ok": true}));

@@ -6,7 +6,7 @@ Generated from: `admin-ui.system`, `admin-ui.routes`, `admin-ui.tables`, `admin-
 
 ## Admin UI System
 
-> Status: `implemented` · Last verified: 2026-12-14
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -47,12 +47,13 @@ It does not own page business logic, route authority decisions, table data contr
 | Inputs | `PgTextField`, `PgTextarea`, `PgSearchInput`, `PgAutocomplete`, `PgApiAutocomplete`, `PgDateInput`, `PgDateRangeInput`, `PgCheckbox`, `PgChoice`, `PgSwitch`, `PgRadioGroup`, `PgFileUpload`, `PgOtpInput`, `PgCodeEditor`, `PgField`, `PgFieldsSection`. |
 | Overlays | `PgDialog` (strict header/body/footer, `bare` mode), `PgDrawer`, `PgFormModal`, `PgConfirmDialog`, `PgDetailsDialog`, `PgCommandPalette`. |
 | Data and display | `PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter`, `PgMetricStrip`, `PgMoneyText`, `PgMonoRef`, `PgDescriptionList`, `PgFormChecklist`, `PgSummaryExportCard`, `PgExpansionPanel`, JSON diff/viewer set, `EChart`. |
+| Provider identity | `PgProviderBadge`, `PgProviderSummaryCard`, `PgExecutionPlaneBanner`, backed by `packages/ui/src/lib/providerIdentity.ts` (provider source/environment/plane normalisation, EN/AR glossary, `providerClassOptions`, tones, display names). Unknown/unclassified values render explicitly; nothing is inferred from names/URLs/legacy env. |
 
 All primitives are keyboard reachable, RTL-ready (logical properties, directional icons), dark/light themed and token-driven. `PgDateInput`/`PgDateRangeInput` gain a mobile bottom sheet (`sheet="auto"`, 44 px day cells, scrim, body scroll lock, swipe-to-dismiss, Start/End retargeting) below the `PG_SHEET_MEDIA_QUERY` breakpoint; desktop rendering is unchanged.
 
 ### 2.4 Icons and charts
 
-`scripts/generate-ui-icons.ts` scans the package and all four portals for `mdi-*` names and writes one `actions/icons.generated.ts`. `PgIcon` renders inline SVG, supports directional mirroring in RTL and no MDI webfont is loaded. The current registry is **294 icons**. Charts share one ECharts wrapper (`EChart`) mounted from a Vapor DOM ref with `ResizeObserver` and `dispose`; the heavy chunk stays lazy.
+`scripts/generate-ui-icons.ts` scans the package and all four portals for `mdi-*` names and writes one `actions/icons.generated.ts`. `PgIcon` renders inline SVG, supports directional mirroring in RTL and no MDI webfont is loaded. The current registry is **302 icons**. Charts share one ECharts wrapper (`EChart`) mounted from a Vapor DOM ref with `ResizeObserver` and `dispose`; the heavy chunk stays lazy.
 
 ### 2.5 Shell
 
@@ -96,7 +97,11 @@ A conditional Vapor slot object (`v-slots={condition ? {…} : undefined}`) comp
 | UI-12..UI-19 | Stray `PageHeader` parentheses, VDOM Teleport in the package, undefined `.pg-*` classes, duplicated chart directories, raw controls in route pages, legacy `VAlert`, ad-hoc `pa-4`/`pa-6` and missing generated icons. |
 | UI-20 | Broken conditional Vapor slot objects. |
 
-Current result: **0 violations across 4 frontends + `@pg/ui` (449 sources, 294 icons)**. `bun run ui:audit`, `bun run ui:test`, `bun run ui:typecheck` and `bun run ui:icons:check` are the frontend gates; the policy is repeated in the root `AGENTS.md`.
+Current result (2026-12-17 verification): **0 violations across 4 frontends + `@pg/ui` (467 sources, 302 icons)**; `bun run ui:icons:check` reports the 302-icon registry current. `bun run ui:audit`, `bun run ui:test`, `bun run ui:typecheck` and `bun run ui:icons:check` are the frontend gates; the policy is repeated in the root `AGENTS.md`.
+
+### 2.9 Provider identity and execution plane
+
+`pg-provider-policy` defines the four concepts (deployment environment, PG execution plane, provider source, provider environment). The UI renders explicit `PgProviderBadge`/`PgProviderSummaryCard` groups and `PgExecutionPlaneBanner`; the Sandbox/merchant banners now use the shared `PgExecutionPlaneBanner` with router-driven exit. Provider class options are plane-aware (`SANDBOX`: emulated + official sandbox; `LIVE`: official live; attested testing server additionally emulated, and official sandbox with policy). The provider glossary keys have Arabic catalogue entries in admin, merchant and checkout portals (`tests/unit/sandbox-provider-ui.test.ts`).
 
 ## 4. Contracts and invariants
 
@@ -208,7 +213,7 @@ cd fake-rails-front && bun run type-check && bun run build
 - 2026-12-10 — Documented `PgAuthorityMatrix` and `PgAuthorityDiff` in `packages/ui/CATALOG.md`, added anti-escalation lock guards on group selection/restore in `PgAuthorityMatrix`, added `packages/ui/test/authority.test.tsx`, and regenerated `icons.generated.ts` (301 icons, 0 audit violations).
 - 2026-12-08 — Runtime Sandbox visibility and session bootstrap: `sandboxEnabled` from `runtime-config.js` gates the Sandbox menu/routes (`isSandboxEnabled`, fail-closed), a direct `/sandbox/*` load on a deployment without the Sandbox core redirects to the dashboard, `validateLiveSession` probes `/auth/me` once per stored token before a protected route mounts, and the 401 interceptor expires the session once instead of per request.
 - 2026-12-05 — Removed the legacy grid block for `.pg-json-diff__*` from `components.css` that collapsed every audit/approval diff value to one character per line; the diff table now has explicit `<colgroup>` geometry and a regression guard.
-- 2026-12-02 — Current document. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
+- 2026-12-02 — Historical snapshot. All four portals are on `@pg/ui`; the Vuetify and vael-ui shim eras (per-portal primitive copies, `fintech-minimal.css`, `VuetifyShim.tsx`) are deleted and recorded only in `TRACKER.md` history. Gate: 449 sources, 294 icons, 0 violations.
 - 2026-11-28 — Mobile bottom-sheet date pickers.
 - 2026-11-27 — `@pg/ui` implementation, interaction audits, `dc` re-render and one-shot render fixes, drawer brand lockup, sidebar scroll/focus, row menus, checklists, KPI strip and dashboard cards.
 - 2026-12-09 — side inspectors: 1000 px approvals drawer, 860-900 px record drawers, 16 px/20 px header and 20 px body padding, 14 px section gap, one content card per row; the approvals drawer adds the decision brief, current-to-proposed table and collapsed technical payload.
@@ -217,7 +222,7 @@ cd fake-rails-front && bun run type-check && bun run build
 
 ## Admin Route and Page Catalog
 
-> Status: `implemented` · Last verified: 2026-12-10
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -239,7 +244,7 @@ It does not duplicate the backend API surface. A UI gate is not a security bound
 
 `admin-front/src/router/index.ts` defines:
 
-- One protected parent at `/` using `layouts/default` with **108 child route records**: 74 live pages and 34 Sandbox Live Mirror aliases.
+- One protected parent at `/` using `layouts/default` with **109 child route records**: 74 live pages and 35 Sandbox Live Mirror aliases.
 - Public routes `/login`, `/accept-invitation`, `/forgot-password`, `/reset-password` and the catch-all `NotFound`. `/` redirects to `Dashboard`.
 - A global `beforeEach` guard that redirects unauthenticated users to `Login` with a `redirect` query, redirects authenticated visitors away from auth pages, checks `routesAuthorities[name]` and then `routesRoles[name]`.
 - A global `afterEach` that clears route loading/error and dynamic-import retry state, plus a stale-chunk retry path.
@@ -307,11 +312,11 @@ Authority strings use OR semantics. "none" means the router guard treats the rou
 | `/system/jobs-outbox` | `JobsOutbox` | `security:read` | Tabs Transactional outbox, Audit outbox, Background jobs, Notifications and **Workers & Ops Health**; Sandbox reference sync. |
 | `/system/object-storage` | `SystemObjectStorage` | `system:storage:read`, `system:storage:admin` or `system:storage:legal-hold` | Vault health, maintenance, object explorer, quarantine/AV, legal holds and access audit. |
 
-### 3.3 Sandbox routes (4 + 34 mirror aliases)
+### 3.3 Sandbox routes (4 + 35 mirror aliases; provider-identity additions in 2026-12-17)
 
-The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by `merchants.read`/`support.read_merchant`/`gateways.edit`/`security:read`. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
+The "Sandbox & Fake Rails" section has `/sandbox/overview`, `/sandbox/merchants`, `/sandbox/merchants/:id` and `/sandbox/fake-rails`, gated by the dedicated `sandbox.read`/`sandbox.write` projections (and `sandbox.secrets` for Fake Rails accounts/secrets); the backend enforces `sandbox:read`, `sandbox:write`, `sandbox:secrets` and `sandbox:global_reset` per route. They show plane/Fake Rails health, portfolio summaries, reset/seed and Fake Rails accounts, clearing, chaos and transactions.
 
-The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*`: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage (34 aliases). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror pages are open to any signed-in staff member because the sandbox data is isolated.
+The "Sandbox Live Mirror" section maps the same Live components under `/sandbox/mirror/*` using normal route-table resolution on the edge: dashboard, merchants (+detail), wallets (+detail), applications, transactions, approvals, audit logs, operator cases (+detail), disputes, adjustments, cash-outs, reconciliation, pricing/profitability/liquidity, journal entries, invariant, credential sets, gateways (+detail/wizard), rails, routes, report catalog/studio/chrome/migration/merchant reports, platform settings, jobs/outbox and object storage; the 2026-12-17 menu/section additions include gateway detail/wizard mirror entries and report migration routes (the generated mirror route count is pinned by `tests/unit/sandbox-provider-ui.test.ts`; 34 previously listed aliases are expanded by the new detail entries). The API interceptor rewrites to `/api/v1/admin/sandbox/...`, the amber banner is always shown, and "Exit sandbox" returns to the Live page. Mirror page routes are reachable by signed-in staff because the sandbox data is isolated, while API calls reuse normal Live route guards, schemas and authority checks on the Sandbox core.
 
 ### 3.4 Merchant portal routes (49)
 
@@ -346,7 +351,7 @@ Every protected merchant route now has a `routesAuthorities` entry, including `S
 
 ## 4. Contracts and invariants
 
-1. **Protected admin surface is 108 route records** (74 live pages + 34 Sandbox Live Mirror aliases); public auth routes and `NotFound` are excluded.
+1. **Protected admin surface is 109 route records** (74 live pages + 35 Sandbox Live Mirror aliases); public auth routes and `NotFound` are excluded.
 2. **Merchant protected surface is 49 routes**; public landing/auth routes are excluded.
 3. **A UI gate exists only when the authority array is non-empty.** `[]`, `undefined` and a missing key all behave as "no UI gate"; the guard default-denies unknown authenticated route names unless the route is in `PUBLIC_FOR_AUTHENTICATED`.
 4. **Authority checks use OR semantics**; role checks are additional (AML roles, Academy Team `SECURITY_ADMIN`).
@@ -372,16 +377,19 @@ Every protected merchant route now has a `routesAuthorities` entry, including `S
 - **Add an admin page:** route record, `sections.tsx` entry, `routeAuthorities` entry, context-map screen, then the Guide article if it is operator-facing.
 - **Add a detail page:** set `meta.parentName`; add the route name to the owning context screen or `General`.
 - **Add a merchant page:** route, section item, `routesAuthorities` entry and merchant `ROUTE_HELP` entry.
+- **Provider identity:** pages consuming gateways/credentials/routes/attempts render explicit provider fields via `PgProviderBadge`/`PgProviderSummaryCard`; do not infer source/environment from names or URLs.
+
+**Provider content (2026-12-17):** Guide/Academy content and context-map summaries for the Gateway/Sandbox screens were updated for provider identity, the two Sandbox provider sources and mandatory Fake Rails/Sandbox; the new Guide article `b06-18` documents the policy matrix. Contextual-help components reuse the updated map.
 - **Add a checkout page:** keep the router minimal; declare `/pay/status`-style fixed paths before dynamic segments.
 - **Test a route:** verify the hidden-navigation case and the direct-URL case; a hidden nav item is not a route gate.
 
 ## 7. Status and deviations
 
-Implemented: 108 admin route records, 50 merchant routes, 5 checkout route records, authority/role guards, parent-aware navigation/help, dynamic-import retry, sandbox Studio and mirror, Platform Settings tabs, approvals withdraw, admin change password and the hosted-return status page.
+Implemented: 109 admin route records, 50 merchant routes, 5 checkout route records, authority/role guards, parent-aware navigation/help, dynamic-import retry, sandbox Studio and mirror, Platform Settings tabs, approvals withdraw, admin change password and the hosted-return status page.
 
 Fixed residuals: merchant `Statements` is now route-gated; the checkout 404 recovery no longer targets a missing route; the admin Users and Platform Settings pages have explicit gates; help coverage is tracked in `04-contextual-help.md`.
 
-Remaining: the authority table is hand-maintained and advisory; the sandbox mirror is intentionally open to signed-in staff; no generated test proves every route has a gate and a context screen.
+Remaining: the authority table is hand-maintained and advisory; sandbox mirror API calls rely on the Sandbox core's normal route guards while page routes stay reachable to signed-in staff; no generated test proves every route has a gate and a context screen.
 
 ## 8. Verification and tests
 
@@ -415,14 +423,15 @@ Playwright needs a running preview stack with mocked APIs; the unit checks are p
 ## 10. Change history
 
 - 2026-12-10 — Fixed Roles & Authorities admin UI (`admin-front/src/pages/roles/{index,components/RoleWorkspace}.tsx`, `UserAccessFields.tsx`, `users/{index,[id]}.tsx`, `approvals/{approvalPresentation,AuthorityApprovalDiff}.tsx`): replaced unsupported `header.actions` on the Roles table with `@pg/ui` `TableRowActions` (Inspect, Edit role, Duplicate as template, Assigned users, Open approval, Archive/Unarchive reason modal, Delete confirmation), wired `PgAuthorityMatrix` selection/deny bindings, added full role editing tabs (Authorities & Details, Assigned Users, Audit & Approvals), Archive/Unarchive/Delete/Duplicate controls with pending-approval locks, directory filters (`status`, `isSystem`, `governanceTrack`), `?roleId=` cross-filtering into `AdminUsers`, `PgCheckbox` comparison toggle, direct-override reset button, EN/AR i18n registration, and guide screen context entries (`AdminRoles`, `AdminRoleCreate`, `AdminRoleDetail`).
-- 2026-12-02 — Current document: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
+- 2026-12-17 — Provider identity columns/filters/badges in gateways/credentials/routes, provider-class create form and wizard per-environment auth/credential editing, Sandbox mirror gateway detail/wizard/migration aliases (35 mirror aliases, 109 admin route records); Guide/Academy content and context-map summaries updated.
+- 2026-12-02 — Historical count: 108 admin route records (74 live + 34 mirror), 50 merchant routes, checkout `/pay/status` and certificate verification; Statements gated; 404 recovery fixed; Platform Settings tabs, Workers Ops, approvals withdraw and change password recorded.
 - 2026-11-27 — Admin route count/tables refreshed after the `@pg/ui` and detail-page fixes.
 - 2026-11-13 — Sandbox Studio and Live Mirror routes.
 - 2026-11-03 — Initial canonical route catalog.
 
 ## Tables Filters and Exports
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -484,11 +493,11 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 
 | Registry key | List key | Notes |
 | :--- | :--- | :--- |
-| `Gateways` | `gateways` | Status, kind, dates. |
+| `Gateways` | `gateways` | Status, kind, dates, provider source/environment/family/provenance; provider identity column + EN/AR filters. |
 | `AuditLogs` | `auditLogs` | Actor, action, entity, date. |
 | `Users` | `users` | Role, status, search. |
 | `Rails` | `rails` | Gateway, collection mode, status. |
-| `GatewayRoutes` | `routes` | Gateway, rail, environment, health. |
+| `GatewayRoutes` | `routes` | Gateway, rail, environment, health, provider source/environment. |
 | `Merchants` | `merchants` | Widest filter set (status, risk, KYB, dates, text). |
 | `JoinRequests` | `joinRequests` | Status, channel, SLA, dates. |
 | `KybReview` | `kybDocuments` | Document type/status/AV/subject, expiry. |
@@ -504,7 +513,7 @@ It does not own column business meaning or the backend list endpoints. Merchant 
 | `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
 | `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
 
-The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
+Attempts/route-health/credential/token tables also expose provider source/environment fields and filters. The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
 ### 3.5 Session persistence and server mode
 
@@ -623,15 +632,17 @@ The geometry Playwright suites require the preview stack; the package/unit check
 - 2026-11-07 — Row context menu and sticky action column.
 - 2026-11-03 — Initial canonical table/export part.
 
+- 2026-12-17: Provider identity columns and filters added to gateways, routes, credential sets, attempts and route-health table registries; Arabic filter/column labels added.
+
 ## Admin Guide and Academy
 
-> Status: `implemented` · Last verified: 2026-12-08
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
 This part owns the two employee learning products in `admin-front`:
 
-- The Admin Interactive Guide at `/guide/**`: 15 books, 147 articles (all 147 with an Arabic overlay), glossary, safeguard cards, situation playbook, 140-case catalog, five simulators, reading paths, search palette, contextual help and read tracking.
+- The Admin Interactive Guide at `/guide/**`: 15 books, 148 articles (all 148 with an Arabic overlay), 173 glossary terms, 27 safeguard cards, 36 situations, 75 quick answers, 33 context screens, 140-case catalog, five simulators, reading paths, search palette, contextual help and read tracking.
 - The Employee Academy under `/academy/**`: eight tracks, 12 modules (including Evolution `m11`), lessons with practice checks, browser-graded labs, server-graded certification exams, 12-month badges, certificates and a `SECURITY_ADMIN` team view.
 
 It does not own the merchant guide or the checkout help center. The implementation history of guide v1/v2 is in `06-guide-v2.md`.
@@ -645,13 +656,13 @@ The canonical content is `design/07-guides-and-academy/guide_system_design_and_c
 | Artifact | Count / notes |
 | :--- | :--- |
 | `books.json` | 15 books (Book 0 Start Here … Book 13 Reference, Book 14 Evolution). |
-| `articles.en.json` | 147 articles with headings, plain text, roles, UI status and related ids. |
-| `articles.ar.json` | 147 Arabic article overlays (title, body, headings, plain text) with per-article fallback. |
-| `glossary.en.json` | 166 terms with aliases, Arabic term and related slugs. |
+| `articles.en.json` | 148 articles with headings, plain text, roles, UI status and related ids (including provider identity `b06-18` and updated Gateway/Sandbox/guide content). |
+| `articles.ar.json` | 148 Arabic article overlays (title, body, headings, plain text) with per-article fallback. |
+| `glossary.en.json` | 173 terms with aliases, Arabic term and related slugs. |
 | `cards.en.json` | 27 safeguard cards and 123 required checklist items. |
 | `playbook.en.json` | 36 situations with screens, cases and articles. |
 | `paths.json` | 8 reading paths (`ALL` plus seven staff roles). |
-| `faq.en.json` | 73 quick answers. |
+| `faq.en.json` | 75 quick answers. |
 | `data.json` | `ledger-events`, `visible-rails`, `attempt-transitions`. |
 | `context-map.json` | 33 screens, 33 = 32 named screens + `General` fallback; see `04-contextual-help.md`. |
 | `error-codes.en.json` | 19 codes parsed from `b13-01`. |
@@ -797,7 +808,7 @@ Each passed track issues a durable `academy_certificates` row with an opaque `pu
 10. The Academy never changes `is_maker`, `is_checker`, a role or an authority.
 11. The Academy composes shared `@pg/ui` primitives and `src/styles/academy/*.css`; no parallel button/chip/card kit, no page-width cap (only `.ac-prose` has a measure) and `PageHeader` literally present in every academy page entry.
 12. Strings with `{placeholders}` are translated with their values (`t("Continue: lesson {title}", { title })`); authored English interpolated into a translated sentence is wrapped with `isolate()`.
-13. Arabic overlays live beside the English content (`src/content/guide/ar/<id>.md`); an overlay for an unknown id fails extraction, and a missing overlay falls back to English. The repository set is complete today (147/147) and `meta.translations.ar` records the count/hash.
+13. Arabic overlays live beside the English content (`src/content/guide/ar/<id>.md`); an overlay for an unknown id fails extraction, and a missing overlay falls back to English. The repository set is complete today (148/148) and `meta.translations.ar` records the count/hash.
 
 ## 9. Verification
 
@@ -829,15 +840,17 @@ Every new or edited Guide article and Academy lesson follows this standard: read
 
 ## 11. Change history
 
-- 2026-12-02 — Current counts and scope: 15 books / 147 articles with 147 Arabic overlays, 166 terms, 27 cards (123 checks), 36 situations, 73 quick answers, 33 context screens; Academy 8/12/58/116/242/18/104/8/13; Evolution Book 14 and module m11; localized reader; 26 safeguard integrations.
+- 2026-12-02 — Historical counts and scope (superseded 2026-12-17): 15 books / 147 articles with 147 Arabic overlays, 166 terms, 27 cards (123 checks), 36 situations, 73 quick answers, 33 context screens; Academy 8/12/58/116/242/18/104/8/13; Evolution Book 14 and module m11; localized reader; 26 safeguard integrations.
 - 2026-11-25 — Two full accuracy sweeps (also recorded in `TRACKER.md`).
 - 2026-11-23 — Opaque certificates, lab drafts and exam briefing checklists.
 - 2026-11-07 — Clarity overhaul and 101-article/40-lesson rewrite.
 - 2026-11-04 — Academy rebuild and Guide v1.
 
+- 2026-12-17: Provider redesign content update — Guide 15 books / 148 articles (148 Arabic overlays), 173 terms, 27 cards (123 checks), 36 situations, 75 quick answers, 33 context screens; new provider-identity article `b06-18` and updated `b01-08`/`b03-03`/`b03-10`/`b03-11`/`b05-01`/`b05-07`/`b06-01`/`b06-10`/`b06-13`/`b07-05`/`b12-01`/`b12-03`/`b12-06`/`b13-05`/`b14-05`/`b14-06` + Arabic overlays; Academy 12 modules / 58 lessons / 116 checks / 242 exam-pool questions / 18 labs / 104 tasks / 8 exams / 13 drills / 7 pages with updated exam bank/lessons; Companion bundle regenerated; extractor/content tests updated.
+
 ## Contextual Help
 
-> Status: `implemented` · Last verified: 2026-12-02
+> Status: `implemented` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -920,13 +933,14 @@ The content has 27 cards; **26 are wired** to action points across approvals, ad
 
 ## 6. Change history
 
+- 2026-12-17 — Context-map Gateways/Sandbox summaries and Guide articles updated for provider identity/mandatory Fake Rails/Sandbox; 33 screens unchanged, components unchanged.
 - 2026-12-02 — Current: 33 screens (Transactions and the Operations/Evolution screens included), 26 wired safeguard cards of 27, full-height drawer, control-keyboard shortcuts.
 - 2026-11-27 — Screen resolver and Transactions screen; drawer rebuilt on `@pg/ui`.
 - 2026-11-04 — Initial canonical contextual-help part.
 
 ## Backups Settings and Operations
 
-> Status: `partial` · Last verified: 2026-12-02
+> Status: `partial` · Last verified: 2026-12-17
 
 ## 1. Purpose and scope
 
@@ -1195,3 +1209,5 @@ The backup Playwright and backend suites need the live stack or PostgreSQL/Redis
 - 2026-12-01 — Evolution configuration and flags/policies tabs, runtime workers ops.
 - 2026-11-26 — Communication tab and encrypted settings secrets.
 - 2026-11-03 — Initial canonical operations part.
+
+- 2026-12-17: Documentation audit; backup/reset copy remains imprecise for shared-cluster physical backups. Provider identity changes in Platform Settings/gateway pages are covered in the UI/route parts.

@@ -63,7 +63,7 @@ use crate::routes::sandbox::fields::{
     STEP_LOG_COLUMNS, STEP_LOG_FIELDS,
 };
 use crate::routes::sandbox::support::{
-    assert_control_access, bind_text, bind_uuid, build_list, count_map, decimal,
+    assert_control_access_for, bind_text, bind_uuid, build_list, count_map, decimal,
     ensure_merchant_envelope, ensure_plane, header_value, list_envelope, money, ordered_row,
     ordered_rows, parse_decimal, principal, push_condition, query_scalar, query_trimmed,
     resolve_merchant_id, resolve_reporting_currency, wallet_amounts, MerchantEnvelope,
@@ -237,7 +237,7 @@ fn context(
 ) -> Result<(Uuid, Principal), ApiError> {
     ensure_plane(state)?;
     let principal = principal(principal_ref)?.clone();
-    assert_control_access(&principal, request.method().as_str())?;
+    assert_control_access_for(&principal, request.method().as_str(), request.path())?;
     let merchant_id = resolve_merchant_id(&principal, request)?;
     Ok((merchant_id, principal))
 }

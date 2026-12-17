@@ -443,6 +443,8 @@ async fn rail_detail(state: &AppState, request: &HttpRequest) -> Result<Value, A
                 rr.health_changed_at, rr.health_consecutive_failures, rr.health_probe_successes,
                 rr.health_probe_failures, rr.health_last_probe_at, rr.health_next_probe_at,
                 rr.maintenance_windows, rr.scope,
+                rr.provider_source::text AS provider_source,
+                rr.provider_environment::text AS provider_environment,
                 g.status::text AS gateway_status,
                 g.health_state::text AS gateway_health_state,
                 g.health_computed_state::text AS gateway_health_computed_state,

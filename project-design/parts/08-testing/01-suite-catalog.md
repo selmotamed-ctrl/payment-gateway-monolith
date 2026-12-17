@@ -3,8 +3,8 @@ id: testing.suites
 title: Test Suite Catalog
 status: partial
 confidence: high
-last_verified: 2026-12-09
-verified_against: approvals-drawers-2026-12-09
+last_verified: 2026-12-17
+verified_against: provider-identity-and-plane-policy-2026-12-17
 code:
   - backend-rs/crates/pg-db
   - backend-rs/crates/pg-ledger
@@ -55,6 +55,8 @@ tests:
   - uat-studio/test
   - companion-app/tests
 gaps:
+  - The 2026-12-17 provider redesign added provider policy/identity, attestation, seed and provider-contract suites (listed in §3.6); no executed counts are claimed for them in this documentation pass.
+  - No manifest-driven Fake Rails HTTP contract suite, official-provider sandbox E2E, attested testing-server live run or live-stack Fake Rails portal journey exists/recorded yet; the rebuilt portal has unit and mocked-API Playwright coverage, and provider-identity/Sandbox provider-source server journeys remain absent.
   - The historical eleven numbered suites and the 38,500-assertion target do not exist after the TypeScript retirement; this catalog maps their intent to the Rust and frontend layers that exist now.
   - Playwright suites mock every API through `tests/e2e/fixtures.ts`; they prove rendering and navigation, not backend behaviour.
   - Only `tests/e2e-live/live.spec.ts` and the opt-in cross-service journey use a real stack, and the former commits default credentials.
@@ -80,8 +82,8 @@ Current totals (2026-12-02):
 | :--- | ---: |
 | Rust workspace (`cargo nextest --workspace`) | 5,301 passed / 3 skipped / 0 failed |
 | Rust doc tests | pass |
-| Root Vitest (`tests/unit`) | 570 tests / 48 files |
-| `@pg/ui` | 437 tests / 26 test files |
+| Root Vitest (`tests/unit`) | 60 files at 2026-12-17 (570 tests recorded at the 2026-12-02 gate) |
+| `@pg/ui` | 29 test files (incl. `provider-identity.test.tsx`) |
 | Companion (`companion-app/tests`) | 72 passed / 8 files |
 | UAT Studio | 7 passed / 2 files |
 | Playwright | 46 specs (mocked unless `E2E_LIVE=1`) |
@@ -164,22 +166,35 @@ The crate's own module tests are the bulk of the route coverage: every mounted h
 
 | Suite | Evidence |
 | :--- | :--- |
-| `@pg/ui` | 26 files / 437 tests: token contracts, Vapor components, table/filters/expansion, overlays and stack z-rank, inputs/autocomplete/date sheet, charts, governance audit UI-01..UI-11 |
-| `tests/unit` | 48 files / 570 tests: authority maps, security allow-lists, i18n gates, guide/academy content, report SDK mirror/styles, UI polish CSS, system-finalization contracts |
+| `@pg/ui` | 29 test files (incl. provider-identity and recent governance/overlay tests): token contracts, Vapor components, table/filters/expansion, overlays and stack z-rank, inputs/autocomplete/date sheet, charts, governance audit UI-01..UI-11 |
+| `tests/unit` | 60 files: authority maps, security allow-lists, i18n gates, guide/academy content, report SDK mirror/styles, UI polish CSS, provider contracts, sandbox-provider UI and system-finalization contracts |
 | `admin-front` | 12 unit/content files: content completeness, report SDK client, Vapor render reactivity, dashboard/disputes models, MonitorTable props, session token |
 | `merchant-front` | 3 content/unit files: content completeness, landing content, session token |
 | `checkout-front` | build/typecheck only |
-| Playwright | 33 admin, 5 merchant, 3 checkout and 5 exhaustive specs; mocked APIs; four portal projects plus live |
+| Playwright | 41 admin, 8 merchant, 4 checkout and 6 exhaustive specs (including `exhaustive-fake-rails-portal.spec.ts`); mocked APIs; four portal projects plus live |
 
 ### 3.9 Story UAT and Companion
 
-- `uat-studio/test/catalog.test.ts` — 17 acts, 70 steps, 485 checks, coverage matrices and cross-references.
+- `uat-studio/test/catalog.test.ts` — 17 acts, 70 steps, 489 checks, coverage matrices and cross-references.
 - `uat-studio/test/server.test.ts` — SPA serving, catalog/run/step/check/defect APIs, dry-run and confirmation guards, export/import.
 - `companion-app/tests` — 72 tests across content integrity, markdown, offline search, lab scoring, signed updates, transform parity, crypto parity and the Evolution policy simulator.
 
 ### 3.10 Counts and inventory caveats
 
 The generated `project-design/appendices/test-inventory.md` lists 964 files and 6,275 literal declarations, but 29 of those files are `companion-app/node_modules/**` (114 declarations). Excluding `node_modules`, the inventory is 935 files / 6,161 declarations across Rust and TypeScript. The executed Rust count is 5,301 because a declaration can expand into a matrix and some suites are ignored/skipped. Do not treat the inventory total as a pass count.
+
+### 3.6 Provider redesign suites (2026-12-17)
+
+| Suite | Path | Scope |
+| :--- | :--- | :--- |
+| Provider policy | `backend-rs/crates/pg-provider-policy/src/lib.rs` | exhaustive deployment environment × execution plane × provider source/environment matrix, legal pairs, destination policy, Ed25519 attestation sign/verify/decode |
+| Core policy/fence/seed | `backend-rs/bins/core-rs/src/security/plane_fence.rs`, `auth/sandbox_mirror.rs`, `routes/admin_gateways/**`, `routes/admin_writes/catalog.rs`, `routes/checkout/**`, `tests/{seed_base_db,migrate_pg}.rs` | boot policy checks, provider-aware APIs/pay summary, Sandbox-only seed, base seed without blueprints, channel execution-plane check |
+| Flow executor | `backend-rs/crates/pg-flow-engine/src/step.rs` tests, `tests/**` | emulated Fake Rails pin versus official sandbox HTTPS path and policy rejections |
+| Fake Rails backend | `backend-rs/bins/fake-rails-rs/src/{provider_auth,idempotency,lifecycle,plane,migrations,redact,statements,config}.rs` inline tests, `tests/http.rs` (expanded readiness/provider-auth/credential/provider-paths/idempotency tests), `tests/golden_prng.rs` | credentials hashing/rotation/revocation, persisted idempotency replay/conflict, `/providers/{provider}/v1/*` aliases and provider docs endpoints, plane resolution, lifecycle transitions, schema migrations, body redaction, statement CSV, existing rail/chaos tests |
+| Deploy | `backend-rs/crates/pg-deploy-config/src/{policy,validate}.rs`, `pg-deploy-plan/src/{plan,service_env,firewall,nginx,verify,portal}.rs`, `pgctl/src/{attestation,commands_local,orchestrate}.rs` | testing-server matrix/attestation, mandatory Fake Rails/Sandbox validation/planning, per-plane env rendering, firewall/Nginx/PKI/storage/verify changes |
+| Provider contracts | `tests/unit/provider-contracts.test.ts`, `scripts/provider-contracts/**`, generated `docs/providers/**` | 20 manifest schema/reference validation, descriptor/blueprint coverage, generated docs/OpenAPI/AsyncAPI drift (`--check`); `fake-rails-front` Vite plugin bundles docs/provider-contracts for the rebuilt portal |
+| Frontend provider identity | `packages/ui/test/provider-identity.test.tsx`, `tests/unit/sandbox-provider-ui.test.ts`, `admin-front/src/pages/__tests__/providerIdentity.test.ts` | normalisation/glossary/EN-AR catalogues, badges/banners, checkout capability gating, merchant server summary, mirror route aliases; Guide/Academy/UAT content contract tests updated (`tests/unit/{guide-content,guide-academy-contracts}.test.ts`, `uat-studio/test/catalog.test.ts`) |
+| Fake Rails tester portal | `fake-rails-front/tests/{catalogue,helpers}.test.ts`, `tests/e2e/exhaustive/exhaustive-fake-rails-{portal,surface}.spec.ts` | 11 unit tests (EN/AR catalogue completeness, markdown/security/format/error helpers) and mocked-API Playwright journeys for dashboard, providers/docs, accounts/clearing, scenarios, webhooks, statements, diagnostics/help and login geometry; no live-stack portal journey recorded |
 
 ## 4. Mapping the historical suites
 
@@ -291,3 +306,5 @@ Counts come from the 2026-12-02 finalization verification (`cargo nextest run --
 
 - 2026-11-03: initial catalog.
 - 2026-12-02: rewritten for the Rust-only workspace; removed the retired TypeScript test paths; added F1–F5, golden/parity and UAT/Companion layers.
+
+- 2026-12-17 — Provider policy/identity/attestation/contract/Fake Rails/UI suites added to the catalog; execution counts not re-baselined.
