@@ -19,13 +19,14 @@ design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-1-complete-endpoint-protocol-map-in-fake-rails-back
 tests:
   - backend-rs/bins/fake-rails-rs/tests/http.rs
+  - backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs
   - backend-rs/bins/fake-rails-rs/src/rails.rs
   - backend-rs/bins/fake-rails-rs/src/chaos.rs
   - tests/unit/provider-contracts.test.ts
 gaps:
-  - The runtime route table (`RAIL_DESCRIPTORS`/`RAIL_ROUTES` in `chaos.rs`/`rails.rs`) is still hand-maintained; it is checked for coverage/consistency by the provider-contract tooling but routes/responses/validators are not generated from the manifests, and no black-box conformance test executes every manifest endpoint against the runtime.
+  - The runtime route table (`RAIL_DESCRIPTORS`/`RAIL_ROUTES` in `chaos.rs`/`rails.rs`) is still hand-maintained; it is checked for coverage/consistency by the provider-contract tooling and now by the black-box `tests/provider_conformance.rs` (all 20 manifests resolve to mounted routes and answer through `/providers/{provider}/v1/*` without unknown-route/gateway or 5xx), but routes/responses/validators are not generated from the manifests and per-provider business-outcome/currency/amount-scale conformance remains incomplete.
   - `/providers/{provider}/v1/*` is mounted as a provider-shaped alias of `/rails/{provider}` (same handlers/auth/plane); it is not a separately generated router.
-  - The central lifecycle guard and capture/void handlers exist, but per-provider capabilities/operations are not verified end to end: void/partial refund/capture/settlement coverage varies by rail and is not proven against manifests.
+  - The central lifecycle guard and capture/void handlers exist, but per-provider capabilities/operations are not verified end to end: void/partial refund/capture/settlement coverage varies by rail; the conformance suite proves endpoint routing/availability and handler mapping, not full business outcomes per provider.
   - Currency columns exist for accounts/statements, but defaults and statement output remain LYD-centric; multi-currency provider/account support and mixed-currency tests are incomplete.
   - Amount scales are still rule-driven in `money.rs`/`rails.rs` rather than driven by manifest `amount.currencyProfile`; invalid wire scales are not universally rejected.
   - Provider contracts are English-only generated docs; Arabic getting-started summaries are not generated.
@@ -94,8 +95,13 @@ agreement with `blueprints.json`, which catches drift in the catalogue metadata 
 HTTP request/response shapes. `/providers/{provider}/v1/*` is mounted as an alias of the rail
 handlers, and `/control/providers` plus `/control/providers/:code[/openapi.json|asyncapi.json|docs]`
 expose descriptor-derived views (OpenAPI 3.1 and an AsyncAPI 2.6 skeleton distinct from the
-generated AsyncAPI 3.0/OpenAPI files under `docs/providers/`). A black-box contract suite per
-manifest endpoint is still outstanding.
+generated AsyncAPI 3.0/OpenAPI files under `docs/providers/`). A black-box conformance suite
+(`backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs`) now loads all 20 manifests,
+resolves every endpoint to a mounted handler (including canonical endpoint aliases and generic
+`/credential/check`, `/pre-initiate`, `/reversal[/:ref]` operations), and calls every endpoint
+through `/providers/{provider}/v1/*` plus all runtime gateway/alias health probes, asserting no
+unknown-route/gateway and no 5xx. It validates routing/availability, not full per-provider
+happy-path business outcomes or currency/amount scales.
 
 ## 3. As-built wire protocol
 
@@ -135,7 +141,11 @@ MobiCash canonical `POST /payment` plus legacy `POST /open` / `POST /qr`).
   returns a 200 health/descriptor payload used by core route-health probes.
 - Route matching uses the method/path table (aliases, optional trailing slash, generic route
   fallback); unknown paths return `404 UNKNOWN_RAIL_ENDPOINT`; unknown gateways return
-  `404 UNKNOWN_GATEWAY`.
+  `404 UNKNOWN_GATEWAY`. Canonical manifest paths that differ from legacy handlers are mounted as
+  additive aliases (for example `mobicash` `POST /payment`, `moamalat` `POST /sessions` and
+  `GET /GetTransactionStatus`, `mpgs` `POST /checkout/sessions`, `mypay` `POST /oauth/token`);
+  handler-only generic operations `GET /credential/check`, `POST /pre-initiate` and
+  `POST /reversal[/:ref]` answer without creating a transaction.
 - Requests resolve/create a `fake_transactions` row by reference/id/`Idempotency-Key`/request id;
   amounts are normalised per gateway (Moamalat integer dirhams; three-decimal for `ly_pay`/
   `neompay`; default two-decimal wire), the customer is masked, a step event is recorded, SSE
@@ -152,18 +162,24 @@ MobiCash canonical `POST /payment` plus legacy `POST /open` / `POST /qr`).
 
 ### 3.3 Known protocol limitations
 
-See the frontmatter gaps: runtime routers/validators are still hand-maintained (not manifest-generated), `/providers/{provider}/v1/*` is an alias surface, per-provider operation/currency/amount-scale conformance is incomplete, and the runtime does not load the manifest files (its `/control/providers/...` OpenAPI/AsyncAPI/docs endpoints are descriptor-derived and can differ from the generated `docs/providers` 3.1/3.0 documents).
+See the frontmatter gaps: runtime routers/validators are still hand-maintained (not manifest-generated), `/providers/{provider}/v1/*` is an alias surface, per-provider operation/currency/amount-scale conformance is incomplete, and the runtime does not load the manifest files (its `/control/providers/...` OpenAPI/AsyncAPI/docs endpoints are descriptor-derived and can differ from the generated `docs/providers` 3.1/3.0 documents). The black-box conformance suite covers endpoint resolution and availability for every manifest endpoint, not full per-provider happy-path amounts/currencies.
 
 ## 4. Verification and change history
 
 - `bun scripts/provider-contracts/build.ts --check`; `tests/unit/provider-contracts.test.ts`
   (manifest schema, internal references, 20-descriptor coverage, blueprint coverage, generated
   docs/OpenAPI/AsyncAPI drift).
-- `backend-rs/bins/fake-rails-rs/tests/http.rs`, `tests/golden_prng.rs` and inline module tests
-  cover rail routing, accounts/holds/refunds/clearing, statements, provider auth/lifecycle and
-  redaction where present. A full workspace run was not performed for this documentation pass.
+- `backend-rs/bins/fake-rails-rs/tests/http.rs`, `tests/provider_conformance.rs`,
+  `tests/golden_prng.rs` and inline module tests cover rail routing, all-20-manifest endpoint
+  resolution/HTTP availability, accounts/holds/refunds/clearing, statements, provider
+  auth/lifecycle and redaction where present. A full workspace run was not performed for this
+  documentation pass.
 
 - 2026-12-17: 20 provider contract manifests, schema, generator, generated docs/OpenAPI 3.1/
   AsyncAPI 3.0; provider auth/plane namespace/lifecycle guard/capture-void paths/statements
-  hardening and field-aware body redaction (runtime generation/conformance still pending).
+  hardening and field-aware body redaction.
+- 2026-12-17 (follow-up): canonical manifest endpoint aliases, handler-only generic operations and
+  all-20-manifest black-box HTTP conformance (`tests/provider_conformance.rs`); runtime generation
+  from manifests, per-provider validators/currency/amount-scale enforcement and full business
+  outcomes remain open.
 - 2026-11-13/14: stateful accounts/holds/clearing/clearing statements and Sandbox Studio support.

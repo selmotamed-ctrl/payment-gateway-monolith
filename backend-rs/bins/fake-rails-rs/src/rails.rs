@@ -120,6 +120,8 @@ enum Handler {
     Token,
     LedgerExport,
     Statement,
+    CredentialCheck,
+    PreInitiate,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -188,7 +190,7 @@ fn route_table() -> &'static [RailRoute] {
     ROUTES.get_or_init(build_route_table).as_slice()
 }
 
-static GENERIC_OPERATION_ROUTES: [RailRoute; 8] = [
+static GENERIC_OPERATION_ROUTES: [RailRoute; 12] = [
     RailRoute {
         gateway_codes: &[],
         method: "POST",
@@ -245,6 +247,34 @@ static GENERIC_OPERATION_ROUTES: [RailRoute; 8] = [
         phase: FailPhase::Refund,
         handler: Handler::Refund,
     },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/reversal",
+        phase: FailPhase::Refund,
+        handler: Handler::Refund,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/reversal/:ref",
+        phase: FailPhase::Refund,
+        handler: Handler::Refund,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "GET",
+        path: "/credential/check",
+        phase: FailPhase::Verify,
+        handler: Handler::CredentialCheck,
+    },
+    RailRoute {
+        gateway_codes: &[],
+        method: "POST",
+        path: "/pre-initiate",
+        phase: FailPhase::Initiate,
+        handler: Handler::PreInitiate,
+    },
 ];
 
 fn match_generic_route(
@@ -279,6 +309,8 @@ fn handler_name(handler: Handler) -> &'static str {
         Handler::Token => "token",
         Handler::LedgerExport => "ledger_export",
         Handler::Statement => "statement",
+        Handler::CredentialCheck => "credential_check",
+        Handler::PreInitiate => "pre_initiate",
     }
 }
 
@@ -294,7 +326,11 @@ fn handler_operation(handler: Handler) -> Option<crate::lifecycle::Operation> {
         Handler::Capture => Some(Operation::Capture),
         Handler::Refund => Some(Operation::Refund),
         Handler::Inquiry => Some(Operation::Inquiry),
-        Handler::Token | Handler::LedgerExport | Handler::Statement => None,
+        Handler::Token
+        | Handler::LedgerExport
+        | Handler::Statement
+        | Handler::CredentialCheck
+        | Handler::PreInitiate => None,
     }
 }
 
@@ -332,6 +368,68 @@ pub fn provider_endpoint_summary(gateway_code: &str) -> Vec<Value> {
         }));
     }
     endpoints
+}
+
+/// Resolve one concrete provider path to `(phase, handler)` without executing it.
+///
+/// Used by the contract conformance tests to prove every manifest endpoint is mounted under
+/// `/providers/{provider}/v1/*` and `/rails/{gateway}`.
+#[must_use]
+pub fn resolve_runtime_endpoint(
+    provider: &str,
+    method: &str,
+    path: &str,
+) -> Option<(&'static str, &'static str)> {
+    let descriptor = resolve_rail(provider)?;
+    let codes: Vec<&str> = match descriptor.rail_code {
+        "ly_pay" => vec!["ly_pay", "cbl_lypay"],
+        "evopay" => vec!["evopay", "evo_pay"],
+        _ => vec![descriptor.gateway_code],
+    };
+    let table = route_table();
+    match_route(table, &codes, method, path)
+        .or_else(|| match_generic_route(method, path))
+        .map(|(route, _)| (route.phase.as_str(), handler_name(route.handler)))
+}
+
+fn credential_check_response(descriptor: &RailDescriptor, execution_plane: &str) -> RailResponse {
+    RailResponse::json(
+        200,
+        json!({
+            "status": "ok",
+            "credentialStatus": "VALID",
+            "gateway": descriptor.gateway_code,
+            "railCode": descriptor.rail_code,
+            "executionPlane": execution_plane,
+        }),
+    )
+}
+
+fn pre_initiate_response(
+    descriptor: &RailDescriptor,
+    request: &RailRequest,
+    execution_plane: &str,
+) -> RailResponse {
+    let reference = extract_reference(&request.body, request);
+    let amount = deep_find(&request.body, AMOUNT_KEYS, 0);
+    let currency = request
+        .body
+        .get("currency")
+        .and_then(Value::as_str)
+        .unwrap_or("LYD");
+    RailResponse::json(
+        200,
+        json!({
+            "valid": true,
+            "gateway": descriptor.gateway_code,
+            "railCode": descriptor.rail_code,
+            "collectionModes": descriptor.collection_modes,
+            "executionPlane": execution_plane,
+            "reference": reference,
+            "amount": amount,
+            "currency": currency,
+        }),
+    )
 }
 
 fn build_route_table() -> Vec<RailRoute> {
@@ -669,6 +767,140 @@ fn build_route_table() -> Vec<RailRoute> {
             gateway_codes: &["evopay", "evo_pay"],
             method: "GET",
             path: "/Payment/:id",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        // Canonical provider-contract paths (see provider-contracts/*/v1/manifest.json).
+        RailRoute {
+            gateway_codes: &["mobicash"],
+            method: "POST",
+            path: "/payment",
+            phase: FailPhase::Initiate,
+            handler: Handler::AsyncInitiate,
+        },
+        RailRoute {
+            gateway_codes: &["mobicash"],
+            method: "POST",
+            path: "/payment/:id/confirm",
+            phase: FailPhase::Submit,
+            handler: Handler::OtpConfirm,
+        },
+        RailRoute {
+            gateway_codes: &["onepay"],
+            method: "POST",
+            path: "/payment",
+            phase: FailPhase::Initiate,
+            handler: Handler::AsyncInitiate,
+        },
+        RailRoute {
+            gateway_codes: &["onepay"],
+            method: "POST",
+            path: "/payment/:id/confirm",
+            phase: FailPhase::Submit,
+            handler: Handler::OtpConfirm,
+        },
+        RailRoute {
+            gateway_codes: &["onepay"],
+            method: "GET",
+            path: "/get",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        RailRoute {
+            gateway_codes: &["moamalat"],
+            method: "POST",
+            path: "/sessions",
+            phase: FailPhase::Initiate,
+            handler: Handler::RedirectInitiate,
+        },
+        RailRoute {
+            gateway_codes: &["moamalat"],
+            method: "GET",
+            path: "/GetTransactionStatus",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        RailRoute {
+            gateway_codes: &["mpgs"],
+            method: "POST",
+            path: "/checkout/sessions",
+            phase: FailPhase::Initiate,
+            handler: Handler::RedirectInitiate,
+        },
+        RailRoute {
+            gateway_codes: &["mypay"],
+            method: "POST",
+            path: "/oauth/token",
+            phase: FailPhase::Initiate,
+            handler: Handler::Token,
+        },
+        RailRoute {
+            gateway_codes: &["mypay"],
+            method: "POST",
+            path: "/payment/:id/confirm",
+            phase: FailPhase::Submit,
+            handler: Handler::AsyncConfirm,
+        },
+        RailRoute {
+            gateway_codes: &["mypay"],
+            method: "GET",
+            path: "/status/:ref",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        RailRoute {
+            gateway_codes: &["neompay"],
+            method: "GET",
+            path: "/payments/requests/:id",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        RailRoute {
+            gateway_codes: &["plutu"],
+            method: "GET",
+            path: "/status/:ref",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        RailRoute {
+            gateway_codes: &["yussor"],
+            method: "POST",
+            path: "/payment",
+            phase: FailPhase::Initiate,
+            handler: Handler::AsyncInitiate,
+        },
+        RailRoute {
+            gateway_codes: &["yussor"],
+            method: "POST",
+            path: "/payment/:id/confirm",
+            phase: FailPhase::Submit,
+            handler: Handler::AsyncConfirm,
+        },
+        RailRoute {
+            gateway_codes: &["yussor"],
+            method: "GET",
+            path: "/get",
+            phase: FailPhase::Verify,
+            handler: Handler::Inquiry,
+        },
+        RailRoute {
+            gateway_codes: &["sahara"],
+            method: "POST",
+            path: "/payment",
+            phase: FailPhase::Initiate,
+            handler: Handler::AsyncInitiate,
+        },
+        RailRoute {
+            gateway_codes: &["sahara"],
+            method: "POST",
+            path: "/payment/:id/confirm",
+            phase: FailPhase::Submit,
+            handler: Handler::AsyncConfirm,
+        },
+        RailRoute {
+            gateway_codes: &["sahara"],
+            method: "GET",
+            path: "/get",
             phase: FailPhase::Verify,
             handler: Handler::Inquiry,
         },
@@ -1796,7 +2028,10 @@ fn run_pure_handler(handler: Handler, context: &mut RailContext<'_>) -> Option<R
             patch: Vec::new(),
             webhook_event: None,
         }),
-        Handler::LedgerExport | Handler::Statement => None,
+        Handler::LedgerExport
+        | Handler::Statement
+        | Handler::CredentialCheck
+        | Handler::PreInitiate => None,
     }
 }
 
@@ -1867,6 +2102,12 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
     // are served directly; they must not fabricate transaction rows.
     match route.handler {
         Handler::Token => return Ok(token_response(descriptor)),
+        Handler::CredentialCheck => {
+            return Ok(credential_check_response(descriptor, &execution_plane))
+        }
+        Handler::PreInitiate => {
+            return Ok(pre_initiate_response(descriptor, request, &execution_plane))
+        }
         Handler::Statement => {
             return statement_direct(state, request, descriptor.gateway_code, &execution_plane)
                 .await

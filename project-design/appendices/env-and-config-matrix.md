@@ -313,6 +313,7 @@
 | `backend-rs/bins/core-rs/src/config.rs` | `HOST` |
 | `backend-rs/bins/core-rs/src/config.rs` | `KMS_MASTER_KEY` |
 | `backend-rs/bins/core-rs/src/config.rs` | `LEADER_ELECTION_DATABASE_URL` |
+| `backend-rs/bins/core-rs/src/config.rs` | `LIVE` |
 | `backend-rs/bins/core-rs/src/config.rs` | `LOG_DATABASE_URL` |
 | `backend-rs/bins/core-rs/src/config.rs` | `MTLS_CA_CERT_PATH` |
 | `backend-rs/bins/core-rs/src/config.rs` | `MTLS_CRL_PATH` |

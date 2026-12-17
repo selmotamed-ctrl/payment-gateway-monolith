@@ -1,11 +1,12 @@
 import { dc } from "@/utils/dc";
 import { computed } from "vue";
-import {PgAlert, PgButton, PgIcon} from "@pg/ui";
+import {PgAlert, PgButton, PgIcon, PgProviderBadge} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
 import {DescriptionList, MetaPill, MonoRef, SlideOverDrawer} from "@pg/ui";
 import { showSnackBar } from "@/utils/snackBar";
 import type { AttemptStatus, PayLinkSummary, RailDescriptor } from "@/components/renderers/types";
+import { paySummaryProviderInput, paySummaryTestModeNotice, resolveTestMode } from "@/utils/sandboxCapability";
 
 export type CheckoutHelpDrawerProps = {
     open: boolean;
@@ -50,6 +51,30 @@ export const CheckoutHelpDrawer = dc(
         const merchant = computed(() => support.value?.merchant ?? null);
 
         const guide = computed(() => props.selectedRail?.helpGuide ?? null);
+        const providerInput = computed(() => {
+            const fromSummary = paySummaryProviderInput(props.summary);
+            const rail = props.selectedRail;
+            const providerSource = fromSummary?.providerSource ?? rail?.providerSource;
+            const providerEnvironment = fromSummary?.providerEnvironment ?? rail?.providerEnvironment;
+            const executionPlane = fromSummary?.executionPlane ?? props.summary?.executionPlane ?? rail?.executionPlane;
+            if (!providerSource && !providerEnvironment && !executionPlane) {
+                return null;
+            }
+            return {
+                ...(fromSummary ?? {}),
+                providerSource,
+                providerEnvironment,
+                executionPlane,
+            };
+        });
+        const testModeNotice = computed(() => {
+            if (!resolveTestMode(props.summary, props.summary?.linkKey)) return null;
+            const explicit = paySummaryTestModeNotice(props.summary);
+            if (explicit) return explicit;
+            return isArabic.value
+                ? "هذه دفعة اختبار. لن يتم خصم أموال حقيقية."
+                : "This is a test payment. No real money will be charged.";
+        });
 
         const railName = computed(() => {
             const rail = props.selectedRail;
@@ -247,6 +272,22 @@ export const CheckoutHelpDrawer = dc(
                             <PgAlert tone={alertToneFor(stateHelp.value.tone)} title={stateHelp.value.title}>
                                 {stateHelp.value.body}
                             </PgAlert>
+                        )}
+
+                        {(!!providerInput.value || !!testModeNotice.value) && (
+                            <ThemedView style={{ gap: "8px" }}>
+                                {providerInput.value && (
+                                    <PgProviderBadge
+                                        provider={providerInput.value}
+                                        showEnvironment={true}
+                                        showPlane={true}
+                                        size="sm"
+                                    />
+                                )}
+                                {testModeNotice.value && (
+                                    <PgAlert tone="info">{testModeNotice.value}</PgAlert>
+                                )}
+                            </ThemedView>
                         )}
 
                         {!!referenceValue.value && (

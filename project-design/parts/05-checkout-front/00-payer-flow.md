@@ -40,7 +40,7 @@ tests:
   - backend-rs/bins/checkout-edge/src/service.rs
 gaps:
   - The checkout payer flow consumes `executionPlane`/provider/test-mode/sandbox-capability fields and renders provider badges/test notice, but has no recorded live browser journey against a real official provider sandbox integration; `testModeNotice` comes from the server only when supplied (default localized notice otherwise).
-  - The separate help-center drawer/banner content remains provider-agnostic; provider badges, the test-mode notice and the server-gated Sandbox inspector are rendered on the payer page.
+  - The help drawer now renders the provider classification badge and localized test-mode notice from the same summary fields; the per-rail instructions banner remains provider-agnostic.
   - The `SUMMARY` phase is declared but never rendered as a distinct state; a successful load goes directly to `FORM`.
   - Embedded scripts require SRI for external https providers; the loopback Fake Rails emulator is exempt because its script is dynamic.
   - The page has no dedicated home route; `/` redirects to the 404 page.
@@ -259,4 +259,4 @@ The Playwright suites need the preview stack; the unit/static tests do not.
 - 2026-11-13 — Sandbox checkout inspector.
 - 2026-11-03 — Initial canonical payer-flow part.
 
-- 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; help drawer/banner copy remains provider-agnostic.
+- 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; the help drawer also shows provider identity and test-mode notice (Playwright `pay.spec.ts`), while the per-rail banner stays provider-agnostic.

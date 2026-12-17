@@ -31,6 +31,10 @@ tests:
   - backend-rs/bins/core-rs/src/synthetic_seed/**
   - backend-rs/bins/core-rs/tests/seed_base_db.rs
   - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/bins/core-rs/tests/shell.rs
+  - backend-rs/bins/core-rs/src/config.rs
+  - tests/unit/sandbox-provider-seed-wiring.test.ts
+  - tests/e2e/checkout/pay.spec.ts
   - backend-rs/crates/pg-flow-engine/tests/**
   - backend-rs/crates/pg-deploy-config/src/**
   - backend-rs/crates/pg-deploy-plan/tests/**
@@ -38,11 +42,11 @@ tests:
   - docs/providers/**
   - scripts/codespaces-smoke.ts
 gaps:
-  - Fresh deploys provision emulated Sandbox providers through `seed sandbox-providers` in the Sandbox database stage of `pgctl up`; both local launchers do the same. A live fresh-deploy run of that stage is not yet recorded.
+  - Fresh deploys provision emulated Sandbox providers through `seed sandbox-providers` in the Sandbox database stage of `pgctl up`; both local launchers do the same; `tests/unit/sandbox-provider-seed-wiring.test.ts` pins the Sandbox-only seed and the absence of the retired Live `seed fake-rails` path. A live fresh-deploy run of that stage is not yet recorded.
   - Only 13 of the 20 emulator families have production blueprint gateways; a Sandbox seed provisions those blueprints via `seed_blueprints` and points emulated rows at Fake Rails; the remaining families exist as manifests/runtime descriptors/legacy routes but are not all provisioned into the core gateway catalog by the blueprint seed.
   - Provider-contract manifests are not consumed by the Fake Rails runtime or the core seed; generated emulator fixtures are not generated from manifests. The runtime exposes `/providers/{provider}/v1/*` aliases and descriptor-derived `/control/providers` doc endpoints, and `fake-rails-front` serves the generated `docs/providers` manuals.
   - The deprecated `seed fake-rails` alias is a compatibility name; docs/examples must use `seed sandbox-providers`.
-  - Official provider sandbox integrations and testing-server Live emulator integration are wired through policy/API/flow but have no recorded live end-to-end test.
+  - Official provider sandbox integrations and testing-server Live emulator integration are wired through policy/API/flow; config-level attestation verification (signed/tampered/missing/production refusal, `ALLOW_OFFICIAL_SANDBOX_ON_LIVE`) and an HTTP gateway policy test (`tests/shell.rs`: forbidden emulated/official-sandbox/illegal-pair create and classification-mutation PATCH return `PROVIDER_POLICY_VIOLATION`, Live default is official-production) pass, but no live end-to-end test is recorded.
   - The synthetic seeder remains co-located/test-server gated (`TESTING_SERVER`) and refuses production; its Fake Rails bulk sync speaks the plane header to the emulator.
   - Statement channels exist but no seeded flow performs `SETTLEMENT_FETCH` against the Fake Rails statement route; reconciliation remains an uploaded file.
   - Embedded widget loading policy/CSP is unchanged from the earlier port; only loopback HTTP is allowed by the renderer policy in development.
@@ -139,8 +143,10 @@ The deploy config and planner now treat Fake Rails and Sandbox as mandatory infr
 manuals, OpenAPI 3.1 and AsyncAPI 3.0 live under `docs/providers/**` (see
 `06-fake-rails/01-protocol-matrix.md`). `bun scripts/provider-contracts/build.ts --check` is the
 drift gate. `fake-rails-front` bundles them for the tester console; the runtime exposes
-`/providers/{provider}/v1/*` alias endpoints and descriptor-derived docs endpoints, but does not
-load the manifest files or generate fixtures from them yet.
+`/providers/{provider}/v1/*` alias endpoints, canonical manifest path aliases, handler-only
+generic operations and descriptor-derived docs endpoints, but does not load the manifest files or
+generate fixtures from them yet. `fake-rails-rs/tests/provider_conformance.rs` loads all 20
+manifests and exercises every endpoint over HTTP.
 
 ## 6. Edge and portal integration
 
@@ -161,12 +167,18 @@ load the manifest files or generate fixtures from them yet.
 Relevant tests: core seed/migration DB tests (`seed_base_db`, `migrate_pg`), `pg-flow-engine`
 step tests, `pg-deploy-config` policy/validation tests, `pg-deploy-plan` plan/service-env/verify
 tests, `pgctl` attestation and local-env tests, `tests/unit/provider-contracts.test.ts`,
-`tests/unit/sandbox-provider-ui.test.ts`, `admin-front` provider identity tests and
+`tests/unit/sandbox-provider-ui.test.ts`, `tests/unit/sandbox-provider-seed-wiring.test.ts`,
+`tests/e2e/checkout/pay.spec.ts`, `core-rs` config attestation tests and the HTTP gateway-policy
+test in `backend-rs/bins/core-rs/tests/shell.rs` (scratch PostgreSQL 18, schema 51), `fake-rails-rs`
+manifest conformance tests, `admin-front` provider identity tests and
 `packages/ui/test/provider-identity.test.tsx`. No live deploy, live Sandbox provider seeding or
 workspace test run was performed for this documentation pass.
 
 - 2026-12-17: provider classification/policy, Sandbox-only `seed sandbox-providers`, base seed
   without blueprints, mandatory Fake Rails/Sandbox deploy policy/planning, testing-server
   attestation, provider-aware flow/edges/UI and provider contract tooling.
+- 2026-12-17 (follow-up): provider-contract HTTP conformance, config attestation and HTTP gateway
+  policy negative tests, Sandbox seed wiring tests, checkout help drawer provider/test-mode copy,
+  and Fake Rails portal live-backend smoke with shared `@pg/ui` `dc` fix.
 - 2026-12-06: scoped Fake Rails recognition without a version host list (`allowed_hosts: None`).
 - 2026-11-13/14: Sandbox plane/Fake Rails v2 accounts/clearing and Studio integration.

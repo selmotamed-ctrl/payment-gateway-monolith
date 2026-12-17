@@ -24,10 +24,11 @@ tests:
   - backend-rs/bins/fake-rails-rs/src/plane.rs
   - backend-rs/bins/fake-rails-rs/tests/http.rs
   - fake-rails-front/tests/**
+  - tests/unit/sandbox-provider-ui.test.ts
   - tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts
   - tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts
 gaps:
-  - `fake-rails-front` has been rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help and EN/AR + theme controls; it has `bun run test:unit` (11 catalogue/helper tests) and mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface spec), but no live-stack portal journey is recorded yet.
+  - `fake-rails-front` has been rebuilt on `@pg/ui` with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help and EN/AR + theme controls; it has `bun run test:unit` (11 catalogue/helper tests), mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface spec) and a local live-backend browser smoke (loopback `fake-rails-rs` + built portal) that verified login, dashboard (20 providers), providers list/detail docs, accounts, transactions, diagnostics (8/8 checks), scenarios, statements, webhooks and help with no page errors; it found and fixed the stale local `dc` copy (now re-exporting the shared `@pg/ui` factory, guarded by `tests/unit/sandbox-provider-ui.test.ts`). No automated live-stack portal journey is recorded yet.
   - Provider-docs assets are baked into `dist` at build time from `docs/providers`/`provider-contracts`; the backend `/control/providers/...` and `/portal-api/providers/...` OpenAPI/AsyncAPI/docs views are descriptor-derived and can lag the generated files.
   - The SSE hub has no replay cursor/resume and no multi-instance fan-out; a reconnect loses events while disconnected.
   - The webhook dispatcher does not consult a transaction's pinned `WEBHOOK` failure fate (webhook anomalies are controlled separately).
@@ -92,7 +93,7 @@ statement rows still default to LYD. Replay/send-now are exposed on the portal `
 
 ### 2.4 Tester portal (`fake-rails-front`)
 
-The SPA has been rebuilt on `@pg/ui` (Vapor/TSX) with EN/AR i18n (`src/constants/i18nCatalogue.ts`, RTL) and light/dark theme controls. Routes: `/dashboard` (readiness checks + live feed + pending actions), `/providers` and `/providers/:code` (generated provider contracts from `docs/providers`/`provider-contracts` including README/auth/endpoints/lifecycle/webhooks/errors/testing/reconciliation/examples/changelog, OpenAPI/AsyncAPI downloads and live provider descriptor/endpoints), `/merchants` (provider credentials issue/rotate/revoke and provider test personas loaded from manifests), `/transactions` (filters, detail/wire inspector, hosted session/helper preview, manual actions and webhook replay/send-now), `/accounts` (accounts/holds/movements/clearing pools and preset restore), `/scenarios` (per-rail scenario/preset editing and audit), `/webhooks` (delivery inspection, replay/tamper, send-now and composer), `/statements` (generate/download with anomalies), `/diagnostics` (health/readiness checks), `/help` (glossary and quick guide), plus hosted redirect/widget pages. Provider docs are bundled from the repository `docs/providers` and `provider-contracts` via a Vite virtual module/middleware. The tester JWT remains in localStorage (`fake-rails-token`). Residual: the rebuilt pages and EN/AR catalogue are covered by unit tests (`fake-rails-front/tests/*.test.ts`, 11 tests) and mocked-API Playwright journeys (`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts`), but no live-stack portal journey is recorded yet.
+The SPA has been rebuilt on `@pg/ui` (Vapor/TSX) with EN/AR i18n (`src/constants/i18nCatalogue.ts`, RTL) and light/dark theme controls. Routes: `/dashboard` (readiness checks + live feed + pending actions), `/providers` and `/providers/:code` (generated provider contracts from `docs/providers`/`provider-contracts` including README/auth/endpoints/lifecycle/webhooks/errors/testing/reconciliation/examples/changelog, OpenAPI/AsyncAPI downloads and live provider descriptor/endpoints), `/merchants` (provider credentials issue/rotate/revoke and provider test personas loaded from manifests), `/transactions` (filters, detail/wire inspector, hosted session/helper preview, manual actions and webhook replay/send-now), `/accounts` (accounts/holds/movements/clearing pools and preset restore), `/scenarios` (per-rail scenario/preset editing and audit), `/webhooks` (delivery inspection, replay/tamper, send-now and composer), `/statements` (generate/download with anomalies), `/diagnostics` (health/readiness checks), `/help` (glossary and quick guide), plus hosted redirect/widget pages. Provider docs are bundled from the repository `docs/providers` and `provider-contracts` via a Vite virtual module/middleware. The tester JWT remains in localStorage (`fake-rails-token`). Residual: the rebuilt pages and EN/AR catalogue are covered by unit tests (`fake-rails-front/tests/*.test.ts`, 11 tests), mocked-API Playwright journeys (`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts`) and a local live-backend browser smoke (all primary routes including providers/detail with 20 providers and 8/8 diagnostics), but no automated live-stack portal journey is recorded yet. The portal now imports the shared `@pg/ui` `dc` factory; its former local copy dropped router injection on `rerender: true` provider detail (`useRoute()` undefined) and was fixed.
 
 ## 3. Contracts and invariants
 
@@ -110,12 +111,16 @@ and `webhook.rs`; HTTP tests in `tests/http.rs`; `fake-rails-front` unit tests i
 `fake-rails-front/tests/{catalogue,helpers}.test.ts` (11 tests); mocked-API Playwright specs in
 `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (login geometry) and
 `tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` (dashboard, providers/docs,
-accounts, scenarios, webhooks, statements, diagnostics/help and EN/AR). No full Rust workspace
-or live portal test run was performed for this documentation pass.
+accounts, scenarios, webhooks, statements, diagnostics/help and EN/AR); a local live-backend
+browser smoke against loopback `fake-rails-rs` verified the built portal's primary routes with
+zero page errors after the `dc` fix.
 
 - 2026-12-17: plane-scoped scenarios/portal, provider credential/provider portal/doc endpoints,
   single-use hosted action token, statement CSV/formula hardening, body redaction and persisted
   idempotency; `fake-rails-front` rebuilt with provider docs/credentials/accounts/scenarios/
-  webhooks/diagnostics/help routes, @pg/ui shell and EN/AR/theme controls; `fake-rails-front` unit tests and mocked-API Playwright specs added (live portal run pending).
+  webhooks/diagnostics/help routes, @pg/ui shell and EN/AR/theme controls; `fake-rails-front` unit tests and mocked-API Playwright specs added.
+- 2026-12-17 (follow-up): local live-backend browser smoke passed all primary portal routes and
+  exposed the stale local `dc` copy; `fake-rails-front/src/utils/dc.ts` re-exports `@pg/ui` and
+  `tests/unit/sandbox-provider-ui.test.ts` guards every portal's shared factory import.
 - 2026-12-05: idle auto-approval CPU burn fix.
 - 2026-11-13/14: accounts/holds/clearing/statements and Sandbox Studio controls.

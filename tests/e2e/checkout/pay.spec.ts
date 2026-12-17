@@ -75,6 +75,38 @@ test("a Sandbox pay summary shows the localized test-mode notice and provider id
   await expect(page.getByText("Fake Rails Secret & Account Balance Inspector")).toBeVisible();
 });
 
+test("the Sandbox help drawer shows provider identity and test-mode notice", async ({ page }) => {
+  await page.route("**/api/v1/pay/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        summary: {
+          env: "SANDBOX",
+          executionPlane: "SANDBOX",
+          providerSource: "EMULATED_FAKE_RAILS",
+          providerEnvironment: "EMULATOR",
+          testMode: true,
+          linkKey: "sbx_help",
+          merchantTradeName: "Acme Store",
+          amount: "10.0000",
+          currency: "LYD",
+          status: "ACTIVE",
+          visibleRails: [],
+          supportConfig: { enabled: false },
+        },
+      }),
+    }),
+  );
+  await page.goto("/pay/sbx_help");
+  await expect(page.locator(".pg-checkout")).toBeVisible();
+  await page.getByRole("button", { name: "Help & Support" }).click();
+  const drawer = page.locator(".pg-slideover");
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator(".pg-provider-badge")).toBeVisible();
+  await expect(drawer.getByText("This is a test payment. No real money will be charged.")).toBeVisible();
+});
+
 test("server denial hides the test helper even on an sbx_ link", async ({ page }) => {
   await page.route("**/api/v1/pay/**", (route) =>
     route.fulfill({

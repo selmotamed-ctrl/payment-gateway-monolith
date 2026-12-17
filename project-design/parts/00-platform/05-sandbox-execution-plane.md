@@ -49,6 +49,11 @@ tests:
   - backend-rs/bins/core-rs/tests/migrate_pg.rs
   - backend-rs/bins/core-rs/tests/seed_base_db.rs
   - backend-rs/bins/core-rs/tests/evolution_e2e.rs
+  - backend-rs/bins/core-rs/tests/shell.rs
+  - backend-rs/bins/core-rs/src/config.rs
+  - backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs
+  - tests/unit/sandbox-provider-seed-wiring.test.ts
+  - tests/e2e/checkout/pay.spec.ts
   - backend-rs/bins/merchant-edge/tests/**
   - backend-rs/bins/admin-edge/src/http_tests.rs
   - backend-rs/bins/checkout-edge/tests/sandbox_checkout_forward.rs
@@ -62,11 +67,11 @@ gaps:
   - Fake Rails mutable state is plane-namespaced by `execution_plane` columns in one SQLite file, not a separate store per plane; a deployment still shares one emulator process/database between Live (testing-server only) and Sandbox.
   - The object vault is still shared between planes with separate `storage_objects` control-plane tables and a disabled orphan sweep; separate Sandbox KEK/prefix isolation and a dedicated backup/reset policy are not implemented.
   - Sandbox DB and Fake Rails SQLite are not logical backup targets; a physical cluster backup still includes the shared cluster's Sandbox database (it must not be restored into Live).
-  - Deploy orchestration now runs `seed sandbox-providers` against the Sandbox database in the Sandbox migrate/base stage (and both local launchers create/migrate/seed the Sandbox plane); a live fresh-deploy run of the new stage is still unrecorded.
+  - Deploy orchestration now runs `seed sandbox-providers` against the Sandbox database in the Sandbox migrate/base stage (and both local launchers create/migrate/seed the Sandbox plane); `tests/unit/sandbox-provider-seed-wiring.test.ts` pins this and the absence of the retired Live `seed fake-rails` path; a live fresh-deploy run of the new stage is still unrecorded.
   - A mirrored Sandbox user is not re-checked against the Live user row; a Live suspension reaches it through the session revocation flag and token expiry. The mirror now fails closed on MFA when the token lacks the MFA claim and preserves the existing maker flag.
-  - A live two-database deployment has been recorded on a single host; a multi-host Sandbox/Fake Rails deployment, official-provider sandbox live E2E and provider contract HTTP conformance against the runtime are not run/recorded in this documentation change.
-  - Guide, Academy, Companion, merchant guide and UAT Studio content have been updated for provider identity, mandatory Fake Rails/Sandbox, testing-server attestation and the two Sandbox provider sources; checkout help-center copy remains provider-agnostic.
-  - The Fake Rails tester portal (`fake-rails-front`) has been rebuilt with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help and EN/AR/theme controls; it has 11 unit tests and mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface spec), but no live-stack portal journey is recorded yet.
+  - A live two-database deployment has been recorded on a single host; multi-host Sandbox/Fake Rails deployment, official-provider sandbox E2E and a live attested testing-server run remain unrecorded. `backend-rs/bins/fake-rails-rs/tests/provider_conformance.rs` now exercises every endpoint of all 20 provider manifests against the HTTP runtime through `/providers/{provider}/v1/*` and verifies descriptor/alias resolution. `core-rs` config tests cover signed/tampered/missing attestations and an HTTP test (`tests/shell.rs`) verifies Live gateway-create/patch policy refusals.
+  - Guide, Academy, Companion, merchant guide and UAT Studio content have been updated for provider identity, mandatory Fake Rails/Sandbox, testing-server attestation and the two Sandbox provider sources; the checkout help drawer now renders provider identity and the localized test-mode notice (EN/AR) with Playwright coverage.
+  - The Fake Rails tester portal (`fake-rails-front`) has been rebuilt with provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help and EN/AR/theme controls; it has 11 unit tests, mocked-API Playwright specs (`exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface spec) and a local live-backend browser smoke (login, dashboard 20 providers, providers/detail docs, accounts, transactions, diagnostics 8/8, scenarios, statements, webhooks, help; no page errors after replacing the stale local `dc` copy with the shared `@pg/ui` factory), but no automated live-stack portal journey is recorded yet.
 ---
 
 # Parallel Sandbox Execution Plane
@@ -148,7 +153,7 @@ The same check runs for configured read replicas. The old mTLS-only postures and
 - `core-rs seed base` no longer seeds production blueprints (`SeedOptions::blueprints` defaults `false`). It seeds platform reference data only and is safe on both planes.
 - `core-rs seed sandbox-providers` (historical alias `seed fake-rails`) refuses unless `system_execution_plane.plane = 'SANDBOX'` and (when `SANDBOX_DB_NAME` is set) the database name matches. It seeds blueprints with Sandbox classification (`EMULATED_FAKE_RAILS`/`EMULATOR`, provenance `EMULATOR_FIXTURE`) and then points only `EMULATED_FAKE_RAILS` gateways at Fake Rails (base URLs, widgets, webhook channels, demo credential manifest). `seed_blueprints` seeds only the current plane's environment/auth/credential rows; gateways and routes carry the plane's default classification (`EMULATED_FAKE_RAILS`/`EMULATOR` on Sandbox, `OFFICIAL_PROVIDER`/`PRODUCTION` on Live).
 - Official provider sandbox and official production integrations are configured through the normal admin wizard/API (and AI importer where present), never by the emulator seed. On an attested testing server, emulated Live integration uses the normal admin configuration path against Fake Rails; there is no special blueprint copy.
-- `provider-contracts/<provider>/v1/manifest.json` documents all 20 emulator families; generated provider docs are under `docs/providers/**` via `bun scripts/provider-contracts/build.ts` (`--check` gate). The Fake Rails runtime mounts `/providers/{provider}/v1/*` aliases and descriptor-derived `/control/providers` OpenAPI/AsyncAPI/docs endpoints; `fake-rails-front` bundles the generated docs. Runtime/manifest generator coupling and all-provider HTTP conformance are not implemented (see gaps).
+- `provider-contracts/<provider>/v1/manifest.json` documents all 20 emulator families; generated provider docs are under `docs/providers/**` via `bun scripts/provider-contracts/build.ts` (`--check` gate). The Fake Rails runtime mounts `/providers/{provider}/v1/*` aliases, canonical manifest endpoint aliases, generic `/credential/check`/`/pre-initiate`/`/reversal[/:ref]` operations and descriptor-derived `/control/providers` OpenAPI/AsyncAPI/docs endpoints; `fake-rails-front` bundles the generated docs. `fake-rails-rs/tests/provider_conformance.rs` loads all 20 manifests and executes every endpoint through `/providers/{provider}/v1/*` plus descriptor/alias probes; runtime route tables/validators remain hand-maintained (not generated from manifests) and per-provider currency/amount-scale enforcement is incomplete (see gaps).
 
 ## 6. Sandbox control API and edges
 
@@ -195,11 +200,15 @@ uses the server-side accounts summary, and carries the new EN/AR strings. `check
 `/runtime-config.js`, renders a provider badge and test-mode notice from server fields, and renders
 `SandboxCheckoutInspector` only when the server capability grants it (`sandboxInspectorEnabled` or an
 enabled inspector payload) and the provider is not official; explicit server denials hide it even on
-`sbx_` links. The Fake Rails tester portal (`fake-rails-front`) has also been rebuilt on `@pg/ui` with
-provider docs, credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics,
-help/glossary, hosted pages and EN/AR/theme controls; it has 11 unit tests and mocked-API Playwright
-specs (`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface
-spec) but no live-stack portal journey yet.
+`sbx_` links. The checkout help drawer also shows the provider badge and localized test-mode notice
+(same summary fields; EN/AR copy), covered by `tests/e2e/checkout/pay.spec.ts`. The Fake Rails tester
+portal (`fake-rails-front`) has also been rebuilt on `@pg/ui` with provider docs,
+credentials/personas, accounts/clearing, scenarios, webhooks, statements, diagnostics, help/glossary,
+hosted pages and EN/AR/theme controls; it has 11 unit tests, mocked-API Playwright specs
+(`tests/e2e/exhaustive/exhaustive-fake-rails-portal.spec.ts` plus the login-geometry surface spec)
+and a local live-backend browser smoke (loopback `fake-rails-rs` + built portal) that also caught and
+fixed the stale local `dc` copy (now re-exporting `@pg/ui`, guarded by
+`tests/unit/sandbox-provider-ui.test.ts`), but no automated live-stack portal journey yet.
 
 ## 8. Deploy integration (as implemented)
 
@@ -210,7 +219,7 @@ provider policy:
 - `testing_server`/`allow_official_sandbox_on_live` are typed deployment fields with `.env` import, legacy `IS_TEST_SERVER` alias (non-production only, warning `DEPRECATED_IS_TEST_SERVER`), and production refusal (`TESTING_SERVER_PRODUCTION_FORBIDDEN`). `pgctl` resolves the attestation signing key and signs/delivers the attestation.
 - The shared `core_provider_policy` renders core environments: the Sandbox core receives Fake Rails flags/URLs/allowlists/seeder/control credentials (and remote internal-TLS client credentials when Fake Rails is on another host); the Live core receives none of those and only receives the testing-server flag/attestation when a non-production testing server. `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED` is always false while the vault is shared.
 - `plan()` plans Fake Rails before core services and always plans `pg-core-sandbox` (a `sandbox.host` may be a dedicated host without the `core` role); `core_plane_hosts()` includes that host for firewall, Nginx `/control` allowlist, PKI SANs and dependency resolution. Fake Rails replicas are resolved by `pg-fake-rails-back*` prefix. The Nginx planner always renders the Fake Rails vhost and internal-TLS `/control/` proxy when remote cores exist; the firewall emits the tester-portal rule from configured Fake Rails CIDRs (never silently the deployment LAN allowlist) and `/control` only from remote core-plane hosts. `verify.rs` exposes `MANDATORY_SERVICE_PREFIXES` (`pg-core-back`, `pg-core-sandbox`, `pg-fake-rails-back`) and `pgctl verify` refuses an incomplete plan (`MANDATORY_SERVICE_MISSING`); production mTLS verification refuses the listener-only fallback.
-- `pgctl up` now runs `seed sandbox-providers` against the Sandbox database as part of the Sandbox migrate/base stage; the local launchers do the same. A live fresh-deploy run of that stage has not yet been recorded.
+- `pgctl up` now runs `seed sandbox-providers` against the Sandbox database as part of the Sandbox migrate/base stage; the local launchers do the same. `tests/unit/sandbox-provider-seed-wiring.test.ts` pins the Sandbox-only `seed sandbox-providers` wiring (and absence of the retired Live `seed fake-rails` path) in `orchestrate.rs` and both launchers. A live fresh-deploy run of that stage has not yet been recorded.
 
 ## 9. Residual gaps and limitations
 
@@ -219,12 +228,12 @@ deploy policy/planning are implemented; the following are not complete and must 
 as done:
 
 1. Fake Rails PostgreSQL persistence is not implemented (config/schema artifact only; runtime refuses `postgres`). One plane-namespaced SQLite store is still used.
-2. Deploy and launcher seeding of emulated Sandbox providers is wired to `seed sandbox-providers` on the Sandbox database; a live fresh-deploy run is still required.
+2. Deploy and launcher seeding of emulated Sandbox providers is wired to `seed sandbox-providers` on the Sandbox database and covered by `tests/unit/sandbox-provider-seed-wiring.test.ts`; a live fresh-deploy run is still required.
 3. Separate object-vault key/namespace per plane, a dedicated backup/reset policy for Sandbox and Fake Rails, and a verified rebuild drill are not implemented.
-4. Fake Rails runtime is not yet driven by `provider-contracts` manifests (its route table is hand-maintained; `/providers/{provider}/v1/*` aliases and descriptor-derived `/control/providers` docs exist), and no black-box manifest conformance suite runs every manifest endpoint against the runtime.
-5. Official provider sandbox execution is wired through the flow step executor and route creation policy but has no recorded live end-to-end run; a forged/missing attestation matrix has unit/DB tests only where noted.
-6. Multi-host Sandbox/Fake Rails deployment verification, official sandbox E2E and Fake Rails multi-instance soak are not recorded.
-7. Checkout help-center copy remains provider-agnostic; the rebuilt Fake Rails portal has 11 unit tests and mocked-API Playwright specs but no live-stack portal journey yet; Fake Rails PostgreSQL persistence and per-plane vault/backup isolation remain open.
+4. Fake Rails runtime is not yet generated from `provider-contracts` manifests (its route table is hand-maintained), though it mounts `/providers/{provider}/v1/*` aliases, canonical endpoint aliases, generic operations and descriptor-derived `/control/providers` docs, and `tests/provider_conformance.rs` now executes every manifest endpoint for all 20 providers over HTTP and checks descriptor/alias resolution. Per-provider validators/currency/amount-scale enforcement and full happy-path business outcomes remain incomplete.
+5. Official provider sandbox execution is wired through the flow step executor and route creation policy but has no recorded live end-to-end run; config-level attestation verification (signed/tampered/missing/production refusal) and HTTP gateway-policy negative tests (`tests/shell.rs`) cover the refusal matrix without a live deploy.
+6. Multi-host Sandbox/Fake Rails deployment verification, official sandbox E2E, attested testing-server live run and Fake Rails multi-instance soak are not recorded.
+7. The checkout help drawer now renders provider identity and test-mode copy (EN/AR) with Playwright coverage; the rebuilt Fake Rails portal has 11 unit tests, mocked-API Playwright specs and a local live-backend browser smoke but no automated live-stack portal journey yet; Fake Rails PostgreSQL persistence and per-plane vault/backup isolation remain open.
 
 ## 10. Verification and change history
 
@@ -236,5 +245,6 @@ and provider-policy tests, `packages/ui/test/provider-identity.test.tsx`,
 `tests/unit/sandbox-provider-ui.test.ts`, and `admin-front/src/pages/__tests__/providerIdentity.test.ts`.
 
 - 2026-12-17: provider identity and plane policy redesign (schema 51): explicit provider source/environment, immutable classification, owner-maintained plane metadata, unconditional fences, testing-server attestation, Sandbox-provider seeding split, provider-aware flow/API/edge/UI and mandatory deploy planning/policy.
+- 2026-12-17 (follow-up): all-20-manifest Fake Rails HTTP conformance and canonical aliases/generic operations; config attestation and HTTP gateway-policy negative tests; Sandbox seed wiring tests; checkout help drawer provider/test-mode copy with Playwright; Fake Rails portal live-backend smoke and shared `@pg/ui` `dc` fix.
 - 2026-11-16/23 & 2026-12-03: earlier Sandbox plane, Studio, mirror, checklists and MFA-preserving mirror.
 - 2026-11-13: v38 parallel plane, fence, sandbox control API and edge routing.

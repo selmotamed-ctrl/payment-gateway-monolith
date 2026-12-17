@@ -586,6 +586,69 @@ mod tests {
     }
 
     #[test]
+    fn testing_server_attestation_is_verified_and_production_refused() {
+        use pg_provider_policy::{
+            decode_signing_key, encode_verifying_key, sign_testing_server_attestation,
+            DeploymentEnvironment, TestingServerAttestationClaims,
+        };
+        let signing_key = decode_signing_key(&"0b".repeat(32)).expect("signing key");
+        let now = chrono::Utc::now().timestamp();
+        let claims = TestingServerAttestationClaims::new(
+            "dev-test-server",
+            DeploymentEnvironment::Test,
+            now - 60,
+            now + 3600,
+            "fingerprint-1",
+        )
+        .expect("claims");
+        let signed = sign_testing_server_attestation(&claims, &signing_key, "key-1")
+            .expect("signed attestation");
+        let pubkey = encode_verifying_key(&signing_key.verifying_key());
+        let env = base_env()
+            .with_value("EXECUTION_PLANE", "LIVE")
+            .with_value("DEPLOYMENT_ENV", "test")
+            .with_value("DEPLOYMENT_NAME", "dev-test-server")
+            .with_value("TESTING_SERVER", "true")
+            .with_value("TESTING_SERVER_ATTESTATION", signed.to_json())
+            .with_value("TESTING_SERVER_ATTESTATION_PUBKEY", &pubkey);
+        let config = CoreConfig::from_env(&env).expect("attested testing server");
+        assert!(config.testing_server_attested);
+        assert!(!config.allow_official_sandbox_on_live);
+
+        let with_official = env
+            .clone()
+            .with_value("ALLOW_OFFICIAL_SANDBOX_ON_LIVE", "true");
+        let config = CoreConfig::from_env(&with_official).expect("explicit policy flag");
+        assert!(config.allow_official_sandbox_on_live);
+
+        let production = env.clone().with_value("DEPLOYMENT_ENV", "production");
+        let error = CoreConfig::from_env(&production).expect_err("production refusal");
+        assert_eq!(error.key, "TESTING_SERVER");
+
+        let tampered = env.clone().with_value(
+            "TESTING_SERVER_ATTESTATION",
+            signed.to_json().replace("fingerprint-1", "fingerprint-2"),
+        );
+        let error = CoreConfig::from_env(&tampered).expect_err("tampered signature");
+        assert_eq!(error.key, "TESTING_SERVER_ATTESTATION");
+
+        let missing = base_env()
+            .with_value("EXECUTION_PLANE", "LIVE")
+            .with_value("DEPLOYMENT_ENV", "test")
+            .with_value("TESTING_SERVER", "true");
+        let error = CoreConfig::from_env(&missing).expect_err("attestation required");
+        assert_eq!(error.key, "TESTING_SERVER_ATTESTATION");
+
+        let unflagged = base_env()
+            .with_value("EXECUTION_PLANE", "LIVE")
+            .with_value("DEPLOYMENT_ENV", "test")
+            .with_value("ALLOW_OFFICIAL_SANDBOX_ON_LIVE", "true");
+        let error = CoreConfig::from_env(&unflagged)
+            .expect_err("policy flag requires attested testing server");
+        assert_eq!(error.key, "ALLOW_OFFICIAL_SANDBOX_ON_LIVE");
+    }
+
+    #[test]
     fn mtls_files_must_be_configured_together() {
         let env = base_env()
             .with_value("MTLS_REQUIRED", "true")

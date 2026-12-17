@@ -225,4 +225,27 @@ describe("merchant and admin mirror/provider surfaces", () => {
         expect(registry).toContain("providerSource");
         expect(registry).toContain("providerEnvironment");
     });
+
+    test("every portal uses the shared @pg/ui Vapor component factory", () => {
+        const entries = [
+            "admin-front/src/utils/dc/index.ts",
+            "merchant-front/src/utils/dc/index.ts",
+            "checkout-front/src/utils/dc/index.ts",
+            "fake-rails-front/src/utils/dc.ts",
+        ];
+        for (const entry of entries) {
+            const source = read(entry);
+            expect(source, entry).toContain('export { dc, defineComponent } from "@pg/ui"');
+            expect(source, entry).not.toContain("computed(() => invokeRender");
+        }
+    });
+
+    test("the checkout help drawer renders provider identity and test-mode copy", () => {
+        const help = read("checkout-front/src/components/help/CheckoutHelpDrawer.tsx");
+        expect(help).toContain("PgProviderBadge");
+        expect(help).toContain("paySummaryProviderInput");
+        expect(help).toContain("paySummaryTestModeNotice");
+        expect(help).toContain("resolveTestMode");
+        expect(help).toContain("This is a test payment. No real money will be charged.");
+    });
 });

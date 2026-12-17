@@ -219,7 +219,7 @@ The Playwright suites need the preview stack; the unit/static tests do not.
 - 2026-11-13 — Sandbox checkout inspector.
 - 2026-11-03 — Initial canonical payer-flow part.
 
-- 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; help drawer/banner copy remains provider-agnostic.
+- 2026-12-17: Runtime-config script, pay-summary provider/executionPlane/testMode/sandboxInspector capability fields, provider badge, localized test-mode notice and server-gated inspector (hidden for official providers/denials); EN/AR copy added; the help drawer also shows provider identity and test-mode notice (Playwright `pay.spec.ts`), while the per-rail banner stays provider-agnostic.
 
 ## Checkout Help Center
 
@@ -306,10 +306,11 @@ RailHelpGuide {
 `CheckoutHelpDrawer.tsx` is a `SlideOverDrawer` (width 440) titled "Help & Support". It composes:
 
 1. **State guidance** for the current attempt status.
-2. **Payment reference** with a copy action when a reference exists.
-3. **Per-rail guide** from the selected rail.
-4. **FAQ** from `supportConfig.faq_items`.
-5. **Contact support** from the platform and merchant blocks.
+2. **Provider and test mode** — a `PgProviderBadge` from the summary/selected-rail provider fields and, when `resolveTestMode` is true, the localized test-mode notice (`testModeNotice` from the server or the default EN/AR string).
+3. **Payment reference** with a copy action when a reference exists.
+4. **Per-rail guide** from the selected rail.
+5. **FAQ** from `supportConfig.faq_items`.
+6. **Contact support** from the platform and merchant blocks.
 
 | Status | Tone | Message summary |
 | :--- | :--- | :--- |
@@ -389,7 +390,7 @@ Known risks: "per-rail instructions" wording implies an authoring capability tha
 ## 8. Verification and tests
 
 - `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` includes unit tests for the support projection (platform hidden, merchant shown, channels, FAQ, disabled → null).
-- `tests/e2e/checkout/pay.spec.ts` renders the payer surface.
+- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, verifies the Sandbox pay summary provider badge/test-mode notice and opens the help drawer to assert the provider badge and localized test-mode notice; `tests/unit/sandbox-provider-ui.test.ts` guards the drawer wiring and shared `dc` factory.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
 - `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` covers the surface across viewports/locales/themes.
 
@@ -419,5 +420,5 @@ The backend test needs PostgreSQL only when run with the DB suites; the Playwrig
 ## 10. Change history
 
 - 2026-12-02 — Historical: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
-- 2026-12-17 — Provider identity/testing-mode badges and server-gated Sandbox inspector live on the payer page; help drawer/banner configuration and guide shape unchanged.
+- 2026-12-17 — Provider identity/testing-mode badges and server-gated Sandbox inspector live on the payer page; the help drawer also renders provider identity and test-mode copy (EN/AR) with Playwright/unit coverage; banner configuration and guide shape unchanged.
 - 2026-11-03 — Initial canonical checkout help part.

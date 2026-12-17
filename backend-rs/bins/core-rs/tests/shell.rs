@@ -89,6 +89,39 @@ async fn call(
     }
 }
 
+async fn call_json(
+    state: &Arc<AppState>,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> Response {
+    let mut request = test::TestRequest::default()
+        .method(Method::from_bytes(method.as_bytes()).expect("method"))
+        .uri(path)
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let (http_request, payload, ()) = request
+        .payload(serde_json::to_vec(body).expect("json"))
+        .to_http_parts();
+    let response = core_rs::app::dispatch(
+        state.clone(),
+        http_request,
+        ntex::web::types::Payload(payload),
+    )
+    .await;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let body = test::read_body(response).await;
+    Response {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&body).to_string(),
+    }
+}
+
 /// Insert a staff user and return its id.
 async fn insert_user(state: &AppState, status: &str, authorities: Value) -> Uuid {
     let id = Uuid::new_v4();
@@ -897,6 +930,98 @@ async fn session_revocation_uses_redis_then_the_table() {
             .await
             .expect("cleanup key");
     }
+}
+
+#[tokio::test]
+async fn admin_gateway_create_enforces_provider_policy_over_http() {
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let actor = insert_user(
+        &state,
+        "ACTIVE",
+        serde_json::json!(["gateway:write", "gateway:read"]),
+    )
+    .await;
+    let now = Utc::now();
+    let mut claims = SessionClaims::new(actor.to_string(), "COMPLIANCE")
+        .with_authorities(["gateway:write", "gateway:read"])
+        .with_channel(Channel::Admin)
+        .expect("admin channel");
+    claims.jti = Some(Uuid::new_v4().to_string());
+    claims.iat = Some(now.timestamp());
+    claims.exp = Some(now.timestamp() + pg_domain_auth::SESSION_TTL_SECONDS);
+    let token = sign_session_at(&claims, MASTER_KEY, now).expect("sign");
+    let header = format!("Bearer {token}");
+    let auth: Vec<(&str, &str)> = vec![("authorization", header.as_str())];
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+
+    // Emulated and official-sandbox classes are forbidden on a default Live plane.
+    for (label, source, environment) in [
+        ("fake", "EMULATED_FAKE_RAILS", "EMULATOR"),
+        ("official-sandbox", "OFFICIAL_PROVIDER", "SANDBOX"),
+        ("illegal-pair", "EMULATED_FAKE_RAILS", "PRODUCTION"),
+    ] {
+        let body = serde_json::json!({
+            "code": format!("policy-{label}-{suffix}"),
+            "name": "Policy Refused",
+            "operator": "Policy Test",
+            "kind": "DIRECT",
+            "providerSource": source,
+            "providerEnvironment": environment,
+        });
+        let response = call_json(&state, "POST", "/internal/admin/gateways", &auth, &body).await;
+        assert_eq!(response.status, 400, "{label}: {}", response.body);
+        assert_eq!(
+            response.json()["code"],
+            "PROVIDER_POLICY_VIOLATION",
+            "{label}"
+        );
+    }
+
+    // Omitting the classification adopts the plane's legal default (Live: official production).
+    let default_body = serde_json::json!({
+        "code": format!("policy-default-{suffix}"),
+        "name": "Policy Default",
+        "operator": "Policy Test",
+        "kind": "DIRECT",
+    });
+    let created = call_json(
+        &state,
+        "POST",
+        "/internal/admin/gateways",
+        &auth,
+        &default_body,
+    )
+    .await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let created_json = created.json();
+    assert_eq!(created_json["providerSource"], "OFFICIAL_PROVIDER");
+    assert_eq!(created_json["providerEnvironment"], "PRODUCTION");
+    let gateway_id = created_json["id"].as_str().expect("gateway id").to_owned();
+
+    // Classification is immutable over HTTP as well.
+    let patch_body = serde_json::json!({
+        "providerSource": "EMULATED_FAKE_RAILS",
+        "providerEnvironment": "EMULATOR",
+    });
+    let patched = call_json(
+        &state,
+        "PATCH",
+        &format!("/internal/admin/gateways/{gateway_id}"),
+        &auth,
+        &patch_body,
+    )
+    .await;
+    assert_eq!(patched.status, 400, "{}", patched.body);
+    assert_eq!(patched.json()["code"], "PROVIDER_POLICY_VIOLATION");
+
+    sqlx::query("DELETE FROM gateways WHERE id = $1")
+        .bind(Uuid::parse_str(&gateway_id).expect("uuid"))
+        .execute(&state.pools.main)
+        .await
+        .expect("delete gateway");
+    delete_user(&state, actor).await;
 }
 
 #[tokio::test]
